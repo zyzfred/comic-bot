@@ -152,9 +152,11 @@ test("a custom CLI can be bound portably and used through the packaged Agent con
       await page.getByRole("button", { name: "发送" }).click();
       const stoppedChildPid = await readChildPid(output);
       await page.getByRole("button", { name: "停止" }).click();
-      await expect(page.getByRole("status")).toHaveText("已停止", {
-        timeout: 8_000
-      });
+      await expect(
+        page
+          .getByRole("region", { name: "Agent 控制台" })
+          .getByRole("status")
+      ).toHaveText("已停止", { timeout: 8_000 });
       await expect
         .poll(() => processExists(stoppedChildPid), { timeout: 5_000 })
         .toBe(false);

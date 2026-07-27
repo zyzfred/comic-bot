@@ -4,10 +4,12 @@
 
 ## 当前状态
 
-当前仓库已完成实现级设计，并交付了第一条可运行的桌面垂直切片：可以在沙箱化 Electron 界面中创建、关闭和重新打开可移植 Project。
+当前仓库已完成实现级设计，并交付了前三条可运行的桌面垂直切片：可移植 Project、加密设置与 CLI 能力发现，以及 Source Script 导入和结构化 Agent 分析。
 
 - 工单 01 已完成：Electron/React/TypeScript 骨架、Production Engine、原子 Project Store、中文欢迎与创建流程、打包应用烟测。
-- 当前交付前沿：工单 02，配置加密密钥并发现 CLI 能力。
+- 工单 02 已完成：macOS `safeStorage` 密钥保护、Codex/Kimi CLI 能力发现、可移植 Agent Profile 与交互式 Agent 控制台。
+- 工单 03 已完成：UTF-8 剧本导入、内容寻址修订、Codex 批处理、结构化结果校验、缓存与过期传播、中文剧本工作区和 fake-Agent 打包验收。
+- 当前并行交付前沿：工单 04（MiniMax 旁白）和工单 06（角色设计）。
 
 - [产品规格](.scratch/static-comic-studio/spec.md)
 - [下一会话实施目标](IMPLEMENTATION_GOAL.md)
@@ -30,4 +32,4 @@ python3 -m http.server 4173 --directory prototypes/codex-ui
 
 ## 下一步
 
-从 `.scratch/static-comic-studio/issues/02-secrets-cli-capabilities.md` 继续，严格按照 TDD 和 `docs/delivery-dag.yaml` 完成每个垂直切片。
+优先从 `.scratch/static-comic-studio/issues/04-minimax-narration.md` 继续；有独立容量时可并行推进 `.scratch/static-comic-studio/issues/06-character-designs.md`。严格按照 TDD 和 `docs/delivery-dag.yaml` 分别提交每个垂直切片。

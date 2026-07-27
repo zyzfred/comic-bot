@@ -61,7 +61,15 @@ test("a user creates a portable Project and reopens it after an application rest
       const stageShortcuts = ["剧本", "声音", "节拍", "分镜", "生图", "成片"];
       for (const [index, stageName] of stageShortcuts.entries()) {
         await page.keyboard.press(`Meta+${index + 1}`);
-        await expect(page.getByRole("heading", { name: stageName })).toBeVisible();
+        if (stageName === "剧本") {
+          await expect(
+            page.getByRole("region", { name: "剧本工作区" })
+          ).toBeVisible();
+        } else {
+          await expect(
+            page.getByRole("heading", { name: stageName, exact: true })
+          ).toBeVisible();
+        }
         await expect(
           stageRail.getByRole("button", { name: new RegExp(`^${stageName}`) })
         ).toHaveAttribute("aria-current", "step");

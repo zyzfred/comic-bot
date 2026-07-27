@@ -1,6 +1,17 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -12,9 +23,9 @@ describe("portable Project lifecycle", () => {
 
   afterEach(async () => {
     await Promise.all(
-      temporaryRoots.splice(0).map((path) =>
-        rm(path, { recursive: true, force: true })
-      )
+      temporaryRoots
+        .splice(0)
+        .map((path) => rm(path, { recursive: true, force: true })),
     );
   });
 
@@ -30,34 +41,50 @@ describe("portable Project lifecycle", () => {
       input: {
         packagePath,
         title: "凡人静态漫",
-        primaryAspectRatio: "9:16"
-      }
+        primaryAspectRatio: "9:16",
+      },
     });
     const created = await firstProcess.inspect({ type: "project.snapshot" });
+    const createdRuntimeIdentity = await firstProcess.inspect({
+      type: "project.runtime_identity",
+    });
+    const packageMetadata = await lstat(packagePath, { bigint: true });
     await firstProcess.execute({
       type: "project.close",
-      commandId: "command_close_created_project"
+      commandId: "command_close_created_project",
     });
 
     const restartedProcess = createProductionEngine();
     const openReceipt = await restartedProcess.execute({
       type: "project.open",
       commandId: "command_open_project",
-      input: { packagePath }
+      input: { packagePath },
     });
-    const reopened = await restartedProcess.inspect({ type: "project.snapshot" });
+    const reopened = await restartedProcess.inspect({
+      type: "project.snapshot",
+    });
+    const reopenedRuntimeIdentity = await restartedProcess.inspect({
+      type: "project.runtime_identity",
+    });
 
     expect(createReceipt.status).toBe("accepted");
     expect(openReceipt.status).toBe("accepted");
     expect(reopened).toEqual(created);
+    expect(createdRuntimeIdentity).toEqual({
+      projectId: created.project.id,
+      packagePath: created.project.packagePath,
+      device: packageMetadata.dev.toString(),
+      inode: packageMetadata.ino.toString(),
+    });
+    expect(reopenedRuntimeIdentity).toEqual(createdRuntimeIdentity);
     expect(reopened.project).toMatchObject({
       title: "凡人静态漫",
-      primaryAspectRatio: "9:16"
+      primaryAspectRatio: "9:16",
     });
 
     await restartedProcess.execute({
       type: "project.close",
-      commandId: "command_close_reopened_project"
+      commandId: "command_close_reopened_project",
     });
   });
 
@@ -73,16 +100,16 @@ describe("portable Project lifecycle", () => {
       input: {
         packagePath,
         title: "Agent 配置契约",
-        primaryAspectRatio: "9:16"
-      }
+        primaryAspectRatio: "9:16",
+      },
     });
     await engine.execute({
       type: "project.close",
-      commandId: "command_close_agent_profile_contract_project"
+      commandId: "command_close_agent_profile_contract_project",
     });
 
     const manifest = JSON.parse(
-      await readFile(join(packagePath, "project.json"), "utf8")
+      await readFile(join(packagePath, "project.json"), "utf8"),
     ) as { agentProfileRefs: Record<string, string> };
 
     expect(manifest.agentProfileRefs).toEqual({
@@ -90,7 +117,57 @@ describe("portable Project lifecycle", () => {
       characterDesigner: "agent_profile_character_designer",
       storyboardDirector: "agent_profile_storyboard_director",
       promptWriter: "agent_profile_prompt_writer",
-      timelineReviewer: "agent_profile_timeline_reviewer"
+      timelineReviewer: "agent_profile_timeline_reviewer",
+    });
+  });
+
+  test("opening a legacy Project creates its missing production DAG state", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-studio-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "旧项目 DAG.staticcomic");
+    const engine = createProductionEngine();
+
+    await engine.execute({
+      type: "project.create",
+      commandId: "command_create_legacy_dag_project",
+      input: {
+        packagePath,
+        title: "旧项目 DAG",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    const created = await engine.inspect({ type: "project.snapshot" });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_legacy_dag_project",
+    });
+    await unlink(join(packagePath, "dag/state.json"));
+
+    await engine.execute({
+      type: "project.open",
+      commandId: "command_open_legacy_dag_project",
+      input: { packagePath },
+    });
+    await expect(
+      readFile(join(packagePath, "dag/state.json"), "utf8").then(
+        (serialized) => JSON.parse(serialized) as unknown,
+      ),
+    ).resolves.toMatchObject({
+      projectId: created.project.id,
+      graphVersion: "static-comic-production-v1",
+      nodes: [],
+    });
+    await expect(
+      engine.inspect({ type: "project.sources" }),
+    ).resolves.toMatchObject({
+      stageStates: {
+        "stage.script": "notStarted",
+        "stage.voice": "notStarted",
+      },
+    });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_repaired_legacy_dag_project",
     });
   });
 
@@ -106,12 +183,12 @@ describe("portable Project lifecycle", () => {
       input: {
         packagePath,
         title: "不可改画幅",
-        primaryAspectRatio: "9:16"
-      }
+        primaryAspectRatio: "9:16",
+      },
     });
     await engine.execute({
       type: "project.close",
-      commandId: "command_close_vertical_project"
+      commandId: "command_close_vertical_project",
     });
 
     await expect(
@@ -121,22 +198,39 @@ describe("portable Project lifecycle", () => {
         input: {
           packagePath,
           title: "不可改画幅",
-          primaryAspectRatio: "16:9"
-        }
-      })
+          primaryAspectRatio: "16:9",
+        },
+      }),
     ).rejects.toMatchObject({ code: "project.already_exists" });
 
     await engine.execute({
       type: "project.open",
       commandId: "command_reopen_vertical_project",
-      input: { packagePath }
+      input: { packagePath },
     });
     const snapshot = await engine.inspect({ type: "project.snapshot" });
     expect(snapshot.project.primaryAspectRatio).toBe("9:16");
     await engine.execute({
       type: "project.close",
-      commandId: "command_close_unchanged_project"
+      commandId: "command_close_unchanged_project",
     });
+  });
+
+  test("opening a malformed Project document reports invalid content before missing layout", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-invalid-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "损坏项目.staticcomic");
+    await mkdir(packagePath);
+    await writeFile(join(packagePath, "project.json"), "{}\n", "utf8");
+
+    const engine = createProductionEngine();
+    await expect(
+      engine.execute({
+        type: "project.open",
+        commandId: "command_open_malformed_project_document",
+        input: { packagePath },
+      }),
+    ).rejects.toMatchObject({ code: "project.document_invalid" });
   });
 
   test("opening a Project preserves a live writer lock and recovers it after the writer exits", async () => {
@@ -151,12 +245,12 @@ describe("portable Project lifecycle", () => {
       input: {
         packagePath,
         title: "可恢复锁",
-        primaryAspectRatio: "16:9"
-      }
+        primaryAspectRatio: "16:9",
+      },
     });
     await setupEngine.execute({
       type: "project.close",
-      commandId: "command_close_recoverable_lock_project"
+      commandId: "command_close_recoverable_lock_project",
     });
 
     const lockPath = join(packagePath, "project.lock");
@@ -164,13 +258,13 @@ describe("portable Project lifecycle", () => {
       "-e",
       [
         'const fs = require("node:fs");',
-        'const lockPath = process.argv[1];',
+        "const lockPath = process.argv[1];",
         'const handle = fs.openSync(lockPath, "wx");',
-        'fs.writeFileSync(handle, `${process.pid}\\n`);',
+        "fs.writeFileSync(handle, `${process.pid}\\n`);",
         'process.stdout.write("ready\\n");',
-        'setInterval(() => {}, 1_000);'
+        "setInterval(() => {}, 1_000);",
       ].join("\n"),
-      lockPath
+      lockPath,
     ]);
     const reopeningEngine = createProductionEngine();
 
@@ -180,8 +274,8 @@ describe("portable Project lifecycle", () => {
         reopeningEngine.execute({
           type: "project.open",
           commandId: "command_open_while_writer_is_live",
-          input: { packagePath }
-        })
+          input: { packagePath },
+        }),
       ).rejects.toMatchObject({ code: "project.locked" });
     } finally {
       lockOwner.kill("SIGTERM");
@@ -192,12 +286,308 @@ describe("portable Project lifecycle", () => {
       reopeningEngine.execute({
         type: "project.open",
         commandId: "command_open_after_writer_exit",
-        input: { packagePath }
-      })
+        input: { packagePath },
+      }),
     ).resolves.toMatchObject({ status: "accepted" });
     await reopeningEngine.execute({
       type: "project.close",
-      commandId: "command_close_recovered_project"
+      commandId: "command_close_recovered_project",
     });
+  });
+
+  test("opening through a parent symlink keeps later writes bound to the original Project", async () => {
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-root-binding-"),
+    );
+    temporaryRoots.push(rootPath);
+    const firstParentPath = join(rootPath, "first-parent");
+    const secondParentPath = join(rootPath, "second-parent");
+    const linkedParentPath = join(rootPath, "selected-parent");
+    const packageName = "固定根目录.staticcomic";
+    const firstPackagePath = join(firstParentPath, packageName);
+    const secondPackagePath = join(secondParentPath, packageName);
+    await Promise.all([mkdir(firstParentPath), mkdir(secondParentPath)]);
+
+    const setupEngine = createProductionEngine();
+    await setupEngine.execute({
+      type: "project.create",
+      commandId: "command_create_first_root_binding_project",
+      input: {
+        packagePath: firstPackagePath,
+        title: "原项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await setupEngine.execute({
+      type: "project.close",
+      commandId: "command_close_first_root_binding_project",
+    });
+    await setupEngine.execute({
+      type: "project.create",
+      commandId: "command_create_second_root_binding_project",
+      input: {
+        packagePath: secondPackagePath,
+        title: "另一项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await setupEngine.execute({
+      type: "project.close",
+      commandId: "command_close_second_root_binding_project",
+    });
+
+    await symlink(firstParentPath, linkedParentPath, "dir");
+    const engine = createProductionEngine();
+    await engine.execute({
+      type: "project.open",
+      commandId: "command_open_project_through_parent_symlink",
+      input: { packagePath: join(linkedParentPath, packageName) },
+    });
+    const openedSources = await engine.inspect({ type: "project.sources" });
+
+    await unlink(linkedParentPath);
+    await symlink(secondParentPath, linkedParentPath, "dir");
+    const sourcePath = join(rootPath, "source.txt");
+    await writeFile(sourcePath, "换指后仍应写入原项目。\n", "utf8");
+    await engine.execute({
+      type: "source.import",
+      commandId: "command_import_after_parent_symlink_swap",
+      input: {
+        sourcePath,
+        expectedProjectRevision: openedSources.revision,
+      },
+    });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_project_after_parent_symlink_swap",
+    });
+
+    const verificationEngine = createProductionEngine();
+    await verificationEngine.execute({
+      type: "project.open",
+      commandId: "command_reopen_original_root_binding_project",
+      input: { packagePath: firstPackagePath },
+    });
+    await expect(
+      verificationEngine.inspect({ type: "project.sources" }),
+    ).resolves.toMatchObject({ sources: [{ originalFilename: "source.txt" }] });
+    await verificationEngine.execute({
+      type: "project.close",
+      commandId: "command_close_verified_original_project",
+    });
+
+    await verificationEngine.execute({
+      type: "project.open",
+      commandId: "command_reopen_untouched_other_project",
+      input: { packagePath: secondPackagePath },
+    });
+    const otherSnapshot = await verificationEngine.inspect({
+      type: "project.snapshot",
+    });
+    const otherSources = await verificationEngine.inspect({
+      type: "project.sources",
+    });
+    expect(otherSnapshot.project.title).toBe("另一项目");
+    expect(otherSources.sources).toEqual([]);
+    await verificationEngine.execute({
+      type: "project.close",
+      commandId: "command_close_verified_other_project",
+    });
+  });
+
+  test("replacing the canonical Project root makes later writes fail closed", async () => {
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-root-identity-"),
+    );
+    temporaryRoots.push(rootPath);
+    const packageName = "根身份.staticcomic";
+    const packagePath = join(rootPath, packageName);
+    const replacementParentPath = join(rootPath, "replacement-parent");
+    const replacementPackagePath = join(replacementParentPath, packageName);
+    const detachedOriginalPath = join(
+      rootPath,
+      "detached-original.staticcomic",
+    );
+    await mkdir(replacementParentPath);
+
+    const setupEngine = createProductionEngine();
+    await setupEngine.execute({
+      type: "project.create",
+      commandId: "command_create_root_identity_project",
+      input: {
+        packagePath,
+        title: "原项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await setupEngine.execute({
+      type: "project.close",
+      commandId: "command_close_root_identity_project",
+    });
+    await setupEngine.execute({
+      type: "project.create",
+      commandId: "command_create_root_identity_replacement",
+      input: {
+        packagePath: replacementPackagePath,
+        title: "替换项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await setupEngine.execute({
+      type: "project.close",
+      commandId: "command_close_root_identity_replacement",
+    });
+
+    const engine = createProductionEngine();
+    await engine.execute({
+      type: "project.open",
+      commandId: "command_open_root_identity_project",
+      input: { packagePath },
+    });
+    const openedSources = await engine.inspect({ type: "project.sources" });
+    await rename(packagePath, detachedOriginalPath);
+    await rename(replacementPackagePath, packagePath);
+    const sourcePath = join(rootPath, "source.txt");
+    await writeFile(sourcePath, "不应跨越 Project 根身份写入。\n", "utf8");
+
+    await expect(
+      engine.execute({
+        type: "source.import",
+        commandId: "command_reject_import_after_root_replacement",
+        input: {
+          sourcePath,
+          expectedProjectRevision: openedSources.revision,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "project.root_changed" });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_replaced_root_project",
+    });
+
+    const verificationEngine = createProductionEngine();
+    await verificationEngine.execute({
+      type: "project.open",
+      commandId: "command_open_untouched_root_replacement",
+      input: { packagePath },
+    });
+    const replacementSnapshot = await verificationEngine.inspect({
+      type: "project.snapshot",
+    });
+    const replacementSources = await verificationEngine.inspect({
+      type: "project.sources",
+    });
+    expect(replacementSnapshot.project.title).toBe("替换项目");
+    expect(replacementSources.sources).toEqual([]);
+    await verificationEngine.execute({
+      type: "project.close",
+      commandId: "command_close_verified_root_replacement",
+    });
+  });
+
+  test("recovery identity rejects a replacement before Project migrations can write", async () => {
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-recovery-bind-"),
+    );
+    temporaryRoots.push(rootPath);
+    const packageName = "恢复绑定.staticcomic";
+    const packagePath = join(rootPath, packageName);
+    const replacementPath = join(rootPath, `replacement-${packageName}`);
+    const detachedPath = join(rootPath, `detached-${packageName}`);
+    const setupEngine = createProductionEngine();
+    await setupEngine.execute({
+      type: "project.create",
+      commandId: "command_create_recovery_identity_original",
+      input: {
+        packagePath,
+        title: "恢复原项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    const expectedRuntimeIdentity = await setupEngine.inspect({
+      type: "project.runtime_identity",
+    });
+    await setupEngine.execute({
+      type: "project.close",
+      commandId: "command_close_recovery_identity_original",
+    });
+    await setupEngine.execute({
+      type: "project.create",
+      commandId: "command_create_recovery_identity_replacement",
+      input: {
+        packagePath: replacementPath,
+        title: "恢复替换项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await setupEngine.execute({
+      type: "project.close",
+      commandId: "command_close_recovery_identity_replacement",
+    });
+
+    const replacementSchemaPath = join(
+      replacementPath,
+      "agents/schemas/script-analysis.schema.json",
+    );
+    const legacySchema = await readFile(
+      join(
+        process.cwd(),
+        "tests/fixtures/ticket-02-script-analysis.schema.json",
+      ),
+      "utf8",
+    );
+    await writeFile(replacementSchemaPath, legacySchema, "utf8");
+    await rename(packagePath, detachedPath);
+    await rename(replacementPath, packagePath);
+    const schemasPath = join(packagePath, "agents/schemas");
+    const schemaEntriesBefore = await readdir(schemasPath);
+
+    const recoveryEngine = createProductionEngine();
+    await expect(
+      recoveryEngine.execute({
+        type: "project.open",
+        commandId: "command_reject_replaced_recovery_project",
+        input: { packagePath, expectedRuntimeIdentity },
+      }),
+    ).rejects.toMatchObject({ code: "project.root_changed" });
+    await expect(
+      readFile(join(schemasPath, "script-analysis.schema.json"), "utf8"),
+    ).resolves.toBe(legacySchema);
+    await expect(readdir(schemasPath)).resolves.toEqual(schemaEntriesBefore);
+  });
+
+  test("closing a Project does not remove a replacement writer lock", async () => {
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-lock-identity-"),
+    );
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "锁身份.staticcomic");
+    const engine = createProductionEngine();
+    await engine.execute({
+      type: "project.create",
+      commandId: "command_create_lock_identity_project",
+      input: {
+        packagePath,
+        title: "锁身份",
+        primaryAspectRatio: "9:16",
+      },
+    });
+
+    const lockPath = join(packagePath, "project.lock");
+    await unlink(lockPath);
+    await writeFile(lockPath, `${process.pid}\n`, "utf8");
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_after_lock_replacement",
+    });
+
+    const reopeningEngine = createProductionEngine();
+    await expect(
+      reopeningEngine.execute({
+        type: "project.open",
+        commandId: "command_reject_open_with_replacement_lock",
+        input: { packagePath },
+      }),
+    ).rejects.toMatchObject({ code: "project.locked" });
   });
 });

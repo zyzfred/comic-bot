@@ -1,0 +1,965 @@
+import { EventEmitter } from "node:events";
+import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { beforeEach, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ fork: vi.fn() }));
+
+vi.mock("electron", () => ({ utilityProcess: { fork: mocks.fork } }));
+
+import type {
+  BatchAgentRunResult,
+  BatchAgentRunner,
+} from "../../src/agents/batch-agent-runner";
+import { UtilityProductionEngine } from "../../src/engine/utility-production-engine";
+import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
+
+it("uses utility protocol v6 for output Schema integrity requests", () => {
+  expect(productionUtilityProtocolVersion).toBe(6);
+});
+
+class FakeUtilityProcess extends EventEmitter {
+  readonly posted: unknown[] = [];
+  killed = false;
+  private openPackagePath: string | null = null;
+
+  constructor(
+    private readonly authoritativePackagePath?: string,
+    private readonly identity?: {
+      projectId: string;
+      device: string;
+      inode: string;
+    },
+    private readonly identityResponse?: unknown,
+  ) {
+    super();
+  }
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "request" &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      "payload" in message &&
+      typeof message.payload === "object" &&
+      message.payload !== null &&
+      "type" in message.payload &&
+      (message.payload.type === "project.create" ||
+        message.payload.type === "project.open" ||
+        message.payload.type === "project.close")
+    ) {
+      const requestId = message.id;
+      const payload = message.payload;
+      if (
+        (payload.type === "project.create" ||
+          payload.type === "project.open") &&
+        "input" in payload &&
+        typeof payload.input === "object" &&
+        payload.input !== null &&
+        "packagePath" in payload.input &&
+        typeof payload.input.packagePath === "string"
+      ) {
+        this.openPackagePath =
+          this.authoritativePackagePath ?? payload.input.packagePath;
+      } else if (payload.type === "project.close") {
+        this.openPackagePath = null;
+      }
+      queueMicrotask(() =>
+        this.emit("message", {
+          kind: "response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: requestId,
+          ok: true,
+          value: {
+            commandId:
+              "commandId" in payload && typeof payload.commandId === "string"
+                ? payload.commandId
+                : "command_fixture",
+            status: "accepted",
+          },
+        }),
+      );
+      return;
+    }
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "request" &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      "operation" in message &&
+      message.operation === "inspect" &&
+      "payload" in message &&
+      typeof message.payload === "object" &&
+      message.payload !== null &&
+      "type" in message.payload &&
+      message.payload.type === "project.snapshot" &&
+      this.openPackagePath !== null
+    ) {
+      const requestId = message.id;
+      queueMicrotask(() =>
+        this.emit("message", {
+          kind: "response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: requestId,
+          ok: true,
+          value: {
+            revision: "a".repeat(64),
+            eventCursor: 0,
+            project: {
+              id: "project_fixture",
+              title: "Fixture",
+              packagePath: this.openPackagePath,
+              primaryAspectRatio: "9:16",
+              createdAt: "2026-07-28T00:00:00.000Z",
+              updatedAt: "2026-07-28T00:00:00.000Z",
+              output: { width: 1440, height: 2560, fps: 30 },
+            },
+          },
+        }),
+      );
+      return;
+    }
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "request" &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      "operation" in message &&
+      message.operation === "inspect" &&
+      "payload" in message &&
+      typeof message.payload === "object" &&
+      message.payload !== null &&
+      "type" in message.payload &&
+      message.payload.type === "project.runtime_identity" &&
+      this.openPackagePath !== null
+    ) {
+      const requestId = message.id;
+      queueMicrotask(() =>
+        this.emit("message", {
+          kind: "response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: requestId,
+          ok: true,
+          value: this.identityResponse ?? {
+            projectId: this.identity?.projectId ?? "project_fixture",
+            packagePath: this.openPackagePath,
+            device: this.identity?.device ?? "1",
+            inode: this.identity?.inode ?? "1",
+          },
+        }),
+      );
+    }
+  }
+
+  kill(): boolean {
+    this.killed = true;
+    return true;
+  }
+}
+
+beforeEach(() => mocks.fork.mockReset());
+
+it("preserves a utility operation problem's retryability", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const execution = engine.execute({
+    type: "production.run",
+    commandId: "command_transport_non_retryable_problem",
+    input: {
+      target: { kind: "script_analysis", sourceId: "source_fixture" },
+      expectedSourceSha256: "a".repeat(64),
+    },
+  });
+  await vi.waitFor(() => {
+    expect(
+      child.posted.some(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "kind" in message &&
+          message.kind === "request" &&
+          "operation" in message &&
+          message.operation === "execute" &&
+          "payload" in message &&
+          typeof message.payload === "object" &&
+          message.payload !== null &&
+          "type" in message.payload &&
+          message.payload.type === "production.run",
+      ),
+    ).toBe(true);
+  });
+  const request = child.posted.find(
+    (message): message is { kind: "request"; id: string } =>
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "request" &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      "payload" in message &&
+      typeof message.payload === "object" &&
+      message.payload !== null &&
+      "type" in message.payload &&
+      message.payload.type === "production.run",
+  );
+  expect(request).toBeDefined();
+  child.emit("message", {
+    kind: "response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: request!.id,
+    ok: false,
+    problem: {
+      code: "script_analysis.resource_limit",
+      message: "validator details must stay internal",
+      retryable: false,
+    },
+  });
+
+  await expect(execution).rejects.toMatchObject({
+    code: "script_analysis.resource_limit",
+    retryable: false,
+  });
+  await engine.shutdown();
+});
+
+it("delegates a utility batch resolution to the injected main-process runner", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn().mockResolvedValue({
+      kind: "codex",
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "gpt-5",
+      adapterVersion: "script-analysis-v1",
+      executionFingerprint: "a".repeat(64),
+      executablePath: "/private/runtime/codex",
+      secretValues: ["must-not-cross-processes"],
+    }),
+    run: vi.fn(),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/tmp/story.staticcomic");
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_resolve_1",
+    operation: "resolve",
+    payload: {
+      profileId: "profile_script_editor",
+      projectPath: "/tmp/story.staticcomic",
+      expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.resolve).toHaveBeenCalledWith({
+    profileId: "profile_script_editor",
+    projectPath: "/tmp/story.staticcomic",
+    expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
+  });
+  expect(child.posted).toContainEqual({
+    kind: "batch-agent-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_resolve_1",
+    ok: true,
+    value: {
+      kind: "codex",
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "gpt-5",
+      adapterVersion: "script-analysis-v1",
+      executionFingerprint: "a".repeat(64),
+    },
+  });
+  expect(JSON.stringify(child.posted)).not.toMatch(
+    /executablePath|secretValues|must-not-cross-processes/,
+  );
+
+  await engine.shutdown();
+});
+
+it("delegates a structured batch run without transporting runtime secrets", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn(),
+    run: vi.fn().mockResolvedValue({ structuredOutput: { schemaVersion: 1 } }),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/tmp/story.staticcomic");
+  const payload = {
+    runId: "agent_run_1",
+    expectedOutputSchemaSha256: "b".repeat(64),
+    expectedRuntimeIdentity: {
+      kind: "codex" as const,
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "gpt-5",
+      adapterVersion: "script-analysis-v1",
+      executionFingerprint: "a".repeat(64),
+    },
+    profileId: "profile_script_editor",
+    projectPath: "/tmp/story.staticcomic",
+    expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
+    source: {
+      id: "source_1",
+      relativePath: "sources/source_1.txt",
+      originalFilename: "story.txt",
+      sha256: "a".repeat(64),
+      importedAt: "2026-07-28T00:00:00.000Z",
+      analysisStatus: "ready" as const,
+    },
+    sourceText: "正文",
+    structure: { narrationText: "正文", sections: [] },
+  };
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_run_1",
+    operation: "run",
+    payload,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.run).toHaveBeenCalledWith(payload);
+  const response = child.posted.find(
+    (message) =>
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "batch-agent-response",
+  );
+  expect(response).toEqual({
+    kind: "batch-agent-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_run_1",
+    ok: true,
+    value: { structuredOutput: { schemaVersion: 1 } },
+  });
+  expect(JSON.stringify(response)).not.toMatch(/executablePath|secretValues/i);
+
+  for (const [index, expectedOutputSchemaSha256] of [
+    "B".repeat(64),
+    "b".repeat(63),
+  ].entries()) {
+    child.emit("message", {
+      kind: "batch-agent-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: `batch_run_invalid_schema_hash_${index}`,
+      operation: "run",
+      payload: { ...payload, expectedOutputSchemaSha256 },
+    });
+  }
+  const {
+    expectedOutputSchemaSha256: _omittedSchemaHash,
+    ...payloadWithoutSchemaHash
+  } = payload;
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_run_missing_schema_hash",
+    operation: "run",
+    payload: payloadWithoutSchemaHash,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(runner.run).toHaveBeenCalledTimes(1);
+
+  await engine.shutdown();
+});
+
+it("drops a late batch completion after main-process shutdown", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  let finish: ((value: BatchAgentRunResult) => void) | undefined;
+  const runner: BatchAgentRunner & { cancel: ReturnType<typeof vi.fn> } = {
+    resolve: vi.fn(),
+    run: vi.fn(
+      (): Promise<BatchAgentRunResult> =>
+        new Promise<BatchAgentRunResult>((resolve) => {
+          finish = resolve;
+        }),
+    ),
+    cancel: vi.fn().mockResolvedValue(true),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/tmp/project.staticcomic");
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_pending_1",
+    operation: "run",
+    payload: {
+      runId: "agent_run_pending",
+      expectedOutputSchemaSha256: "b".repeat(64),
+      expectedRuntimeIdentity: {
+        kind: "codex",
+        installationId: "codex_default",
+        version: "1.0.0",
+        model: "gpt-5",
+        adapterVersion: "script-analysis-v1",
+        executionFingerprint: "a".repeat(64),
+      },
+      profileId: "profile",
+      projectPath: "/tmp/project.staticcomic",
+      expectedProjectIdentity: fixtureProjectIdentity(
+        "/tmp/project.staticcomic",
+      ),
+      source: {
+        id: "source_1",
+        relativePath: "sources/source_1.txt",
+        originalFilename: "story.txt",
+        sha256: "a".repeat(64),
+        importedAt: "2026-07-28T00:00:00.000Z",
+        analysisStatus: "ready",
+      },
+      sourceText: "正文",
+      structure: { narrationText: "正文", sections: [] },
+    },
+  });
+  await engine.shutdown();
+  const responseCount = child.posted.filter(
+    (message) =>
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "batch-agent-response",
+  ).length;
+
+  expect(runner.cancel).toHaveBeenCalledWith("agent_run_pending");
+  finish?.({ structuredOutput: { schemaVersion: 1 } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(child.posted).toContainEqual({
+    kind: "batch-agent-close",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  expect(
+    child.posted.filter(
+      (message) =>
+        typeof message === "object" &&
+        message !== null &&
+        "kind" in message &&
+        message.kind === "batch-agent-response",
+    ),
+  ).toHaveLength(responseCount);
+});
+
+it("rejects a utility batch request outside the currently open Project", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn().mockResolvedValue({
+      kind: "codex",
+      installationId: "cli_installation_codex_default",
+      version: "1.0.0",
+      model: "provider_default",
+      adapterVersion: "staticcomic-batch/v1",
+      executionFingerprint: "a".repeat(64),
+    }),
+    run: vi.fn(),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/tmp/authorized.staticcomic");
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_unauthorized_1",
+    operation: "resolve",
+    payload: {
+      profileId: "agent_profile_script_editor",
+      projectPath: "/tmp/other.staticcomic",
+      expectedProjectIdentity: fixtureProjectIdentity("/tmp/other.staticcomic"),
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.resolve).not.toHaveBeenCalled();
+  expect(child.posted).toContainEqual({
+    kind: "batch-agent-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_unauthorized_1",
+    ok: false,
+    problem: {
+      code: "agent.batch_project_unauthorized",
+      message: "agent.batch_project_unauthorized",
+      retryable: false,
+    },
+  });
+
+  await engine.shutdown();
+});
+
+it("rejects a utility batch request when the path matches but its Project identity does not", async () => {
+  const packagePath = "/tmp/identity-mismatch.staticcomic";
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn().mockResolvedValue({
+      kind: "codex",
+      installationId: "cli_installation_codex_default",
+      version: "1.0.0",
+      model: "provider_default",
+      adapterVersion: "staticcomic-batch/v2",
+      executionFingerprint: "a".repeat(64),
+    }),
+    run: vi.fn(),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, packagePath);
+
+  const mismatchedIdentities = [
+    {
+      ...fixtureProjectIdentity(packagePath),
+      projectId: "project_replaced",
+    },
+    { ...fixtureProjectIdentity(packagePath), device: "2" },
+    { ...fixtureProjectIdentity(packagePath), inode: "2" },
+  ];
+  for (const [
+    index,
+    expectedProjectIdentity,
+  ] of mismatchedIdentities.entries()) {
+    child.emit("message", {
+      kind: "batch-agent-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: `batch_identity_mismatch_${index}`,
+      operation: "resolve",
+      payload: {
+        profileId: "agent_profile_script_editor",
+        projectPath: packagePath,
+        expectedProjectIdentity,
+      },
+    });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.resolve).not.toHaveBeenCalled();
+  for (const index of mismatchedIdentities.keys()) {
+    expect(child.posted).toContainEqual({
+      kind: "batch-agent-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: `batch_identity_mismatch_${index}`,
+      ok: false,
+      problem: {
+        code: "agent.batch_project_unauthorized",
+        message: "agent.batch_project_unauthorized",
+        retryable: false,
+      },
+    });
+  }
+
+  await engine.shutdown();
+});
+
+it("authorizes batch requests against the utility's canonical Project path", async () => {
+  const canonicalPackagePath = "/private/var/tmp/story.staticcomic";
+  const child = new FakeUtilityProcess(canonicalPackagePath);
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn().mockResolvedValue({
+      kind: "codex",
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "provider_default",
+      adapterVersion: "staticcomic-batch/v2",
+      executionFingerprint: "a".repeat(64),
+    }),
+    run: vi.fn(),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/var/tmp/story.staticcomic");
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_canonical_project_1",
+    operation: "resolve",
+    payload: {
+      profileId: "agent_profile_script_editor",
+      projectPath: canonicalPackagePath,
+      expectedProjectIdentity: fixtureProjectIdentity(canonicalPackagePath),
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.resolve).toHaveBeenCalledWith({
+    profileId: "agent_profile_script_editor",
+    projectPath: canonicalPackagePath,
+    expectedProjectIdentity: fixtureProjectIdentity(canonicalPackagePath),
+  });
+  await engine.shutdown();
+});
+
+it("accepts a new worker's low event cursors after a utility restart", async () => {
+  const firstChild = new FakeUtilityProcess();
+  const secondChild = new FakeUtilityProcess();
+  mocks.fork
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        firstChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return firstChild;
+    })
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        secondChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return secondChild;
+    });
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const iterator = engine
+    .events({ projectId: "project_cursor_reset" })
+    [Symbol.asyncIterator]();
+  const firstEvent = iterator.next();
+
+  await vi.waitFor(() => {
+    expect(findSubscribeMessage(firstChild)).toBeDefined();
+  });
+  const firstSubscription = findSubscribeMessage(firstChild)!;
+  firstChild.emit("message", {
+    kind: "event",
+    protocolVersion: productionUtilityProtocolVersion,
+    subscriptionId: firstSubscription.subscriptionId,
+    event: {
+      cursor: 9,
+      type: "script.analysis.completed",
+      projectId: "project_cursor_reset",
+      occurredAt: "2026-07-28T00:00:00.000Z",
+    },
+  });
+  await expect(firstEvent).resolves.toMatchObject({
+    done: false,
+    value: { cursor: 9 },
+  });
+
+  firstChild.emit("exit", 1);
+  await vi.waitFor(() => {
+    expect(findSubscribeMessage(secondChild)).toBeDefined();
+  });
+  const restartedSubscription = findSubscribeMessage(secondChild)!;
+
+  expect(restartedSubscription.scope).toEqual({
+    projectId: "project_cursor_reset",
+  });
+  const restartedEvent = iterator.next();
+  secondChild.emit("message", {
+    kind: "event",
+    protocolVersion: productionUtilityProtocolVersion,
+    subscriptionId: restartedSubscription.subscriptionId,
+    event: {
+      cursor: 1,
+      type: "script.analysis.started",
+      projectId: "project_cursor_reset",
+      occurredAt: "2026-07-28T00:00:01.000Z",
+    },
+  });
+  await expect(restartedEvent).resolves.toMatchObject({
+    done: false,
+    value: { cursor: 1 },
+  });
+
+  await iterator.return?.();
+  await engine.shutdown();
+});
+
+it("refuses recovery when another Project replaces the open package path", async () => {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "static-comic-recovery-"));
+  const packagePath = join(temporaryRoot, "story.staticcomic");
+  const movedPackagePath = join(temporaryRoot, "story-original.staticcomic");
+  await mkdir(packagePath);
+  const originalMetadata = await lstat(packagePath, { bigint: true });
+  const firstChild = new FakeUtilityProcess(packagePath, {
+    projectId: "project_original",
+    device: originalMetadata.dev.toString(),
+    inode: originalMetadata.ino.toString(),
+  });
+  const replacementChild = new FakeUtilityProcess(packagePath, {
+    projectId: "project_replacement",
+    device: originalMetadata.dev.toString(),
+    inode: originalMetadata.ino.toString(),
+  });
+  mocks.fork
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        firstChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return firstChild;
+    })
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        replacementChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return replacementChild;
+    });
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const problems: string[] = [];
+  engine.onProblem((problem) => problems.push(problem.code));
+
+  try {
+    await engine.start();
+    await authorizeProject(engine, packagePath);
+    await rename(packagePath, movedPackagePath);
+    await mkdir(packagePath);
+
+    firstChild.emit("exit", 1);
+
+    await vi.waitFor(() => {
+      expect(problems).toContain("engine.recovery_failed");
+    });
+    expect(replacementChild.posted).not.toContainEqual(
+      expect.objectContaining({
+        kind: "request",
+        operation: "execute",
+        payload: expect.objectContaining({ type: "project.open" }),
+      }),
+    );
+  } finally {
+    await engine.shutdown();
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+it("refuses recovery when the Project document identity changes in place", async () => {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "static-comic-recovery-"));
+  const packagePath = join(temporaryRoot, "story.staticcomic");
+  await mkdir(packagePath);
+  const metadata = await lstat(packagePath, { bigint: true });
+  const physicalIdentity = {
+    device: metadata.dev.toString(),
+    inode: metadata.ino.toString(),
+  };
+  const firstChild = new FakeUtilityProcess(packagePath, {
+    projectId: "project_original",
+    ...physicalIdentity,
+  });
+  const replacementChild = new FakeUtilityProcess(packagePath, {
+    projectId: "project_replacement",
+    ...physicalIdentity,
+  });
+  mocks.fork
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        firstChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return firstChild;
+    })
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        replacementChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return replacementChild;
+    });
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const problems: string[] = [];
+  engine.onProblem((problem) => problems.push(problem.code));
+
+  try {
+    await engine.start();
+    await authorizeProject(engine, packagePath);
+    firstChild.emit("exit", 1);
+
+    await vi.waitFor(() => {
+      expect(problems).toContain("engine.recovery_failed");
+    });
+    expect(replacementChild.posted).toContainEqual(
+      expect.objectContaining({
+        kind: "request",
+        operation: "execute",
+        payload: expect.objectContaining({
+          type: "project.open",
+          input: {
+            packagePath,
+            expectedRuntimeIdentity: {
+              projectId: "project_original",
+              packagePath,
+              ...physicalIdentity,
+            },
+          },
+        }),
+      }),
+    );
+  } finally {
+    await engine.shutdown();
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+it("discards a worker when the initial open identity handshake is invalid", async () => {
+  const firstChild = new FakeUtilityProcess(
+    "/tmp/identity-handshake.staticcomic",
+    undefined,
+    {},
+  );
+  const replacementChild = new FakeUtilityProcess();
+  mocks.fork
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        firstChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return firstChild;
+    })
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        replacementChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return replacementChild;
+    });
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+
+  await expect(
+    authorizeProject(engine, "/tmp/identity-handshake.staticcomic"),
+  ).rejects.toMatchObject({ code: "engine.project_identity_invalid" });
+  expect(firstChild.killed).toBe(true);
+  await expect(
+    authorizeProject(engine, "/tmp/retry-identity-handshake.staticcomic"),
+  ).resolves.toBeUndefined();
+
+  await engine.shutdown();
+});
+
+function findSubscribeMessage(child: FakeUtilityProcess):
+  | {
+      kind: "subscribe";
+      subscriptionId: string;
+      scope: { projectId?: string; afterCursor?: number };
+    }
+  | undefined {
+  return child.posted.find(
+    (
+      message,
+    ): message is {
+      kind: "subscribe";
+      subscriptionId: string;
+      scope: { projectId?: string; afterCursor?: number };
+    } =>
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "subscribe" &&
+      "subscriptionId" in message &&
+      typeof message.subscriptionId === "string" &&
+      "scope" in message &&
+      typeof message.scope === "object" &&
+      message.scope !== null,
+  );
+}
+
+async function authorizeProject(
+  engine: UtilityProductionEngine,
+  packagePath: string,
+): Promise<void> {
+  await engine.execute({
+    type: "project.open",
+    commandId: "command_open_batch_bridge_fixture",
+    input: { packagePath },
+  });
+}
+
+function fixtureProjectIdentity(packagePath: string) {
+  return {
+    projectId: "project_fixture",
+    packagePath,
+    device: "1",
+    inode: "1",
+  };
+}

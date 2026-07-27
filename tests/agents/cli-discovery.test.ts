@@ -108,6 +108,24 @@ test("Codex discovery requires explicit model selection support", async () => {
   }
 });
 
+test("Codex discovery rejects a CLI that cannot enforce stage-only filesystem access", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-cli-discovery-"));
+  temporaryRoots.push(rootPath);
+  const binPath = join(rootPath, "codex-unsafe-sandbox");
+  await mkdir(binPath);
+  await installFixture(binPath, "codex");
+
+  const result = await discoverCliCapabilities({
+    homePath: join(rootPath, "isolated-home"),
+    pathValue: binPath
+  });
+
+  const codex = result.find(({ kind }) => kind === "codex");
+  expect(
+    codex?.status !== "available" || codex.executable !== join(binPath, "codex")
+  ).toBe(true);
+});
+
 test("Kimi discovery does not mistake a diagnostic dependency version for the CLI version", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-cli-discovery-"));
   temporaryRoots.push(rootPath);

@@ -54,13 +54,15 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible {
   outline: 1px solid var(--text);
   outline-offset: 3px;
 }
@@ -199,6 +201,29 @@ button.stage[aria-current="step"] {
   border-color: transparent;
   color: var(--muted);
   font-size: 15px;
+}
+
+.stage[data-state="running"] .stage-node {
+  border-color: var(--active);
+  color: var(--active);
+  box-shadow: 0 0 0 3px var(--canvas), 0 0 0 4px var(--active);
+}
+
+.stage[data-state="waiting"] .stage-node,
+.stage[data-state="stale"] .stage-node {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.stage[data-state="complete"] .stage-node {
+  border-color: var(--text);
+  color: var(--canvas);
+  background: var(--text);
+}
+
+.stage[data-state="failed"] .stage-node {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 button.stage[aria-current="step"] .stage-node {
@@ -546,6 +571,12 @@ button.stage[aria-current="step"] .stage-node {
   letter-spacing: -0.035em;
 }
 
+.project-ratio-label {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .project-navigation-list {
   display: grid;
   gap: 3px;
@@ -646,6 +677,303 @@ button.stage[aria-current="step"] .stage-node {
   margin: 16px 0 28px;
   color: var(--muted);
   font-size: 15px;
+}
+
+.script-workspace {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 18px;
+}
+
+.script-loading-state,
+.script-empty-state {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: start;
+  padding: 48px;
+}
+
+.script-loading-state {
+  margin: 0;
+  color: var(--active);
+}
+
+.script-empty-state h2 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 620;
+  letter-spacing: -0.035em;
+}
+
+.script-empty-state p {
+  max-width: 380px;
+  margin: 14px 0 24px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.script-workspace-grid {
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(180px, 0.34fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.script-source-panel,
+.script-editor-panel {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.script-source-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.script-source-panel > header,
+.script-editor-panel > header {
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.script-source-panel h2,
+.script-editor-panel h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.script-source-panel > header .button,
+.script-editor-actions .button {
+  min-height: 30px;
+  padding: 5px 11px;
+  font-size: 11px;
+}
+
+.script-source-panel [role="listbox"] {
+  min-height: 0;
+  overflow: auto;
+  padding: 6px;
+}
+
+.script-source-option {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 10px;
+  color: var(--muted);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.script-source-option + .script-source-option {
+  margin-top: 3px;
+}
+
+.script-source-option:hover,
+.script-source-option[aria-selected="true"] {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--surface-secondary);
+}
+
+.script-source-option strong {
+  overflow: hidden;
+  font-weight: 570;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.script-source-option span {
+  font-size: 10px;
+}
+
+.script-source-option:disabled {
+  cursor: default;
+  opacity: 0.64;
+}
+
+.script-editor-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.script-editor-panel .eyebrow {
+  margin-bottom: 5px;
+}
+
+.script-editor-actions {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.script-source-copy-state {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.script-editor-panel textarea {
+  min-width: 0;
+  min-height: 180px;
+  flex: 1 1 auto;
+  resize: none;
+  border: 0;
+  padding: 20px 22px;
+  color: var(--text);
+  background: var(--canvas);
+  font-size: 14px;
+  line-height: 1.85;
+}
+
+.script-editor-panel textarea:focus-visible {
+  outline-offset: -3px;
+}
+
+.script-draft-toolbar {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.script-draft-status {
+  flex: 1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.script-analysis-progress,
+.script-analysis-notice,
+.script-analysis-problem {
+  margin: 14px;
+}
+
+.script-analysis-progress p {
+  margin: 9px 0 0;
+  color: var(--active);
+  font-size: 11px;
+}
+
+.script-progress-track {
+  height: 2px;
+  overflow: hidden;
+  background: var(--line-strong);
+}
+
+.script-progress-track span {
+  width: 38%;
+  height: 100%;
+  display: block;
+  background: var(--active);
+  animation: script-progress 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes script-progress {
+  from {
+    transform: translateX(-20%);
+  }
+  to {
+    transform: translateX(180%);
+  }
+}
+
+.script-analysis-notice {
+  display: grid;
+  gap: 4px;
+  border-left: 2px solid var(--active);
+  padding: 9px 11px;
+  color: var(--muted);
+  background: var(--surface-secondary);
+  font-size: 11px;
+}
+
+.script-analysis-notice strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.script-analysis-stale {
+  border-left-color: var(--warning);
+}
+
+.script-inspector-content {
+  margin-top: 28px;
+}
+
+.script-inspector-section {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.script-inspector-section + .script-inspector-section {
+  margin-top: 22px;
+}
+
+.script-inspector-section h3 {
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.script-inspector-section ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.script-inspector-section li {
+  display: grid;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 9px 10px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.script-inspector-section li strong {
+  color: var(--warning);
+  font-size: 10px;
+  font-weight: 560;
+}
+
+.script-inspector-section li small,
+.script-inspector-section p,
+.script-inspector-empty {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.script-inspector-section p,
+.script-inspector-empty {
+  margin: 0;
+  line-height: 1.6;
 }
 
 .settings-workspace {
@@ -1485,7 +1813,9 @@ button.stage[aria-current="step"] .stage-node {
   }
 
   button:focus-visible,
-  input:focus-visible {
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
     outline-width: 2px;
   }
 }
@@ -1499,6 +1829,12 @@ button.stage[aria-current="step"] .stage-node {
   }
 
   .button:active {
+    transform: none;
+  }
+
+  .script-progress-track span {
+    width: 100%;
+    animation: none;
     transform: none;
   }
 }

@@ -35,20 +35,30 @@ The UI uses `已配置`, `未配置`, `替换`, and `移除`. It never echoes th
 Configuration:
 
 - executable path, default `codex`;
-- authentication mode: saved CLI login or scoped API key;
+- authentication mode: saved CLI login; the scoped API-key slot remains configuration-only until Credential Grants exist;
 - model strategy: provider default or pinned model;
 - reasoning effort;
 - Skill directories;
-- sandbox/permission policy;
-- timeout and retry limit.
+- split-filesystem permission request (`read_only` or `stage_workspace_write` at the portable Profile layer);
+- timeout; `profile.retryLimit` is stored for the future scheduler and is not an automatic D20 retry policy.
 
 Batch behavior:
 
 ```text
-codex exec --ephemeral --json --output-schema <schema> -o <result> <prompt>
+codex exec --ephemeral --json --strict-config \
+  --config 'default_permissions="staticcomic_stage"' \
+  --config 'permissions.staticcomic_stage.filesystem={ ":minimal" = "read", ":workspace_roots" = { "." = "write" } }' \
+  --config 'permissions.staticcomic_stage.network.enabled=false' \
+  --output-schema <schema> -o <result> <prompt>
 ```
 
-The `CODEX_API_KEY` value is added only to the spawned process environment. Codex officially supports JSONL progress, JSON Schema-constrained output, final-message output, and resumed non-interactive sessions. See [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
+`staticcomic_stage` is a named split-filesystem permission profile. Codex receives its minimal runtime reads, while the isolated stage is the sole workspace root and is read-only or writable according to the portable Profile. Sandbox-tool network access is disabled. Each discovery runs a bounded real probe that must both write inside the stage and fail to read a sibling sentinel outside it. Unless both conditions are proven, that installation is not registered as `可用`; ordinary capability or probe failures appear as `版本不支持`, while discovery setup failures use the existing unable-to-check problem flow. Product batch therefore fails closed.
+
+The Production Engine does not spawn Codex from the Utility Process. Its `RemoteBatchAgentRunner` sends typed resolve and run reverse RPC to Main, where `LocalBatchAgentRunner` owns the isolated stage, child process, timeout, and local cancellation. D20 cancels a pending Main-owned run only when the Utility reverse-RPC boundary closes; it exposes no user-facing production cancel command.
+
+D20 does not automatically retry a failed Codex run. Choosing `再试一次` starts a new Agent Run linked to its predecessor through `retryOfRunId` and an incremented `attempt`, subject to a hard 10,000-attempt safety ceiling. The future scheduler, not the current Script Analysis path, will interpret `profile.retryLimit` as an automatic retry policy.
+
+D20 has no application-local Credential Grant. It may reuse authentication already owned by the Codex CLI, but it never adds the configured `CODEX_API_KEY` slot to a batch environment. A batch Profile with any `secretSlotIds` entry is rejected before stage creation. Codex supports JSONL progress, JSON Schema-constrained output, and final-message output; D20 always starts an ephemeral non-resumed batch session. See [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode).
 
 Interactive behavior launches `codex` in a PTY and streams it into the Agent console.
 
@@ -57,14 +67,16 @@ Interactive behavior launches `codex` in a PTY and streams it into the Agent con
 Configuration:
 
 - executable path, default `kimi`;
-- saved OAuth login; or a temporary scoped key through `KIMI_MODEL_API_KEY`, paired with an explicit `KIMI_MODEL_NAME`;
+- saved OAuth login for interactive use; a future temporary scoped key may use `KIMI_MODEL_API_KEY` with an explicit `KIMI_MODEL_NAME` after Credential Grants exist;
 - optional `KIMI_MODEL_BASE_URL` for that temporary model channel;
 - model strategy;
 - `--skills-dir` or provider-discovered Skills;
 - machine-readable stream format;
-- timeout and retry limit.
+- timeout; `profile.retryLimit` remains declarative because D20 does not schedule automatic Kimi retries.
 
-The CLI does not consume `KIMI_API_KEY` directly from the process environment. The application therefore uses only the explicit, non-persistent `KIMI_MODEL_*` channel when a future application-local Credential Grant authorizes a temporary key; a portable Project declaration alone never releases one. Kimi's current official CLI supports model selection, custom Skill directories, session continuation, and stream-JSON output. See [Kimi environment variables](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html), [Kimi command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html), and [Kimi Skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html).
+The Kimi Adapter is exercised against the same structured-result, local process-cancellation, output-limit, and Skill-staging contract as Codex. This is contract coverage only: D20's product runtime resolver rejects every Kimi batch Profile. Product batch remains disabled until Kimi has a proven stage-only operating-system sandbox, an isolated home, and no global MCP authority. Interactive Kimi remains a user-controlled PTY session and does not execute the batch Profile.
+
+The CLI does not consume `KIMI_API_KEY` directly from the process environment. A future application-local Credential Grant may authorize an explicit, non-persistent `KIMI_MODEL_*` channel, but D20 releases neither channel; a portable Project declaration alone never releases a credential. Kimi's current official CLI supports model selection, custom Skill directories, session continuation, and stream-JSON output. See [Kimi environment variables](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html), [Kimi command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html), and [Kimi Skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html).
 
 ## 6. Default runtime Agent Profiles
 
@@ -78,7 +90,7 @@ The application ships with editable defaults:
 | 即梦提示词 | Codex CLI | provider default | `staticcomic-jimeng-prompt` | Prompt Manifest |
 | 时间轴检查 | Codex CLI | provider default | `staticcomic-timeline-review` | Validation Report |
 
-Equivalent Kimi presets are included and point to the same open Agent Skills. Users may duplicate a profile and change Agent, model, Skills, permissions, or output schema.
+The shipped defaults bind Codex. Users may change a Profile's Agent, model, Skills, permissions, or output Schema, but selecting Kimi does not grant product batch authority in D20; the run fails closed until the isolation requirements above are implemented.
 
 Provider-default models are deliberate: current recommended model identifiers can change, while users can still pin a tested model when reproducibility matters.
 

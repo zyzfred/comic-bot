@@ -4,11 +4,18 @@ import { join } from "node:path";
 import { BrowserWindow, dialog, ipcMain } from "electron";
 import type { OpenDialogOptions } from "electron";
 
+import copy from "../../docs/copy.zh-CN.json";
 import type { ProductionEngine } from "../engine/production-engine";
 import { ProductionProblem } from "../engine/production-engine";
 import type {
   CreateProjectRequest,
-  DesktopResult
+  DesktopResult,
+  ImportSourceScriptRequest,
+  ReplaceSourceScriptRequest,
+  SaveSourceNarrationRequest,
+  RunSourceAnalysisRequest,
+  RunSourceAnalysisResult,
+  SourceAnalysisRequest
 } from "../shared/desktop-api";
 import { desktopChannels } from "../shared/desktop-api";
 import { projectPackageSuffix } from "../shared/project-package";
@@ -99,6 +106,164 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
   );
 
   ipcMain.handle(
+    desktopChannels.chooseAndImportSourceScript,
+    async (
+      event,
+      request: ImportSourceScriptRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>> | null>> => {
+      if (!isTrustedMainFrame(event) || !isImportSourceScriptRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const sourcePath = await showSourceScriptDialog();
+        if (sourcePath === null) {
+          return { ok: true, value: null };
+        }
+        await engine.execute({
+          type: "source.import",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            sourcePath,
+            expectedProjectRevision: request.expectedProjectRevision
+          }
+        });
+        return { ok: true, value: await inspectSources(engine) };
+      } catch (error) {
+        return problemResult(error, "source.import_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.chooseAndReplaceSourceScript,
+    async (
+      event,
+      request: ReplaceSourceScriptRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>> | null>> => {
+      if (!isTrustedMainFrame(event) || !isReplaceSourceScriptRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const sourcePath = await showSourceScriptDialog();
+        if (sourcePath === null) {
+          return { ok: true, value: null };
+        }
+        await engine.execute({
+          type: "source.replace",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            sourceId: request.sourceId,
+            sourcePath,
+            expectedSourceSha256: request.expectedSourceSha256
+          }
+        });
+        return { ok: true, value: await inspectSources(engine) };
+      } catch (error) {
+        return problemResult(error, "source.replace_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectSources,
+    async (event): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>>>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await inspectSources(engine) };
+      } catch (error) {
+        return problemResult(error, "source.list_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationSave,
+    async (
+      event,
+      request: SaveSourceNarrationRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>>>> => {
+      if (!isTrustedMainFrame(event) || !isSaveSourceNarrationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "source.narration.save",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return { ok: true, value: await inspectSources(engine) };
+      } catch (error) {
+        return problemResult(error, "source.narration_save_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceAnalysis,
+    async (
+      event,
+      request: SourceAnalysisRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectAnalysis>>>> => {
+      if (!isTrustedMainFrame(event) || !isSourceAnalysisRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectAnalysis(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "source.analysis_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceAnalysisRun,
+    async (
+      event,
+      request: RunSourceAnalysisRequest
+    ): Promise<DesktopResult<RunSourceAnalysisResult>> => {
+      if (!isTrustedMainFrame(event) || !isRunSourceAnalysisRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const previousRunId = await currentAnalysisRunId(
+          engine,
+          request.sourceId
+        );
+        await engine.execute({
+          type: "production.run",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: {
+              kind: "script_analysis",
+              sourceId: request.sourceId
+            },
+            expectedSourceSha256: request.expectedSourceSha256
+          }
+        });
+        const snapshot = await inspectAnalysis(engine, request.sourceId);
+        const nextRunId = snapshot.analysis?.agentRunId ?? null;
+        return {
+          ok: true,
+          value: {
+            snapshot,
+            resultDisposition:
+              previousRunId !== null && previousRunId === nextRunId
+                ? "reused"
+                : "generated"
+          }
+        };
+      } catch (error) {
+        return problemResult(error, "source.analysis_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
     desktopChannels.retryEngineRecovery,
     async (event): Promise<
       DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>
@@ -127,6 +292,81 @@ function isCreateProjectRequest(value: unknown): value is CreateProjectRequest {
   );
 }
 
+function isImportSourceScriptRequest(
+  value: unknown
+): value is ImportSourceScriptRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedProjectRevision"]) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision)
+  );
+}
+
+function isReplaceSourceScriptRequest(
+  value: unknown
+): value is ReplaceSourceScriptRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedSourceSha256 === "string" &&
+    sha256Pattern.test(value.expectedSourceSha256)
+  );
+}
+
+function isSourceAnalysisRequest(
+  value: unknown
+): value is SourceAnalysisRequest {
+  return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
+}
+
+function isSaveSourceNarrationRequest(
+  value: unknown
+): value is SaveSourceNarrationRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "expectedProjectRevision",
+      "expectedSourceSha256",
+      "narrationText",
+      "sourceId"
+    ]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.narrationText === "string" &&
+    value.narrationText.trim().length > 0 &&
+    value.narrationText.length <= 2_000_000 &&
+    !value.narrationText.includes("\u0000") &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    typeof value.expectedSourceSha256 === "string" &&
+    sha256Pattern.test(value.expectedSourceSha256)
+  );
+}
+
+function isRunSourceAnalysisRequest(
+  value: unknown
+): value is RunSourceAnalysisRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedSourceSha256 === "string" &&
+    sha256Pattern.test(value.expectedSourceSha256)
+  );
+}
+
+function hasExactObjectKeys(
+  value: unknown,
+  keys: readonly string[]
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).sort().join(",") === [...keys].sort().join(",")
+  );
+}
+
+function isSourceId(value: unknown): value is string {
+  return typeof value === "string" && sourceIdPattern.test(value);
+}
+
 function rejectedRequest<T>(): DesktopResult<T> {
   return { ok: false, problem: { code: "desktop.request_rejected" } };
 }
@@ -135,9 +375,49 @@ async function inspectProject(engine: ProductionEngine) {
   return engine.inspect({ type: "project.snapshot" });
 }
 
+async function inspectSources(engine: ProductionEngine) {
+  return engine.inspect({ type: "project.sources" });
+}
+
+async function inspectAnalysis(engine: ProductionEngine, sourceId: string) {
+  return engine.inspect({
+    type: "source.analysis",
+    input: { sourceId }
+  });
+}
+
+async function currentAnalysisRunId(
+  engine: ProductionEngine,
+  sourceId: string
+): Promise<string | null> {
+  try {
+    return (await inspectAnalysis(engine, sourceId)).analysis?.agentRunId ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function showDirectoryDialog(): Promise<string | null> {
   const options: OpenDialogOptions = {
     properties: ["openDirectory", "createDirectory"]
+  };
+  const focusedWindow = BrowserWindow.getFocusedWindow();
+  const result =
+    focusedWindow === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(focusedWindow, options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
+async function showSourceScriptDialog(): Promise<string | null> {
+  const options: OpenDialogOptions = {
+    properties: ["openFile"],
+    filters: [
+      {
+        name: copy["script.fileFilter"],
+        extensions: ["txt"]
+      }
+    ]
   };
   const focusedWindow = BrowserWindow.getFocusedWindow();
   const result =
@@ -169,7 +449,13 @@ function problemResult<T>(
   return {
     ok: false,
     problem: {
-      code: error instanceof ProductionProblem ? error.code : fallbackCode
+      code: error instanceof ProductionProblem ? error.code : fallbackCode,
+      ...(error instanceof ProductionProblem && error.retryable !== undefined
+        ? { retryable: error.retryable }
+        : {})
     }
   };
 }
+
+const sha256Pattern = /^[a-f0-9]{64}$/u;
+const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;

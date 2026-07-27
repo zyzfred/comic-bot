@@ -23,6 +23,7 @@ export class BoundedRegularFileProblem extends Error {
 interface FileSnapshot {
   changedAtNanoseconds: bigint;
   device: bigint;
+  hardLinkCount: bigint;
   inode: bigint;
   modifiedAtNanoseconds: bigint;
   size: bigint;
@@ -30,20 +31,38 @@ interface FileSnapshot {
 
 const readChunkBytes = 64 * 1024;
 
+export interface BoundedRegularFileReadOptions {
+  requireSingleLink?: boolean;
+}
+
 export async function readBoundedRegularFileUtf8(
   path: string,
-  maximumBytes: number
+  maximumBytes: number,
+  options: Readonly<BoundedRegularFileReadOptions> = {}
 ): Promise<string> {
+  return (
+    await readBoundedRegularFileBytes(path, maximumBytes, options)
+  ).toString("utf8");
+}
+
+export async function readBoundedRegularFileBytes(
+  path: string,
+  maximumBytes: number,
+  options: Readonly<BoundedRegularFileReadOptions> = {}
+): Promise<Buffer> {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
     throw new RangeError("maximumBytes must be a non-negative safe integer.");
   }
 
   const handle = await openWithoutFollowing(path);
   let snapshot: FileSnapshot;
-  let contents: string;
+  let contents: Buffer;
   try {
     const openedMetadata = await handle.stat({ bigint: true });
-    if (!openedMetadata.isFile()) {
+    if (
+      !openedMetadata.isFile() ||
+      violatesLinkPolicy(openedMetadata, options)
+    ) {
       throw new BoundedRegularFileProblem("not_regular");
     }
     if (openedMetadata.size > BigInt(maximumBytes)) {
@@ -73,11 +92,12 @@ export async function readBoundedRegularFileUtf8(
     if (
       bytesReadTotal !== byteLength ||
       !finalMetadata.isFile() ||
+      violatesLinkPolicy(finalMetadata, options) ||
       !matchesSnapshot(finalMetadata, snapshot)
     ) {
       throw new BoundedRegularFileProblem("changed");
     }
-    contents = Buffer.concat(chunks, bytesReadTotal).toString("utf8");
+    contents = Buffer.concat(chunks, bytesReadTotal);
   } catch (error) {
     if (error instanceof BoundedRegularFileProblem) {
       throw error;
@@ -91,6 +111,7 @@ export async function readBoundedRegularFileUtf8(
   if (
     finalPathMetadata.isSymbolicLink() ||
     !finalPathMetadata.isFile() ||
+    violatesLinkPolicy(finalPathMetadata, options) ||
     !matchesSnapshot(finalPathMetadata, snapshot)
   ) {
     throw new BoundedRegularFileProblem(
@@ -135,6 +156,7 @@ function snapshotFile(metadata: BigIntStats): FileSnapshot {
   return {
     changedAtNanoseconds: metadata.ctimeNs,
     device: metadata.dev,
+    hardLinkCount: metadata.nlink,
     inode: metadata.ino,
     modifiedAtNanoseconds: metadata.mtimeNs,
     size: metadata.size
@@ -147,11 +169,19 @@ function matchesSnapshot(
 ): boolean {
   return (
     metadata.dev === snapshot.device &&
+    metadata.nlink === snapshot.hardLinkCount &&
     metadata.ino === snapshot.inode &&
     metadata.size === snapshot.size &&
     metadata.mtimeNs === snapshot.modifiedAtNanoseconds &&
     metadata.ctimeNs === snapshot.changedAtNanoseconds
   );
+}
+
+function violatesLinkPolicy(
+  metadata: BigIntStats,
+  options: Readonly<BoundedRegularFileReadOptions>
+): boolean {
+  return options.requireSingleLink === true && metadata.nlink !== 1n;
 }
 
 function hasErrorCode(error: unknown, code: string): boolean {

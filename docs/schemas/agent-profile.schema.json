@@ -17,7 +17,20 @@
     "profile": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "label", "role", "enabled", "runner", "model", "skills", "promptTemplate", "outputSchemaPath", "permissions", "secretSlotIds", "timeoutSeconds"],
+      "required": [
+        "id",
+        "label",
+        "role",
+        "enabled",
+        "runner",
+        "model",
+        "skills",
+        "promptTemplate",
+        "outputSchemaPath",
+        "permissions",
+        "secretSlotIds",
+        "timeoutSeconds"
+      ],
       "properties": {
         "id": {
           "type": "string",
@@ -25,7 +38,16 @@
           "pattern": "^agent_profile_[A-Za-z0-9_-]+$"
         },
         "label": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "role": { "enum": ["script_editor", "character_designer", "storyboard_director", "prompt_writer", "timeline_reviewer", "custom"] },
+        "role": {
+          "enum": [
+            "script_editor",
+            "character_designer",
+            "storyboard_director",
+            "prompt_writer",
+            "timeline_reviewer",
+            "custom"
+          ]
+        },
         "enabled": { "type": "boolean" },
         "runner": { "$ref": "#/$defs/runner" },
         "model": { "$ref": "#/$defs/modelSelector" },
@@ -66,7 +88,12 @@
           }
         },
         "timeoutSeconds": { "type": "integer", "minimum": 10, "maximum": 7200 },
-        "retryLimit": { "type": "integer", "minimum": 0, "maximum": 5, "default": 1 },
+        "retryLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5,
+          "default": 1
+        },
         "userEditable": { "type": "boolean", "default": true }
       }
     },
@@ -86,8 +113,12 @@
           "pattern": "^cli_installation_[A-Za-z0-9_-]+$"
         },
         "mode": { "enum": ["batch", "interactive"] },
-        "workingDirectoryPolicy": { "enum": ["isolated_stage", "project_root"] },
-        "structuredOutput": { "enum": ["jsonl_and_schema", "stream_json", "final_json", "none"] },
+        "workingDirectoryPolicy": {
+          "enum": ["isolated_stage", "project_root"]
+        },
+        "structuredOutput": {
+          "enum": ["jsonl_and_schema", "stream_json", "final_json", "none"]
+        },
         "sessionResume": { "type": "boolean", "default": false }
       }
     },
@@ -98,7 +129,9 @@
       "properties": {
         "strategy": { "enum": ["provider_default", "pinned"] },
         "model": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "reasoningEffort": { "enum": ["low", "medium", "high", "xhigh", "max", "provider_default"] }
+        "reasoningEffort": {
+          "enum": ["low", "medium", "high", "xhigh", "max", "provider_default"]
+        }
       },
       "allOf": [
         {

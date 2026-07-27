@@ -1,3 +1,14 @@
+import { createHash, randomUUID } from "node:crypto";
+
+import type {
+  BatchAgentRunResult,
+  BatchAgentRunRequest,
+  BatchAgentRunner,
+} from "../agents/batch-agent-runner";
+import {
+  buildBatchAgentPrompt,
+  serializeBatchAgentTask,
+} from "../agents/batch-agent-task";
 import type {
   CommandReceipt,
   EventScope,
@@ -6,13 +17,46 @@ import type {
   ProductionEvent,
   ProductionQuery,
   ProjectSnapshot,
-  QueryResult
+  QueryResult,
 } from "./production-engine";
 import { ProductionProblem } from "./production-engine";
-import { ProjectStore } from "../project-store/project-store";
+import {
+  ProjectStore,
+  type ScriptAnalysisInputHashes,
+} from "../project-store/project-store";
+import type {
+  AgentRunDocument,
+  AgentRunProblem,
+  AgentRunUsage,
+} from "../shared/agent-run-contract";
+import {
+  assertValidScriptAnalysis,
+  extractScriptStructure,
+  ScriptAnalysisContractProblem,
+} from "../shared/script-analysis-contract";
+import type {
+  ProjectSourcesSnapshot,
+  SourceAnalysisStatus,
+} from "../shared/script-analysis-contract";
+import type {
+  ProductionStageState,
+  ProductionStageStates,
+} from "../shared/production-contract";
+
+export interface CreateProductionEngineOptions {
+  agentRunner?: BatchAgentRunner;
+}
+
+const scriptAnalysisContractId = "script-analysis/v2";
+const scriptAnalysisContractHash = sha256Text(scriptAnalysisContractId);
 
 class LocalProductionEngine implements ProductionEngine {
-  constructor(private readonly projectStore = new ProjectStore()) {}
+  private readonly eventLog = new ProductionEventLog();
+
+  constructor(
+    private readonly projectStore = new ProjectStore(),
+    private readonly agentRunner?: BatchAgentRunner,
+  ) {}
 
   async execute(command: ProductionCommand): Promise<CommandReceipt> {
     switch (command.type) {
@@ -20,7 +64,10 @@ class LocalProductionEngine implements ProductionEngine {
         await this.projectStore.create(command.input);
         break;
       case "project.open":
-        await this.projectStore.open(command.input.packagePath);
+        await this.projectStore.open(
+          command.input.packagePath,
+          command.input.expectedRuntimeIdentity,
+        );
         break;
       case "project.close":
         await this.projectStore.close();
@@ -28,8 +75,31 @@ class LocalProductionEngine implements ProductionEngine {
       case "agent.profile.update":
         await this.projectStore.updateAgentProfile(
           command.input.profile,
-          command.input.expectedRevision
+          command.input.expectedRevision,
         );
+        break;
+      case "source.import":
+        {
+          const source = await this.projectStore.importSourceScript(
+            command.input,
+          );
+          this.emit("source.imported", source.id);
+        }
+        break;
+      case "source.replace":
+        {
+          const source = await this.projectStore.replaceSourceScript(
+            command.input,
+          );
+          this.emit("source.replaced", source.id);
+        }
+        break;
+      case "source.narration.save":
+        await this.projectStore.saveSourceNarration(command.input);
+        this.emit("source.narration.saved", command.input.sourceId);
+        break;
+      case "production.run":
+        await this.runScriptAnalysis(command.input);
         break;
       default:
         return assertNever(command);
@@ -48,6 +118,16 @@ class LocalProductionEngine implements ProductionEngine {
         return this.projectStore.inspectProjectSkills() as Promise<
           QueryResult<Q>
         >;
+      case "project.sources":
+        return this.inspectProjectSources() as Promise<QueryResult<Q>>;
+      case "source.analysis":
+        return this.inspectSourceAnalysis(query.input.sourceId) as Promise<
+          QueryResult<Q>
+        >;
+      case "project.runtime_identity":
+        return this.projectStore.inspectRuntimeIdentity() as Promise<
+          QueryResult<Q>
+        >;
       case "project.snapshot":
         break;
       default:
@@ -57,7 +137,7 @@ class LocalProductionEngine implements ProductionEngine {
     const { manifest } = openProject;
     const snapshot: ProjectSnapshot = {
       revision: openProject.revision,
-      eventCursor: 0,
+      eventCursor: this.eventLog.cursor,
       project: {
         id: manifest.id,
         title: manifest.title,
@@ -68,33 +148,811 @@ class LocalProductionEngine implements ProductionEngine {
         output: {
           width: manifest.output.width,
           height: manifest.output.height,
-          fps: manifest.output.fps
-        }
-      }
+          fps: manifest.output.fps,
+        },
+      },
     };
     return snapshot as QueryResult<Q>;
   }
 
-  async *events(_scope: EventScope): AsyncIterable<ProductionEvent> {
-    // Ticket 01 has no long-running commands. The ordered event stream becomes
-    // observable when the first asynchronous production node is introduced.
+  events(scope: EventScope): AsyncIterable<ProductionEvent> {
+    return this.eventLog.subscribe(scope);
+  }
+
+  private async inspectProjectSources() {
+    let snapshot = await this.projectStore.inspectSources();
+    const staleSourceIds = new Set<string>();
+    for (const source of snapshot.sources) {
+      if (source.analysisStatus !== "stale") {
+        continue;
+      }
+      const dagState = await this.projectStore.inspectSourceAnalysisDagState(
+        source.id,
+      );
+      if (!["stale", "failed", "cancelled"].includes(dagState.status)) {
+        staleSourceIds.add(source.id);
+      }
+    }
+    const completeSources = snapshot.sources.filter(
+      ({ analysisStatus }) => analysisStatus === "complete",
+    );
+
+    if (completeSources.length > 0 && this.agentRunner === undefined) {
+      for (const source of completeSources) {
+        staleSourceIds.add(source.id);
+      }
+    } else if (completeSources.length > 0 && this.agentRunner !== undefined) {
+      try {
+        const openProject = this.projectStore.inspect();
+        const profileId = openProject.manifest.agentProfileRefs.scriptEditor;
+        const executionProfile =
+          await this.projectStore.inspectScriptEditorExecutionProfile();
+        const projectIdentity =
+          await this.projectStore.inspectRuntimeIdentity();
+        const runtime = await this.agentRunner.resolve({
+          profileId,
+          projectPath: openProject.packagePath,
+          expectedProjectIdentity: projectIdentity,
+        });
+        for (const source of completeSources) {
+          const currentCacheKey = scriptAnalysisCacheKey({
+            sourceSha256: source.sha256,
+            profileSha256: executionProfile.profileSha256,
+            outputSchemaSha256: executionProfile.outputSchemaSha256,
+            runtime,
+          });
+          if (
+            this.projectStore.inspectSourceAnalysisCacheKey(source.id) !==
+            currentCacheKey
+          ) {
+            staleSourceIds.add(source.id);
+          }
+        }
+      } catch {
+        for (const source of completeSources) {
+          staleSourceIds.add(source.id);
+        }
+      }
+    }
+
+    if (staleSourceIds.size > 0) {
+      for (const sourceId of staleSourceIds) {
+        await this.projectStore.invalidateSourceAnalysis(sourceId);
+      }
+      snapshot = await this.projectStore.inspectSources();
+    }
+    return withSourceStageStates(snapshot);
+  }
+
+  private async runScriptAnalysis(input: {
+    target: { kind: "script_analysis"; sourceId: string };
+    expectedSourceSha256: string;
+  }): Promise<void> {
+    if (this.agentRunner === undefined) {
+      throw new ProductionProblem(
+        "agent.batch_unavailable",
+        "No batch Agent runner is available.",
+      );
+    }
+    const openProject = this.projectStore.inspect();
+    const loaded = await this.projectStore.loadSourceScript(
+      input.target.sourceId,
+      input.expectedSourceSha256,
+    );
+    this.emit("script.analysis.started", loaded.source.id);
+    let activeRunId: string | null = null;
+    let activeRunStartedAt: string | null = null;
+    let terminalAuditAttempted = false;
+    let runUsage: AgentRunUsage | undefined;
+    let dagInputHashes: ScriptAnalysisInputHashes | null = null;
+    let dagRunStarted = false;
+    try {
+      const profileId = openProject.manifest.agentProfileRefs.scriptEditor;
+      const structure = extractScriptStructure(loaded.sourceText);
+      this.emit("script.analysis.progress", loaded.source.id, "preparing");
+      const projectIdentity = await this.projectStore.inspectRuntimeIdentity();
+      const resolveRequest = {
+        profileId,
+        projectPath: openProject.packagePath,
+        expectedProjectIdentity: projectIdentity,
+      };
+      const initialRuntime = await this.agentRunner.resolve(resolveRequest);
+      const executionProfile =
+        await this.projectStore.inspectScriptEditorExecutionProfile();
+      const runtime = await this.agentRunner.resolve(resolveRequest);
+      if (!sameBatchAgentRuntimeIdentity(initialRuntime, runtime)) {
+        throw new ProductionProblem(
+          "agent.batch_configuration_changed",
+          "The Agent configuration changed while Script Analysis was prepared.",
+          { retryable: true },
+        );
+      }
+      const cacheKey = scriptAnalysisCacheKey({
+        sourceSha256: loaded.source.sha256,
+        profileSha256: executionProfile.profileSha256,
+        outputSchemaSha256: executionProfile.outputSchemaSha256,
+        runtime,
+      });
+      dagInputHashes = {
+        source_sha256: loaded.source.sha256,
+        agent_profile_sha256: executionProfile.profileSha256,
+        output_schema_sha256: executionProfile.outputSchemaSha256,
+        runtime_execution_fingerprint: runtime.executionFingerprint,
+        contract_version: scriptAnalysisContractHash,
+      };
+      this.emit("script.analysis.progress", loaded.source.id, "cache_check");
+
+      const storedAnalysis = await this.projectStore.readSourceAnalysis(
+        loaded.source.id,
+      );
+      if (
+        storedAnalysis !== null &&
+        this.projectStore.inspectSourceAnalysisCacheKey(loaded.source.id) ===
+          cacheKey
+      ) {
+        try {
+          assertValidScriptAnalysis(storedAnalysis, {
+            sourceId: loaded.source.id,
+            sourceSha256: loaded.source.sha256,
+            agentRunId: readAgentRunId(storedAnalysis),
+            sourceText: loaded.sourceText,
+          });
+          await this.projectStore.markSourceAnalysisSucceeded(
+            loaded.source.id,
+            dagInputHashes,
+          );
+          this.emit("script.analysis.cache_reused", loaded.source.id);
+          this.emit("script.analysis.completed", loaded.source.id);
+          return;
+        } catch (error) {
+          if (!(error instanceof ScriptAnalysisContractProblem)) {
+            throw error;
+          }
+        }
+      }
+
+      const previousAttempt = await this.projectStore.findAgentRunRetry({
+        sourceId: loaded.source.id,
+        profileId,
+        cacheFingerprint: cacheKey,
+      });
+      if (
+        previousAttempt?.status === "succeeded" &&
+        previousAttempt.output !== undefined &&
+        previousAttempt.output.schemaId === scriptAnalysisContractId
+      ) {
+        const recoveredAnalysis =
+          await this.projectStore.readSourceAnalysisArtifact(
+            loaded.source.id,
+            cacheKey,
+            previousAttempt.output,
+          );
+        if (recoveredAnalysis !== null) {
+          try {
+            assertValidScriptAnalysis(recoveredAnalysis, {
+              sourceId: loaded.source.id,
+              sourceSha256: loaded.source.sha256,
+              agentRunId: previousAttempt.id,
+              sourceText: loaded.sourceText,
+            });
+            await this.projectStore.activateSourceAnalysis(
+              loaded.source.id,
+              loaded.source.sha256,
+              executionProfile.configurationKey,
+              cacheKey,
+              previousAttempt.output,
+            );
+            await this.projectStore.markSourceAnalysisSucceeded(
+              loaded.source.id,
+              dagInputHashes,
+              previousAttempt.output,
+            );
+            this.emit("script.analysis.cache_reused", loaded.source.id);
+            this.emit("script.analysis.completed", loaded.source.id);
+            return;
+          } catch (error) {
+            if (!(error instanceof ScriptAnalysisContractProblem)) {
+              throw error;
+            }
+          }
+        }
+      }
+
+      const currentDagState =
+        await this.projectStore.inspectSourceAnalysisDagState(loaded.source.id);
+      if (currentDagState.status === "succeeded") {
+        await this.projectStore.invalidateSourceAnalysis(loaded.source.id);
+      }
+
+      const runId = `agent_run_${randomUUID()}`;
+      const runRequest: BatchAgentRunRequest = {
+        runId,
+        expectedOutputSchemaSha256: executionProfile.outputSchemaSha256,
+        expectedRuntimeIdentity: runtime,
+        source: loaded.source,
+        sourceText: loaded.sourceText,
+        structure,
+        profileId,
+        projectPath: openProject.packagePath,
+        expectedProjectIdentity: projectIdentity,
+      };
+      const attempt = (previousAttempt?.attempt ?? 0) + 1;
+      if (attempt > 10_000) {
+        throw new ProductionProblem(
+          "agent.retry_limit_exceeded",
+          "The Agent Run retry limit was reached.",
+        );
+      }
+      const promptSha256 = sha256Text(
+        buildBatchAgentPrompt(
+          executionProfile.profile.promptTemplate,
+          executionProfile.profile.skills,
+        ),
+      );
+      const observedStartedAt = new Date().toISOString();
+      const startedAt =
+        previousAttempt?.finishedAt !== undefined &&
+        Date.parse(observedStartedAt) < Date.parse(previousAttempt.finishedAt)
+          ? previousAttempt.finishedAt
+          : observedStartedAt;
+      const runningDocument: AgentRunDocument = {
+        schemaVersion: 2,
+        id: runId,
+        projectId: openProject.manifest.id,
+        sourceId: loaded.source.id,
+        ...(previousAttempt === null
+          ? {}
+          : { retryOfRunId: previousAttempt.id }),
+        profileId,
+        role: executionProfile.profile.role,
+        attempt,
+        status: "running",
+        startedAt,
+        profileSha256: executionProfile.profileSha256,
+        outputSchemaSha256: executionProfile.outputSchemaSha256,
+        promptSha256,
+        runner: {
+          kind: runtime.kind,
+          installationId: runtime.installationId,
+          version: runtime.version,
+          adapterVersion: runtime.adapterVersion,
+          executionFingerprint: runtime.executionFingerprint,
+          argumentsRedacted: [],
+        },
+        model: runtime.model,
+        ...(executionProfile.profile.model.reasoningEffort === undefined
+          ? {}
+          : {
+              reasoningEffort: executionProfile.profile.model.reasoningEffort,
+            }),
+        skills: executionProfile.profile.skills.map(({ id, sha256 }) => ({
+          id,
+          sha256,
+        })),
+        inputHashes: {
+          source: loaded.source.sha256,
+          structure: sha256Text(JSON.stringify(structure)),
+          task: sha256Text(serializeBatchAgentTask(runRequest)),
+          profile: executionProfile.profileSha256,
+          outputSchema: executionProfile.outputSchemaSha256,
+          prompt: promptSha256,
+          runtime: runtime.executionFingerprint,
+          cache: cacheKey,
+          contract: scriptAnalysisContractHash,
+        },
+        eventsPath: `agents/runs/${runId}.events.jsonl`,
+        secretSlotIds: [...executionProfile.profile.secretSlotIds],
+      };
+      await this.projectStore.beginAgentRun(runningDocument);
+      activeRunId = runId;
+      activeRunStartedAt = startedAt;
+      await this.projectStore.markSourceAnalysisRunning(
+        loaded.source.id,
+        dagInputHashes,
+      );
+      dagRunStarted = true;
+      this.emit("script.analysis.progress", loaded.source.id, "agent");
+      const result = await this.agentRunner.run(runRequest);
+      runUsage = sanitizeAgentRunUsage(result.usage);
+      this.emit("script.analysis.progress", loaded.source.id, "validating");
+      const analysis = assertValidScriptAnalysis(result.structuredOutput, {
+        sourceId: loaded.source.id,
+        sourceSha256: loaded.source.sha256,
+        agentRunId: runId,
+        sourceText: loaded.sourceText,
+      });
+      this.emit("script.analysis.progress", loaded.source.id, "saving");
+      const output = await this.projectStore.stageSourceAnalysis(
+        loaded.source.id,
+        loaded.source.sha256,
+        cacheKey,
+        analysis,
+      );
+      terminalAuditAttempted = true;
+      await this.projectStore.finishAgentRun(runId, {
+        status: "succeeded",
+        finishedAt: terminalTimestamp(startedAt),
+        output: {
+          ...output,
+          schemaId: scriptAnalysisContractId,
+          valid: true,
+        },
+        ...(runUsage === undefined ? {} : { usage: runUsage }),
+      });
+      await this.projectStore.activateSourceAnalysis(
+        loaded.source.id,
+        loaded.source.sha256,
+        executionProfile.configurationKey,
+        cacheKey,
+        output,
+      );
+      await this.projectStore.markSourceAnalysisSucceeded(
+        loaded.source.id,
+        dagInputHashes,
+        output,
+      );
+      this.emit("script.analysis.completed", loaded.source.id);
+    } catch (error) {
+      const problem = analysisProductionProblem(error);
+      let reportedProblem = problem;
+      if (
+        activeRunId !== null &&
+        activeRunStartedAt !== null &&
+        !terminalAuditAttempted
+      ) {
+        terminalAuditAttempted = true;
+        const auditProblem = agentRunProblemFor(problem);
+        try {
+          if (problem.code === "agent.batch_cancelled") {
+            await this.projectStore.finishAgentRun(activeRunId, {
+              status: "cancelled",
+              finishedAt: terminalTimestamp(activeRunStartedAt),
+              problem: auditProblem,
+            });
+          } else {
+            await this.projectStore.finishAgentRun(activeRunId, {
+              status: "failed",
+              finishedAt: terminalTimestamp(activeRunStartedAt),
+              problem: auditProblem,
+              ...(runUsage === undefined ? {} : { usage: runUsage }),
+            });
+          }
+        } catch (auditError) {
+          reportedProblem = analysisProductionProblem(auditError);
+        }
+      }
+      if (dagRunStarted && dagInputHashes !== null) {
+        try {
+          await this.projectStore.markSourceAnalysisFailed(
+            loaded.source.id,
+            agentRunProblemFor(problem),
+          );
+        } catch (dagError) {
+          reportedProblem = analysisProductionProblem(dagError);
+        }
+      }
+      this.emit("script.analysis.failed", loaded.source.id);
+      throw reportedProblem;
+    }
+  }
+
+  private async inspectSourceAnalysis(sourceId: string) {
+    const sources = await this.inspectProjectSources();
+    const source = sources.sources.find(({ id }) => id === sourceId);
+    if (source === undefined) {
+      await this.projectStore.loadSourceScript(sourceId);
+      throw new Error("Unreachable Source lookup.");
+    }
+    const loaded = await this.projectStore.loadSourceScript(sourceId);
+    const storedAnalysis = await this.projectStore.readSourceAnalysis(sourceId);
+    const narrationOverride =
+      await this.projectStore.readSourceNarrationOverride(sourceId);
+    const dagState =
+      await this.projectStore.inspectSourceAnalysisDagState(sourceId);
+    const persistedProblem = dagState.problem;
+    if (storedAnalysis === null) {
+      return {
+        sourceId,
+        status: source.analysisStatus,
+        analysis: null,
+        effectiveNarrationText: narrationOverride,
+        problem:
+          persistedProblem ??
+          (source.analysisStatus === "failed"
+            ? {
+                code: "script.analysis_invalid",
+                messageKey: "script.analysis.invalid",
+                retryable: true,
+              }
+            : null),
+      } as const;
+    }
+    const storedRunId = readAgentRunId(storedAnalysis);
+    if (readSourceSha256(storedAnalysis) !== loaded.source.sha256) {
+      return {
+        sourceId,
+        status: "stale",
+        analysis: null,
+        effectiveNarrationText: narrationOverride,
+        problem: persistedProblem,
+      } as const;
+    }
+    const analysis = assertValidScriptAnalysis(storedAnalysis, {
+      sourceId,
+      sourceSha256: loaded.source.sha256,
+      agentRunId: storedRunId,
+      sourceText: loaded.sourceText,
+    });
+    return {
+      sourceId,
+      status: source.analysisStatus,
+      analysis,
+      effectiveNarrationText: narrationOverride ?? analysis.narrationText,
+      problem: persistedProblem,
+    } as const;
+  }
+
+  private emit(
+    type: string,
+    sourceId?: string,
+    phase?: ProductionEvent["phase"],
+  ): void {
+    const projectId = this.projectStore.inspect().manifest.id;
+    this.eventLog.emit({
+      type,
+      projectId,
+      occurredAt: new Date().toISOString(),
+      ...(sourceId === undefined ? {} : { sourceId }),
+      ...(phase === undefined ? {} : { phase }),
+    });
   }
 }
 
-export function createProductionEngine(): ProductionEngine {
-  return new LocalProductionEngine();
+export function createProductionEngine(
+  options: CreateProductionEngineOptions = {},
+): ProductionEngine {
+  return new LocalProductionEngine(new ProjectStore(), options.agentRunner);
+}
+
+function readAgentRunId(value: unknown): string {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "agentRunId" in value &&
+    typeof value.agentRunId === "string"
+  ) {
+    return value.agentRunId;
+  }
+  return "agent_run_invalid";
+}
+
+function readSourceSha256(value: unknown): string | null {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "sourceSha256" in value &&
+    typeof value.sourceSha256 === "string"
+  ) {
+    return value.sourceSha256;
+  }
+  return null;
+}
+
+function scriptAnalysisCacheKey(input: {
+  sourceSha256: string;
+  profileSha256: string;
+  outputSchemaSha256: string;
+  runtime: {
+    kind: string;
+    installationId: string;
+    version: string;
+    model: string;
+    adapterVersion: string;
+    executionFingerprint: string;
+  };
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        contract: scriptAnalysisContractId,
+        sourceSha256: input.sourceSha256,
+        profileSha256: input.profileSha256,
+        outputSchemaSha256: input.outputSchemaSha256,
+        runtime: input.runtime,
+      }),
+    )
+    .digest("hex");
+}
+
+function withSourceStageStates(
+  snapshot: ProjectSourcesSnapshot,
+): ProjectSourcesSnapshot {
+  const script = aggregateSourceAnalysisStatuses(
+    snapshot.sources.map((source) => source.analysisStatus),
+  );
+  const base: ProductionStageStates = snapshot.stageStates ?? {
+    "stage.script": "notStarted",
+    "stage.voice": "notStarted",
+    "stage.rhythm": "notStarted",
+    "stage.storyboard": "notStarted",
+    "stage.images": "notStarted",
+    "stage.final": "notStarted",
+  };
+  return {
+    ...snapshot,
+    stageStates: {
+      ...base,
+      "stage.script": script,
+      "stage.voice":
+        script === "stale" || script === "failed"
+          ? "stale"
+          : base["stage.voice"],
+    },
+  };
+}
+
+function aggregateSourceAnalysisStatuses(
+  statuses: readonly SourceAnalysisStatus[],
+): ProductionStageState {
+  if (statuses.length === 0) {
+    return "notStarted";
+  }
+  if (statuses.every((status) => status === "complete")) {
+    return "complete";
+  }
+  for (const status of ["running", "failed", "stale", "ready"] as const) {
+    if (statuses.includes(status)) {
+      return status;
+    }
+  }
+  return "notStarted";
+}
+
+function sha256Text(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function terminalTimestamp(startedAt: string): string {
+  const current = new Date().toISOString();
+  return Date.parse(current) < Date.parse(startedAt) ? startedAt : current;
+}
+
+function sameBatchAgentRuntimeIdentity(
+  left: BatchAgentRunRequest["expectedRuntimeIdentity"],
+  right: BatchAgentRunRequest["expectedRuntimeIdentity"],
+): boolean {
+  return (
+    left.kind === right.kind &&
+    left.installationId === right.installationId &&
+    left.version === right.version &&
+    left.model === right.model &&
+    left.adapterVersion === right.adapterVersion &&
+    left.executionFingerprint === right.executionFingerprint
+  );
+}
+
+function agentRunProblemFor(problem: ProductionProblem): AgentRunProblem {
+  const code = agentRunProblemCodes.has(problem.code)
+    ? problem.code
+    : "script.analysis_failed";
+  return {
+    code,
+    messageKey:
+      code === "script.analysis_invalid" ||
+      code === "script_analysis.schema_invalid" ||
+      code === "script_analysis.semantic_invalid"
+        ? "script.analysis.invalid"
+        : code === "script_analysis.resource_limit"
+          ? "script.analysis.resource_limit"
+        : code === "agent.batch_cancelled"
+          ? "script.analysis.cancelled"
+          : "script.analysis.failed",
+    retryable: problem.retryable ?? true,
+  };
+}
+
+const agentRunProblemCodes = new Set([
+  "agent.batch_cancelled",
+  "agent.batch_configuration_changed",
+  "agent.batch_configuration_invalid",
+  "agent.batch_failed",
+  "agent.batch_output_limit",
+  "agent.batch_parent_unavailable",
+  "agent.batch_process_failed",
+  "agent.batch_project_unauthorized",
+  "agent.batch_response_invalid",
+  "agent.batch_result_invalid",
+  "agent.batch_run_conflict",
+  "agent.batch_secret_detected",
+  "agent.batch_spawn_failed",
+  "agent.batch_stream_invalid",
+  "agent.batch_timed_out",
+  "agent.batch_unavailable",
+  "script.analysis_failed",
+  "script.analysis_invalid",
+  "script_analysis.resource_limit",
+  "script_analysis.schema_invalid",
+  "script_analysis.semantic_invalid",
+  "source.analysis_save_failed",
+  "source.changed",
+]);
+
+function sanitizeAgentRunUsage(
+  usage: BatchAgentRunResult["usage"],
+): AgentRunUsage | undefined {
+  if (usage === undefined) {
+    return undefined;
+  }
+  const tokenUsage: {
+    inputTokens?: number;
+    cachedInputTokens?: number;
+    outputTokens?: number;
+  } = {};
+  for (const key of [
+    "inputTokens",
+    "cachedInputTokens",
+    "outputTokens",
+  ] as const) {
+    const value = usage[key];
+    if (Number.isSafeInteger(value) && (value as number) >= 0) {
+      tokenUsage[key] = value as number;
+    }
+  }
+  if (
+    typeof usage.providerCost === "number" &&
+    Number.isFinite(usage.providerCost) &&
+    usage.providerCost >= 0 &&
+    typeof usage.currency === "string" &&
+    /^[A-Z]{3}$/u.test(usage.currency)
+  ) {
+    return {
+      ...tokenUsage,
+      providerCost: usage.providerCost,
+      currency: usage.currency,
+    };
+  }
+  return Object.keys(tokenUsage).length === 0 ? undefined : tokenUsage;
+}
+
+function analysisProductionProblem(error: unknown): ProductionProblem {
+  if (error instanceof ProductionProblem) {
+    return error;
+  }
+  if (error instanceof ScriptAnalysisContractProblem) {
+    return new ProductionProblem(
+      error.code,
+      "The Agent result did not match the Script Analysis contract.",
+      {
+        cause: error,
+        retryable: error.code !== "script_analysis.resource_limit",
+      },
+    );
+  }
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    error.code.startsWith("agent.")
+  ) {
+    return new ProductionProblem(
+      error.code,
+      "The configured Agent could not complete Script Analysis.",
+      {
+        cause: error,
+        retryable:
+          "retryable" in error && typeof error.retryable === "boolean"
+            ? error.retryable
+            : true,
+      },
+    );
+  }
+  return new ProductionProblem(
+    "script.analysis_failed",
+    "Script Analysis could not be completed.",
+    { cause: error, retryable: true },
+  );
+}
+
+interface PendingProductionEvent extends Omit<ProductionEvent, "cursor"> {}
+
+class ProductionEventLog {
+  private readonly history: ProductionEvent[] = [];
+  private readonly subscriptions = new Set<ProductionEventSubscription>();
+  cursor = 0;
+
+  emit(event: PendingProductionEvent): void {
+    const sequenced: ProductionEvent = {
+      ...event,
+      cursor: (this.cursor += 1),
+    };
+    this.history.push(sequenced);
+    if (this.history.length > 4_096) {
+      this.history.shift();
+    }
+    for (const subscription of this.subscriptions) {
+      subscription.pushIfMatches(sequenced);
+    }
+  }
+
+  subscribe(scope: EventScope): AsyncIterable<ProductionEvent> {
+    const subscription = new ProductionEventSubscription(scope, () =>
+      this.subscriptions.delete(subscription),
+    );
+    for (const event of this.history) {
+      subscription.pushIfMatches(event);
+    }
+    this.subscriptions.add(subscription);
+    return subscription;
+  }
+}
+
+class ProductionEventSubscription implements AsyncIterableIterator<ProductionEvent> {
+  private readonly values: ProductionEvent[] = [];
+  private readonly waiters: Array<
+    (result: IteratorResult<ProductionEvent>) => void
+  > = [];
+  private closed = false;
+
+  constructor(
+    private readonly scope: EventScope,
+    private readonly onClose: () => void,
+  ) {}
+
+  [Symbol.asyncIterator](): AsyncIterableIterator<ProductionEvent> {
+    return this;
+  }
+
+  next(): Promise<IteratorResult<ProductionEvent>> {
+    const value = this.values.shift();
+    if (value !== undefined) {
+      return Promise.resolve({ done: false, value });
+    }
+    if (this.closed) {
+      return Promise.resolve({ done: true, value: undefined });
+    }
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  return(): Promise<IteratorResult<ProductionEvent>> {
+    if (!this.closed) {
+      this.closed = true;
+      this.onClose();
+      for (const resolve of this.waiters.splice(0)) {
+        resolve({ done: true, value: undefined });
+      }
+    }
+    return Promise.resolve({ done: true, value: undefined });
+  }
+
+  pushIfMatches(event: ProductionEvent): void {
+    if (
+      this.closed ||
+      (this.scope.projectId !== undefined &&
+        event.projectId !== this.scope.projectId) ||
+      event.cursor <= (this.scope.afterCursor ?? 0)
+    ) {
+      return;
+    }
+    const resolve = this.waiters.shift();
+    if (resolve === undefined) {
+      this.values.push(event);
+    } else {
+      resolve({ done: false, value: event });
+    }
+  }
 }
 
 function assertNever(value: never): never {
   throw new ProductionProblem(
     "command.unsupported",
-    `Unsupported command: ${JSON.stringify(value)}`
+    `Unsupported command: ${JSON.stringify(value)}`,
   );
 }
 
 function assertNeverQuery(value: never): never {
   throw new ProductionProblem(
     "query.unsupported",
-    `Unsupported query: ${JSON.stringify(value)}`
+    `Unsupported query: ${JSON.stringify(value)}`,
   );
 }

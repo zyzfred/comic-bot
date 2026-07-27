@@ -65,7 +65,7 @@
         "dependencies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^node_" } },
         "status": { "enum": ["pending", "ready", "running", "waiting_for_user", "succeeded", "failed", "stale", "cancelled", "skipped"] },
         "executor": { "enum": ["local", "agent", "human", "external"] },
-        "resourceClass": { "enum": ["filesystem", "agent", "tts", "chrome", "audio", "render", "human"] },
+        "resourceClass": { "enum": ["project_writer", "filesystem", "agent", "tts", "chrome", "audio", "render", "human"] },
         "inputHashes": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" } },
         "cacheKey": { "type": "string" },
         "outputs": { "type": "array", "items": { "$ref": "#/$defs/artifactOutput" } },
@@ -75,7 +75,67 @@
         "finishedAt": { "type": "string", "format": "date-time" },
         "checkpoint": {},
         "problem": { "$ref": "#/$defs/problem" }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "enum": ["pending", "ready", "stale"] } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "cacheKey": false,
+              "outputs": { "type": "array", "maxItems": 0 },
+              "startedAt": false,
+              "finishedAt": false,
+              "checkpoint": false,
+              "problem": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "running" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "outputs": { "type": "array", "maxItems": 0 },
+              "attempts": { "type": "integer", "minimum": 1 },
+              "finishedAt": false,
+              "problem": false
+            },
+            "required": ["startedAt"]
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "succeeded" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "outputs": { "type": "array", "minItems": 1 },
+              "attempts": { "type": "integer", "minimum": 1 },
+              "problem": false
+            },
+            "required": ["finishedAt"]
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "enum": ["failed", "cancelled"] } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "outputs": { "type": "array", "maxItems": 0 },
+              "attempts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["startedAt", "finishedAt", "problem"]
+          }
+        }
+      ]
     },
     "interaction": {
       "type": "object",

@@ -4,43 +4,120 @@
   "title": "Agent Run",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "id", "profileId", "role", "status", "startedAt", "runner", "model", "skills", "inputHashes", "eventsPath", "secretSlotIds"],
+  "required": [
+    "schemaVersion",
+    "id",
+    "projectId",
+    "profileId",
+    "role",
+    "attempt",
+    "status",
+    "startedAt",
+    "profileSha256",
+    "outputSchemaSha256",
+    "promptSha256",
+    "runner",
+    "model",
+    "skills",
+    "inputHashes",
+    "eventsPath",
+    "secretSlotIds"
+  ],
   "properties": {
-    "schemaVersion": { "const": 1 },
-    "id": {
+    "schemaVersion": { "const": 2 },
+    "id": { "$ref": "#/$defs/runId" },
+    "projectId": {
       "type": "string",
-      "pattern": "^agent_run_[A-Za-z0-9_-]+$"
+      "pattern": "^project_[A-Za-z0-9_-]{1,153}$",
+      "maxLength": 161
     },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^source_[A-Za-z0-9_-]{1,153}$",
+      "maxLength": 160
+    },
+    "retryOfRunId": { "$ref": "#/$defs/runId" },
     "profileId": {
       "type": "string",
-      "pattern": "^agent_profile_[A-Za-z0-9_-]+$"
+      "pattern": "^agent_profile_[A-Za-z0-9_-]{1,128}$",
+      "maxLength": 142
     },
-    "role": { "type": "string" },
-    "projectId": { "type": "string", "pattern": "^project_" },
-    "episodeId": { "type": "string", "pattern": "^episode_" },
-    "status": { "enum": ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"] },
+    "role": {
+      "enum": [
+        "script_editor",
+        "character_designer",
+        "storyboard_director",
+        "prompt_writer",
+        "timeline_reviewer",
+        "custom"
+      ]
+    },
+    "attempt": { "type": "integer", "minimum": 1, "maximum": 10000 },
+    "status": {
+      "enum": [
+        "queued",
+        "running",
+        "waiting_for_user",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ]
+    },
     "startedAt": { "type": "string", "format": "date-time" },
     "finishedAt": { "type": "string", "format": "date-time" },
+    "profileSha256": { "$ref": "#/$defs/sha256" },
+    "outputSchemaSha256": { "$ref": "#/$defs/sha256" },
+    "promptSha256": { "$ref": "#/$defs/sha256" },
     "runner": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "installationId", "version", "argumentsRedacted"],
+      "required": [
+        "kind",
+        "installationId",
+        "version",
+        "adapterVersion",
+        "executionFingerprint",
+        "argumentsRedacted"
+      ],
       "properties": {
         "kind": { "enum": ["codex", "kimi", "custom"] },
         "installationId": {
-          "description": "The application-local CLI Installation used for this run; executable paths are forbidden.",
           "type": "string",
-          "pattern": "^cli_installation_[A-Za-z0-9_-]+$"
+          "pattern": "^cli_installation_[A-Za-z0-9_-]{1,128}$",
+          "maxLength": 145
         },
-        "version": { "type": "string" },
-        "argumentsRedacted": { "type": "array", "items": { "type": "string" } },
-        "sessionId": { "type": "string" }
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "adapterVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "executionFingerprint": { "$ref": "#/$defs/sha256" },
+        "argumentsRedacted": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "const": "<redacted>" }
+        }
       }
     },
-    "model": { "type": "string", "minLength": 1 },
-    "reasoningEffort": { "type": "string" },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "reasoningEffort": {
+      "enum": ["low", "medium", "high", "xhigh", "max", "provider_default"]
+    },
     "skills": {
       "type": "array",
+      "maxItems": 32,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -48,16 +125,19 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "maxLength": 128
           },
-          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          "sha256": { "$ref": "#/$defs/sha256" }
         }
       }
     },
-    "promptSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "inputHashes": {
       "type": "object",
-      "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/sha256" }
     },
     "output": {
       "type": "object",
@@ -66,46 +146,156 @@
       "properties": {
         "relativePath": {
           "type": "string",
-          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$"
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$",
+          "maxLength": 1024
         },
-        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-        "schemaId": { "type": "string" },
-        "valid": { "type": "boolean" }
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "schemaId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "valid": { "const": true }
       }
     },
     "eventsPath": {
       "type": "string",
-      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.jsonl$"
+      "pattern": "^agents/runs/agent_run_[A-Za-z0-9_-]{1,150}\\.events\\.jsonl$",
+      "maxLength": 200
+    },
+    "secretSlotIds": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^secret_slot_[A-Za-z0-9_-]{1,128}$",
+        "maxLength": 140
+      }
     },
     "usage": {
       "type": "object",
       "additionalProperties": false,
+      "minProperties": 1,
+      "dependentRequired": {
+        "providerCost": ["currency"],
+        "currency": ["providerCost"]
+      },
       "properties": {
-        "inputTokens": { "type": "integer", "minimum": 0 },
-        "cachedInputTokens": { "type": "integer", "minimum": 0 },
-        "outputTokens": { "type": "integer", "minimum": 0 },
+        "inputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cachedInputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "providerCost": { "type": "number", "minimum": 0 },
-        "currency": { "type": "string" }
+        "currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{3}$"
+        }
       }
-    },
-    "secretSlotIds": {
-      "description": "Names only. Secret values are forbidden.",
-      "type": "array",
-      "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^secret_slot_[A-Za-z0-9_-]+$" }
     },
     "problem": { "$ref": "#/$defs/problem" }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "succeeded" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "finishedAt": true,
+          "output": true,
+          "problem": false
+        },
+        "required": ["finishedAt", "output"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "const": "failed" }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "finishedAt": true,
+          "output": false,
+          "problem": true
+        },
+        "required": ["finishedAt", "problem"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "cancelled" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "finishedAt": true,
+          "output": false,
+          "problem": true
+        },
+        "required": ["finishedAt", "problem"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["queued", "running", "waiting_for_user"] }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "finishedAt": false,
+          "output": false,
+          "problem": false
+        }
+      }
+    }
+  ],
   "$defs": {
+    "runId": {
+      "type": "string",
+      "pattern": "^agent_run_[A-Za-z0-9_-]{1,150}$",
+      "maxLength": 160
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
     "problem": {
       "type": "object",
       "additionalProperties": false,
       "required": ["code", "messageKey", "retryable"],
       "properties": {
-        "code": { "type": "string" },
-        "messageKey": { "type": "string" },
-        "retryable": { "type": "boolean" },
-        "detailsRedacted": { "type": "object" }
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$",
+          "maxLength": 128
+        },
+        "messageKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$",
+          "maxLength": 128
+        },
+        "retryable": { "type": "boolean" }
       }
     }
   }

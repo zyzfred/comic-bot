@@ -55,6 +55,9 @@ export interface StaticComicProject {
     allowedSourceRatios: ["9:16" | "16:9" | "21:9" | "3:4" | "4:3", ...("9:16" | "16:9" | "21:9" | "3:4" | "4:3")[]];
     maxAttemptsPerShot?: number;
   };
+  /**
+   * @maxItems 10000
+   */
   sources: SourceRef[];
   episodes: EpisodeRef[];
   agentProfileRefs: {
@@ -73,6 +76,10 @@ export interface SourceRef {
   sha256: Sha256;
   importedAt: string;
   analysisPath?: string;
+  analysisCacheKey?: Sha256;
+  analysisConfigurationKey?: Sha256;
+  narrationOverridePath?: string;
+  narrationOverrideSha256?: Sha256;
 }
 export interface EpisodeRef {
   id: string;

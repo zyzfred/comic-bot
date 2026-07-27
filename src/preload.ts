@@ -14,6 +14,32 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.createProject, request),
   chooseAndOpenProject: () =>
     ipcRenderer.invoke(desktopChannels.chooseAndOpenProject),
+  chooseAndImportSourceScript: (request) =>
+    ipcRenderer.invoke(desktopChannels.chooseAndImportSourceScript, request),
+  chooseAndReplaceSourceScript: (request) =>
+    ipcRenderer.invoke(desktopChannels.chooseAndReplaceSourceScript, request),
+  saveSourceNarration: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationSave, request),
+  getProjectSources: () => ipcRenderer.invoke(desktopChannels.projectSources),
+  getSourceAnalysis: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceAnalysis, request),
+  runSourceAnalysis: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceAnalysisRun, request),
+  onProductionEvent: (listener) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      productionEvent: Parameters<typeof listener>[0]
+    ) => listener(productionEvent);
+    ipcRenderer.on(desktopChannels.productionEvent, handler);
+    let active = true;
+    return () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      ipcRenderer.off(desktopChannels.productionEvent, handler);
+    };
+  },
   retryEngineRecovery: () =>
     ipcRenderer.invoke(desktopChannels.retryEngineRecovery),
   onEngineProblem: (listener) => {

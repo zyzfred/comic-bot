@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants as fileSystemConstants } from "node:fs";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { link, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -20,6 +20,28 @@ afterEach(async () => {
     temporaryRoots.splice(0).map((rootPath) =>
       rm(rootPath, { recursive: true, force: true })
     )
+  );
+});
+
+test("single-link enforcement is opt-in for stable hard-linked files", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bounded-file-"));
+  temporaryRoots.push(rootPath);
+  const sourcePath = join(rootPath, "source.json");
+  const hardLinkPath = join(rootPath, "backup.json");
+  await writeFile(sourcePath, '{"portable":true}\n');
+  await link(sourcePath, hardLinkPath);
+
+  await expect(
+    readBoundedRegularFileUtf8(hardLinkPath, 1_024)
+  ).resolves.toBe('{"portable":true}\n');
+  await expect(
+    readBoundedRegularFileUtf8(hardLinkPath, 1_024, {
+      requireSingleLink: true
+    })
+  ).rejects.toEqual(
+    expect.objectContaining<Partial<BoundedRegularFileProblem>>({
+      reason: "not_regular"
+    })
   );
 });
 

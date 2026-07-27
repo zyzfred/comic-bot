@@ -119,20 +119,17 @@ test("the desktop restarts a crashed Production Engine and releases its recovere
         recoveryDelay: "x".repeat(64 * 1024 * 1024)
       };
       await writeFile(projectDocumentPath, JSON.stringify(delayedRecoveryDocument));
+      const restoredProjectDocumentPath = `${projectDocumentPath}.restore`;
+      await writeFile(restoredProjectDocumentPath, originalProjectDocument);
 
       const firstProcessId = await requiredProductionProcessId(firstApplication);
       await firstApplication.evaluate((_electron, processId) => {
         process.kill(processId, "SIGKILL");
       }, firstProcessId);
-      const secondProcessId = await waitForReplacementProcess(
+      const secondProcessId = await killReplacementProcess(
         firstApplication,
         firstProcessId
       );
-      const restoredProjectDocumentPath = `${projectDocumentPath}.restore`;
-      await writeFile(restoredProjectDocumentPath, originalProjectDocument);
-      await firstApplication.evaluate((_electron, processId) => {
-        process.kill(processId, "SIGKILL");
-      }, secondProcessId);
       await rename(restoredProjectDocumentPath, projectDocumentPath);
       await waitForReplacementProcess(firstApplication, secondProcessId);
     } finally {
@@ -267,13 +264,55 @@ async function waitForReplacementProcess(
   electronApplication: Awaited<ReturnType<typeof electron.launch>>,
   previousProcessId: number
 ): Promise<number> {
+  let replacementProcessId: number | null = null;
   await expect
     .poll(async () => {
       const processId = await productionProcessId(electronApplication);
-      return processId === previousProcessId ? null : processId;
-    })
+      if (processId !== null && processId !== previousProcessId) {
+        replacementProcessId = processId;
+      }
+      return replacementProcessId;
+    }, { intervals: [5, 10, 20, 50], timeout: 5_000 })
     .not.toBeNull();
-  return requiredProductionProcessId(electronApplication);
+  return replacementProcessId!;
+}
+
+async function killReplacementProcess(
+  electronApplication: Awaited<ReturnType<typeof electron.launch>>,
+  previousProcessId: number
+): Promise<number> {
+  let killedProcessId: number | null = null;
+  await expect
+    .poll(async () => {
+      const processId = await electronApplication.evaluate(
+        ({ app }, previousId) => {
+          const replacement = app
+            .getAppMetrics()
+            .find(
+              ({ type, name, pid }) =>
+                type === "Utility" &&
+                name === "static-comic-production-engine" &&
+                pid !== previousId
+            );
+          if (replacement === undefined) {
+            return null;
+          }
+          try {
+            process.kill(replacement.pid, "SIGKILL");
+            return replacement.pid;
+          } catch {
+            return null;
+          }
+        },
+        previousProcessId
+      );
+      if (processId !== null) {
+        killedProcessId = processId;
+      }
+      return killedProcessId;
+    }, { intervals: [5, 10, 20, 50], timeout: 5_000 })
+    .not.toBeNull();
+  return killedProcessId!;
 }
 
 async function stubOpenDialog(

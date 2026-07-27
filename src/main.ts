@@ -8,6 +8,7 @@ import {
   buildInteractiveInvocation,
   resolveGrantedSecretSlot
 } from "./agents/agent-runner-adapter";
+import { LocalBatchAgentRunner } from "./agents/local-batch-agent-runner";
 import { discoverCliCapabilities } from "./agents/cli-discovery";
 import { CliInstallationStore } from "./agents/cli-installation-store";
 import { UtilityAgentTerminal } from "./agents/utility-agent-terminal";
@@ -17,6 +18,8 @@ import { registerAgentSettingsIpc } from "./main/agent-settings-ipc";
 import { AgentSettingsService } from "./main/agent-settings-service";
 import { ElectronSecretProtection } from "./main/electron-secret-protection";
 import { registerProjectIpc } from "./main/project-ipc";
+import { ProjectBatchAgentRuntimeResolver } from "./main/project-batch-agent-runtime-resolver";
+import { registerProductionEventIpc } from "./main/production-event-ipc";
 import { registerSettingsIpc } from "./main/settings-ipc";
 import { SecretStore } from "./settings/secret-store";
 import { desktopChannels } from "./shared/desktop-api";
@@ -27,6 +30,8 @@ declare const MAIN_WINDOW_VITE_NAME: string;
 app.setName(copy["app.name"]);
 let productionEngine: UtilityProductionEngine | null = null;
 let agentTerminal: UtilityAgentTerminal | null = null;
+let batchAgentRunner: LocalBatchAgentRunner | null = null;
+let stopProductionEventIpc: (() => void) | null = null;
 let closingProject = false;
 
 function createWindow(): BrowserWindow {
@@ -66,9 +71,6 @@ function createWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(async () => {
-  const utilityEngine = new UtilityProductionEngine(
-    join(__dirname, "production-utility.js")
-  );
   const terminal = new UtilityAgentTerminal(join(__dirname, "agent-utility.js"));
   const secretStore = new SecretStore({
     filePath: join(app.getPath("userData"), "settings", "secrets.v1.json"),
@@ -84,6 +86,18 @@ void app.whenReady().then(async () => {
     await installationStore.syncBuiltIn(capabilities);
     return capabilities;
   };
+  const localBatchAgentRunner = new LocalBatchAgentRunner(
+    new ProjectBatchAgentRuntimeResolver({
+      homePath: app.getPath("home"),
+      pathValue: process.env.PATH ?? "",
+      installationStore,
+      synchronizeCliInstallations: discoverAndSyncCliInstallations
+    })
+  );
+  const utilityEngine = new UtilityProductionEngine(
+    join(__dirname, "production-utility.js"),
+    localBatchAgentRunner
+  );
   utilityEngine.onProblem((problem) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) {
@@ -100,7 +114,9 @@ void app.whenReady().then(async () => {
   }
   productionEngine = utilityEngine;
   agentTerminal = terminal;
+  batchAgentRunner = localBatchAgentRunner;
   registerProjectIpc(utilityEngine);
+  stopProductionEventIpc = registerProductionEventIpc(utilityEngine);
   registerSettingsIpc({
     secretStore,
     discoverCliCapabilities: discoverAndSyncCliInstallations
@@ -198,9 +214,12 @@ app.on("before-quit", (event) => {
   }
   event.preventDefault();
   closingProject = true;
+  stopProductionEventIpc?.();
+  stopProductionEventIpc = null;
   void Promise.allSettled([
     agentTerminal?.shutdown() ?? Promise.resolve(),
-    productionEngine?.shutdown() ?? Promise.resolve()
+    productionEngine?.shutdown() ?? Promise.resolve(),
+    batchAgentRunner?.shutdown() ?? Promise.resolve()
   ]).finally(() => app.quit());
 });
 

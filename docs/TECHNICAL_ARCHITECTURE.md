@@ -16,8 +16,9 @@ The implementation optimizes for four things, in order:
 - Electron for the macOS host and packaging.
 - React and TypeScript for the Renderer.
 - A sandboxed Renderer with `contextIsolation` and a narrow preload bridge.
-- An Electron utility process for the Production Engine so long-running CLI, Chrome, audio, and render tasks cannot freeze the window.
-- Node child processes for Codex/Kimi CLIs and FFmpeg-compatible tools.
+- An Electron utility process for the Production Engine so domain work cannot freeze the window.
+- A `LocalBatchAgentRunner` in Electron Main, where local executable discovery and child-process authority remain outside the Utility sandbox; the Utility reaches it through a bounded reverse-RPC Adapter.
+- Node child processes for authorized CLI surfaces and FFmpeg-compatible tools. Codex is the current product batch implementation; Codex and Kimi may also run as user-controlled interactive PTY sessions, while Kimi batch remains disabled.
 - Playwright connected to a dedicated external Google Chrome profile.
 - JSON Schema as the runtime contract and TypeScript types generated or checked from the same contracts.
 - Vitest for domain and integration behavior, Playwright for packaged Electron journeys, and deterministic media fixtures for render tests.
@@ -32,17 +33,19 @@ flowchart LR
     U["User"] --> R["Electron Renderer\nReact + TypeScript"]
     R -->|"typed IPC"| M["Electron Main\nwindow, dialogs, secret bridge"]
     M -->|"commands / queries / events"| E["Utility Process\nProduction Engine"]
+    M --> L["LocalBatchAgentRunner\nlocal process authority"]
 
     E --> P["Project Store\nportable files"]
     E --> D["DAG Scheduler"]
-    D --> A["Agent Runner"]
+    D --> A["RemoteBatchAgentRunner\nUtility proxy"]
     D --> T["Narration Adapter"]
     D --> B["BGM + Timeline"]
     D --> J["Browser Image Generator"]
     D --> F["Render Engine"]
 
-    A --> C["Codex CLI"]
-    A --> K["Kimi CLI"]
+    A -->|"reverse RPC\nresolve / run\nboundary-close cancellation"| L
+    L --> C["Codex CLI"]
+    L -. "Adapter contract only;\nproduct batch disabled" .-> K["Kimi CLI"]
     T --> MM["MiniMax API"]
     J --> CH["Dedicated external Chrome\nJiMeng"]
     F --> FF["FFmpeg / ffprobe"]
@@ -52,6 +55,7 @@ flowchart LR
 
 - A Renderer crash loses only transient presentation state; it rehydrates from a Project snapshot and event cursor.
 - A utility-process crash is restarted by Electron Main. The Production Engine reopens the Project, finds interrupted nodes, and resumes only from persisted checkpoints.
+- Utility shutdown closes the reverse-RPC boundary and cancels any Main-owned batch run associated with that Utility request. This boundary shutdown and the local runner's process-lifecycle controls are D20's only cancellation paths; D20 exposes no user-facing Production Engine cancel command.
 - A CLI, Chrome, MiniMax, or FFmpeg failure is an Adapter failure scoped to one DAG node or item, not an application crash.
 - Project writes use temporary files plus atomic rename. A partially written document is never treated as current.
 
@@ -69,7 +73,7 @@ interface ProductionEngine {
 
 ### Invariants
 
-- `execute` means a command has been validated and accepted, not that a long operation is finished.
+- The target command contract separates acceptance from terminal completion. D20 keeps `production.run` backward-compatible by awaiting Script Analysis before returning its receipt; its ordered `ProductionEvent` stream remains live while that request is pending.
 - Every command has an idempotency key or command ID.
 - Every snapshot has a revision and event cursor.
 - The UI reads a snapshot, then subscribes after that cursor without losing intervening events.
@@ -94,7 +98,7 @@ The internal Adapter registry is not a public plugin system in version one. A ne
 
 ### DAG Scheduler
 
-**Interface:** run a target result for a Project or Episode, cancel, resume, retry failed items, and invalidate dependents.
+**Target interface:** run a target result for a Project or Episode, cancel, resume, retry failed items, and invalidate dependents. D20 implements persisted Source-analysis state and invalidation, but not this general scheduler command surface.
 **Hides:** topological ordering, frontier selection, node concurrency, checkpoints, cache keys, and stale propagation.
 
 ### Batch Agent Runner
@@ -102,7 +106,7 @@ The internal Adapter registry is not a public plugin system in version one. A ne
 **Interface:** execute an ephemeral `ProfileExecutionPlan` with validated stage inputs and a Project-relative output contract.
 **Hides:** CLI arguments, JSONL parsing, model flags, isolated-stage construction, Skill materialization, timeouts, result validation, and credential-scoped environments.
 
-The batch runner is later work, not part of D10. Before execution, it must derive a `ProfileExecutionPlan` from the portable Agent Profile, the application-local CLI Installation, current Skill discovery results, stage inputs, and application-local Credential Grants. The plan is runtime-only: executable paths, resolved Skill paths, environment-variable mappings, and secret values never enter the Project package.
+D20 implements this boundary for Script Analysis with two concrete halves. `RemoteBatchAgentRunner` lives beside the Production Engine in the Utility Process and sends typed resolve and run requests to Electron Main. Main owns `LocalBatchAgentRunner`, local executable discovery, stage creation, CLI child processes, and local timeout/cancellation control. Closing the Utility boundary cancels its pending Main-owned run; this is recovery plumbing, not a user command. Before execution Main derives a runtime-only plan from the portable Agent Profile, application-local CLI Installation, verified Project Skill hashes, output Schema, and stage inputs. The runner stages only `TASK.json`, `OUTPUT_SCHEMA.json`, and authorized Skill copies; executable paths, resolved Skill paths, environment mappings, and secret values never enter the Project package. Every staged Skill is canonically rehashed against its ID binding, and the staged Schema is checked against the execution Profile hash before provider launch. The resolved executable identity, capabilities, Profile, Schema, Skills, model policy, and provider-default session nonce contribute to the execution fingerprint. The complete runtime plan is resolved and compared again after staging, and the second resolved plan is the one launched.
 
 ### Interactive Agent Console
 
@@ -189,21 +193,17 @@ Allowed node states:
 - `cancelled`
 - `skipped`
 
-Each node instance persists:
+The D20 `dag/state.json` implementation persists:
 
-- node ID and version;
-- Project/Episode/Shot scope;
-- dependency IDs;
-- normalized input hashes;
-- output artifact references and hashes;
-- Adapter and Agent Profile versions;
-- attempt count and retry schedule;
-- start/end timestamps;
-- checkpoint data;
-- terminal result or structured problem;
-- redacted logs and usage data when a provider reports it.
+- document schema/graph versions, Project identity, revision, and update time;
+- node ID, type/version, Project/Source/Episode/Shot scope, and dependency IDs;
+- status, executor, resource class, normalized input hashes, optional cache key, and output artifact references/hashes;
+- attempt count plus safety maximum, optional start/end timestamps, checkpoint data, and structured problem;
+- pending interactions.
 
-Changing an input marks that node and its transitive dependents `stale`. Artifact files remain until garbage collection so the user can undo a change or compare versions.
+Explicit Adapter/Profile versions, retry schedules, and provider logs/usage are later scheduler-state targets, not D20 DAG fields. Ticket 03 records Profile/Schema/prompt/runtime fingerprints, a manual retry chain, and sanitized usage in the separate `agents/runs/agent_run_<id>.json` audit documents.
+
+D20 Source replacement marks Script Analysis and its registered transitive dependents `stale`. Generalized invalidation across the remaining production nodes and artifact garbage collection remain later scheduler work; immutable artifact files are retained in the meantime.
 
 ## 8. Concurrency
 
@@ -215,30 +215,42 @@ Changing an input marks that node and its transitive dependents `stale`. Artifac
 - FFmpeg: one render per Project by default.
 - Different Projects may run independently if system resources permit.
 
-The scheduler enforces dependency edges and resource classes, not ad-hoc UI disabling.
+The target scheduler enforces dependency edges and resource classes, not ad-hoc UI disabling. D20 currently serializes Script Analysis through the Project writer and local Agent runner boundaries.
 
 ## 9. Codex, Kimi, Agent, and Skill integration
 
 ### Batch mode
 
-D10 persists portable Profiles and discovers local capabilities but does not yet execute batch Profiles. The later batch path must first build and validate a runtime-only `ProfileExecutionPlan`; the CLI command examples below describe that future Adapter boundary.
+D20 executes the Script Editor Profile through the runtime-only batch boundary. The Utility publishes bounded preparation, cache-check, Agent, validation, and saving `ProductionEvent` phases; Utility transport, Main IPC, preload, and Renderer form a real ordered event bridge. The current `runSourceAnalysis` request still awaits the terminal snapshot, so the event bridge provides progress while that request is pending rather than changing the command into a fire-and-forget operation. Raw provider JSONL never crosses into product copy.
 
 Codex batch roles use its stable non-interactive surface:
 
 ```text
-codex exec --ephemeral --json --output-schema <schema> -o <result> <prompt>
+codex exec --ephemeral --json --strict-config \
+  --config 'default_permissions="staticcomic_stage"' \
+  --config 'permissions.staticcomic_stage.filesystem={ ":minimal" = "read", ":workspace_roots" = { "." = "write" } }' \
+  --config 'permissions.staticcomic_stage.network.enabled=false' \
+  --output-schema <schema> -o <result> <prompt>
 ```
 
 - `--json` provides JSONL progress events.
 - `--output-schema` constrains the final result.
 - `-o` writes the final structured message.
 - `--ephemeral` avoids retaining unnecessary provider session state.
-- Saved CLI authentication may be reused if the user chooses it. A configured `CODEX_API_KEY` slot alone grants nothing; a later batch runner may pass its value only after the resolved Installation and an application-local Credential Grant authorize that exact release.
-- Inference-only roles use a read-only workspace and receive only the files needed for the stage.
+- `staticcomic_stage` is a named split-filesystem permission profile: Codex receives only its minimal runtime reads, while `.` is the isolated stage root and is read-only or writable according to the portable Profile. The sandboxed tool process has no network permission; provider inference remains owned by Codex itself.
+- Every Codex discovery runs a real permission probe. The probe must write inside the stage and must fail to read a sibling sentinel outside it. Unless both conditions are proven, the installation is never registered as available and product batch execution fails closed.
+- Saved CLI authentication may be reused if the user chooses it. A configured `CODEX_API_KEY` slot alone grants nothing; because Credential Grants are not implemented, a batch Profile that declares Secret Slots is rejected.
+- Stage inputs are bounded to `TASK.json`, `OUTPUT_SCHEMA.json`, and verified Skill copies. The Project tree is not a workspace root.
 
 Codex documents these behaviors in its [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) and [CLI command reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli).
 
-Kimi batch roles use the official stream-JSON output and an explicit Skills directory where configured. Kimi documents `--model`, `--skills-dir`, session continuation, and machine-readable output in its [command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html).
+The Kimi Adapter implements and tests the same structured-result, local process-cancellation, output-limit, and Skill-staging contract. That test conformance is not product execution authority: the runtime resolver rejects Kimi batch Profiles. Product batch execution remains disabled until Kimi can run inside a stage-only operating-system sandbox with an isolated home and no global MCP authority. Interactive Kimi use remains a separate user-controlled PTY surface.
+
+### Script Analysis validation
+
+Script Analysis does not trust schema-constrained provider output by itself. The Production Engine first applies the JSON Schema and document resource budget, then validates domain semantics against the exact imported Source revision. Source spans use zero-based, start-inclusive/end-exclusive UTF-16 code-unit offsets into the original decoded string; they are not byte offsets or Unicode code-point indexes.
+
+The deterministic parser owns structural headings, canonical sections, and canonical narratable text. Validation requires matching Source/run identities, globally unique result IDs, valid and ordered spans, exact narration-unit source slices, complete non-whitespace narration coverage, valid boundary references, and an ending boundary. Oversized sources or results fail with the non-retryable `script_analysis.resource_limit` code before expensive traversal; `script_analysis.schema_invalid` and `script_analysis.semantic_invalid` remain distinct retryable codes. Utility and Desktop transports preserve this classification, while Agent Run and DAG documents persist it for restart recovery. Validator issues and raw exceptions never cross into product copy.
 
 ### Interactive mode
 
@@ -248,7 +260,7 @@ Kimi batch roles use the official stream-JSON output and an explicit Skills dire
 - Persist only redacted transcript events and the CLI session identifier when available.
 - Cancellation first sends the provider's graceful interrupt, then kills the process tree after a timeout.
 
-This D10 surface is an interactive local CLI session, not a batch Agent Profile run. It does not create an isolated stage, inject discovered Skills or structured-output schemas, run the Profile prompt, or convert `secretSlotIds` into environment variables. Those behaviors require a validated `ProfileExecutionPlan` and remain part of the later batch Agent Runner.
+This interactive surface is not a batch Agent Profile run. It never creates the isolated batch stage, injects Profile Skills or structured-output Schemas, runs the Profile prompt, or converts `secretSlotIds` into environment variables; those responsibilities belong only to the validated batch boundary.
 
 ### Skill discovery
 
@@ -259,7 +271,9 @@ Search in this order:
 3. User-configured directories.
 4. Provider-discovered global Skills.
 
-Codex and Kimi both support reusable Agent Skills. Kimi documents project and additional Skill directories in its [Skills documentation](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html). A portable Profile records each selected Skill by stable ID and content hash. Discovery resolves paths only in application-local memory; a later batch run copies authorized Skill content into its isolated stage and records hashes, never resolved host paths, so content changes correctly invalidate outputs.
+Codex and Kimi both support reusable Agent Skills. Kimi documents project and additional Skill directories in its [Skills documentation](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html). A portable Profile records each selected Skill by stable ID and content hash. Discovery resolves paths only in application-local memory; the batch runner copies authorized Skill content into its isolated stage and includes verified hashes in the execution fingerprint, never resolved host paths, so content changes invalidate outputs.
+
+Project Skill discovery and runtime staging use the same 16-level nesting limit. Both reject symbolic links and multiply linked regular files and recheck file identity around reads, preventing Project-local paths from aliasing host files.
 
 ### Default Agent Profiles
 
@@ -368,16 +382,18 @@ The final MP4 is validated with ffprobe-compatible metadata for dimensions, dura
 
 - Secrets live outside Project packages in an encrypted application settings file protected through Electron `safeStorage` on macOS.
 - Project documents may store only Secret Slot IDs as credential requirements. Configured/unconfigured status is an application-local projection, not Project authority.
-- A configured Secret Slot does not authorize release. A later batch runner must match the Profile to an application-local CLI Installation and Credential Grant before adding an approved value to one child-process environment.
+- A configured Secret Slot does not authorize release. There is no Credential Grant implementation in D20, so the runtime resolver rejects every batch Profile with a non-empty `secretSlotIds` list before stage creation or process launch. A future grant flow must match the Profile to an application-local CLI Installation and explicit Credential Grant before adding an approved value to one child-process environment.
 - D10 has no Credential Grant store and therefore does not release Profile-declared secrets to the interactive console. Saved CLI authentication remains owned by the CLI itself.
 - Logs pass through redaction before persistence or UI display.
 - The Renderer never receives a secret value after submission.
 - Chrome login cookies remain inside the dedicated Chrome profile.
-- Future batch Agent workspaces contain only inputs, Skill copies, and schema files named by a validated `ProfileExecutionPlan`; they do not receive the global Project tree by default.
+- Batch Agent workspaces contain only bounded task input, verified Skill copies, and the output Schema named by a validated execution plan; they do not receive the global Project tree.
 
 ## 16. UI architecture
 
 - Renderer state is a projection of Production Engine snapshots plus ordered events.
+- Script Analysis events travel Utility → Main → narrow preload subscription → Renderer. The Renderer filters them by selected Source ID and never renders provider JSONL or raw exceptions.
+- The Script Analysis run IPC remains pending until the Production Engine has completed or failed and Main has read the terminal projection; progress events are therefore independent of the command response.
 - TanStack Query or an equivalent cache may manage queries in memory, but no browser persistence is authoritative.
 - Local form state is permitted for unsaved edits.
 - Every command uses the latest known revision to detect stale windows.
@@ -392,7 +408,7 @@ Most behavior is tested through `ProductionEngine.execute`, `inspect`, and `even
 
 ### Adapter contract tests
 
-- Batch Agent Runner: `ProfileExecutionPlan` validation, isolated-stage inputs, Skill hashes, JSONL, schema result, cancellation, credential grants, and redaction.
+- Batch Agent Runner: reverse RPC, complete execution-plan comparison, isolated-stage inputs, Codex split-filesystem sentinel probing, Skill hashes, JSONL, schema result, Utility-boundary/local-process cancellation, Secret Slot fail-closed behavior, and redaction. Kimi is exercised only as an Adapter contract implementation.
 - Interactive Agent Console: validated Installation selection, PTY input/output, resize, cancellation, and redaction; no batch workspace, Skill injection, or Profile secret release.
 - MiniMax: request mapping and status polling against a deterministic HTTP fixture; real API smoke test opt-in.
 - Chrome/JiMeng: Playwright against a local fixture; real account smoke test manual.

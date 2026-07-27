@@ -206,6 +206,11 @@ Primary copy examples:
 - Structured sections and Agent findings in the inspector.
 - Heading rows use `不朗读` status.
 - Primary actions: `分析剧本`, `重新分析`, `保存修改`.
+- `保存修改` writes a user narration override without changing the immutable Agent analysis. While saving, show `正在保存…`; after success, show `旁白修改已保存`. If persistence fails, keep the editor text and show `无法保存旁白` with `修改仍保留在编辑器中。请再试一次。`.
+- Analysis shows an indeterminate progress track with real preparation, cache-check, Agent, validation, and saving phase text. Ordered `ProductionEvent` updates travel from Utility through Main and preload while the `runSourceAnalysis` request itself remains pending until the terminal snapshot.
+- Schema and semantic validation problems use concise Chinese copy and offer `再试一次`; a resource-limit problem instead explains that the Source must be shortened and offers `替换原文`.
+- Source replacement, Profile/Schema changes, executable/model/runtime changes, and provider-default application restart can make an existing result stale. Use `分析结果需要更新` with `剧本、分析设置或运行环境已变化。请重新分析。` Failed re-analysis preserves the previous readable result and any unsaved local edit.
+- Source spans shown in the inspector address the original text by UTF-16 code units; UI copy never calls them byte offsets. Resource-limit, Schema, and semantic validation failures never expose validator details or raw exceptions.
 
 ### Narration stage
 

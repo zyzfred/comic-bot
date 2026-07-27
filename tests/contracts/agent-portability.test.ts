@@ -16,7 +16,7 @@ test("a portable Agent Profile references local capabilities without embedding h
 test("a portable Agent Profile keeps its result contract inside the Project", async () => {
   const validate = await compileAgentProfileSchema();
   const document = portableAgentProfiles(
-    "/Users/creator/contracts/script-analysis.schema.json"
+    "/Users/creator/contracts/script-analysis.schema.json",
   );
 
   expect(validate(document)).toBe(false);
@@ -25,7 +25,7 @@ test("a portable Agent Profile keeps its result contract inside the Project", as
 test("an Agent Profile limits its result contract path length", async () => {
   const validate = await compileAgentProfileSchema();
   const document = portableAgentProfiles(
-    `agents/schemas/${"a".repeat(500)}.json`
+    `agents/schemas/${"a".repeat(500)}.json`,
   );
 
   expect(validate(document)).toBe(false);
@@ -58,8 +58,7 @@ test("an Agent Profile limits its display label length", async () => {
 test("an Agent Profile limits its CLI Installation ID length", async () => {
   const validate = await compileAgentProfileSchema();
   const document = portableAgentProfiles();
-  document.profiles[0]!.runner.installationId =
-    `cli_installation_${"a".repeat(129)}`;
+  document.profiles[0]!.runner.installationId = `cli_installation_${"a".repeat(129)}`;
 
   expect(validate(document)).toBe(false);
 });
@@ -114,7 +113,7 @@ test("Agent Profiles limit the number of profiles in one Project", async () => {
   const profile = document.profiles[0]!;
   document.profiles = Array.from({ length: 65 }, (_, index) => ({
     ...structuredClone(profile),
-    id: `agent_profile_${index}`
+    id: `agent_profile_${index}`,
   }));
 
   expect(validate(document)).toBe(false);
@@ -126,7 +125,7 @@ test("an Agent Profile limits its Skill bindings", async () => {
   const skill = document.profiles[0]!.skills[0]!;
   document.profiles[0]!.skills = Array.from({ length: 33 }, (_, index) => ({
     ...skill,
-    id: `skill-${index}`
+    id: `skill-${index}`,
   }));
 
   expect(validate(document)).toBe(false);
@@ -137,7 +136,7 @@ test("an Agent Profile limits its Secret Slot requirements", async () => {
   const document = portableAgentProfiles();
   document.profiles[0]!.secretSlotIds = Array.from(
     { length: 33 },
-    (_, index) => `secret_slot_${index}`
+    (_, index) => `secret_slot_${index}`,
   );
 
   expect(validate(document)).toBe(false);
@@ -146,9 +145,7 @@ test("an Agent Profile limits its Secret Slot requirements", async () => {
 test("an Agent Profile limits each Secret Slot ID length", async () => {
   const validate = await compileAgentProfileSchema();
   const document = portableAgentProfiles();
-  document.profiles[0]!.secretSlotIds = [
-    `secret_slot_${"a".repeat(129)}`
-  ];
+  document.profiles[0]!.secretSlotIds = [`secret_slot_${"a".repeat(129)}`];
 
   expect(validate(document)).toBe(false);
 });
@@ -212,31 +209,40 @@ test("an Agent Run rejects a path-like Secret Slot ID", async () => {
 
 test("a portable Agent Profile rejects host paths and secret environment grants", async () => {
   const validate = await compileAgentProfileSchema();
-  const cases: Array<[
-    string,
-    (profile: Record<string, unknown>) => void
-  ]> = [
-    ["executable path", (profile) => {
-      const runner = profile.runner as Record<string, unknown>;
-      runner.executable = "/opt/homebrew/bin/codex";
-    }],
-    ["Skill path", (profile) => {
-      const skills = profile.skills as Array<Record<string, unknown>>;
-      skills[0]!.path = "/Users/creator/.agents/skills/editor";
-    }],
-    ["working directory path", (profile) => {
-      const runner = profile.runner as Record<string, unknown>;
-      runner.workingDirectoryPolicy = "custom";
-      runner.customWorkingDirectory = "/Users/creator/project";
-    }],
-    ["secret environment grant", (profile) => {
-      profile.secretBindings = [
-        {
-          environmentVariable: "CODEX_API_KEY",
-          secretSlotId: "secret_slot_codex_api_key"
-        }
-      ];
-    }]
+  const cases: Array<[string, (profile: Record<string, unknown>) => void]> = [
+    [
+      "executable path",
+      (profile) => {
+        const runner = profile.runner as Record<string, unknown>;
+        runner.executable = "/opt/homebrew/bin/codex";
+      },
+    ],
+    [
+      "Skill path",
+      (profile) => {
+        const skills = profile.skills as Array<Record<string, unknown>>;
+        skills[0]!.path = "/Users/creator/.agents/skills/editor";
+      },
+    ],
+    [
+      "working directory path",
+      (profile) => {
+        const runner = profile.runner as Record<string, unknown>;
+        runner.workingDirectoryPolicy = "custom";
+        runner.customWorkingDirectory = "/Users/creator/project";
+      },
+    ],
+    [
+      "secret environment grant",
+      (profile) => {
+        profile.secretBindings = [
+          {
+            environmentVariable: "CODEX_API_KEY",
+            secretSlotId: "secret_slot_codex_api_key",
+          },
+        ];
+      },
+    ],
   ];
 
   for (const [label, mutate] of cases) {
@@ -263,6 +269,17 @@ test("an Agent Profile limits each Skill ID length", async () => {
   expect(validate(document)).toBe(false);
 });
 
+test.each(["Uppercase", "under_score", "s".repeat(128)])(
+  "an Agent Profile keeps accepting a legacy Skill ID: %s",
+  async (skillId) => {
+    const validate = await compileAgentProfileSchema();
+    const document = portableAgentProfiles();
+    document.profiles[0]!.skills[0]!.id = skillId;
+
+    expect(validate(document)).toBe(true);
+  },
+);
+
 test("an Agent Run rejects a path-like Skill ID", async () => {
   const validate = await compileAgentRunSchema();
   const document = portableAgentRun();
@@ -270,6 +287,25 @@ test("an Agent Run rejects a path-like Skill ID", async () => {
 
   expect(validate(document)).toBe(false);
 });
+
+test("an Agent Run limits each Skill ID length", async () => {
+  const validate = await compileAgentRunSchema();
+  const document = portableAgentRun();
+  document.skills[0]!.id = "s".repeat(129);
+
+  expect(validate(document)).toBe(false);
+});
+
+test.each(["Uppercase", "under_score", "trailing-", "s".repeat(128)])(
+  "an Agent Run accepts a safe legacy Profile v1 Skill ID: %s",
+  async (skillId) => {
+    const validate = await compileAgentRunSchema();
+    const document = portableAgentRun();
+    document.skills[0]!.id = skillId;
+
+    expect(validate(document)).toBe(true);
+  },
+);
 
 test("an Agent Run rejects an absolute output path", async () => {
   const validate = await compileAgentRunSchema();
@@ -280,7 +316,7 @@ test("an Agent Run rejects an absolute output path", async () => {
     relativePath: "/Users/creator/result.json",
     sha256: "c".repeat(64),
     schemaId: "result-contract",
-    valid: true
+    valid: true,
   };
 
   expect(validate(document)).toBe(false);
@@ -311,7 +347,7 @@ test("a Source Script Analysis rejects a path-like Agent Run ID", async () => {
 
 async function compileAgentProfileSchema() {
   const schema = JSON.parse(
-    await readFile("docs/schemas/agent-profile.schema.json", "utf8")
+    await readFile("docs/schemas/agent-profile.schema.json", "utf8"),
   ) as object;
   const ajv = new Ajv2020({ allErrors: true, strict: true });
   addFormats(ajv);
@@ -320,7 +356,7 @@ async function compileAgentProfileSchema() {
 
 async function compileAgentRunSchema() {
   const schema = JSON.parse(
-    await readFile("docs/schemas/agent-run.schema.json", "utf8")
+    await readFile("docs/schemas/agent-run.schema.json", "utf8"),
   ) as object;
   const ajv = new Ajv2020({ allErrors: true, strict: true });
   addFormats(ajv);
@@ -329,7 +365,7 @@ async function compileAgentRunSchema() {
 
 async function compileScriptAnalysisSchema() {
   const schema = JSON.parse(
-    await readFile("docs/schemas/script-analysis.schema.json", "utf8")
+    await readFile("docs/schemas/script-analysis.schema.json", "utf8"),
   ) as object;
   const ajv = new Ajv2020({ allErrors: true, strict: true });
   addFormats(ajv);
@@ -338,7 +374,7 @@ async function compileScriptAnalysisSchema() {
 
 function portableScriptAnalysis() {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     sourceId: "source_contract",
     sourceSha256: "d".repeat(64),
     agentRunId: "agent_run_script_analysis",
@@ -351,49 +387,88 @@ function portableScriptAnalysis() {
         content: "可旁白内容",
         sourceSpan: {
           startCharacter: 0,
-          endCharacter: 6
-        }
-      }
+          endCharacter: 6,
+        },
+      },
     ],
     narrationText: "可旁白内容",
-    storyBeats: [],
-    boundaryCandidates: [],
-    protagonistCandidates: []
+    narrationUnits: [
+      {
+        id: "narration_unit_1",
+        text: "可旁白内容",
+        kind: "sentence",
+        sourceSpan: {
+          startCharacter: 0,
+          endCharacter: 6,
+        },
+      },
+    ],
+    storyBeats: [
+      {
+        id: "story_beat_1",
+        summary: "可旁白内容",
+        kind: "setup",
+        sourceSpan: { startCharacter: 0, endCharacter: 6 },
+        importance: 0.8,
+      },
+    ],
+    boundaryCandidates: [
+      {
+        id: "boundary_1",
+        afterNarrationUnitId: "narration_unit_1",
+        storyCompleteness: 1,
+        reason: "正文在此完整结束",
+      },
+    ],
+    protagonistCandidates: [],
   };
 }
 
 function portableAgentRun() {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: "agent_run_portable_contract",
+    projectId: "project_portable_contract",
     profileId: "agent_profile_script_editor",
     role: "script_editor",
+    attempt: 1,
     status: "succeeded",
     startedAt: "2026-07-27T00:00:00.000Z",
     finishedAt: "2026-07-27T00:01:00.000Z",
+    profileSha256: "c".repeat(64),
+    outputSchemaSha256: "d".repeat(64),
+    promptSha256: "e".repeat(64),
     runner: {
       kind: "codex",
       installationId: "cli_installation_codex_default",
       version: "0.1.0",
-      argumentsRedacted: ["exec", "--json"]
+      adapterVersion: "staticcomic-batch/v1",
+      executionFingerprint: "f".repeat(64),
+      argumentsRedacted: ["<redacted>", "<redacted>"],
     },
     model: "provider_default",
     skills: [
       {
         id: "staticcomic-script-editor",
-        sha256: "a".repeat(64)
-      }
+        sha256: "a".repeat(64),
+      },
     ],
     inputHashes: {
-      source: "b".repeat(64)
+      source: "b".repeat(64),
+    },
+    output: {
+      relativePath: "sources/analysis/source_contract.analysis.json",
+      sha256: "c".repeat(64),
+      schemaId: "script-analysis/v2",
+      valid: true,
     },
     eventsPath: "agents/runs/agent_run_portable_contract.events.jsonl",
-    secretSlotIds: ["secret_slot_codex_api_key"]
+    secretSlotIds: ["secret_slot_codex_api_key"],
   };
 }
 
 function portableAgentProfiles(
-  outputSchemaPath = "agents/schemas/script-analysis.schema.json"
+  outputSchemaPath = "agents/schemas/script-analysis.schema.json",
 ) {
   return {
     schemaVersion: 1,
@@ -409,28 +484,28 @@ function portableAgentProfiles(
           mode: "batch",
           workingDirectoryPolicy: "isolated_stage",
           structuredOutput: "jsonl_and_schema",
-          sessionResume: false
+          sessionResume: false,
         },
         model: {
           strategy: "provider_default",
-          reasoningEffort: "provider_default"
+          reasoningEffort: "provider_default",
         },
         skills: [
           {
             id: "staticcomic-script-editor",
             sha256: "a".repeat(64),
-            invocation: "explicit"
-          }
+            invocation: "explicit",
+          },
         ],
         promptTemplate: "整理叙事文本并返回结构化结果。",
         outputSchemaPath,
         permissions: {
           filesystem: "stage_workspace_write",
-          network: "provider_only"
+          network: "provider_only",
         },
         secretSlotIds: ["secret_slot_codex_api_key"],
-        timeoutSeconds: 600
-      }
-    ]
+        timeoutSeconds: 600,
+      },
+    ],
   };
 }

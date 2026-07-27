@@ -6,9 +6,14 @@ import { expect, test } from "vitest";
 import { parse } from "yaml";
 
 import type { ProjectManifest } from "../../src/project-store/project-manifest";
+import { assertProjectDocument } from "../../src/project-store/project-document";
 
 interface DeliveryDag {
   nodes: Array<{ ticket: unknown }>;
+}
+
+interface ProductionDag {
+  resource_limits: Record<string, number>;
 }
 
 const schemaValidNonDefaultProject = {
@@ -53,11 +58,19 @@ const schemaValidNonDefaultProject = {
   sources: [
     {
       id: "source_contract",
-      relativePath: "sources/contract.txt",
+      relativePath: `sources/source_contract.${"a".repeat(64)}.txt`,
       originalFilename: "contract.txt",
       sha256: "a".repeat(64),
       importedAt: "2026-07-27T00:00:00.000Z",
-      analysisPath: "sources/analysis/contract.json"
+      analysisPath:
+        `sources/analysis/source_contract.${"b".repeat(64)}.` +
+        `${"c".repeat(64)}.analysis.json`,
+      analysisCacheKey: "b".repeat(64),
+      analysisConfigurationKey: "d".repeat(64),
+      narrationOverridePath:
+        `sources/narration/source_contract.${"a".repeat(64)}.` +
+        `${"e".repeat(64)}.txt`,
+      narrationOverrideSha256: "e".repeat(64)
     }
   ],
   episodes: [
@@ -134,6 +147,44 @@ test("every JSON Schema compiles and the published examples validate", async () 
   }
 });
 
+test("DAG state accepts every resource class declared by the production DAG", async () => {
+  const schema = JSON.parse(
+    await readFile("docs/schemas/dag-state.schema.json", "utf8")
+  ) as object;
+  const productionDag = parse(
+    await readFile("docs/production-dag.yaml", "utf8")
+  ) as ProductionDag;
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  addFormats(ajv);
+  const validate = ajv.compile(schema);
+  const document = {
+    schemaVersion: 1,
+    graphVersion: "static-comic-production-v1",
+    projectId: "project_schema_contract",
+    revision: 1,
+    updatedAt: "2026-07-28T00:00:00.000Z",
+    nodes: Object.keys(productionDag.resource_limits).map(
+      (resourceClass, index) => ({
+        id: `node_resource_${index}`,
+        type: "project.open_or_create",
+        version: 1,
+        scope: { projectId: "project_schema_contract" },
+        dependencies: [],
+        status: "ready",
+        executor: "local",
+        resourceClass,
+        inputHashes: {},
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 1
+      })
+    ),
+    pendingInteractions: []
+  };
+
+  expect(validate(document), JSON.stringify(validate.errors)).toBe(true);
+});
+
 test("the Project Manifest type accepts non-default values allowed by its JSON Schema", async () => {
   const projectSchema = JSON.parse(
     await readFile("docs/schemas/project.schema.json", "utf8")
@@ -171,3 +222,54 @@ test.each([
     expect(validate(document)).toBe(false);
   }
 );
+
+test.each([
+  [
+    "duplicate Source IDs",
+    (document: ProjectManifest) => {
+      document.sources.push(structuredClone(document.sources[0]!));
+    }
+  ],
+  [
+    "a Source path whose ID does not match its record",
+    (document: ProjectManifest) => {
+      document.sources[0]!.relativePath =
+        `sources/source_other.${document.sources[0]!.sha256}.txt`;
+    }
+  ],
+  [
+    "an Analysis path whose cache key does not match its record",
+    (document: ProjectManifest) => {
+      document.sources[0]!.analysisPath =
+        `sources/analysis/source_contract.${"d".repeat(64)}.` +
+        `${"c".repeat(64)}.analysis.json`;
+    }
+  ],
+  [
+    "an unpaired Narration Override checksum",
+    (document: ProjectManifest) => {
+      delete document.sources[0]!.narrationOverridePath;
+    }
+  ],
+  [
+    "a Narration Override path for a different Source revision",
+    (document: ProjectManifest) => {
+      document.sources[0]!.narrationOverridePath =
+        `sources/narration/source_contract.${"f".repeat(64)}.` +
+        `${document.sources[0]!.narrationOverrideSha256}.txt`;
+    }
+  ],
+  [
+    "an Episode that references a missing Source",
+    (document: ProjectManifest) => {
+      document.episodes[0]!.sourceId = "source_missing";
+    }
+  ]
+] as const)("the Project document rejects %s", (_label, mutate) => {
+  const document = structuredClone(schemaValidNonDefaultProject);
+  mutate(document);
+
+  expect(() => assertProjectDocument(document)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" })
+  );
+});

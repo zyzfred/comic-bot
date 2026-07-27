@@ -14,8 +14,8 @@ Build and verify the complete macOS functional prototype described by `.scratch/
 
 ## Current checkpoint
 
-- Ticket 01 is complete: the packaged Electron app creates and reopens a portable Project through the Production Engine.
-- The current legal delivery frontier is Ticket 02: encrypted secrets and CLI capability discovery.
+- Tickets 01–03 are complete: the packaged Electron app creates and reopens a portable Project, protects local settings, discovers CLI capabilities, imports immutable Source revisions, and completes validated Script Analysis through the batch boundary.
+- The current legal delivery frontiers are Ticket 04 (MiniMax narration) and Ticket 06 (Character Designs). Keep each ticket on its own red-green cycle and commit.
 
 ## Required first command sequence
 
@@ -23,7 +23,7 @@ Build and verify the complete macOS functional prototype described by `.scratch/
 git status
 git log --oneline --decorate -10
 read AGENTS.md and CONTEXT.md
-open .scratch/static-comic-studio/issues/02-secrets-cli-capabilities.md
+open .scratch/static-comic-studio/issues/04-minimax-narration.md
 invoke the TDD skill
 ```
 
@@ -46,4 +46,4 @@ invoke the TDD skill
 - Do not add a database.
 - Do not add AI candidate ranking, supporting-character reference systems, multi-voice acting, or automatic script expansion.
 - Do not make Codex app-server an architectural dependency.
-- Do not rebuild Ticket 01 unless a regression test proves a released behavior is broken.
+- Do not rebuild Tickets 01–03 unless a regression test proves a released behavior is broken.

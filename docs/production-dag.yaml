@@ -40,7 +40,7 @@ nodes:
     resource: agent
     blocked_by: [P10]
     fan_out: per_source_script
-    cache_key: [source_sha256, agent_profile_sha256, output_schema_version]
+    cache_key: [source_sha256, agent_profile_sha256, output_schema_sha256, runtime_execution_fingerprint, contract_version]
     outputs: [script_analysis]
   - id: P30
     type: characters.extract

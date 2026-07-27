@@ -1,0 +1,579 @@
+import Ajv2020 from "ajv/dist/2020.js";
+
+import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
+import type { ProductionStageStates } from "./production-contract";
+
+export const SCRIPT_ANALYSIS_LIMITS = {
+  sourceCharacters: 2_000_000,
+  sourceLines: 200_000,
+  sourceLineCharacters: 200_000,
+  sections: 4_096,
+  narrationUnits: 50_000,
+  storyBeats: 20_000,
+  boundaryCandidates: 20_000,
+  warnings: 1_024,
+  documentNodes: 250_000,
+  documentStringCharacters: 8_000_000,
+  documentDepth: 16,
+} as const;
+
+export interface SourceSpan {
+  startCharacter: number;
+  endCharacter: number;
+}
+
+export interface ScriptSection {
+  id: string;
+  kind: "hook" | "body" | "ending_hook" | "other";
+  heading: string;
+  headingNarrated: false;
+  content: string;
+  sourceSpan: SourceSpan;
+}
+
+export interface ScriptStructure {
+  sections: ScriptSection[];
+  narrationText: string;
+}
+
+export interface NarrationUnit {
+  id: string;
+  text: string;
+  kind: "sentence" | "dialogue" | "paragraph_break";
+  sourceSpan: SourceSpan;
+  pauseAfterSeconds?: number;
+}
+
+export interface StoryBeat {
+  id: string;
+  summary: string;
+  kind:
+    | "hook"
+    | "setup"
+    | "escalation"
+    | "turn"
+    | "climax"
+    | "resolution"
+    | "ending_hook"
+    | "transition";
+  sourceSpan: SourceSpan;
+  importance: number;
+}
+
+export interface BoundaryCandidate {
+  id: string;
+  afterNarrationUnitId: string;
+  storyCompleteness: number;
+  reason: string;
+  endsWithHook?: boolean;
+}
+
+export interface ProtagonistCandidate {
+  name: string;
+  aliases: string[];
+  evidence: SourceSpan[];
+  confidence: number;
+}
+
+export interface ScriptAnalysisDocument extends ScriptStructure {
+  schemaVersion: 2;
+  sourceId: string;
+  sourceSha256: string;
+  agentRunId: string;
+  narrationUnits: NarrationUnit[];
+  storyBeats: StoryBeat[];
+  boundaryCandidates: BoundaryCandidate[];
+  protagonistCandidates: ProtagonistCandidate[];
+  warnings?: string[];
+}
+
+export type SourceAnalysisStatus =
+  "ready" | "running" | "complete" | "stale" | "failed";
+
+export interface SourceScriptProjection {
+  id: string;
+  relativePath: string;
+  originalFilename: string;
+  sha256: string;
+  importedAt: string;
+  analysisPath?: string;
+  analysisStatus: SourceAnalysisStatus;
+}
+
+export interface ProjectSourcesSnapshot {
+  revision: string;
+  sources: SourceScriptProjection[];
+  stageStates?: ProductionStageStates;
+}
+
+export interface SourceAnalysisProblem {
+  code: string;
+  messageKey: string;
+  retryable: boolean;
+}
+
+export interface SourceAnalysisSnapshot {
+  sourceId: string;
+  status: SourceAnalysisStatus;
+  analysis: ScriptAnalysisDocument | null;
+  effectiveNarrationText?: string | null;
+  problem: SourceAnalysisProblem | null;
+}
+
+export interface ScriptAnalysisExpectations {
+  sourceId: string;
+  sourceSha256: string;
+  agentRunId: string;
+  sourceText: string;
+}
+
+export class ScriptAnalysisContractProblem extends Error {
+  constructor(
+    readonly code:
+      | "script_analysis.resource_limit"
+      | "script_analysis.schema_invalid"
+      | "script_analysis.semantic_invalid",
+    readonly issues: readonly string[] = [],
+  ) {
+    super(code);
+    this.name = "ScriptAnalysisContractProblem";
+  }
+}
+
+interface SourceLine {
+  start: number;
+  end: number;
+  next: number;
+  text: string;
+}
+
+interface HeadingLine {
+  lineIndex: number;
+  heading: string;
+  kind: ScriptSection["kind"];
+}
+
+const ajv = new Ajv2020({ allErrors: true, strict: true });
+const validateScriptAnalysis =
+  ajv.compile<ScriptAnalysisDocument>(scriptAnalysisSchema);
+
+export function extractScriptStructure(sourceText: string): ScriptStructure {
+  if (sourceText.length > SCRIPT_ANALYSIS_LIMITS.sourceCharacters) {
+    throw new ScriptAnalysisContractProblem("script_analysis.resource_limit", [
+      "sourceCharacters",
+    ]);
+  }
+
+  const lines = sourceLines(sourceText);
+  const headings: HeadingLine[] = [];
+  for (const [lineIndex, line] of lines.entries()) {
+    const heading = parseHeading(line.text);
+    if (heading !== null) {
+      headings.push({ lineIndex, ...heading });
+      if (headings.length > SCRIPT_ANALYSIS_LIMITS.sections) {
+        throw new ScriptAnalysisContractProblem(
+          "script_analysis.resource_limit",
+          ["sections"],
+        );
+      }
+    }
+  }
+
+  const sections: ScriptSection[] = [];
+  const firstHeadingLine = headings[0]?.lineIndex ?? lines.length;
+  appendSection(sections, sourceText, lines, 0, firstHeadingLine, "", "body");
+
+  for (const [headingIndex, heading] of headings.entries()) {
+    const nextHeadingLine =
+      headings[headingIndex + 1]?.lineIndex ?? lines.length;
+    appendSection(
+      sections,
+      sourceText,
+      lines,
+      heading.lineIndex + 1,
+      nextHeadingLine,
+      heading.heading,
+      heading.kind,
+    );
+  }
+
+  if (sections.length > SCRIPT_ANALYSIS_LIMITS.sections) {
+    throw new ScriptAnalysisContractProblem("script_analysis.resource_limit", [
+      "sections",
+    ]);
+  }
+
+  return {
+    sections,
+    narrationText: sections.map(({ content }) => content).join("\n\n"),
+  };
+}
+
+export function assertValidScriptAnalysis(
+  value: unknown,
+  expectations: ScriptAnalysisExpectations,
+): ScriptAnalysisDocument {
+  assertExplicitCollectionBudgets(value);
+  assertDocumentBudget(value);
+  if (!validateScriptAnalysis(value)) {
+    throw new ScriptAnalysisContractProblem("script_analysis.schema_invalid", [
+      ...(validateScriptAnalysis.errors ?? []).map(
+        ({ instancePath, keyword }) => `${instancePath || "/"}:${keyword}`,
+      ),
+    ]);
+  }
+
+  assertSemanticValidity(value, expectations);
+  return value;
+}
+
+function assertExplicitCollectionBudgets(value: unknown): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return;
+  }
+  const document = value as Record<string, unknown>;
+  for (const [field, limit] of [
+    ["sections", SCRIPT_ANALYSIS_LIMITS.sections],
+    ["narrationUnits", SCRIPT_ANALYSIS_LIMITS.narrationUnits],
+    ["storyBeats", SCRIPT_ANALYSIS_LIMITS.storyBeats],
+    ["boundaryCandidates", SCRIPT_ANALYSIS_LIMITS.boundaryCandidates],
+    ["warnings", SCRIPT_ANALYSIS_LIMITS.warnings],
+  ] as const) {
+    const collection = document[field];
+    if (Array.isArray(collection) && collection.length > limit) {
+      throw new ScriptAnalysisContractProblem(
+        "script_analysis.resource_limit",
+        [field],
+      );
+    }
+  }
+}
+
+function sourceLines(sourceText: string): SourceLine[] {
+  const lines: SourceLine[] = [];
+  let start = 0;
+  while (start < sourceText.length) {
+    let end = start;
+    while (
+      end < sourceText.length &&
+      sourceText[end] !== "\n" &&
+      sourceText[end] !== "\r"
+    ) {
+      end += 1;
+    }
+    let next = end;
+    if (sourceText[next] === "\r") {
+      next += 1;
+      if (sourceText[next] === "\n") {
+        next += 1;
+      }
+    } else if (sourceText[next] === "\n") {
+      next += 1;
+    }
+    lines.push({ start, end, next, text: sourceText.slice(start, end) });
+    if (
+      lines.length > SCRIPT_ANALYSIS_LIMITS.sourceLines ||
+      end - start > SCRIPT_ANALYSIS_LIMITS.sourceLineCharacters
+    ) {
+      throw new ScriptAnalysisContractProblem(
+        "script_analysis.resource_limit",
+        ["sourceLines"],
+      );
+    }
+    start = next;
+  }
+  return lines;
+}
+
+function parseHeading(
+  line: string,
+): Pick<HeadingLine, "heading" | "kind"> | null {
+  const match = /^【([^】\r\n]+)】\s*([:：]?)$/u.exec(line.trim());
+  if (match === null) {
+    return null;
+  }
+  const label = match[1]!.trim();
+  if (label.length === 0 || label.length > 256) {
+    throw new ScriptAnalysisContractProblem("script_analysis.resource_limit", [
+      "heading",
+    ]);
+  }
+  const colon = match[2] ?? "";
+  return {
+    heading: `【${label}】${colon}`,
+    kind: sectionKind(label),
+  };
+}
+
+function sectionKind(label: string): ScriptSection["kind"] {
+  const canonical = label.replace(/\s+/gu, "").toLocaleLowerCase("en-US");
+  if (canonical === "爆款hook") {
+    return "hook";
+  }
+  if (canonical === "改写后小说内容" || canonical === "body") {
+    return "body";
+  }
+  if (canonical === "结尾钩子") {
+    return "ending_hook";
+  }
+  return "other";
+}
+
+function appendSection(
+  sections: ScriptSection[],
+  sourceText: string,
+  lines: readonly SourceLine[],
+  fromLine: number,
+  toLine: number,
+  heading: string,
+  kind: ScriptSection["kind"],
+): void {
+  let first = fromLine;
+  while (first < toLine && lines[first]!.text.trim().length === 0) {
+    first += 1;
+  }
+  let last = toLine - 1;
+  while (last >= first && lines[last]!.text.trim().length === 0) {
+    last -= 1;
+  }
+  if (last < first) {
+    return;
+  }
+
+  const startCharacter = lines[first]!.start;
+  const endCharacter = lines[last]!.end;
+  const content = normalizeLineFeeds(
+    sourceText.slice(startCharacter, endCharacter),
+  );
+  sections.push({
+    id: `section_${sections.length + 1}`,
+    kind,
+    heading,
+    headingNarrated: false,
+    content,
+    sourceSpan: { startCharacter, endCharacter },
+  });
+}
+
+function normalizeLineFeeds(value: string): string {
+  return value.replace(/\r\n?/gu, "\n");
+}
+
+function assertDocumentBudget(value: unknown): void {
+  let nodes = 0;
+  let stringCharacters = 0;
+  const ancestors = new WeakSet<object>();
+
+  const visit = (candidate: unknown, depth: number): void => {
+    nodes += 1;
+    if (
+      nodes > SCRIPT_ANALYSIS_LIMITS.documentNodes ||
+      depth > SCRIPT_ANALYSIS_LIMITS.documentDepth
+    ) {
+      throw new ScriptAnalysisContractProblem(
+        "script_analysis.resource_limit",
+        ["document"],
+      );
+    }
+    if (typeof candidate === "string") {
+      stringCharacters += candidate.length;
+      if (stringCharacters > SCRIPT_ANALYSIS_LIMITS.documentStringCharacters) {
+        throw new ScriptAnalysisContractProblem(
+          "script_analysis.resource_limit",
+          ["documentStrings"],
+        );
+      }
+      return;
+    }
+    if (candidate === null || typeof candidate !== "object") {
+      return;
+    }
+    if (ancestors.has(candidate)) {
+      throw new ScriptAnalysisContractProblem(
+        "script_analysis.schema_invalid",
+        ["circular"],
+      );
+    }
+    ancestors.add(candidate);
+    if (Array.isArray(candidate)) {
+      for (const entry of candidate) {
+        visit(entry, depth + 1);
+      }
+    } else {
+      for (const entry of Object.values(candidate)) {
+        visit(entry, depth + 1);
+      }
+    }
+    ancestors.delete(candidate);
+  };
+
+  visit(value, 0);
+}
+
+function assertSemanticValidity(
+  document: ScriptAnalysisDocument,
+  expectations: ScriptAnalysisExpectations,
+): void {
+  const issues: string[] = [];
+  if (document.sourceId !== expectations.sourceId) {
+    issues.push("sourceId");
+  }
+  if (document.sourceSha256 !== expectations.sourceSha256) {
+    issues.push("sourceSha256");
+  }
+  if (document.agentRunId !== expectations.agentRunId) {
+    issues.push("agentRunId");
+  }
+
+  const canonical = extractScriptStructure(expectations.sourceText);
+  if (!sameSections(document.sections, canonical.sections)) {
+    issues.push("sections");
+  }
+  if (document.narrationText !== canonical.narrationText) {
+    issues.push("narrationText");
+  }
+
+  const allIds = new Set<string>();
+  const recordId = (id: string): void => {
+    if (allIds.has(id)) {
+      issues.push("duplicateId");
+    }
+    allIds.add(id);
+  };
+  for (const section of document.sections) {
+    recordId(section.id);
+  }
+  for (const unit of document.narrationUnits) {
+    recordId(unit.id);
+  }
+  for (const beat of document.storyBeats) {
+    recordId(beat.id);
+  }
+  for (const boundary of document.boundaryCandidates) {
+    recordId(boundary.id);
+  }
+
+  const sourceLength = expectations.sourceText.length;
+  const assertSpan = (span: SourceSpan): void => {
+    if (
+      span.endCharacter <= span.startCharacter ||
+      span.endCharacter > sourceLength
+    ) {
+      issues.push("sourceSpan");
+    }
+  };
+  for (const section of document.sections) {
+    assertSpan(section.sourceSpan);
+  }
+  let previousNarrationUnitEnd = -1;
+  let canonicalSectionIndex = 0;
+  const coveredNarrationCharacters = new Uint8Array(sourceLength);
+  for (const unit of document.narrationUnits) {
+    assertSpan(unit.sourceSpan);
+    if (unit.sourceSpan.startCharacter < previousNarrationUnitEnd) {
+      issues.push("narrationUnitOrder");
+    }
+    previousNarrationUnitEnd = unit.sourceSpan.endCharacter;
+    while (
+      canonicalSectionIndex < canonical.sections.length &&
+      canonical.sections[canonicalSectionIndex]!.sourceSpan.endCharacter <=
+        unit.sourceSpan.startCharacter
+    ) {
+      canonicalSectionIndex += 1;
+    }
+    const containingSection = canonical.sections[canonicalSectionIndex];
+    if (
+      containingSection === undefined ||
+      unit.sourceSpan.startCharacter <
+        containingSection.sourceSpan.startCharacter ||
+      unit.sourceSpan.endCharacter > containingSection.sourceSpan.endCharacter
+    ) {
+      issues.push("narrationUnitScope");
+    } else {
+      coveredNarrationCharacters.fill(
+        1,
+        unit.sourceSpan.startCharacter,
+        unit.sourceSpan.endCharacter,
+      );
+    }
+    if (
+      unit.sourceSpan.endCharacter <= sourceLength &&
+      normalizeLineFeeds(
+        expectations.sourceText.slice(
+          unit.sourceSpan.startCharacter,
+          unit.sourceSpan.endCharacter,
+        ),
+      ) !== unit.text
+    ) {
+      issues.push("narrationUnitText");
+    }
+  }
+  for (const section of canonical.sections) {
+    for (
+      let index = section.sourceSpan.startCharacter;
+      index < section.sourceSpan.endCharacter;
+      index += 1
+    ) {
+      if (
+        coveredNarrationCharacters[index] !== 1 &&
+        !/\s/u.test(expectations.sourceText[index] ?? "")
+      ) {
+        issues.push("narrationUnitCoverage");
+        break;
+      }
+    }
+  }
+  for (const beat of document.storyBeats) {
+    assertSpan(beat.sourceSpan);
+  }
+  for (const protagonist of document.protagonistCandidates) {
+    for (const evidence of protagonist.evidence) {
+      assertSpan(evidence);
+    }
+  }
+
+  const narrationUnitIds = new Set(document.narrationUnits.map(({ id }) => id));
+  for (const boundary of document.boundaryCandidates) {
+    if (!narrationUnitIds.has(boundary.afterNarrationUnitId)) {
+      issues.push("boundaryReference");
+    }
+  }
+  if (
+    !document.boundaryCandidates.some(
+      ({ afterNarrationUnitId }) =>
+        afterNarrationUnitId === document.narrationUnits.at(-1)?.id,
+    )
+  ) {
+    issues.push("endingBoundary");
+  }
+
+  if (issues.length > 0) {
+    throw new ScriptAnalysisContractProblem(
+      "script_analysis.semantic_invalid",
+      [...new Set(issues)],
+    );
+  }
+}
+
+function sameSections(
+  actual: readonly ScriptSection[],
+  expected: readonly ScriptSection[],
+): boolean {
+  return (
+    actual.length === expected.length &&
+    actual.every((section, index) => {
+      const canonical = expected[index];
+      return (
+        canonical !== undefined &&
+        section.id === canonical.id &&
+        section.kind === canonical.kind &&
+        section.heading === canonical.heading &&
+        section.headingNarrated === canonical.headingNarrated &&
+        section.content === canonical.content &&
+        section.sourceSpan.startCharacter ===
+          canonical.sourceSpan.startCharacter &&
+        section.sourceSpan.endCharacter === canonical.sourceSpan.endCharacter
+      );
+    })
+  );
+}

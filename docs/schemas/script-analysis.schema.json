@@ -4,42 +4,77 @@
   "title": "Source Script Analysis",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "sourceId", "sourceSha256", "agentRunId", "sections", "narrationText", "storyBeats", "boundaryCandidates", "protagonistCandidates"],
+  "required": [
+    "schemaVersion",
+    "sourceId",
+    "sourceSha256",
+    "agentRunId",
+    "sections",
+    "narrationText",
+    "narrationUnits",
+    "storyBeats",
+    "boundaryCandidates",
+    "protagonistCandidates"
+  ],
   "properties": {
-    "schemaVersion": { "const": 1 },
-    "sourceId": { "type": "string", "pattern": "^source_" },
+    "schemaVersion": { "const": 2 },
+    "sourceId": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9_-]+$"
+    },
     "sourceSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "agentRunId": {
       "type": "string",
-      "pattern": "^agent_run_[A-Za-z0-9_-]+$"
+      "maxLength": 160,
+      "pattern": "^agent_run_[A-Za-z0-9_-]{1,150}$"
     },
     "sections": {
       "type": "array",
       "minItems": 1,
+      "maxItems": 4096,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "kind", "heading", "headingNarrated", "content", "sourceSpan"],
+        "required": [
+          "id",
+          "kind",
+          "heading",
+          "headingNarrated",
+          "content",
+          "sourceSpan"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^section_" },
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^section_[A-Za-z0-9_-]+$"
+          },
           "kind": { "enum": ["hook", "body", "ending_hook", "other"] },
-          "heading": { "type": "string" },
+          "heading": { "type": "string", "maxLength": 512 },
           "headingNarrated": { "const": false },
-          "content": { "type": "string" },
+          "content": { "type": "string", "maxLength": 2000000 },
           "sourceSpan": { "$ref": "#/$defs/sourceSpan" }
         }
       }
     },
-    "narrationText": { "type": "string", "minLength": 1 },
+    "narrationText": { "type": "string", "minLength": 1, "maxLength": 2000000 },
     "narrationUnits": {
       "type": "array",
+      "minItems": 1,
+      "maxItems": 50000,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "text", "kind", "sourceSpan"],
         "properties": {
-          "id": { "type": "string", "pattern": "^narration_unit_" },
-          "text": { "type": "string", "minLength": 1 },
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^narration_unit_[A-Za-z0-9_-]+$"
+          },
+          "text": { "type": "string", "minLength": 1, "maxLength": 2000000 },
           "kind": { "enum": ["sentence", "dialogue", "paragraph_break"] },
           "sourceSpan": { "$ref": "#/$defs/sourceSpan" },
           "pauseAfterSeconds": { "type": "number", "minimum": 0, "maximum": 5 }
@@ -48,14 +83,31 @@
     },
     "storyBeats": {
       "type": "array",
+      "minItems": 1,
+      "maxItems": 20000,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "summary", "kind", "sourceSpan", "importance"],
         "properties": {
-          "id": { "type": "string", "pattern": "^story_beat_" },
-          "summary": { "type": "string", "minLength": 1 },
-          "kind": { "enum": ["hook", "setup", "escalation", "turn", "climax", "resolution", "ending_hook", "transition"] },
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^story_beat_[A-Za-z0-9_-]+$"
+          },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 8192 },
+          "kind": {
+            "enum": [
+              "hook",
+              "setup",
+              "escalation",
+              "turn",
+              "climax",
+              "resolution",
+              "ending_hook",
+              "transition"
+            ]
+          },
           "sourceSpan": { "$ref": "#/$defs/sourceSpan" },
           "importance": { "type": "number", "minimum": 0, "maximum": 1 }
         }
@@ -63,15 +115,30 @@
     },
     "boundaryCandidates": {
       "type": "array",
+      "minItems": 1,
+      "maxItems": 20000,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "afterNarrationUnitId", "storyCompleteness", "reason"],
+        "required": [
+          "id",
+          "afterNarrationUnitId",
+          "storyCompleteness",
+          "reason"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^boundary_" },
-          "afterNarrationUnitId": { "type": "string", "pattern": "^narration_unit_" },
+          "id": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^boundary_[A-Za-z0-9_-]+$"
+          },
+          "afterNarrationUnitId": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^narration_unit_[A-Za-z0-9_-]+$"
+          },
           "storyCompleteness": { "type": "number", "minimum": 0, "maximum": 1 },
-          "reason": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 8192 },
           "endsWithHook": { "type": "boolean" }
         }
       }
@@ -84,14 +151,28 @@
         "additionalProperties": false,
         "required": ["name", "aliases", "evidence", "confidence"],
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "aliases": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
-          "evidence": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sourceSpan" } },
+          "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "aliases": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": { "type": "string", "maxLength": 256 }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": { "$ref": "#/$defs/sourceSpan" }
+          },
           "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
         }
       }
     },
-    "warnings": { "type": "array", "items": { "type": "string" } }
+    "warnings": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": { "type": "string", "maxLength": 4096 }
+    }
   },
   "$defs": {
     "sourceSpan": {
@@ -99,8 +180,12 @@
       "additionalProperties": false,
       "required": ["startCharacter", "endCharacter"],
       "properties": {
-        "startCharacter": { "type": "integer", "minimum": 0 },
-        "endCharacter": { "type": "integer", "minimum": 1 }
+        "startCharacter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "endCharacter": { "type": "integer", "minimum": 1, "maximum": 2000000 }
       }
     }
   }

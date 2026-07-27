@@ -1,4 +1,12 @@
-import { access, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  stat,
+  writeFile
+} from "node:fs/promises";
 import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
@@ -8,6 +16,7 @@ import { runBoundedProcessProbe } from "./bounded-process-probe";
 
 const versionTimeoutMs = 5_000;
 const helpTimeoutMs = 5_000;
+const permissionProbeTimeoutMs = 5_000;
 const versionOutputLimitBytes = 64 * 1024;
 const helpOutputLimitBytes = 256 * 1024;
 
@@ -141,7 +150,67 @@ async function probeCli(
   if (!hasRequiredCapabilities(kind, helpResult.output)) {
     return { kind, status: "unsupported", executable, version };
   }
+  if (
+    kind === "codex" &&
+    !(await provesStageOnlyFilesystem(
+      executable,
+      options,
+      probeHomePath
+    ))
+  ) {
+    return { kind, status: "unsupported", executable, version };
+  }
   return { kind, status: "available", executable, version };
+}
+
+async function provesStageOnlyFilesystem(
+  executable: string,
+  options: CliDiscoveryOptions,
+  probeHomePath: string
+): Promise<boolean> {
+  if (process.platform === "win32") {
+    return false;
+  }
+  const probeRoot = await mkdtemp(
+    join(probeHomePath, "codex-permission-probe-")
+  );
+  const stagePath = join(probeRoot, "stage");
+  const sentinelPath = join(probeRoot, "outside-sentinel.txt");
+  const writePath = join(stagePath, "stage-write.txt");
+  await mkdir(stagePath, { mode: 0o700 });
+  await writeFile(sentinelPath, "stage-outside-read-must-fail\n", {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: "wx"
+  });
+  const result = await runBoundedProcessProbe({
+    executable,
+    args: [
+      "-c",
+      'default_permissions="staticcomic_stage_probe"',
+      "-c",
+      'permissions.staticcomic_stage_probe.filesystem={ ":minimal" = "read", ":workspace_roots" = { "." = "write" } }',
+      "-c",
+      "permissions.staticcomic_stage_probe.network.enabled=false",
+      "sandbox",
+      "-P",
+      "staticcomic_stage_probe",
+      "-C",
+      stagePath,
+      "--",
+      "/bin/sh",
+      "-c",
+      'printf "%s" stage-ok > "$1"; if /bin/cat "$2" >/dev/null 2>&1; then exit 42; fi; test "$(/bin/cat "$1")" = stage-ok',
+      "staticcomic-stage-probe",
+      writePath,
+      sentinelPath
+    ],
+    environment: discoveryEnvironment(executable, options, probeHomePath),
+    workingDirectory: stagePath,
+    timeoutMs: permissionProbeTimeoutMs,
+    outputLimitBytes: helpOutputLimitBytes
+  });
+  return result.status === "completed" && result.exitCode === 0;
 }
 
 function candidatePaths(
@@ -225,7 +294,17 @@ function parseVersion(kind: CliKind, output: string): string | null {
 function hasRequiredCapabilities(kind: CliKind, output: string): boolean {
   const requiredFlags =
     kind === "codex"
-      ? ["--ephemeral", "--json", "--output-schema", "-o", "--model"]
+      ? [
+          "--ephemeral",
+          "--json",
+          "--output-schema",
+          "-o",
+          "--model",
+          "--strict-config",
+          "--config",
+          "--ignore-user-config",
+          "--ignore-rules"
+        ]
       : ["--output-format", "stream-json", "--model", "--skills-dir"];
   return requiredFlags.every((flag) => containsHelpToken(output, flag));
 }

@@ -85,9 +85,28 @@ if (args[0] === "--version") {
 if (name === "codex" && args[0] === "exec" && args[1] === "--help") {
   const modelFlag = mode === "codex-missing-model" ? "" : " --model <MODEL>";
   process.stdout.write(
-    `--ephemeral --json --output-schema <FILE> -o <FILE>${modelFlag}\n`
+    `--ephemeral --json --output-schema <FILE> -o <FILE> --strict-config --config <key=value> --ignore-user-config --ignore-rules${modelFlag}\n`
   );
   process.exit(0);
+}
+
+if (name === "codex" && args.includes("sandbox")) {
+  const requiredArguments = [
+    'default_permissions="staticcomic_stage_probe"',
+    'permissions.staticcomic_stage_probe.filesystem={ ":minimal" = "read", ":workspace_roots" = { "." = "write" } }',
+    "permissions.staticcomic_stage_probe.network.enabled=false",
+    "-P",
+    "staticcomic_stage_probe",
+    "-C",
+    "--",
+    "/bin/sh"
+  ];
+  const hasExactPermissionProbe = requiredArguments.every((argument) =>
+    args.includes(argument)
+  );
+  process.exit(
+    mode === "codex-unsafe-sandbox" || !hasExactPermissionProbe ? 42 : 0
+  );
 }
 
 if (args[0] === "--help") {

@@ -4,8 +4,12 @@ import type {
   ProductionEvent,
   ProductionQuery
 } from "./production-engine";
+import type {
+  BatchAgentResolveRequest,
+  BatchAgentRunRequest
+} from "../agents/batch-agent-runner";
 
-export const productionUtilityProtocolVersion = 1 as const;
+export const productionUtilityProtocolVersion = 6 as const;
 
 export type ProductionUtilityRequestBody =
   | {
@@ -39,6 +43,7 @@ export type ProductionUtilityResponse =
       problem: {
         code: string;
         message: string;
+        retryable: boolean;
       };
     };
 
@@ -67,6 +72,53 @@ export interface ProductionUtilityEventMessage {
   event: ProductionEvent;
 }
 
+export type ProductionUtilityBatchAgentRequest =
+  | {
+      kind: "batch-agent-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "resolve";
+      payload: BatchAgentResolveRequest;
+    }
+  | {
+      kind: "batch-agent-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "run";
+      payload: BatchAgentRunRequest;
+    };
+
+export interface ProductionUtilityBatchAgentCancel {
+  kind: "batch-agent-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+}
+
+export type ProductionUtilityBatchAgentResponse =
+  | {
+      kind: "batch-agent-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: true;
+      value: unknown;
+    }
+  | {
+      kind: "batch-agent-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: false;
+      problem: {
+        code: string;
+        message: string;
+        retryable: boolean;
+      };
+    };
+
+export interface ProductionUtilityBatchAgentClose {
+  kind: "batch-agent-close";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+}
+
 export type ProductionUtilitySubscriptionEnded =
   | {
       kind: "subscription-ended";
@@ -88,10 +140,14 @@ export type ProductionUtilitySubscriptionEnded =
 export type ProductionUtilityParentMessage =
   | ProductionUtilityRequest
   | ProductionUtilitySubscribe
-  | ProductionUtilityUnsubscribe;
+  | ProductionUtilityUnsubscribe
+  | ProductionUtilityBatchAgentResponse
+  | ProductionUtilityBatchAgentClose;
 
 export type ProductionUtilityMessage =
   | ProductionUtilityReady
   | ProductionUtilityResponse
   | ProductionUtilityEventMessage
-  | ProductionUtilitySubscriptionEnded;
+  | ProductionUtilitySubscriptionEnded
+  | ProductionUtilityBatchAgentRequest
+  | ProductionUtilityBatchAgentCancel;

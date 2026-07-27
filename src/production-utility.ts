@@ -1,4 +1,5 @@
 import { createProductionEngine } from "./engine/create-production-engine";
+import { RemoteBatchAgentRunner } from "./engine/remote-batch-agent-runner";
 import {
   ProductionProblem,
   type ProductionEvent
@@ -18,12 +19,23 @@ if (parentPort === undefined) {
   throw new Error("The Production Engine must run as an Electron utility process.");
 }
 
-const engine = createProductionEngine();
+const batchAgentRunner = new RemoteBatchAgentRunner((message) =>
+  parentPort.postMessage(message)
+);
+const engine = createProductionEngine({ agentRunner: batchAgentRunner });
 let operationQueue = Promise.resolve();
 const eventSubscriptions = new Map<string, AsyncIterator<ProductionEvent>>();
 
 parentPort.on("message", ({ data }: Electron.MessageEvent) => {
   if (!isParentMessage(data)) {
+    return;
+  }
+  if (data.kind === "batch-agent-response") {
+    batchAgentRunner.receive(data);
+    return;
+  }
+  if (data.kind === "batch-agent-close") {
+    batchAgentRunner.close();
     return;
   }
   if (data.kind === "subscribe") {
@@ -52,6 +64,8 @@ const ready: ProductionUtilityMessage = {
   protocolVersion: productionUtilityProtocolVersion
 };
 parentPort.postMessage(ready);
+
+process.once("exit", () => batchAgentRunner.close());
 
 async function handleRequest(
   request: ProductionUtilityRequest
@@ -84,7 +98,9 @@ async function handleRequest(
           error instanceof ProductionProblem
             ? error.code
             : "engine.operation_failed",
-        message: error instanceof Error ? error.message : "Unknown failure."
+        message: error instanceof Error ? error.message : "Unknown failure.",
+        retryable:
+          error instanceof ProductionProblem && error.retryable === true
       }
     };
   }
@@ -150,20 +166,50 @@ async function pumpSubscription(
 function isParentMessage(
   value: unknown
 ): value is ProductionUtilityParentMessage {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    (value.kind === "request" ||
-      value.kind === "subscribe" ||
-      value.kind === "unsubscribe") &&
-    "protocolVersion" in value &&
-    value.protocolVersion === productionUtilityProtocolVersion &&
-    (value.kind === "request"
-      ? "id" in value &&
-        typeof value.id === "string" &&
-        "operation" in value &&
-        (value.operation === "execute" || value.operation === "inspect")
-      : "subscriptionId" in value && typeof value.subscriptionId === "string")
-  );
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("kind" in value) ||
+    !("protocolVersion" in value) ||
+    value.protocolVersion !== productionUtilityProtocolVersion
+  ) {
+    return false;
+  }
+  if (value.kind === "batch-agent-close") {
+    return true;
+  }
+  if (value.kind === "batch-agent-response") {
+    return (
+      "id" in value &&
+      typeof value.id === "string" &&
+      "ok" in value &&
+      typeof value.ok === "boolean" &&
+      (value.ok
+        ? "value" in value
+        : "problem" in value &&
+          typeof value.problem === "object" &&
+          value.problem !== null &&
+          "code" in value.problem &&
+          typeof value.problem.code === "string" &&
+          "message" in value.problem &&
+          typeof value.problem.message === "string")
+    );
+  }
+  if (value.kind === "request") {
+    return (
+      "id" in value &&
+      typeof value.id === "string" &&
+      "operation" in value &&
+      (value.operation === "execute" || value.operation === "inspect") &&
+      "payload" in value &&
+      typeof value.payload === "object" &&
+      value.payload !== null
+    );
+  }
+  if (value.kind === "subscribe" || value.kind === "unsubscribe") {
+    return (
+      "subscriptionId" in value && typeof value.subscriptionId === "string"
+    );
+  }
+  return false;
 }

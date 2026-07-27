@@ -16,7 +16,7 @@ export function serializeProject(manifest: ProjectManifest): string {
 }
 
 export function assertProjectDocument(value: unknown): asserts value is ProjectManifest {
-  if (validateProject(value)) {
+  if (validateProject(value) && hasValidProjectSemantics(value)) {
     return;
   }
 
@@ -24,6 +24,75 @@ export function assertProjectDocument(value: unknown): asserts value is ProjectM
     "project.document_invalid",
     "Project document does not match the supported schema."
   );
+}
+
+function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
+  const sourceIds = new Set<string>();
+  const sourcePaths = new Set<string>();
+  for (const source of manifest.sources) {
+    if (
+      sourceIds.has(source.id) ||
+      sourcePaths.has(source.relativePath) ||
+      source.relativePath !==
+        `sources/${source.id}.${source.sha256}.txt`
+    ) {
+      return false;
+    }
+    sourceIds.add(source.id);
+    sourcePaths.add(source.relativePath);
+
+    if (source.analysisPath === undefined) {
+      if (
+        source.analysisCacheKey !== undefined ||
+        source.analysisConfigurationKey !== undefined
+      ) {
+        return false;
+      }
+    } else {
+      if (
+        source.analysisCacheKey === undefined ||
+        source.analysisConfigurationKey === undefined ||
+        !source.analysisPath.startsWith(
+          `sources/analysis/${source.id}.${source.analysisCacheKey}.`
+        ) ||
+        !source.analysisPath.endsWith(".analysis.json")
+      ) {
+        return false;
+      }
+      const contentHash = source.analysisPath.slice(
+        `sources/analysis/${source.id}.${source.analysisCacheKey}.`.length,
+        -".analysis.json".length
+      );
+      if (!/^[a-f0-9]{64}$/u.test(contentHash)) {
+        return false;
+      }
+    }
+
+    if (source.narrationOverridePath === undefined) {
+      if (source.narrationOverrideSha256 !== undefined) {
+        return false;
+      }
+    } else if (
+      source.narrationOverrideSha256 === undefined ||
+      source.narrationOverridePath !==
+        `sources/narration/${source.id}.${source.sha256}.` +
+          `${source.narrationOverrideSha256}.txt`
+    ) {
+      return false;
+    }
+  }
+
+  const episodeIds = new Set<string>();
+  for (const episode of manifest.episodes) {
+    if (
+      episodeIds.has(episode.id) ||
+      !sourceIds.has(episode.sourceId)
+    ) {
+      return false;
+    }
+    episodeIds.add(episode.id);
+  }
+  return true;
 }
 
 export function projectRevision(serializedProject: string): string {

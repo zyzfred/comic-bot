@@ -95,6 +95,7 @@
     },
     "sources": {
       "type": "array",
+      "maxItems": 10000,
       "items": { "$ref": "#/$defs/sourceRef" }
     },
     "episodes": {
@@ -128,14 +129,42 @@
     "sourceRef": {
       "type": "object",
       "additionalProperties": false,
+      "dependentRequired": {
+        "analysisPath": ["analysisCacheKey", "analysisConfigurationKey"],
+        "analysisCacheKey": ["analysisPath", "analysisConfigurationKey"],
+        "analysisConfigurationKey": ["analysisPath", "analysisCacheKey"],
+        "narrationOverridePath": ["narrationOverrideSha256"],
+        "narrationOverrideSha256": ["narrationOverridePath"]
+      },
       "required": ["id", "relativePath", "originalFilename", "sha256", "importedAt"],
       "properties": {
-        "id": { "type": "string", "pattern": "^source_[A-Za-z0-9_-]+$" },
-        "relativePath": { "type": "string", "pattern": "^sources/" },
-        "originalFilename": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "pattern": "^source_[A-Za-z0-9_-]{1,128}$" },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 224,
+          "pattern": "^sources/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.txt$"
+        },
+        "originalFilename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^/\\\\\\u0000-\\u001F\\u007F]+$"
+        },
         "sha256": { "$ref": "#/$defs/sha256" },
         "importedAt": { "type": "string", "format": "date-time" },
-        "analysisPath": { "type": "string", "pattern": "^sources/analysis/" }
+        "analysisPath": {
+          "type": "string",
+          "maxLength": 304,
+          "pattern": "^sources/analysis/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.analysis\\.json$"
+        },
+        "analysisCacheKey": { "$ref": "#/$defs/sha256" },
+        "analysisConfigurationKey": { "$ref": "#/$defs/sha256" },
+        "narrationOverridePath": {
+          "type": "string",
+          "maxLength": 304,
+          "pattern": "^sources/narration/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.txt$"
+        },
+        "narrationOverrideSha256": { "$ref": "#/$defs/sha256" }
       }
     },
     "episodeRef": {

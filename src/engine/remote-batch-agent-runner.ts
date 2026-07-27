@@ -1,0 +1,203 @@
+import { randomUUID } from "node:crypto";
+
+import type {
+  BatchAgentResolveRequest,
+  BatchAgentRunRequest,
+  BatchAgentRunner,
+  BatchAgentRunResult,
+  BatchAgentRuntimeIdentity
+} from "../agents/batch-agent-runner";
+import { ProductionProblem } from "./production-engine";
+import type {
+  ProductionUtilityBatchAgentCancel,
+  ProductionUtilityBatchAgentRequest,
+  ProductionUtilityBatchAgentResponse
+} from "./utility-transport";
+import { productionUtilityProtocolVersion } from "./utility-transport";
+
+type PendingBatchAgentRequest = {
+  operation: "resolve" | "run";
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+};
+
+type BatchAgentOutboundMessage =
+  | ProductionUtilityBatchAgentRequest
+  | ProductionUtilityBatchAgentCancel;
+
+export class RemoteBatchAgentRunner implements BatchAgentRunner {
+  private readonly pending = new Map<string, PendingBatchAgentRequest>();
+  private closed = false;
+
+  constructor(
+    private readonly postMessage: (message: BatchAgentOutboundMessage) => void
+  ) {}
+
+  resolve(
+    request: BatchAgentResolveRequest
+  ): Promise<BatchAgentRuntimeIdentity> {
+    return this.send("resolve", request);
+  }
+
+  run(request: BatchAgentRunRequest): Promise<BatchAgentRunResult> {
+    return this.send("run", request);
+  }
+
+  receive(message: unknown): void {
+    if (!isBatchAgentResponse(message)) {
+      return;
+    }
+    const pending = this.pending.get(message.id);
+    if (pending === undefined) {
+      return;
+    }
+    this.pending.delete(message.id);
+    if (!message.ok) {
+      pending.reject(
+        new ProductionProblem(message.problem.code, message.problem.message, {
+          retryable: message.problem.retryable
+        })
+      );
+      return;
+    }
+    if (
+      (pending.operation === "resolve" &&
+        !isBatchAgentRuntimeIdentity(message.value)) ||
+      (pending.operation === "run" && !isBatchAgentRunResult(message.value))
+    ) {
+      pending.reject(
+        new ProductionProblem(
+          "agent.batch_response_invalid",
+          "The batch Agent returned an invalid response."
+        )
+      );
+      return;
+    }
+    pending.resolve(message.value);
+  }
+
+  close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    const problem = new ProductionProblem(
+      "agent.batch_parent_unavailable",
+      "The main process is no longer available for batch Agent work."
+    );
+    for (const [id, pending] of this.pending) {
+      try {
+        this.postMessage({
+          kind: "batch-agent-cancel",
+          protocolVersion: productionUtilityProtocolVersion,
+          id
+        });
+      } catch {
+        // Closing the parent boundary is already the cancellation signal.
+      }
+      pending.reject(problem);
+    }
+    this.pending.clear();
+  }
+
+  private send<T>(
+    operation: "resolve" | "run",
+    payload: BatchAgentResolveRequest | BatchAgentRunRequest
+  ): Promise<T> {
+    if (this.closed) {
+      return Promise.reject(
+        new ProductionProblem(
+          "agent.batch_parent_unavailable",
+          "The main process is no longer available for batch Agent work."
+        )
+      );
+    }
+    const id = randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        operation,
+        resolve: (value) => resolve(value as T),
+        reject
+      });
+      try {
+        this.postMessage({
+          kind: "batch-agent-request",
+          protocolVersion: productionUtilityProtocolVersion,
+          id,
+          operation,
+          payload
+        } as ProductionUtilityBatchAgentRequest);
+      } catch (error) {
+        this.pending.delete(id);
+        reject(
+          new ProductionProblem(
+            "agent.batch_parent_unavailable",
+            "The batch Agent request could not be sent to the main process.",
+            { cause: error }
+          )
+        );
+      }
+    });
+  }
+}
+
+function isBatchAgentResponse(
+  value: unknown
+): value is ProductionUtilityBatchAgentResponse {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "batch-agent-response" &&
+    "protocolVersion" in value &&
+    value.protocolVersion === productionUtilityProtocolVersion &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "ok" in value &&
+    typeof value.ok === "boolean" &&
+    (value.ok
+      ? "value" in value
+      : "problem" in value &&
+        typeof value.problem === "object" &&
+        value.problem !== null &&
+        "code" in value.problem &&
+        typeof value.problem.code === "string" &&
+        "message" in value.problem &&
+        typeof value.problem.message === "string" &&
+        "retryable" in value.problem &&
+        typeof value.problem.retryable === "boolean")
+  );
+}
+
+function isBatchAgentRuntimeIdentity(
+  value: unknown
+): value is BatchAgentRuntimeIdentity {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    (value.kind === "codex" || value.kind === "kimi" || value.kind === "custom") &&
+    "installationId" in value &&
+    typeof value.installationId === "string" &&
+    "version" in value &&
+    typeof value.version === "string" &&
+    "model" in value &&
+    typeof value.model === "string" &&
+    "adapterVersion" in value &&
+    typeof value.adapterVersion === "string" &&
+    "executionFingerprint" in value &&
+    typeof value.executionFingerprint === "string" &&
+    /^[a-f0-9]{64}$/u.test(value.executionFingerprint)
+  );
+}
+
+function isBatchAgentRunResult(value: unknown): value is BatchAgentRunResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "structuredOutput" in value &&
+    (!("usage" in value) ||
+      value.usage === undefined ||
+      (typeof value.usage === "object" && value.usage !== null))
+  );
+}
