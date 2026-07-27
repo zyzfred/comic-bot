@@ -2,6 +2,8 @@
 
 This is throwaway code that answers one question: what should the production workspace look like?
 
+Visual direction: xAI-inspired near-black chrome with white primary actions, hairline separators, pill buttons, and compact charcoal cards. Muted blue identifies the current stage or shot; muted violet identifies the chosen Candidate Image. Neither color appears in a gradient.
+
 Run it with one command from the repository root:
 
 ```bash

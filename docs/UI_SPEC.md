@@ -2,9 +2,11 @@
 
 ## 1. Visual thesis
 
-**A quiet Codex-like creation console whose one memorable element is a luminous six-stage production rail.**
+**A near-black, xAI-inspired production console whose memorable element is a precisely aligned six-stage rail.**
 
-The product is dense because the work is dense, but it should never feel like an enterprise admin panel. Use macOS hierarchy, calm surfaces, restrained color, and short Chinese actions. The interface reveals detail only when the user selects an Episode, Storyboard Shot, run, or warning.
+The product is dense because the work is dense, but it should never feel like an enterprise admin panel. Keep the accepted macOS layout and Chinese Apple-like copy, while using the engineered restraint documented in the [x.ai DESIGN.md reference](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/x.ai/DESIGN.md): near-black canvas, white primary actions, hairline separators, compact charcoal cards, pill buttons, and tracked monospace labels. The interface reveals detail only when the user selects an Episode, Storyboard Shot, run, or warning.
+
+Blue and purple are permitted only as small, solid semantic accents. Never use a blue-purple gradient or a large blue or purple surface.
 
 ## 2. Product language
 
@@ -90,48 +92,49 @@ Recommended desktop dimensions:
 
 ### Color
 
-Light appearance:
+Dark appearance is the default:
 
-- canvas: `#F5F5F3`;
+- canvas: `#0A0A0A`;
+- primary surface: `#141414`;
+- secondary surface: `#1A1A1A`;
+- primary text and primary action: `#FFFFFF`;
+- secondary text: `#A6A6A0`;
+- separator: `rgba(255,255,255,.10)`;
+- current/running accent: muted blue `#A0C3EC`;
+- explicit Candidate Image selection: muted violet `#C4B5FD`;
+- attention: sunset orange `#FF7A17`;
+- failed: `#FF5F57`.
+
+Light appearance preserves the same neutral hierarchy:
+
+- canvas: `#F6F6F2`;
 - primary surface: `#FFFFFF`;
-- secondary surface: `#F0F0EE`;
-- primary text: `#1D1D1F`;
-- secondary text: `#6E6E73`;
-- separator: `rgba(0,0,0,.09)`;
-- accent: macOS blue `#007AFF`;
-- completed: `#30A46C`;
-- attention: `#C77C11`;
-- failed: `#D13C3C`.
+- secondary surface: `#EEEEEA`;
+- primary text and primary action: `#0A0A0A`;
+- secondary text: `#5F5F5A`;
+- separator: `rgba(0,0,0,.10)`;
+- current/running accent: `#365F82`;
+- explicit Candidate Image selection: `#715FA6`;
+- attention: `#C45100`;
+- failed: `#BD2C23`.
 
-Dark appearance:
-
-- canvas: `#171716`;
-- primary surface: `#20201F`;
-- secondary surface: `#282827`;
-- primary text: `#F5F5F7`;
-- secondary text: `#A1A1A6`;
-- separator: `rgba(255,255,255,.09)`;
-- accent: `#0A84FF`;
-- completed: `#45C486`;
-- attention: `#E6A23C`;
-- failed: `#FF6961`.
-
-The production rail uses a restrained accent-to-mint glow only for the running segment. Everything else remains flat and quiet.
+The production rail itself is monochrome. Muted blue appears only on the current node and selected Storyboard Shot; muted violet appears only on the selected Candidate Image. These are solid colors, never gradients. Scene thumbnails may contain story-driven color, but application chrome remains neutral.
 
 ### Shape and depth
 
-- control radius: 7 px;
-- card radius: 10 px;
+- action button radius: full pill;
+- form control radius: 8 px;
+- card radius: 8 px;
 - media radius: 8 px;
-- pills only for statuses, not every label;
-- one-pixel separators instead of stacked shadows;
-- sidebar may use subtle macOS material translucency; content surfaces stay opaque for readability.
+- buttons and statuses use pills; cards remain compact rectangles;
+- one-pixel separators replace elevation shadows;
+- sidebar may use subtle macOS material translucency; content surfaces stay opaque and shadowless.
 
 ### Motion
 
 - stage change: 160 ms crossfade plus 6 px horizontal shift;
 - drawer open: 180 ms transform;
-- running rail glow: slow 2.4-second opacity pulse;
+- current stage changes with a static ring rather than a glow;
 - progress values animate only when changes are meaningful;
 - respect Reduce Motion by replacing transforms with opacity.
 
@@ -149,12 +152,14 @@ Stages are always shown in this order:
 Each stage displays one state:
 
 - not started: gray dot;
-- ready: hollow accent dot;
-- running: accent dot with restrained glow and progress ring;
-- waiting: amber dot;
-- complete: green check;
+- ready: hollow neutral dot;
+- running: muted-blue outlined dot with a static outer ring;
+- waiting: orange outlined dot;
+- complete: white check on dark, black check on light;
 - stale: circular arrow;
 - failed: red alert.
+
+Geometry is deterministic: the six stages occupy six equal grid cells with no inter-cell gap; every node is centered in its cell. The track starts at the first node center, ends at the sixth node center, and sits exactly on the nodes' vertical midpoint. Progress ends at the current running node center. Track and progress never derive their offsets from approximate percentages of the outer rail.
 
 Clicking a stage opens it but does not silently start work. The toolbar primary action reflects the selected stage, such as `生成旁白` or `继续生图`.
 
