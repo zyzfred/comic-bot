@@ -338,10 +338,11 @@
       .inspector-title { height:44px; padding:0 14px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); font-weight:620; }
       .inspector-section { padding:13px 14px; border-bottom:1px solid var(--line); }
       .inspector-section h3 { margin:0 0 10px; color:var(--faint); font-size:10px; text-transform:uppercase; letter-spacing:.05em; }
-      .field { display:grid; grid-template-columns:74px minmax(0,1fr); gap:9px; align-items:center; min-height:28px; }
+      .field { display:grid; grid-template-columns:74px minmax(0,1fr); gap:9px; align-items:center; min-height:30px; padding:2px 0; }
+      .field + .field { margin-top:2px; }
       .field label { color:var(--muted); font-size:11px; }
       .field .field-value { min-width:0; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .field select, .field input { width:100%; color:var(--text); background:var(--surface-2); border:1px solid var(--line); border-radius:6px; padding:5px 7px; }
+      .field select, .field input { width:100%; min-height:30px; color:var(--text); background:var(--surface-2); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
       .prompt-box { width:100%; min-height:95px; resize:vertical; color:var(--text); background:var(--surface-2); border:1px solid var(--line); border-radius:7px; padding:8px; line-height:1.55; font-size:11px; }
       .candidate-row { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
       .candidate { aspect-ratio:1; border:1px solid var(--line); border-radius:7px; background:var(--scene); cursor:pointer; position:relative; }
@@ -522,8 +523,8 @@
             <div class="field"><label>时间</label><div class="field-value">02:45.5 — 02:49.1</div></div>
             <div class="field"><label>时长</label><div class="field-value">3.6 秒</div></div>
             <div class="field"><label>主画幅</label><div class="field-value">9:16</div></div>
-            <div class="field"><label>生图画幅</label><select><option>3:4</option><option>9:16</option><option>4:3</option></select></div>
-            <div class="field"><label>运镜</label><select><option>纵向平移</option><option>缓慢推近</option><option>缓慢拉远</option><option>横向平移</option></select></div>
+            <div class="field"><label for="sourceRatio">生图画幅</label><select id="sourceRatio"><option>3:4</option><option>9:16</option><option>4:3</option></select></div>
+            <div class="field"><label for="cameraMotion">运镜</label><select id="cameraMotion"><option>纵向平移</option><option>缓慢推近</option><option>缓慢拉远</option><option>横向平移</option></select></div>
           </section>
           <section class="inspector-section">
             <h3>提示词</h3>
