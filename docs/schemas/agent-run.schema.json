@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/agent-run.schema.json",
+  "title": "Agent Run",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "profileId", "role", "status", "startedAt", "runner", "model", "skills", "inputHashes", "eventsPath", "secretSlotIds"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "pattern": "^agent_run_" },
+    "profileId": { "type": "string", "pattern": "^agent_profile_" },
+    "role": { "type": "string" },
+    "projectId": { "type": "string", "pattern": "^project_" },
+    "episodeId": { "type": "string", "pattern": "^episode_" },
+    "status": { "enum": ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"] },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "finishedAt": { "type": "string", "format": "date-time" },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "executable", "version", "argumentsRedacted"],
+      "properties": {
+        "kind": { "enum": ["codex", "kimi", "custom"] },
+        "executable": { "type": "string" },
+        "version": { "type": "string" },
+        "argumentsRedacted": { "type": "array", "items": { "type": "string" } },
+        "sessionId": { "type": "string" }
+      }
+    },
+    "model": { "type": "string", "minLength": 1 },
+    "reasoningEffort": { "type": "string" },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "sha256"],
+        "properties": {
+          "id": { "type": "string" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "promptSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "inputHashes": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativePath", "sha256", "schemaId", "valid"],
+      "properties": {
+        "relativePath": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "schemaId": { "type": "string" },
+        "valid": { "type": "boolean" }
+      }
+    },
+    "eventsPath": { "type": "string", "pattern": "\\.jsonl$" },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inputTokens": { "type": "integer", "minimum": 0 },
+        "cachedInputTokens": { "type": "integer", "minimum": 0 },
+        "outputTokens": { "type": "integer", "minimum": 0 },
+        "providerCost": { "type": "number", "minimum": 0 },
+        "currency": { "type": "string" }
+      }
+    },
+    "secretSlotIds": {
+      "description": "Names only. Secret values are forbidden.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^secret_slot_" }
+    },
+    "problem": { "$ref": "#/$defs/problem" }
+  },
+  "$defs": {
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "messageKey", "retryable"],
+      "properties": {
+        "code": { "type": "string" },
+        "messageKey": { "type": "string" },
+        "retryable": { "type": "boolean" },
+        "detailsRedacted": { "type": "object" }
+      }
+    }
+  }
+}

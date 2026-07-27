@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "projectId": "project_demo",
+  "episodeId": "episode_01",
+  "revision": 1,
+  "fps": 30,
+  "primaryAspectRatio": "9:16",
+  "durationFrames": 9000,
+  "manualPaddingFrames": 0,
+  "narrationMaster": {
+    "artifactId": "artifact_narration_master",
+    "relativePath": "audio/narration-master.wav",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "mediaType": "audio/wav",
+    "durationFrames": 9000,
+    "lockedAt": "2026-07-27T12:00:00Z",
+    "provider": "minimax",
+    "model": "speech-02-hd",
+    "voiceId": "fantasy-male-default",
+    "charactersPerMinute": 320
+  },
+  "narrationSegments": [
+    {
+      "id": "narration_segment_001",
+      "startFrame": 0,
+      "endFrame": 150,
+      "text": "夜色压在碎骨崖上。",
+      "speaker": "narrator",
+      "sourceSpan": {
+        "sourceId": "source_01",
+        "startCharacter": 0,
+        "endCharacter": 9
+      }
+    }
+  ],
+  "subtitleEvents": [
+    {
+      "id": "subtitle_001",
+      "startFrame": 0,
+      "endFrame": 150,
+      "text": "夜色压在碎骨崖上。",
+      "narrationSegmentIds": ["narration_segment_001"],
+      "edited": false
+    }
+  ],
+  "bgmClips": [],
+  "shots": [
+    {
+      "id": "shot_001",
+      "startFrame": 0,
+      "endFrame": 150,
+      "narrationSegmentIds": ["narration_segment_001"],
+      "narrativeBeat": "开场压迫",
+      "visualDescription": "夜色中的碎骨崖，少年独立崖边。",
+      "characterStateIds": ["character_state_protagonist_young"],
+      "sourceRatio": "3:4",
+      "prompt": "低机位仰视，碎骨崖夜色，十岁少年青衫，风卷衣摆。",
+      "negativePrompt": "现代服饰，文字，水印",
+      "motion": {
+        "type": "slow_push_in",
+        "startCrop": { "x": 0, "y": 0, "width": 1, "height": 1 },
+        "endCrop": { "x": 0.05, "y": 0.05, "width": 0.9, "height": 0.9 },
+        "easing": "ease_in_out"
+      },
+      "candidates": [
+        {
+          "id": "candidate_001_01",
+          "ordinal": 1,
+          "status": "available",
+          "artifact": {
+            "artifactId": "artifact_shot_001_candidate_01",
+            "relativePath": "images/shot_001/candidate_01.png",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "mediaType": "image/png"
+          },
+          "width": 1536,
+          "height": 2048,
+          "downloadedAt": "2026-07-27T12:00:00Z"
+        }
+      ],
+      "selectedCandidateId": "candidate_001_01",
+      "generationStatus": "ready"
+    }
+  ],
+  "markers": [
+    {
+      "id": "marker_episode_minimum",
+      "frame": 9000,
+      "kind": "section",
+      "label": "最低时长"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "project_demo",
+  "title": "凡人静态漫",
+  "createdAt": "2026-07-27T12:00:00Z",
+  "updatedAt": "2026-07-27T12:00:00Z",
+  "primaryAspectRatio": "9:16",
+  "output": {
+    "resolutionPreset": "2k",
+    "fps": 30,
+    "width": 1440,
+    "height": 2560,
+    "videoCodec": "h264",
+    "audioCodec": "aac"
+  },
+  "durationPolicy": {
+    "minimumSeconds": 300,
+    "preferredCharactersPerMinute": 320,
+    "fallbackCharactersPerMinute": 300,
+    "allowStoryExtension": true,
+    "shortfallPolicy": "manual_editing"
+  },
+  "narration": {
+    "provider": "minimax",
+    "model": "speech-02-hd",
+    "defaultGender": "male",
+    "voiceId": "fantasy-male-default",
+    "secretSlotId": "secret_slot_minimax",
+    "pausesSeconds": {
+      "intraSentence": 0.1,
+      "interSentence": 0.1,
+      "paragraph": 0.1
+    }
+  },
+  "imageGeneration": {
+    "provider": "jimeng_chrome",
+    "model": "jimeng-4.6",
+    "quality": "2k",
+    "requestedCandidates": 4,
+    "selectionPolicy": "first_successful",
+    "allowedSourceRatios": ["9:16", "3:4", "4:3"],
+    "maxAttemptsPerShot": 3
+  },
+  "sources": [
+    {
+      "id": "source_01",
+      "relativePath": "sources/凡人1-out.txt",
+      "originalFilename": "凡人1-out.txt",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "importedAt": "2026-07-27T12:00:00Z",
+      "analysisPath": "sources/analysis/source_01.json"
+    }
+  ],
+  "episodes": [
+    {
+      "id": "episode_01",
+      "sourceId": "source_01",
+      "relativePath": "episodes/episode_01",
+      "ordinal": 1,
+      "title": "碎骨崖试炼",
+      "status": "ready",
+      "actualDurationFrames": 9000,
+      "manualPaddingFrames": 0
+    }
+  ],
+  "agentProfileRefs": {
+    "scriptEditor": "profile_script_editor",
+    "characterDesigner": "profile_character_designer",
+    "storyboardDirector": "profile_storyboard_director",
+    "promptWriter": "profile_prompt_writer",
+    "timelineReviewer": "profile_timeline_reviewer"
+  },
+  "defaultBgmAssetIds": []
+}

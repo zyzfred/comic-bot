@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/agent-profile.schema.json",
+  "title": "Agent Profiles",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "profiles"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "profiles": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/profile" }
+    }
+  },
+  "$defs": {
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "role", "enabled", "runner", "model", "skills", "promptTemplate", "outputSchemaPath", "permissions", "timeoutSeconds"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^agent_profile_" },
+        "label": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["script_editor", "character_designer", "storyboard_director", "prompt_writer", "timeline_reviewer", "custom"] },
+        "enabled": { "type": "boolean" },
+        "runner": { "$ref": "#/$defs/runner" },
+        "model": { "$ref": "#/$defs/modelSelector" },
+        "skills": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/skillBinding" }
+        },
+        "promptTemplate": { "type": "string", "minLength": 1 },
+        "outputSchemaPath": { "type": "string", "minLength": 1 },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["filesystem", "network"],
+          "properties": {
+            "filesystem": { "enum": ["read_only", "stage_workspace_write"] },
+            "network": { "enum": ["provider_only", "disabled", "enabled"] }
+          }
+        },
+        "secretBindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["environmentVariable", "secretSlotId"],
+            "properties": {
+              "environmentVariable": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+              "secretSlotId": { "type": "string", "pattern": "^secret_slot_" }
+            }
+          }
+        },
+        "timeoutSeconds": { "type": "integer", "minimum": 10, "maximum": 7200 },
+        "retryLimit": { "type": "integer", "minimum": 0, "maximum": 5, "default": 1 },
+        "userEditable": { "type": "boolean", "default": true }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "executable", "mode", "arguments", "workingDirectoryPolicy"],
+      "properties": {
+        "kind": { "enum": ["codex", "kimi", "custom"] },
+        "executable": { "type": "string", "minLength": 1 },
+        "mode": { "enum": ["batch", "interactive"] },
+        "arguments": { "type": "array", "items": { "type": "string" } },
+        "workingDirectoryPolicy": { "enum": ["isolated_stage", "project_root", "custom"] },
+        "customWorkingDirectory": { "type": "string" },
+        "structuredOutput": { "enum": ["jsonl_and_schema", "stream_json", "final_json", "none"] },
+        "sessionResume": { "type": "boolean", "default": false }
+      }
+    },
+    "modelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strategy"],
+      "properties": {
+        "strategy": { "enum": ["provider_default", "pinned"] },
+        "model": { "type": "string", "minLength": 1 },
+        "reasoningEffort": { "enum": ["low", "medium", "high", "xhigh", "max", "provider_default"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "strategy": { "const": "pinned" } } },
+          "then": { "required": ["model"] }
+        }
+      ]
+    },
+    "skillBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "sha256", "invocation"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "invocation": { "enum": ["explicit", "implicit"] }
+      }
+    }
+  }
+}

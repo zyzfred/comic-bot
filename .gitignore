@@ -1,0 +1,23 @@
+.DS_Store
+node_modules/
+dist/
+out/
+release/
+coverage/
+playwright-report/
+test-results/
+.worktrees/
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.staticcomic/project.lock
+prototypes/codex-ui/server.log
+
+# Local source material is imported at runtime and may contain private scripts.
+资产/
+
+# Runtime secrets and browser state must never enter source control.
+secrets.enc.json
+chrome-profile/

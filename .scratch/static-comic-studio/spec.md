@@ -1,0 +1,173 @@
+# Static Comic Studio — product specification
+
+**Category:** enhancement
+**Status:** ready-for-agent
+**Delivery mode:** local-first macOS desktop application
+
+## Problem Statement
+
+The user has long-form Chinese fantasy scripts and needs to turn them into five-minute-or-longer narrated static-comic videos for Kuaishou. Today the work is fragmented across text models, MiniMax, a local music library, JiMeng in Chrome, subtitle tools, and a video editor. The user must repeatedly copy content, estimate timing, maintain character descriptions, download multiple image candidates, align images to narration and music, and package every intermediate asset. This is slow, easy to lose, difficult to resume, and costly to repeat when an upstream artifact changes.
+
+The desired product is a simple, Codex-like macOS workspace that makes this production line visible and clickable while keeping project data local. It must automate the repetitive work without imposing expensive character-design systems or AI-based candidate ranking.
+
+## Solution
+
+Build a local-first macOS desktop application that turns each imported text file into one or more independent Episodes through a resumable production DAG:
+
+1. A configurable CLI Agent extracts narratable text, story beats, protagonist states, and candidate episode boundaries with a selected model and Skills.
+2. MiniMax produces a single-narrator Narration Master with a selectable fantasy male or female voice, configurable punctuation pauses, a default rate near 320 Chinese characters per minute, and a 300-character-per-minute duration fallback.
+3. The actual locked narration determines Episode boundaries and all downstream timing. Episodes target complete story breaks after five minutes and never merge Source Scripts.
+4. The application derives a frame-accurate Timeline and SRT, analyzes locally supplied BGM, and prepares a narration-led rough audio cut.
+5. An Agent creates timed Storyboard Shots, stable text identities, protagonist-state prompts, and JiMeng prompts.
+6. A dedicated Chrome profile opens JiMeng and automates model selection, prompt entry, protagonist reference upload, generation, and download for JiMeng 4.0, 4.1, 4.5, or 4.6 at 2K.
+7. Every successfully generated candidate is retained. Candidate one is selected by default unless the user chooses another.
+8. The application renders the selected images with slow push, pull, horizontal pan, or vertical pan, mixes narration and BGM, burns subtitles, and exports an MP4 plus a complete Delivery Bundle.
+
+The interface uses a quiet Codex-inspired macOS visual language: a project sidebar, a clearly visible production-stage rail, a focused central workspace, a contextual inspector, and an expandable Agent console.
+
+## User Stories
+
+1. As a creator, I want to create a local Project, so that every production artifact stays together.
+2. As a creator, I want to open a Project without an account or backend, so that the application remains local-first.
+3. As a creator, I want to lock one Primary Aspect Ratio per Project, so that composition decisions remain coherent.
+4. As a creator, I want to choose 9:16 or 16:9 as the Primary Aspect Ratio, so that I can publish the correct Kuaishou format.
+5. As a creator, I want imported Source Scripts to remain independent, so that chapters are never silently merged.
+6. As a creator, I want to batch-import UTF-8 text files, so that I can start from the existing script library.
+7. As a creator, I want section headings excluded from narration while their content remains included, so that structural labels are not spoken aloud.
+8. As a creator, I want an Agent to identify hooks, body content, ending hooks, dialogue, and story beats, so that manual cleanup is reduced.
+9. As a creator, I want to inspect and edit extracted narration text, so that model mistakes are correctable.
+10. As a creator, I want the application to discover Codex CLI, Kimi CLI, and custom CLI Agents, so that I can choose the service that fits the task.
+11. As a creator, I want to configure an Agent, model, and Skills for each production role, so that quality and token cost are controllable.
+12. As a creator, I want default Agent Profiles to work without composing prompts manually, so that the first production is simple.
+13. As a creator, I want to see streaming CLI output, so that I know what an Agent is doing.
+14. As a creator, I want to reply to an interactive CLI request from the application, so that I do not need a separate terminal.
+15. As a creator, I want to cancel and resume an Agent run, so that long tasks remain controllable.
+16. As a creator, I want structured Agent outputs validated before use, so that malformed text cannot corrupt a Project.
+17. As a creator, I want API keys configured locally, so that cloud services can be used without a hosted application account.
+18. As a creator, I want secrets excluded from Project files and logs, so that Projects can be moved safely.
+19. As a creator, I want to select a MiniMax fantasy male or female narrator, so that the voice fits the story.
+20. As a creator, I want the male narrator selected by default, so that common projects need less setup.
+21. As a creator, I want sentence-internal, sentence-boundary, and paragraph pauses configured separately, so that narration cadence is controllable.
+22. As a creator, I want all three pause types to default to 0.1 seconds, so that narration remains dense.
+23. As a creator, I want narration speed expressed in Chinese characters per minute, so that it matches the production language.
+24. As a creator, I want a default narration target near 320 characters per minute, so that about 80 characters fit in 15 seconds.
+25. As a creator, I want the application to fall back to 300 characters per minute when a Source Script risks being shorter than five minutes, so that the platform minimum is more likely to be met.
+26. As a creator, I want the exact remaining Manual Padding Gap reported when narration is still shorter than five minutes, so that I can fix it manually.
+27. As a creator, I want the application never to expand text, merge files, or add filler silently, so that story content remains mine.
+28. As a creator, I want to preview narration before locking it, so that a bad voice or pronunciation does not invalidate later work.
+29. As a creator, I want a pronunciation dictionary, so that names and fantasy terms are read consistently.
+30. As a creator, I want the locked Narration Master to control all timing, so that subtitles and images follow the audio I approved.
+31. As a creator, I want story-complete Episode breaks after five minutes, so that episodes are compliant without cutting a scene mechanically.
+32. As a creator, I want Episodes to extend beyond five minutes when required by the story, so that plot completeness wins over an arbitrary upper bound.
+33. As a creator, I want SRT generated from audio alignment, so that subtitles match speech rather than estimated character counts.
+34. As a creator, I want to edit subtitle text and boundaries, so that final captions remain readable.
+35. As a creator, I want downstream work marked stale when locked narration changes, so that mismatched artifacts are not rendered accidentally.
+36. As a creator, I want to import a local BGM library, so that I control music rights and style.
+37. As a creator, I want to audition BGM tracks, so that I can choose music without leaving the Project.
+38. As a creator, I want one or more BGM tracks per Episode, so that musical sections can follow story changes.
+39. As a creator, I want local beat and energy analysis, so that image cuts can align near useful musical moments.
+40. As a creator, I want narration to remain dominant over music, so that beat matching never damages dialogue.
+41. As a creator, I want automatic music ducking under narration, so that speech stays intelligible.
+42. As a creator, I want a rough audio cut before images are generated, so that visual timing is designed against real sound.
+43. As a creator, I want an Agent to identify one to three protagonists, so that the main visual identities are designed deliberately.
+44. As a creator, I want protagonist states for age, clothing, and form changes, so that references match the current story state.
+45. As a creator, I want to edit protagonist prompts or choose local reference assets, so that I retain design control.
+46. As a creator, I want supporting characters, places, and props locked through Text Identities, so that consistency remains fast and inexpensive.
+47. As a creator, I want Storyboard Shots locked to the Timeline, so that every image has an exact narrative and temporal purpose.
+48. As a creator, I want shot duration to default around three to five seconds while still allowing action and emotional variation, so that the result can be mechanical but not invalid.
+49. As a creator, I want each Storyboard Shot to record scene, character, action, expression, composition, light, props, prompt, and motion, so that regeneration is reproducible.
+50. As a creator, I want the image source ratio chosen per shot from supported ratios, so that simulated camera movement has crop room.
+51. As a creator, I want source-ratio choices constrained by the Project's Primary Aspect Ratio, so that important content is not cropped away.
+52. As a creator, I want a dedicated Chrome profile opened by the application, so that JiMeng login persists without using my everyday browser profile.
+53. As a creator, I want to take over Chrome for login or verification, so that automation can recover from human checks.
+54. As a creator, I want to choose JiMeng 4.0, 4.1, 4.5, or 4.6 per Project and override it per shot, so that generation is flexible.
+55. As a creator, I want JiMeng generations requested at 2K, so that final crops retain useful detail.
+56. As a creator, I want protagonist references uploaded only for relevant shots, so that text-only shots remain cheap and simple.
+57. As a creator, I want all successfully returned JiMeng candidates downloaded, so that partial four-image results are not discarded.
+58. As a creator, I want candidate one selected automatically, so that visual-model ranking does not consume tokens.
+59. As a creator, I want to review candidates in a list or grid and choose a replacement, so that key shots remain editable.
+60. As a creator, I want failed image jobs retried independently, so that one shot does not restart a whole Episode.
+61. As a creator, I want slow push, slow pull, horizontal pan, or vertical pan assigned to every rendered shot, so that static images have controlled motion.
+62. As a creator, I want motion crops previewed against the Primary Aspect Ratio, so that faces and subtitles remain safe.
+63. As a creator, I want subtitles embedded in the final video, so that the Kuaishou deliverable is immediately usable.
+64. As a creator, I want the final video rendered at 2K and 30 fps, so that it matches the target delivery specification.
+65. As a creator, I want final MP4 rendering to continue from cached intermediates, so that failures do not repeat costly work.
+66. As a creator, I want a complete Delivery Bundle, so that narration, music, SRT, Timeline, prompts, all candidates, selections, logs, and checklists remain available.
+67. As a creator, I want a visible warning for Manual Padding Gaps, so that an under-five-minute video is not published accidentally.
+68. As a creator, I want export warnings to be non-blocking, so that I can finish the missing time in another editor.
+69. As a creator, I want every production stage to show ready, running, waiting, failed, stale, and complete states, so that the workflow is understandable.
+70. As a creator, I want long jobs to survive application restarts, so that hours of generation are not lost.
+71. As a creator, I want changes to invalidate only dependent outputs, so that unaffected work and token spending are preserved.
+72. As a creator, I want light and dark appearances using macOS conventions, so that the application feels native.
+73. As a creator, I want keyboard navigation and visible focus states, so that dense production work remains efficient.
+74. As a creator, I want the application to explain required manual action in plain Chinese, so that errors are actionable.
+75. As a creator, I want every product-facing label, setting, state, empty view, notification, warning, and recovery action written in Simplified Chinese, so that the application is coherent and immediately usable.
+76. As a creator, I want concise Apple-like copy with short verb-led actions and calm explanations, so that a complex workflow still feels simple.
+
+## Implementation Decisions
+
+- Build the first shippable prototype with Electron, React, and TypeScript. This is the shortest path to macOS packaging, a Codex-like interface, interactive CLI subprocesses, Playwright-controlled Chrome, and local media tooling. Native SwiftUI is not part of the first prototype.
+- Keep the renderer sandboxed with context isolation. Expose a small typed IPC interface through a preload layer.
+- Place all production behavior behind one deep Production Engine interface. The UI sends typed commands, subscribes to ordered events, and reads snapshots; it never orchestrates providers or DAG order itself.
+- Persist each Project as a portable file package with versioned JSON documents, content hashes, append-only run events, atomic writes, and a single-writer lock. Do not use SQLite, Core Data, IndexedDB, or an application database.
+- Persist DAG node state with explicit dependencies, input hashes, output references, attempts, checkpoints, and invalidation. A changed input marks only transitive dependents stale.
+- Keep secrets in an application-level encrypted secret store backed by macOS protection. Pass a secret only to the process invocation that needs it.
+- Support two CLI execution modes behind one Agent Runner seam: structured batch runs and interactive PTY sessions. Codex batch runs use the stable non-interactive CLI with JSONL events and JSON Schema-constrained final output. Do not make the product depend on the experimental Codex app server.
+- Discover available models dynamically where a CLI supports discovery. Default Agent Profiles may inherit the provider's recommended model so that the application does not freeze a deprecated identifier.
+- Bind each Agent Profile to a CLI, model selector, Skill list, prompt template, output schema, working directory, environment allowlist, timeout, and permission profile.
+- Treat MiniMax as a Narration Adapter. Calibrate provider speed against measured Chinese characters per minute instead of assuming the provider's numeric speed scale maps directly.
+- Generate narration before final Episode boundaries. Use Agent-proposed semantic candidates, align them against real audio, and select the first complete boundary at or after five minutes.
+- Treat the locked audio checksum and duration as the authority for downstream cache keys. Text changes after lock require explicit narration regeneration.
+- Analyze BGM locally and keep narration as the timing leader. Visual cuts may snap to a nearby beat within a bounded tolerance; speech is never time-stretched to a beat.
+- Use one editable Character Design per protagonist state and one Text Identity per recurring supporting entity. Do not require reference assets for supporting entities.
+- Control a separately opened, app-dedicated Chrome profile through Playwright. Human verification pauses the relevant node instead of failing the entire Project.
+- Encapsulate JiMeng selectors, page-state recognition, supported model values, ratio selection, uploads, and downloads in a versioned Browser Image Generator Adapter.
+- Retain every downloaded Candidate Image and select candidate one deterministically. Candidate evaluation by another model is excluded by default.
+- Render deterministic simulated motion, audio mix, subtitle burn-in, and delivery media locally through a Render Engine backed by FFmpeg-compatible tooling.
+- Use frame numbers as the exact edit representation at 30 fps; millisecond values are display and interchange conveniences.
+- Maintain a complete audit trail without secrets: provider, model, Skill versions, prompt hash, input hash, outputs, usage when reported, retries, and user interventions.
+- Follow TDD through vertical tracer bullets. A single ticket must expose a demonstrable behavior through schema, production engine, UI, and tests rather than landing a horizontal infrastructure layer alone.
+- Keep development-language choices independent from product language. All product-facing copy is Simplified Chinese and comes from a centralized copy catalog; raw CLI/provider output may remain in its original language inside the explicitly labeled Agent console.
+- Follow an Apple-like copy system: short action labels, no redundant nouns, calm status language, and errors that pair a plain description with one clear next action. Never surface raw exceptions as finished interface text.
+
+## Testing Decisions
+
+- A good test observes behavior through the same public interface used by the Electron main process. It does not inspect private functions, assert internal call order, or mock implementation details.
+- The primary seam is the Production Engine command/event/snapshot interface. Integration tests use temporary Project packages and replace only genuine external adapters.
+- Every implementation ticket starts with one failing behavior test, implements only enough to pass, and then adds the next behavior test. Do not write the whole suite before the implementation.
+- Test Project creation, atomic reopen, schema migration, and crash recovery with real temporary files.
+- Test dependency invalidation and resume behavior through public production commands and observed events.
+- Test secret isolation by asserting Delivery Bundles, logs, events, and Project files never contain configured test secrets.
+- Test Agent Runner adapters with contract fixtures for streaming events, structured output, cancellation, timeout, and interactive input.
+- Test narration duration policy with deterministic fake MiniMax audio metadata and separate opt-in contract tests against real credentials.
+- Test Timeline compilation with exact frame assertions at 30 fps and round-trip SRT derivation.
+- Test candidate-one selection and user overrides without any vision-model mock.
+- Test Browser Image Generator behavior against a local JiMeng page fixture; keep real-site smoke tests opt-in because selectors and login are externally unstable.
+- Test Render Engine output with short deterministic media fixtures and ffprobe-visible properties rather than pixel-perfect full-length files.
+- Test the Electron user journey with Playwright: create Project, configure a fake provider, import one script, run a fake end-to-end DAG, review candidates, and export a fixture Delivery Bundle.
+- Test the Renderer for accidental product-facing English strings and for unmapped raw error messages. Provider names, model IDs, file names, and raw console output are allowed exceptions.
+- Run type checking and focused tests continuously, the full test suite before every ticket handoff, and a packaged-app smoke test before release.
+
+## Out of Scope
+
+- iOS, iPadOS, Windows, Linux, mobile, or web versions.
+- App Store distribution, notarization, auto-update, or commercial licensing in the first product prototype.
+- A hosted backend, team accounts, cloud Project synchronization, or collaboration.
+- Any application database.
+- Automatic source-script expansion, cross-file merging, or silent filler generation.
+- Multi-character voice acting or automatic voice switching for dialogue.
+- Reference-image consistency systems for every supporting character, scene, or prop.
+- AI ranking of image candidates by default.
+- AI video generation, lip sync, character animation, or more than the four specified simulated camera motions.
+- Automatic acquisition or generation of BGM.
+- Automatic publishing to Kuaishou.
+- Guaranteed unattended bypass of JiMeng login, CAPTCHA, verification, rate limits, or interface changes.
+- Simultaneously composing one Project for multiple Primary Aspect Ratios.
+- Final Cut Pro or Premiere editable timeline export in the first prototype.
+
+## Further Notes
+
+- The current workspace contains ten UTF-8 Source Scripts totaling about 21,130 characters. At the default narration rate, this is roughly 66 minutes before pauses and likely requires approximately 800–1,320 Storyboard Shots at three-to-five-second pacing.
+- The product optimizes for throughput and low cost rather than film-director-level consistency. Mechanical pacing is acceptable when timing, narration, files, and recovery are reliable.
+- Success for the first full prototype means a user can configure credentials, manually log into JiMeng once, import one supplied script, execute every DAG stage, intervene when requested, and receive a playable MP4 plus a complete Delivery Bundle without editing a Project file by hand.
+- The visual prototype is deliberately throwaway. Only validated layout, terminology, interaction, and tokens should be carried into production code.

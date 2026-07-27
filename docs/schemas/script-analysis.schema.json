@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/script-analysis.schema.json",
+  "title": "Source Script Analysis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sourceId", "sourceSha256", "agentRunId", "sections", "narrationText", "storyBeats", "boundaryCandidates", "protagonistCandidates"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "sourceId": { "type": "string", "pattern": "^source_" },
+    "sourceSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "agentRunId": { "type": "string", "pattern": "^agent_run_" },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "heading", "headingNarrated", "content", "sourceSpan"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^section_" },
+          "kind": { "enum": ["hook", "body", "ending_hook", "other"] },
+          "heading": { "type": "string" },
+          "headingNarrated": { "const": false },
+          "content": { "type": "string" },
+          "sourceSpan": { "$ref": "#/$defs/sourceSpan" }
+        }
+      }
+    },
+    "narrationText": { "type": "string", "minLength": 1 },
+    "narrationUnits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "kind", "sourceSpan"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^narration_unit_" },
+          "text": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["sentence", "dialogue", "paragraph_break"] },
+          "sourceSpan": { "$ref": "#/$defs/sourceSpan" },
+          "pauseAfterSeconds": { "type": "number", "minimum": 0, "maximum": 5 }
+        }
+      }
+    },
+    "storyBeats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "summary", "kind", "sourceSpan", "importance"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^story_beat_" },
+          "summary": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["hook", "setup", "escalation", "turn", "climax", "resolution", "ending_hook", "transition"] },
+          "sourceSpan": { "$ref": "#/$defs/sourceSpan" },
+          "importance": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "boundaryCandidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "afterNarrationUnitId", "storyCompleteness", "reason"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^boundary_" },
+          "afterNarrationUnitId": { "type": "string", "pattern": "^narration_unit_" },
+          "storyCompleteness": { "type": "number", "minimum": 0, "maximum": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "endsWithHook": { "type": "boolean" }
+        }
+      }
+    },
+    "protagonistCandidates": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "aliases", "evidence", "confidence"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "aliases": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+          "evidence": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sourceSpan" } },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "sourceSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startCharacter", "endCharacter"],
+      "properties": {
+        "startCharacter": { "type": "integer", "minimum": 0 },
+        "endCharacter": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

@@ -1,0 +1,133 @@
+schema_version: 1
+goal_id: mac-static-comic-functional-prototype
+goal: >-
+  Deliver a macOS desktop prototype that is usable after credentials are
+  configured and can execute every production stage for one real Source Script.
+tracker: local_markdown
+ticket_root: .scratch/static-comic-studio/issues
+max_active_roles: 4
+coordination:
+  single_writer_per_ticket: true
+  implementation_strategy: vertical_tracer_bullets
+  integration_branch: main
+  review_fixed_point: previous_ticket_commit
+  frontier_rule: all_blockers_complete
+  test_loop: one_red_one_green_then_refactor
+roles:
+  coordinator:
+    skills: [to-spec, to-tickets, triage, handoff]
+    owns: [dag, ticket_state, integration, final_handoff]
+  domain_architect:
+    skills: [domain-modeling, codebase-design, design-an-interface]
+    owns: [context, adr, public_seams, schema_review]
+  ui_prototyper:
+    skills: [prototype, design-an-interface]
+    owns: [throwaway_ui, validated_ui_decisions]
+  implementer:
+    skills: [tdd, implement]
+    owns: [one_frontier_ticket, tests, code, ticket_commit]
+  debugger:
+    skills: [diagnosing-bugs]
+    owns: [red_capable_repro, regression_test, fix_evidence]
+  reviewer:
+    skills: [code-review]
+    owns: [standards_review, spec_review]
+  qa:
+    skills: [qa]
+    owns: [packaged_journey, durable_bug_tickets]
+gates:
+  every_ticket:
+    - focused_test_red_before_implementation
+    - focused_test_green_after_implementation
+    - typecheck_green
+    - ticket_acceptance_criteria_green
+    - no_secret_in_diff
+    - committed_separately
+  release:
+    - full_test_suite_green
+    - packaged_electron_smoke_green
+    - one_real_minimax_narration_green
+    - one_real_jimeng_generation_or_documented_human_block
+    - one_playable_2k_30fps_mp4
+    - delivery_bundle_schema_valid
+    - chinese_product_copy_audit_green
+nodes:
+  - id: D00
+    ticket: 01
+    role: implementer
+    title: Bootstrap the desktop and create/open a portable Project
+    blocked_by: []
+  - id: D10
+    ticket: 02
+    role: implementer
+    title: Configure encrypted secrets and discover CLI capabilities
+    blocked_by: [D00]
+  - id: D20
+    ticket: 03
+    role: implementer
+    title: Import and analyze one Source Script through an Agent Profile
+    blocked_by: [D00, D10]
+  - id: D30
+    ticket: 04
+    role: implementer
+    title: Generate, preview, and lock MiniMax narration
+    blocked_by: [D20]
+  - id: D35
+    ticket: 05
+    role: implementer
+    title: Finalize Episodes and compile Timeline plus SRT
+    blocked_by: [D30]
+  - id: D40
+    ticket: 06
+    role: implementer
+    title: Extract protagonists and manage Character Designs
+    blocked_by: [D20]
+  - id: D50
+    ticket: 07
+    role: implementer
+    title: Select BGM and build a narration-led rough mix
+    blocked_by: [D35]
+  - id: D60
+    ticket: 08
+    role: implementer
+    title: Generate timed Storyboard Shots and JiMeng prompts
+    blocked_by: [D35, D40, D50]
+  - id: D70
+    ticket: 09
+    role: implementer
+    title: Control dedicated Chrome and download JiMeng candidates
+    blocked_by: [D10, D60]
+  - id: D80
+    ticket: 10
+    role: implementer
+    title: Review candidates with first-successful default selection
+    blocked_by: [D70]
+  - id: D90
+    ticket: 11
+    role: implementer
+    title: Render the final static-comic video
+    blocked_by: [D35, D50, D80]
+  - id: D100
+    ticket: 12
+    role: implementer
+    title: Resume interrupted work and export a complete Delivery Bundle
+    blocked_by: [D90]
+  - id: D110
+    ticket: 13
+    role: qa
+    title: Package and run the real-provider acceptance journey
+    blocked_by: [D100]
+parallel_frontiers:
+  - after: D20
+    may_run_together: [D30, D40]
+  - after: D35
+    may_run_together: [D50, D40]
+review_policy:
+  after_each_implementation_node:
+    roles_in_parallel: [reviewer_spec_axis, reviewer_standards_axis]
+    on_findings: implementer_returns_to_tdd
+  on_runtime_failure:
+    delegate_to: debugger
+  after_release_gate:
+    delegate_to: coordinator
+    skill: handoff

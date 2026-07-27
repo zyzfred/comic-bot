@@ -1,0 +1,207 @@
+schema_version: 1
+graph_id: static-comic-production-v1
+authority:
+  temporal: locked_narration_master
+  structured: timeline_json
+defaults:
+  fps: 30
+  minimum_episode_seconds: 300
+  preferred_characters_per_minute: 320
+  fallback_characters_per_minute: 300
+  candidate_selection: first_successful
+  maximum_candidates_per_shot: 4
+resource_limits:
+  project_writer: 1
+  agent: 1
+  tts: 1
+  chrome: 1
+  audio: 1
+  render: 1
+nodes:
+  - id: P00
+    type: project.open_or_create
+    stage: project
+    executor: local
+    resource: project_writer
+    blocked_by: []
+    outputs: [project_manifest]
+  - id: P10
+    type: source.import
+    stage: script
+    executor: local
+    resource: project_writer
+    blocked_by: [P00]
+    fan_out: per_source_script
+    outputs: [source_copy, source_manifest]
+  - id: P20
+    type: script.analyze
+    stage: script
+    executor: agent
+    resource: agent
+    blocked_by: [P10]
+    fan_out: per_source_script
+    cache_key: [source_sha256, agent_profile_sha256, output_schema_version]
+    outputs: [script_analysis]
+  - id: P30
+    type: characters.extract
+    stage: script
+    executor: agent
+    resource: agent
+    blocked_by: [P20]
+    fan_out: per_source_script
+    outputs: [character_design_draft, text_identities]
+  - id: P35
+    type: characters.resolve_assets
+    stage: script
+    executor: human
+    resource: human
+    blocked_by: [P30]
+    optional_approval: true
+    outputs: [character_designs, protagonist_reference_assets]
+  - id: P40
+    type: narration.synthesize
+    stage: narration
+    executor: external
+    resource: tts
+    blocked_by: [P20]
+    fan_out: per_source_script
+    checkpoint: provider_task_id
+    retry:
+      attempts: 3
+      backoff_seconds: [5, 30, 120]
+    outputs: [narration_audio, provider_timestamps]
+  - id: P45
+    type: narration.lock
+    stage: narration
+    executor: human
+    resource: human
+    blocked_by: [P40]
+    outputs: [narration_master]
+  - id: P50
+    type: narration.align
+    stage: narration
+    executor: local
+    resource: audio
+    blocked_by: [P45]
+    outputs: [aligned_narration_segments]
+  - id: P60
+    type: episodes.finalize
+    stage: narration
+    executor: local
+    resource: project_writer
+    blocked_by: [P20, P50]
+    rules:
+      source_scripts_never_merge: true
+      first_boundary_at_or_after_seconds: 300
+      story_completeness_precedes_target_length: true
+      no_hard_maximum: true
+      final_remainder_merges_backward_within_source: true
+      whole_source_shortfall: record_manual_padding_gap
+    outputs: [episode_manifests]
+  - id: P70
+    type: timeline.compile_base
+    stage: narration
+    executor: local
+    resource: project_writer
+    blocked_by: [P60]
+    fan_out: per_episode
+    outputs: [base_timeline, srt]
+  - id: P80
+    type: bgm.select_and_analyze
+    stage: rhythm
+    executor: local
+    resource: audio
+    blocked_by: [P70]
+    fan_out: per_episode
+    can_wait_for_user: true
+    outputs: [beat_map]
+  - id: P90
+    type: bgm.rough_mix
+    stage: rhythm
+    executor: local
+    resource: audio
+    blocked_by: [P80]
+    fan_out: per_episode
+    rules:
+      narration_is_leader: true
+      ducking_enabled: true
+      never_time_stretch_narration_to_music: true
+    outputs: [rough_mix]
+  - id: P100
+    type: storyboard.generate
+    stage: storyboard
+    executor: agent
+    resource: agent
+    blocked_by: [P35, P70, P90]
+    fan_out: per_episode
+    outputs: [storyboard_shots]
+  - id: P105
+    type: storyboard.review
+    stage: storyboard
+    executor: human
+    resource: human
+    blocked_by: [P100]
+    optional_approval: true
+    outputs: [approved_storyboard]
+  - id: P110
+    type: prompts.compile
+    stage: storyboard
+    executor: agent
+    resource: agent
+    blocked_by: [P105]
+    fan_out: per_episode
+    outputs: [prompt_manifest]
+  - id: P120
+    type: images.generate
+    stage: images
+    executor: external
+    resource: chrome
+    blocked_by: [P110]
+    fan_out: per_shot
+    checkpoint: jimeng_submission_state
+    retry:
+      attempts: 3
+      item_scoped: true
+    human_interactions: [browser_login, browser_verification]
+    outputs: [candidate_images]
+  - id: P130
+    type: images.select_default
+    stage: images
+    executor: local
+    resource: project_writer
+    blocked_by: [P120]
+    fan_out: per_shot
+    rules:
+      retain_all_successful_candidates: true
+      selection: first_successful
+      no_vision_model_ranking: true
+    outputs: [image_selections]
+  - id: P140
+    type: timeline.compile_final
+    stage: render
+    executor: local
+    resource: project_writer
+    blocked_by: [P70, P90, P130]
+    fan_out: per_episode
+    outputs: [final_timeline]
+  - id: P150
+    type: video.render
+    stage: render
+    executor: local
+    resource: render
+    blocked_by: [P140]
+    fan_out: per_episode
+    checkpoint: render_intermediates
+    outputs: [preview_mp4, final_mp4]
+  - id: P160
+    type: delivery.package
+    stage: export
+    executor: local
+    resource: project_writer
+    blocked_by: [P150]
+    fan_out: per_episode
+    rules:
+      manual_padding_warning_is_non_blocking: true
+      secrets_scan_required: true
+      include_all_candidates: true
+    outputs: [delivery_bundle, delivery_manifest]

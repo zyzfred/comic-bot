@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/dag-state.schema.json",
+  "title": "Production DAG State",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "graphVersion", "projectId", "revision", "updatedAt", "nodes", "pendingInteractions"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "graphVersion": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "pattern": "^project_" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "pendingInteractions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/interaction" }
+    }
+  },
+  "$defs": {
+    "artifactOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "artifactId", "sha256"],
+      "properties": {
+        "name": { "type": "string" },
+        "artifactId": { "type": "string", "pattern": "^artifact_" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "messageKey", "severity", "retryable"],
+      "properties": {
+        "code": { "type": "string" },
+        "messageKey": { "type": "string" },
+        "severity": { "enum": ["info", "warning", "error"] },
+        "retryable": { "type": "boolean" },
+        "detailsRedacted": { "type": "object" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "version", "scope", "dependencies", "status", "executor", "resourceClass", "inputHashes", "outputs", "attempts", "maxAttempts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^node_" },
+        "type": { "type": "string", "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId"],
+          "properties": {
+            "projectId": { "type": "string", "pattern": "^project_" },
+            "sourceId": { "type": "string", "pattern": "^source_" },
+            "episodeId": { "type": "string", "pattern": "^episode_" },
+            "shotId": { "type": "string", "pattern": "^shot_" }
+          }
+        },
+        "dependencies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^node_" } },
+        "status": { "enum": ["pending", "ready", "running", "waiting_for_user", "succeeded", "failed", "stale", "cancelled", "skipped"] },
+        "executor": { "enum": ["local", "agent", "human", "external"] },
+        "resourceClass": { "enum": ["filesystem", "agent", "tts", "chrome", "audio", "render", "human"] },
+        "inputHashes": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" } },
+        "cacheKey": { "type": "string" },
+        "outputs": { "type": "array", "items": { "$ref": "#/$defs/artifactOutput" } },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "maxAttempts": { "type": "integer", "minimum": 1 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "finishedAt": { "type": "string", "format": "date-time" },
+        "checkpoint": {},
+        "problem": { "$ref": "#/$defs/problem" }
+      }
+    },
+    "interaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "nodeId", "kind", "titleKey", "messageKey", "createdAt", "actions"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^interaction_" },
+        "nodeId": { "type": "string", "pattern": "^node_" },
+        "kind": { "enum": ["cli_input", "browser_takeover", "approval", "selection", "missing_configuration", "warning"] },
+        "titleKey": { "type": "string" },
+        "messageKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "formSchema": { "type": "object" },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "labelKey", "role"],
+            "properties": {
+              "id": { "type": "string" },
+              "labelKey": { "type": "string" },
+              "role": { "enum": ["default", "cancel", "destructive"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}

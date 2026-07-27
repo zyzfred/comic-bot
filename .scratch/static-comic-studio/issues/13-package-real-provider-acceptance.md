@@ -1,0 +1,16 @@
+# 13 — Package and run the real-provider acceptance journey
+
+**Category:** enhancement
+**Status:** ready-for-agent
+**Blocked by:** 12 — Resume interrupted work and export a complete Delivery Bundle
+
+**What to build:** Package an unsigned local macOS app and complete the release journey with configured MiniMax and CLI credentials plus one manually logged-in JiMeng Chrome profile.
+
+- [ ] Full type checking, unit/integration suite, Electron journey, schema validation, secret scan, and Chinese-copy audit pass.
+- [ ] The packaged app creates and reopens a Project on a clean local profile.
+- [ ] One supplied Source Script reaches locked MiniMax narration and schema-valid Timeline/SRT.
+- [ ] One real JiMeng shot returns at least one downloaded Candidate Image, or the exact external human blocker is documented with captured redacted evidence.
+- [ ] A playable 2K/30-fps MP4 and complete Delivery Bundle are produced.
+- [ ] Product-facing labels, settings, statuses, empty states, notifications, warnings, and recovery actions are Simplified Chinese in the approved Apple-like voice.
+- [ ] Every release blocker becomes a durable local bug ticket with reproduction steps.
+- [ ] The final handoff references the spec, DAG, commits, verification commands, outputs, and any remaining external limitation.

@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/project.schema.json",
+  "title": "Static Comic Project",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "title",
+    "createdAt",
+    "updatedAt",
+    "primaryAspectRatio",
+    "output",
+    "durationPolicy",
+    "narration",
+    "imageGeneration",
+    "sources",
+    "episodes",
+    "agentProfileRefs"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "pattern": "^project_[A-Za-z0-9_-]+$" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "primaryAspectRatio": { "enum": ["9:16", "16:9"] },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resolutionPreset", "fps", "width", "height"],
+      "properties": {
+        "resolutionPreset": { "const": "2k" },
+        "fps": { "const": 30 },
+        "width": { "type": "integer", "minimum": 1080 },
+        "height": { "type": "integer", "minimum": 1080 },
+        "videoCodec": { "type": "string", "default": "h264" },
+        "audioCodec": { "type": "string", "default": "aac" }
+      }
+    },
+    "durationPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minimumSeconds", "preferredCharactersPerMinute", "fallbackCharactersPerMinute", "allowStoryExtension", "shortfallPolicy"],
+      "properties": {
+        "minimumSeconds": { "const": 300 },
+        "preferredCharactersPerMinute": { "type": "integer", "minimum": 300, "maximum": 500, "default": 320 },
+        "fallbackCharactersPerMinute": { "const": 300 },
+        "allowStoryExtension": { "const": true },
+        "shortfallPolicy": { "const": "manual_editing" }
+      }
+    },
+    "narration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "defaultGender", "voiceId", "pausesSeconds"],
+      "properties": {
+        "provider": { "const": "minimax" },
+        "model": { "type": "string", "minLength": 1 },
+        "defaultGender": { "enum": ["male", "female"], "default": "male" },
+        "voiceId": { "type": "string", "minLength": 1 },
+        "secretSlotId": { "type": "string", "pattern": "^secret_slot_[A-Za-z0-9_-]+$" },
+        "pausesSeconds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["intraSentence", "interSentence", "paragraph"],
+          "properties": {
+            "intraSentence": { "type": "number", "minimum": 0, "maximum": 3, "default": 0.1 },
+            "interSentence": { "type": "number", "minimum": 0, "maximum": 3, "default": 0.1 },
+            "paragraph": { "type": "number", "minimum": 0, "maximum": 5, "default": 0.1 }
+          }
+        },
+        "pronunciationLexiconPath": { "type": "string" }
+      }
+    },
+    "imageGeneration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model", "quality", "requestedCandidates", "selectionPolicy", "allowedSourceRatios"],
+      "properties": {
+        "provider": { "const": "jimeng_chrome" },
+        "model": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"] },
+        "quality": { "const": "2k" },
+        "requestedCandidates": { "const": 4 },
+        "selectionPolicy": { "const": "first_successful" },
+        "allowedSourceRatios": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": { "enum": ["9:16", "16:9", "21:9", "3:4", "4:3"] }
+        },
+        "maxAttemptsPerShot": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sourceRef" }
+    },
+    "episodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/episodeRef" }
+    },
+    "agentProfileRefs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scriptEditor", "characterDesigner", "storyboardDirector", "promptWriter", "timelineReviewer"],
+      "properties": {
+        "scriptEditor": { "type": "string" },
+        "characterDesigner": { "type": "string" },
+        "storyboardDirector": { "type": "string" },
+        "promptWriter": { "type": "string" },
+        "timelineReviewer": { "type": "string" }
+      }
+    },
+    "defaultBgmAssetIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^artifact_[A-Za-z0-9_-]+$" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "relativePath", "originalFilename", "sha256", "importedAt"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^source_[A-Za-z0-9_-]+$" },
+        "relativePath": { "type": "string", "pattern": "^sources/" },
+        "originalFilename": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "importedAt": { "type": "string", "format": "date-time" },
+        "analysisPath": { "type": "string", "pattern": "^sources/analysis/" }
+      }
+    },
+    "episodeRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sourceId", "relativePath", "ordinal", "status"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^episode_[A-Za-z0-9_-]+$" },
+        "sourceId": { "type": "string", "pattern": "^source_[A-Za-z0-9_-]+$" },
+        "relativePath": { "type": "string", "pattern": "^episodes/" },
+        "ordinal": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string" },
+        "status": { "enum": ["draft", "processing", "needs_attention", "ready", "exported"] },
+        "actualDurationFrames": { "type": "integer", "minimum": 0 },
+        "manualPaddingFrames": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    }
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/delivery-manifest.schema.json",
+  "title": "Delivery Bundle Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "projectId", "episodeId", "createdAt", "primaryAspectRatio", "fps", "files", "warnings", "verification"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "projectId": { "type": "string", "pattern": "^project_" },
+    "episodeId": { "type": "string", "pattern": "^episode_" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "primaryAspectRatio": { "enum": ["9:16", "16:9"] },
+    "fps": { "const": 30 },
+    "durationFrames": { "type": "integer", "minimum": 1 },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "relativePath", "sha256", "mediaType", "bytes"],
+        "properties": {
+          "role": { "enum": ["final_video", "preview_video", "narration", "bgm_mix", "srt", "timeline", "prompt_manifest", "candidate_image", "selected_image", "agent_run", "production_log", "other"] },
+          "relativePath": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "mediaType": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "messageKey", "blocking"],
+        "properties": {
+          "code": { "enum": ["manual_padding_required", "missing_optional_candidate", "provider_warning", "other"] },
+          "messageKey": { "type": "string" },
+          "blocking": { "type": "boolean" },
+          "valueFrames": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemasValid", "filesPresent", "videoPlayable", "videoPropertiesMatch", "secretsScanPassed"],
+      "properties": {
+        "schemasValid": { "type": "boolean" },
+        "filesPresent": { "type": "boolean" },
+        "videoPlayable": { "type": "boolean" },
+        "videoPropertiesMatch": { "type": "boolean" },
+        "secretsScanPassed": { "type": "boolean" },
+        "checkedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}
