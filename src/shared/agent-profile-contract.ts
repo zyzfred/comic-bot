@@ -1,0 +1,302 @@
+import Ajv2020 from "ajv/dist/2020.js";
+
+import agentProfileSchema from "../../docs/schemas/agent-profile.schema.json";
+import characterDesignsSchema from "../../docs/schemas/character-designs.schema.json";
+import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
+import timelineSchema from "../../docs/schemas/timeline.schema.json";
+
+export type AgentRole =
+  | "script_editor"
+  | "character_designer"
+  | "storyboard_director"
+  | "prompt_writer"
+  | "timeline_reviewer"
+  | "custom";
+
+export interface AgentRunnerBinding {
+  kind: "codex" | "kimi" | "custom";
+  installationId: string;
+  mode: "batch" | "interactive";
+  workingDirectoryPolicy: "isolated_stage" | "project_root";
+  structuredOutput?:
+    | "jsonl_and_schema"
+    | "stream_json"
+    | "final_json"
+    | "none";
+  sessionResume?: boolean;
+}
+
+export type AgentModelSelector =
+  | {
+      strategy: "provider_default";
+      reasoningEffort?: AgentReasoningEffort;
+    }
+  | {
+      strategy: "pinned";
+      model: string;
+      reasoningEffort?: AgentReasoningEffort;
+    };
+
+type AgentReasoningEffort =
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "provider_default";
+
+export interface AgentSkillBinding {
+  id: string;
+  sha256: string;
+  invocation: "explicit" | "implicit";
+}
+
+export interface AgentProfile {
+  id: string;
+  label: string;
+  role: AgentRole;
+  enabled: boolean;
+  runner: AgentRunnerBinding;
+  model: AgentModelSelector;
+  skills: AgentSkillBinding[];
+  promptTemplate: string;
+  outputSchemaPath: string;
+  permissions: {
+    filesystem: "read_only" | "stage_workspace_write";
+    network: "provider_only" | "disabled" | "enabled";
+  };
+  secretSlotIds: string[];
+  timeoutSeconds: number;
+  retryLimit?: number;
+  userEditable?: boolean;
+}
+
+export interface AgentProfilesDocument {
+  schemaVersion: 1;
+  profiles: AgentProfile[];
+}
+
+export interface AgentProfilesSnapshot {
+  revision: string;
+  profiles: AgentProfile[];
+}
+
+export interface ProjectSkill {
+  id: string;
+  sha256: string;
+}
+
+export interface DefaultProjectFile {
+  relativePath: string;
+  contents: string;
+}
+
+const ajv = new Ajv2020({ allErrors: true, strict: true });
+const validateAgentProfiles =
+  ajv.compile<AgentProfilesDocument>(agentProfileSchema);
+
+export function isAgentProfilesDocument(
+  value: unknown
+): value is AgentProfilesDocument {
+  if (!validateAgentProfiles(value)) {
+    return false;
+  }
+
+  const profileIds = new Set<string>();
+  for (const profile of value.profiles) {
+    if (profileIds.has(profile.id)) {
+      return false;
+    }
+    profileIds.add(profile.id);
+
+    if (
+      profile.model.strategy === "pinned" &&
+      (profile.model.model !== profile.model.model.trim() ||
+        profile.model.model.length > 128 ||
+        /[\u0000-\u001f\u007f]/u.test(profile.model.model))
+    ) {
+      return false;
+    }
+
+    const skillIds = new Set<string>();
+    for (const skill of profile.skills) {
+      if (skillIds.has(skill.id)) {
+        return false;
+      }
+      skillIds.add(skill.id);
+    }
+  }
+  return true;
+}
+
+export function serializeAgentProfilesDocument(
+  document: AgentProfilesDocument
+): string {
+  return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+export const defaultAgentSchemaFiles: readonly DefaultProjectFile[] = [
+  {
+    relativePath: "agents/schemas/script-analysis.schema.json",
+    contents: `${JSON.stringify(scriptAnalysisSchema, null, 2)}\n`
+  },
+  {
+    relativePath: "agents/schemas/character-designs.schema.json",
+    contents: `${JSON.stringify(characterDesignsSchema, null, 2)}\n`
+  },
+  {
+    relativePath: "agents/schemas/timeline.schema.json",
+    contents: `${JSON.stringify(timelineSchema, null, 2)}\n`
+  }
+];
+
+export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
+  projectSkill(
+    "staticcomic-script-editor",
+    "剧本整理",
+    "整理单个 Source Script 的可旁白文本、故事节拍与语义分集候选，严格按输出 Schema 返回结果。"
+  ),
+  projectSkill(
+    "staticcomic-character-designer",
+    "主角设计",
+    "识别一至三名主角及其状态，并为配角、场景和道具产生稳定的 Text Identity。"
+  ),
+  projectSkill(
+    "staticcomic-storyboard",
+    "文字分镜",
+    "基于 Timeline、旁白与角色设计生成完整覆盖时间范围的 Storyboard Shots。"
+  ),
+  projectSkill(
+    "staticcomic-jimeng-prompt",
+    "即梦提示词",
+    "为每个 Storyboard Shot 整理场景、人物、动作、构图、光线、道具和负向约束。"
+  ),
+  projectSkill(
+    "staticcomic-timeline-review",
+    "时间轴检查",
+    "检查 Timeline 的帧范围、分镜覆盖、实体引用和输出 Schema，不改变锁定旁白的时间权威。"
+  )
+];
+
+export function createDefaultAgentProfiles(
+  skills: ReadonlyMap<string, string>
+): AgentProfilesDocument {
+  return {
+    schemaVersion: 1,
+    profiles: [
+      defaultProfile(
+        "agent_profile_script_editor",
+        "剧本整理",
+        "script_editor",
+        "staticcomic-script-editor",
+        requiredSkillHash(skills, "staticcomic-script-editor"),
+        "整理可旁白文本、故事节拍与分集候选，严格按输出 Schema 返回。",
+        "agents/schemas/script-analysis.schema.json"
+      ),
+      defaultProfile(
+        "agent_profile_character_designer",
+        "主角设计",
+        "character_designer",
+        "staticcomic-character-designer",
+        requiredSkillHash(skills, "staticcomic-character-designer"),
+        "提取主角、主角状态和 Text Identity，严格按输出 Schema 返回。",
+        "agents/schemas/character-designs.schema.json"
+      ),
+      defaultProfile(
+        "agent_profile_storyboard_director",
+        "文字分镜",
+        "storyboard_director",
+        "staticcomic-storyboard",
+        requiredSkillHash(skills, "staticcomic-storyboard"),
+        "按 Timeline 的帧范围生成 Storyboard Shots，严格按输出 Schema 返回。",
+        "agents/schemas/timeline.schema.json"
+      ),
+      defaultProfile(
+        "agent_profile_prompt_writer",
+        "即梦提示词",
+        "prompt_writer",
+        "staticcomic-jimeng-prompt",
+        requiredSkillHash(skills, "staticcomic-jimeng-prompt"),
+        "为 Storyboard Shots 补全即梦提示词与负向约束，严格按输出 Schema 返回。",
+        "agents/schemas/timeline.schema.json"
+      ),
+      defaultProfile(
+        "agent_profile_timeline_reviewer",
+        "时间轴检查",
+        "timeline_reviewer",
+        "staticcomic-timeline-review",
+        requiredSkillHash(skills, "staticcomic-timeline-review"),
+        "检查 Timeline 的帧边界、覆盖和引用，严格按输出 Schema 返回。",
+        "agents/schemas/timeline.schema.json"
+      )
+    ]
+  };
+}
+
+function defaultProfile(
+  id: string,
+  label: string,
+  role: Exclude<AgentRole, "custom">,
+  skillId: string,
+  skillSha256: string,
+  promptTemplate: string,
+  outputSchemaPath: string
+): AgentProfile {
+  return {
+    id,
+    label,
+    role,
+    enabled: true,
+    runner: {
+      kind: "codex",
+      installationId: "cli_installation_codex_default",
+      mode: "batch",
+      workingDirectoryPolicy: "isolated_stage",
+      structuredOutput: "jsonl_and_schema",
+      sessionResume: false
+    },
+    model: {
+      strategy: "provider_default",
+      reasoningEffort: "provider_default"
+    },
+    skills: [
+      {
+        id: skillId,
+        sha256: skillSha256,
+        invocation: "explicit"
+      }
+    ],
+    promptTemplate,
+    outputSchemaPath,
+    permissions: {
+      filesystem: "stage_workspace_write",
+      network: "provider_only"
+    },
+    secretSlotIds: [],
+    timeoutSeconds: 600,
+    retryLimit: 1,
+    userEditable: true
+  };
+}
+
+function projectSkill(
+  id: string,
+  label: string,
+  description: string
+): DefaultProjectFile {
+  return {
+    relativePath: `agents/skills/${id}/SKILL.md`,
+    contents: `---\nname: ${id}\ndescription: ${label}\n---\n\n# ${label}\n\n${description}\n`
+  };
+}
+
+function requiredSkillHash(
+  skills: ReadonlyMap<string, string>,
+  id: string
+): string {
+  const hash = skills.get(id);
+  if (hash === undefined) {
+    throw new Error(`Missing default Skill hash: ${id}`);
+  }
+  return hash;
+}

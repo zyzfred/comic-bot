@@ -10,7 +10,7 @@
 - Hashes use lowercase SHA-256 hex.
 - Dates use RFC 3339 UTC strings.
 - Enumerations are closed. Unknown values fail validation and trigger migration rather than being silently accepted.
-- Secrets are forbidden in all contracts. Only secret slot IDs and `configured` booleans may be persisted.
+- Secret values, executable paths, resolved Skill paths, secret-to-environment mappings, and Credential Grants are forbidden in Project contracts. A Project may persist Secret Slot IDs only as requirements; configured status and grants remain application-local.
 - Writes use `document.tmp` followed by `fsync` and atomic rename. The previous valid document is retained until the replacement succeeds.
 
 ## 2. Project package
@@ -47,6 +47,11 @@ ProjectName.staticcomic/
 │       └── delivery-manifest.json
 ├── agents/
 │   ├── profiles.json
+│   ├── schemas/
+│   │   └── <result-contract>.schema.json
+│   ├── skills/
+│   │   └── <skill-id>/
+│   │       └── SKILL.md
 │   └── runs/
 │       ├── run_<id>.json
 │       └── run_<id>.events.jsonl
@@ -107,11 +112,19 @@ flowchart LR
 - `character-designs.schema.json` — protagonists, protagonist states, and Text Identities.
 - `timeline.schema.json` — authoritative edit.
 - `beat-map.schema.json` — local BGM analysis.
-- `agent-profile.schema.json` — CLI/model/Skill role binding without secrets.
+- `agent-profile.schema.json` — portable CLI Installation/model/Skill role binding with Secret Slot requirements, but no secret values, resolved paths, environment mappings, or grants.
 - `agent-run.schema.json` — redacted execution record.
 - `dag-state.schema.json` — persistent node and interaction state.
 - `delivery-manifest.schema.json` — Delivery Bundle inventory and warnings.
 
-## 6. Migration
+## 6. Agent Profile portability and execution
+
+- `agents/profiles.json` stores a declarative runner kind, symbolic CLI Installation ID, model selector, Project Skill IDs and hashes, Project-relative output schema path, permission request, and Secret Slot ID requirements.
+- Executable paths, resolved Skill paths, environment-variable mappings, configured status, Credential Grants, and secret values are application-local and never enter a Project Profile or Agent Run.
+- A Secret Slot ID declares a requirement only. Project configuration cannot grant access to a credential or choose how it is injected.
+- D10 interactive sessions are validated local PTY sessions. They may use a selected Profile to choose an Installation or model, but they do not create an isolated stage, inject Profile Skills or schemas, execute the Profile prompt, or release Profile-declared secrets.
+- A later batch Agent Runner must derive an ephemeral `ProfileExecutionPlan` from the validated portable Profile, resolved local Installation, current Skill discovery and hashes, stage inputs, and local Credential Grants. Only that plan may materialize an isolated stage and a credential-scoped child environment; the plan itself is not persisted in the Project.
+
+## 7. Migration
 
 The Project Store owns migrations. Opening a newer unsupported schema is read-only and shows a clear upgrade requirement. Opening an older supported schema creates a backup of the affected document, migrates into a temporary file, validates the new version, and then atomically replaces it. Provider Adapters never migrate domain documents.

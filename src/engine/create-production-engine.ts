@@ -25,6 +25,12 @@ class LocalProductionEngine implements ProductionEngine {
       case "project.close":
         await this.projectStore.close();
         break;
+      case "agent.profile.update":
+        await this.projectStore.updateAgentProfile(
+          command.input.profile,
+          command.input.expectedRevision
+        );
+        break;
       default:
         return assertNever(command);
     }
@@ -33,8 +39,19 @@ class LocalProductionEngine implements ProductionEngine {
   }
 
   async inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>> {
-    if (query.type !== "project.snapshot") {
-      throw new ProductionProblem("query.unsupported", "Unsupported query.");
+    switch (query.type) {
+      case "agent.profiles":
+        return this.projectStore.inspectAgentProfiles() as Promise<
+          QueryResult<Q>
+        >;
+      case "agent.skills":
+        return this.projectStore.inspectProjectSkills() as Promise<
+          QueryResult<Q>
+        >;
+      case "project.snapshot":
+        break;
+      default:
+        return assertNeverQuery(query);
     }
     const openProject = this.projectStore.inspect();
     const { manifest } = openProject;
@@ -72,5 +89,12 @@ function assertNever(value: never): never {
   throw new ProductionProblem(
     "command.unsupported",
     `Unsupported command: ${JSON.stringify(value)}`
+  );
+}
+
+function assertNeverQuery(value: never): never {
+  throw new ProductionProblem(
+    "query.unsupported",
+    `Unsupported query: ${JSON.stringify(value)}`
   );
 }

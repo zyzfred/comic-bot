@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   access,
+  lstat,
   mkdir,
   open,
+  opendir,
   readFile,
   rename,
   rm,
@@ -12,6 +14,23 @@ import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { ProductionProblem } from "../engine/production-engine";
+import {
+  BoundedRegularFileProblem,
+  readBoundedRegularFileUtf8
+} from "../node/bounded-regular-file";
+import {
+  createDefaultAgentProfiles,
+  defaultAgentSchemaFiles,
+  defaultProjectSkillFiles,
+  isAgentProfilesDocument,
+  serializeAgentProfilesDocument
+} from "../shared/agent-profile-contract";
+import type {
+  AgentProfile,
+  AgentProfilesDocument,
+  AgentProfilesSnapshot,
+  ProjectSkill
+} from "../shared/agent-profile-contract";
 import type { PrimaryAspectRatio } from "../shared/production-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import {
@@ -20,6 +39,7 @@ import {
   serializeProject
 } from "./project-document";
 import type { ProjectManifest } from "./project-manifest";
+import { hashProjectSkillPackage } from "./project-skill-package";
 
 export interface OpenProject {
   packagePath: string;
@@ -56,6 +76,7 @@ export class ProjectStore {
     try {
       await mkdir(temporaryPackagePath);
       await createPackageDirectories(temporaryPackagePath);
+      await ensureDefaultAgentProfiles(temporaryPackagePath);
       await atomicWriteFile(
         join(temporaryPackagePath, "project.json"),
         serializeProject(manifest)
@@ -83,6 +104,7 @@ export class ProjectStore {
       );
       const value: unknown = JSON.parse(serializedProject);
       assertProjectDocument(value);
+      await ensureDefaultAgentProfiles(packagePath);
       this.currentProject = {
         packagePath,
         manifest: value,
@@ -103,6 +125,79 @@ export class ProjectStore {
       );
     }
     return this.currentProject;
+  }
+
+  async inspectAgentProfiles(): Promise<AgentProfilesSnapshot> {
+    const { packagePath } = this.inspect();
+    return readAgentProfilesSnapshot(packagePath);
+  }
+
+  async inspectProjectSkills(): Promise<ProjectSkill[]> {
+    const { packagePath } = this.inspect();
+    return discoverProjectSkills(packagePath);
+  }
+
+  async updateAgentProfile(
+    profile: AgentProfile,
+    expectedRevision: string
+  ): Promise<void> {
+    const { packagePath } = this.inspect();
+    const current = await readAgentProfilesDocument(packagePath);
+    if (current.revision !== expectedRevision) {
+      throw new ProductionProblem(
+        "agent.profiles_stale",
+        "Agent Profiles changed since they were last read."
+      );
+    }
+
+    const profileIndex = current.document.profiles.findIndex(
+      (candidate) => candidate.id === profile.id
+    );
+    if (profileIndex < 0) {
+      throw new ProductionProblem(
+        "agent.profile_not_found",
+        "The Agent Profile could not be found."
+      );
+    }
+
+    const profiles = [...current.document.profiles];
+    profiles[profileIndex] = profile;
+    const updated: AgentProfilesDocument = {
+      schemaVersion: 1,
+      profiles
+    };
+    if (!isAgentProfilesDocument(updated)) {
+      throw new ProductionProblem(
+        "agent.profiles_invalid",
+        "Agent Profiles do not match the supported schema."
+      );
+    }
+    const discoveredSkills = new Map(
+      (await discoverProjectSkills(packagePath)).map((skill) => [
+        skill.id,
+        skill.sha256
+      ])
+    );
+    if (
+      profile.skills.some(
+        (skill) => discoveredSkills.get(skill.id) !== skill.sha256
+      )
+    ) {
+      throw new ProductionProblem(
+        "agent.skill_unavailable",
+        "An Agent Skill is missing or changed."
+      );
+    }
+
+    const serializedUpdated = serializeBoundedAgentProfilesDocument(updated);
+    try {
+      await atomicWriteFile(
+        join(packagePath, "agents/profiles.json"),
+        serializedUpdated
+      );
+    } catch (error) {
+      throw asProjectProblem("agent.profiles_update_failed", error);
+    }
   }
 
   async close(): Promise<void> {
@@ -226,11 +321,11 @@ function createProjectManifest(
     sources: [],
     episodes: [],
     agentProfileRefs: {
-      scriptEditor: "profile_script_editor",
-      characterDesigner: "profile_character_designer",
-      storyboardDirector: "profile_storyboard_director",
-      promptWriter: "profile_prompt_writer",
-      timelineReviewer: "profile_timeline_reviewer"
+      scriptEditor: "agent_profile_script_editor",
+      characterDesigner: "agent_profile_character_designer",
+      storyboardDirector: "agent_profile_storyboard_director",
+      promptWriter: "agent_profile_prompt_writer",
+      timelineReviewer: "agent_profile_timeline_reviewer"
     },
     defaultBgmAssetIds: []
   };
@@ -242,6 +337,8 @@ async function createPackageDirectories(packagePath: string): Promise<void> {
     "characters/references",
     "episodes",
     "agents/runs",
+    "agents/schemas",
+    "agents/skills",
     "dag",
     "artifacts",
     "logs",
@@ -252,6 +349,187 @@ async function createPackageDirectories(packagePath: string): Promise<void> {
       mkdir(join(packagePath, relativePath), { recursive: true })
     )
   );
+}
+
+async function ensureDefaultAgentProfiles(
+  packagePath: string
+): Promise<void> {
+  const agentsPath = join(packagePath, "agents");
+  const schemasPath = join(agentsPath, "schemas");
+  const skillsPath = join(agentsPath, "skills");
+  const profilesPath = join(packagePath, "agents/profiles.json");
+  await ensureRealDirectory(agentsPath);
+  await ensureRealDirectory(schemasPath);
+  await ensureRealDirectory(skillsPath);
+
+  const profilesExist = await realFileExists(profilesPath);
+  for (const file of defaultAgentSchemaFiles) {
+    const absolutePath = join(packagePath, file.relativePath);
+    await realFileExists(absolutePath);
+  }
+  await discoverProjectSkills(packagePath);
+  if (profilesExist) {
+    await readAgentProfilesDocument(packagePath);
+    return;
+  }
+
+  for (const file of defaultAgentSchemaFiles) {
+    const absolutePath = join(packagePath, file.relativePath);
+    if (!(await realFileExists(absolutePath))) {
+      await atomicWriteFile(absolutePath, file.contents);
+    }
+  }
+  for (const file of defaultProjectSkillFiles) {
+    const absolutePath = join(packagePath, file.relativePath);
+    await ensureRealDirectory(dirname(absolutePath));
+    if (!(await realFileExists(absolutePath))) {
+      await atomicWriteFile(absolutePath, file.contents);
+    }
+  }
+
+  const skills = await discoverProjectSkills(packagePath);
+  const skillHashes = new Map(skills.map((skill) => [skill.id, skill.sha256]));
+  const document = createDefaultAgentProfiles(skillHashes);
+  if (!isAgentProfilesDocument(document)) {
+    throw new ProductionProblem(
+      "agent.profiles_invalid",
+      "Default Agent Profiles do not match the supported schema."
+    );
+  }
+  await atomicWriteFile(
+    profilesPath,
+    serializeBoundedAgentProfilesDocument(document)
+  );
+}
+
+async function readAgentProfilesSnapshot(
+  packagePath: string
+): Promise<AgentProfilesSnapshot> {
+  const current = await readAgentProfilesDocument(packagePath);
+  return {
+    revision: current.revision,
+    profiles: current.document.profiles
+  };
+}
+
+interface LoadedAgentProfiles {
+  document: AgentProfilesDocument;
+  revision: string;
+}
+
+async function readAgentProfilesDocument(
+  packagePath: string
+): Promise<LoadedAgentProfiles> {
+  try {
+    await assertRealDirectory(join(packagePath, "agents"));
+    const profilesPath = join(packagePath, "agents/profiles.json");
+    const serialized = await readBoundedRegularFileUtf8(
+      profilesPath,
+      maximumAgentProfilesBytes
+    );
+    const value: unknown = JSON.parse(serialized);
+    if (!isAgentProfilesDocument(value)) {
+      throw new ProductionProblem(
+        "agent.profiles_invalid",
+        "Agent Profiles do not match the supported schema."
+      );
+    }
+    return {
+      revision: sha256(serialized),
+      document: value
+    };
+  } catch (error) {
+    if (error instanceof BoundedRegularFileProblem) {
+      if (error.reason === "symlink") {
+        throw projectSymlinkProblem();
+      }
+      if (error.reason === "missing" || error.reason === "unavailable") {
+        throw asProjectProblem("agent.profiles_unavailable", error);
+      }
+    }
+    throw asProjectProblem("agent.profiles_invalid", error);
+  }
+}
+
+const maximumAgentProfilesBytes = 1024 * 1024;
+
+function serializeBoundedAgentProfilesDocument(
+  document: AgentProfilesDocument
+): string {
+  const serialized = serializeAgentProfilesDocument(document);
+  if (
+    Buffer.byteLength(serialized, "utf8") > maximumAgentProfilesBytes
+  ) {
+    throw new ProductionProblem(
+      "agent.profiles_invalid",
+      "Agent Profiles exceed the supported file size."
+    );
+  }
+  return serialized;
+}
+
+async function discoverProjectSkills(
+  packagePath: string
+): Promise<ProjectSkill[]> {
+  const agentsDirectory = join(packagePath, "agents");
+  const skillsDirectory = join(agentsDirectory, "skills");
+  await assertRealDirectory(agentsDirectory);
+  await assertRealDirectory(skillsDirectory);
+  const skillIds: string[] = [];
+  const entries = await opendir(skillsDirectory);
+  let entryCount = 0;
+
+  for await (const entry of entries) {
+    if (entryCount >= maximumProjectSkillsDirectoryEntries) {
+      throw projectSkillDiscoveryLimitProblem();
+    }
+    entryCount += 1;
+    if (entry.isSymbolicLink()) {
+      throw projectSymlinkProblem();
+    }
+    if (
+      !entry.isDirectory() ||
+      !/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(entry.name)
+    ) {
+      continue;
+    }
+    if (skillIds.length >= maximumProjectSkillCandidates) {
+      throw projectSkillDiscoveryLimitProblem();
+    }
+    skillIds.push(entry.name);
+  }
+
+  const skills: ProjectSkill[] = [];
+  for (const skillId of skillIds.sort(compareAscii)) {
+    const skillDirectory = join(skillsDirectory, skillId);
+    await assertRealDirectory(skillDirectory);
+    const skillPath = join(skillDirectory, "SKILL.md");
+    if (!(await realFileExists(skillPath))) {
+      continue;
+    }
+    skills.push({
+      id: skillId,
+      sha256: await hashProjectSkillPackage({
+        agentsDirectory,
+        packagePath,
+        skillDirectory,
+        skillsDirectory
+      })
+    });
+  }
+
+  return skills;
+}
+
+const maximumProjectSkillsDirectoryEntries = 1_024;
+const maximumProjectSkillCandidates = 256;
+
+function compareAscii(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function sha256(value: string | Buffer): string {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 async function atomicWriteFile(path: string, contents: string): Promise<void> {
@@ -298,6 +576,76 @@ async function assertPathMissing(path: string): Promise<void> {
   throw new ProductionProblem(
     "project.already_exists",
     "A file or folder already exists at the selected Project path."
+  );
+}
+
+async function ensureRealDirectory(path: string): Promise<void> {
+  let metadata = await lstatIfPresent(path);
+  if (metadata === null) {
+    await mkdir(path);
+    metadata = await lstat(path);
+  }
+  if (metadata.isSymbolicLink()) {
+    throw projectSymlinkProblem();
+  }
+  if (!metadata.isDirectory()) {
+    throw projectLayoutProblem();
+  }
+}
+
+async function assertRealDirectory(path: string): Promise<void> {
+  const metadata = await lstatIfPresent(path);
+  if (metadata?.isSymbolicLink()) {
+    throw projectSymlinkProblem();
+  }
+  if (metadata === null || !metadata.isDirectory()) {
+    throw projectLayoutProblem();
+  }
+}
+
+async function realFileExists(path: string): Promise<boolean> {
+  const metadata = await lstatIfPresent(path);
+  if (metadata === null) {
+    return false;
+  }
+  if (metadata.isSymbolicLink()) {
+    throw projectSymlinkProblem();
+  }
+  if (!metadata.isFile()) {
+    throw projectLayoutProblem();
+  }
+  return true;
+}
+
+async function lstatIfPresent(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function projectSymlinkProblem(): ProductionProblem {
+  return new ProductionProblem(
+    "agent.project_symlink_forbidden",
+    "Agent Profile assets cannot use symbolic links."
+  );
+}
+
+function projectLayoutProblem(): ProductionProblem {
+  return new ProductionProblem(
+    "agent.project_layout_invalid",
+    "Agent Profile assets do not match the supported Project layout."
+  );
+}
+
+function projectSkillDiscoveryLimitProblem(): ProductionProblem {
+  return new ProductionProblem(
+    "agent.skill_package_limit_exceeded",
+    "Agent Skill discovery exceeds the supported entry limits."
   );
 }
 

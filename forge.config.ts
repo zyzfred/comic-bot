@@ -1,6 +1,22 @@
 const config = {
+  // node-pty 1.1.0 ships a Node-API prebuild compatible with Electron 43.
+  // Rebuilding would discard that verified artifact and require a compiler at
+  // package time, so the packaged smoke test is the compatibility gate.
+  rebuildConfig: {
+    onlyModules: []
+  },
   packagerConfig: {
-    asar: true,
+    asar: {
+      unpack: "**/node_modules/node-pty/prebuilds/**/*"
+    },
+    ignore: (path: string) =>
+      path.length > 0 &&
+      !(
+        path.startsWith("/.vite") ||
+        path === "/package.json" ||
+        path === "/node_modules" ||
+        path.startsWith("/node_modules/node-pty")
+      ),
     name: "静态漫工作台",
     executableName: "静态漫工作台",
     appBundleId: "com.staticcomic.studio",
@@ -28,6 +44,10 @@ const config = {
           },
           {
             entry: "src/production-utility.ts",
+            config: "vite.utility.config.ts"
+          },
+          {
+            entry: "src/agent-utility.ts",
             config: "vite.utility.config.ts"
           }
         ],

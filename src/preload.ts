@@ -25,7 +25,34 @@ const desktopApi: StaticComicDesktopApi = {
     };
     ipcRenderer.on(desktopChannels.engineProblem, handler);
     return () => ipcRenderer.off(desktopChannels.engineProblem, handler);
-  }
+  },
+  getSecretStatus: () => ipcRenderer.invoke(desktopChannels.secretStatus),
+  putSecret: (request) => ipcRenderer.invoke(desktopChannels.putSecret, request),
+  removeSecret: (request) =>
+    ipcRenderer.invoke(desktopChannels.removeSecret, request),
+  discoverCliCapabilities: () =>
+    ipcRenderer.invoke(desktopChannels.discoverCliCapabilities),
+  startAgentTerminal: (request) =>
+    ipcRenderer.invoke(desktopChannels.agentTerminalStart, request),
+  sendAgentTerminalInput: (request) =>
+    ipcRenderer.invoke(desktopChannels.agentTerminalInput, request),
+  resizeAgentTerminal: (request) =>
+    ipcRenderer.invoke(desktopChannels.agentTerminalResize, request),
+  cancelAgentTerminal: (request) =>
+    ipcRenderer.invoke(desktopChannels.agentTerminalCancel, request),
+  onAgentTerminalEvent: (listener) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      terminalEvent: Parameters<typeof listener>[0]
+    ) => listener(terminalEvent);
+    ipcRenderer.on(desktopChannels.agentTerminalEvent, handler);
+    return () => ipcRenderer.off(desktopChannels.agentTerminalEvent, handler);
+  },
+  getAgentSettings: () => ipcRenderer.invoke(desktopChannels.agentSettings),
+  updateAgentProfile: (request) =>
+    ipcRenderer.invoke(desktopChannels.agentProfileUpdate, request),
+  chooseCustomCliInstallation: () =>
+    ipcRenderer.invoke(desktopChannels.chooseCustomCliInstallation)
 };
 
 contextBridge.exposeInMainWorld("staticComic", desktopApi);

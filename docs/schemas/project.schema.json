@@ -106,11 +106,11 @@
       "additionalProperties": false,
       "required": ["scriptEditor", "characterDesigner", "storyboardDirector", "promptWriter", "timelineReviewer"],
       "properties": {
-        "scriptEditor": { "type": "string" },
-        "characterDesigner": { "type": "string" },
-        "storyboardDirector": { "type": "string" },
-        "promptWriter": { "type": "string" },
-        "timelineReviewer": { "type": "string" }
+        "scriptEditor": { "$ref": "#/$defs/agentProfileId" },
+        "characterDesigner": { "$ref": "#/$defs/agentProfileId" },
+        "storyboardDirector": { "$ref": "#/$defs/agentProfileId" },
+        "promptWriter": { "$ref": "#/$defs/agentProfileId" },
+        "timelineReviewer": { "$ref": "#/$defs/agentProfileId" }
       }
     },
     "defaultBgmAssetIds": {
@@ -120,6 +120,10 @@
     }
   },
   "$defs": {
+    "agentProfileId": {
+      "type": "string",
+      "pattern": "^agent_profile_[A-Za-z0-9_-]+$"
+    },
     "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "sourceRef": {
       "type": "object",

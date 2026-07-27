@@ -6,6 +6,7 @@
  */
 
 export type Sha256 = string;
+export type AgentProfileId = string;
 
 export interface StaticComicProject {
   schemaVersion: 1;
@@ -57,11 +58,11 @@ export interface StaticComicProject {
   sources: SourceRef[];
   episodes: EpisodeRef[];
   agentProfileRefs: {
-    scriptEditor: string;
-    characterDesigner: string;
-    storyboardDirector: string;
-    promptWriter: string;
-    timelineReviewer: string;
+    scriptEditor: AgentProfileId;
+    characterDesigner: AgentProfileId;
+    storyboardDirector: AgentProfileId;
+    promptWriter: AgentProfileId;
+    timelineReviewer: AgentProfileId;
   };
   defaultBgmAssetIds?: string[];
 }

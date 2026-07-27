@@ -1,0 +1,105 @@
+#!/usr/bin/env static-comic-fixture-node
+
+const { spawn } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const { basename, dirname, join } = require("node:path");
+
+const name = basename(process.argv[1]);
+const mode = basename(dirname(process.argv[1]));
+const args = process.argv.slice(2);
+const forbiddenEnvironmentKeys = [
+  "DISCOVERY_FORBIDDEN_SECRET",
+  "CODEX_API_KEY",
+  "KIMI_MODEL_API_KEY",
+  "NODE_OPTIONS"
+];
+const leakedEnvironmentKey = forbiddenEnvironmentKeys.find(
+  (key) => process.env[key] !== undefined
+);
+
+function spawnProbeDescendant() {
+  if (process.platform === "win32") {
+    return;
+  }
+  const descendant = spawn(
+    process.execPath,
+    [
+      "-e",
+      [
+        "process.on('SIGHUP', () => undefined)",
+        "process.on('SIGINT', () => undefined)",
+        "process.on('SIGTERM', () => undefined)",
+        "setInterval(() => undefined, 1000)"
+      ].join(";")
+    ],
+    { stdio: "ignore" }
+  );
+  if (descendant.pid === undefined) {
+    throw new Error("fixture descendant did not start");
+  }
+  writeFileSync(
+    join(dirname(process.argv[1]), "probe-descendant.pid"),
+    `${descendant.pid}\n`,
+    "utf8"
+  );
+}
+
+if (args[0] === "--version") {
+  if (leakedEnvironmentKey !== undefined) {
+    process.stdout.write(process.env[leakedEnvironmentKey]);
+  } else if (process.env.HOME?.includes("parent-private-home")) {
+    process.stdout.write(process.env.HOME);
+  } else if (mode === "combined-output-limit") {
+    spawnProbeDescendant();
+    process.stdout.write(`0.21.1\n${"O".repeat(40 * 1024)}`);
+    process.stderr.write(
+      `OUTPUT_LIMIT_PRIVATE_DIAGNOSTIC${"E".repeat(40 * 1024)}`
+    );
+    setInterval(() => undefined, 1_000);
+    return;
+  } else if (mode === "version-timeout") {
+    spawnProbeDescendant();
+    process.stdout.write("0.21.1\nTIMEOUT_PRIVATE_DIAGNOSTIC\n");
+    setInterval(() => undefined, 1_000);
+    return;
+  } else if (mode === "failed-version") {
+    process.stdout.write("0.21.1\n");
+    process.stderr.write("FAILED_PROBE_PRIVATE_DIAGNOSTIC\n");
+    process.exit(2);
+  } else if (mode === "malformed-version") {
+    process.stdout.write("version unknown\n");
+    process.stderr.write("diagnostic dependency 9.9.9\n");
+  } else if (mode === "successful-background-child") {
+    spawnProbeDescendant();
+    process.stdout.write(name === "codex" ? "codex-cli 0.144.1\n" : "0.21.1\n");
+  } else if (name === "codex") {
+    process.stdout.write("codex-cli 0.144.1\n");
+  } else if (name === "kimi") {
+    process.stdout.write("0.21.1\n");
+  } else {
+    process.stdout.write("fixture-cli 1.2.3\n");
+  }
+  process.exit(0);
+}
+
+if (name === "codex" && args[0] === "exec" && args[1] === "--help") {
+  const modelFlag = mode === "codex-missing-model" ? "" : " --model <MODEL>";
+  process.stdout.write(
+    `--ephemeral --json --output-schema <FILE> -o <FILE>${modelFlag}\n`
+  );
+  process.exit(0);
+}
+
+if (args[0] === "--help") {
+  if (mode === "similar-capabilities") {
+    process.stdout.write(
+      "--output-formatting stream-jsonish --model-context --skills-directory <DIR>\n"
+    );
+    process.exit(0);
+  }
+  process.stdout.write("--output-format stream-json --model <MODEL> --skills-dir <DIR>\n");
+  process.exit(0);
+}
+
+process.stderr.write("unsupported fixture invocation\n");
+process.exit(2);

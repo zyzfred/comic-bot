@@ -98,7 +98,9 @@ test("a user creates a portable Project and reopens it after an application rest
       await expect(consoleToggle).toHaveAttribute("aria-expanded", "false");
       await consoleToggle.click();
       await expect(consoleToggle).toHaveAttribute("aria-expanded", "true");
-      await expect(page.getByText("以下内容由外部 CLI 原样输出")).toBeVisible();
+      await expect(
+        page.getByText("以下内容来自外部 CLI，请勿输入敏感信息")
+      ).toBeVisible();
       await page.keyboard.press("Meta+j");
       await expect(consoleToggle).toHaveAttribute("aria-expanded", "false");
       await page.keyboard.press("Meta+j");

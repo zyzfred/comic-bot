@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -58,6 +58,39 @@ describe("portable Project lifecycle", () => {
     await restartedProcess.execute({
       type: "project.close",
       commandId: "command_close_reopened_project"
+    });
+  });
+
+  test("a created Project references portable Agent Profile identifiers", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-studio-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "Agent 配置契约.staticcomic");
+    const engine = createProductionEngine();
+
+    await engine.execute({
+      type: "project.create",
+      commandId: "command_create_agent_profile_contract_project",
+      input: {
+        packagePath,
+        title: "Agent 配置契约",
+        primaryAspectRatio: "9:16"
+      }
+    });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_agent_profile_contract_project"
+    });
+
+    const manifest = JSON.parse(
+      await readFile(join(packagePath, "project.json"), "utf8")
+    ) as { agentProfileRefs: Record<string, string> };
+
+    expect(manifest.agentProfileRefs).toEqual({
+      scriptEditor: "agent_profile_script_editor",
+      characterDesigner: "agent_profile_character_designer",
+      storyboardDirector: "agent_profile_storyboard_director",
+      promptWriter: "agent_profile_prompt_writer",
+      timelineReviewer: "agent_profile_timeline_reviewer"
     });
   });
 

@@ -26,7 +26,7 @@ Initial slots:
 - `secret_slot_minimax_api_key`
 - `secret_slot_codex_api_key`
 - `secret_slot_kimi_api_key`
-- custom slots created by user-defined Agent Profiles
+- `secret_slot_custom_agent_token`
 
 The UI uses `已配置`, `未配置`, `替换`, and `移除`. It never echoes the full value after save.
 
@@ -57,14 +57,14 @@ Interactive behavior launches `codex` in a PTY and streams it into the Agent con
 Configuration:
 
 - executable path, default `kimi`;
-- saved OAuth login or scoped `KIMI_API_KEY`;
-- optional `KIMI_BASE_URL`;
+- saved OAuth login; or a temporary scoped key through `KIMI_MODEL_API_KEY`, paired with an explicit `KIMI_MODEL_NAME`;
+- optional `KIMI_MODEL_BASE_URL` for that temporary model channel;
 - model strategy;
 - `--skills-dir` or provider-discovered Skills;
 - machine-readable stream format;
 - timeout and retry limit.
 
-Kimi's current official CLI supports model selection, custom Skill directories, session continuation, and stream-JSON output. See [Kimi command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html) and [Kimi Skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html).
+The CLI does not consume `KIMI_API_KEY` directly from the process environment. The application therefore uses only the explicit, non-persistent `KIMI_MODEL_*` channel when a future application-local Credential Grant authorizes a temporary key; a portable Project declaration alone never releases one. Kimi's current official CLI supports model selection, custom Skill directories, session continuation, and stream-JSON output. See [Kimi environment variables](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html), [Kimi command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html), and [Kimi Skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html).
 
 ## 6. Default runtime Agent Profiles
 

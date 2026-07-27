@@ -7,8 +7,14 @@
   "required": ["schemaVersion", "id", "profileId", "role", "status", "startedAt", "runner", "model", "skills", "inputHashes", "eventsPath", "secretSlotIds"],
   "properties": {
     "schemaVersion": { "const": 1 },
-    "id": { "type": "string", "pattern": "^agent_run_" },
-    "profileId": { "type": "string", "pattern": "^agent_profile_" },
+    "id": {
+      "type": "string",
+      "pattern": "^agent_run_[A-Za-z0-9_-]+$"
+    },
+    "profileId": {
+      "type": "string",
+      "pattern": "^agent_profile_[A-Za-z0-9_-]+$"
+    },
     "role": { "type": "string" },
     "projectId": { "type": "string", "pattern": "^project_" },
     "episodeId": { "type": "string", "pattern": "^episode_" },
@@ -18,10 +24,14 @@
     "runner": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "executable", "version", "argumentsRedacted"],
+      "required": ["kind", "installationId", "version", "argumentsRedacted"],
       "properties": {
         "kind": { "enum": ["codex", "kimi", "custom"] },
-        "executable": { "type": "string" },
+        "installationId": {
+          "description": "The application-local CLI Installation used for this run; executable paths are forbidden.",
+          "type": "string",
+          "pattern": "^cli_installation_[A-Za-z0-9_-]+$"
+        },
         "version": { "type": "string" },
         "argumentsRedacted": { "type": "array", "items": { "type": "string" } },
         "sessionId": { "type": "string" }
@@ -36,7 +46,10 @@
         "additionalProperties": false,
         "required": ["id", "sha256"],
         "properties": {
-          "id": { "type": "string" },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+          },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
         }
       }
@@ -51,13 +64,19 @@
       "additionalProperties": false,
       "required": ["relativePath", "sha256", "schemaId", "valid"],
       "properties": {
-        "relativePath": { "type": "string" },
+        "relativePath": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$"
+        },
         "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "schemaId": { "type": "string" },
         "valid": { "type": "boolean" }
       }
     },
-    "eventsPath": { "type": "string", "pattern": "\\.jsonl$" },
+    "eventsPath": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.jsonl$"
+    },
     "usage": {
       "type": "object",
       "additionalProperties": false,
@@ -73,7 +92,7 @@
       "description": "Names only. Secret values are forbidden.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^secret_slot_" }
+      "items": { "type": "string", "pattern": "^secret_slot_[A-Za-z0-9_-]+$" }
     },
     "problem": { "$ref": "#/$defs/problem" }
   },

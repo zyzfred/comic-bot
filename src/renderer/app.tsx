@@ -1,13 +1,33 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+
+import "@xterm/xterm/css/xterm.css";
 
 import copy from "../../docs/copy.zh-CN.json";
+import type {
+  AgentTerminalPublicEvent,
+  AgentTerminalSessionProjection,
+  StartAgentTerminalRequest
+} from "../shared/agent-terminal-contract";
+import type { AgentProfile } from "../shared/agent-profile-contract";
+import type {
+  AgentSettingsSnapshot,
+  CliInstallationProjection,
+  UpdateAgentProfileRequest
+} from "../shared/agent-settings-contract";
 import type {
   PrimaryAspectRatio,
   ProjectSnapshot
 } from "../shared/production-contract";
+import type {
+  CliCapability,
+  SecretStoreStatus
+} from "../shared/settings-contract";
 import {
   problemCopyFor,
-  type ProblemContext
+  type ProblemContext,
+  type ProblemCopy
 } from "./problem-copy";
 
 const stages = [
@@ -19,9 +39,92 @@ const stages = [
   "stage.final"
 ] as const;
 
+const secretSlots = [
+  {
+    id: "secret_slot_minimax_api_key",
+    label: "secret.minimax",
+    configureTitle: "secret.configure.minimax.title",
+    replaceTitle: "secret.replace.minimax.title"
+  },
+  {
+    id: "secret_slot_codex_api_key",
+    label: "secret.codex",
+    configureTitle: "secret.configure.codex.title",
+    replaceTitle: "secret.replace.codex.title"
+  },
+  {
+    id: "secret_slot_kimi_api_key",
+    label: "secret.kimi",
+    configureTitle: "secret.configure.kimi.title",
+    replaceTitle: "secret.replace.kimi.title"
+  },
+  {
+    id: "secret_slot_custom_agent_token",
+    label: "secret.custom",
+    configureTitle: "secret.configure.custom.title",
+    replaceTitle: "secret.replace.custom.title"
+  }
+] as const;
+
+const cliKinds = [
+  { kind: "codex", label: "cli.codex" },
+  { kind: "kimi", label: "cli.kimi" }
+] as const;
+
 type CopyKey = keyof typeof copy;
 type StageKey = (typeof stages)[number];
 type StageState = "notStarted" | "ready";
+type SecretSlotDefinition = (typeof secretSlots)[number];
+export type SecretProblemContext = "load" | "put" | "remove";
+export type SecretSlotState = "configured" | "notConfigured" | "unavailable";
+export interface CliCapabilityPresentation {
+  status: CliCapability["status"];
+  statusCopy: CopyKey;
+  detailCopy: CopyKey;
+  version: string | null;
+}
+
+export type AgentTerminalProblemContext =
+  | "start"
+  | "input"
+  | "cancel"
+  | "runtime";
+export type AgentTerminalPhase =
+  | "idle"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "exited"
+  | "cancelled"
+  | "failed";
+export interface AgentTerminalEventProjection {
+  output: string;
+  phase: AgentTerminalPhase;
+  problem: {
+    code: string;
+    context: AgentTerminalProblemContext;
+  } | null;
+}
+export interface AgentTerminalMetadataItem {
+  label: CopyKey;
+  value: string;
+}
+
+export interface AgentProfileFormValues {
+  installationId: string;
+  modelStrategy: "provider_default" | "pinned";
+  pinnedModel: string;
+  selectedSkillIds: string[];
+}
+export type AgentSettingsProblemContext = "load" | "save" | "custom";
+
+export const defaultAgentTerminalStartRequest = {
+  profileId: "agent_profile_script_editor",
+  columns: 80,
+  rows: 24
+} as const satisfies StartAgentTerminalRequest;
+
+export const maximumAgentTerminalOutputCharacters = 65_536;
 
 const inspectorWidths = {
   minimum: 280,
@@ -32,6 +135,410 @@ const inspectorWidths = {
 
 function text(key: CopyKey): string {
   return copy[key];
+}
+
+export function buildAgentProfileUpdateRequest(
+  settings: AgentSettingsSnapshot,
+  profileId: string,
+  values: AgentProfileFormValues
+): UpdateAgentProfileRequest | null {
+  const profile = settings.profiles.profiles.find(
+    (candidate) => candidate.id === profileId
+  );
+  const installation = settings.installations.find(
+    (candidate) => candidate.installationId === values.installationId
+  );
+  if (
+    profile === undefined ||
+    installation === undefined
+  ) {
+    return null;
+  }
+
+  const pinnedModel = values.pinnedModel.trim();
+  const discoveredSkills = new Map(
+    settings.skills.map((skill) => [skill.id, skill])
+  );
+  const existingSkills = new Map(
+    profile.skills.map((skill) => [skill.id, skill])
+  );
+  const selectedSkillIds = [...new Set(values.selectedSkillIds)];
+  const skills = selectedSkillIds.flatMap((skillId) => {
+    const discovered = discoveredSkills.get(skillId);
+    if (discovered === undefined) {
+      return [];
+    }
+    return [
+      {
+        ...discovered,
+        invocation: existingSkills.get(skillId)?.invocation ?? "explicit"
+      } satisfies AgentProfile["skills"][number]
+    ];
+  });
+  if (
+    (values.modelStrategy === "pinned" &&
+      (pinnedModel.length === 0 ||
+        installation.kind === "custom" ||
+        !installation.capabilities.includes("model_selection"))) ||
+    selectedSkillIds.length === 0 ||
+    skills.length !== selectedSkillIds.length
+  ) {
+    return null;
+  }
+
+  const reasoningEffort = profile.model.reasoningEffort;
+  const model: AgentProfile["model"] =
+    values.modelStrategy === "provider_default"
+      ? {
+          strategy: "provider_default",
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort })
+        }
+      : {
+          strategy: "pinned",
+          model: pinnedModel,
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort })
+        };
+  const installationId =
+    installation.kind === "custom"
+      ? installation.installationId
+      : `cli_installation_${installation.kind}_default`;
+  return {
+    expectedRevision: settings.profiles.revision,
+    profile: {
+      ...profile,
+      runner: {
+        ...profile.runner,
+        kind: installation.kind,
+        installationId
+      },
+      model,
+      skills
+    }
+  };
+}
+
+export function agentSettingsProblemCopyFor(
+  code: string,
+  context: AgentSettingsProblemContext
+): ProblemCopy {
+  if (code === "agent.profiles_stale") {
+    return {
+      title: "agent.settings.problem.conflict.title",
+      body: "agent.settings.problem.conflict.body"
+    };
+  }
+  switch (context) {
+    case "load":
+      return {
+        title: "agent.settings.problem.load.title",
+        body: "agent.settings.problem.load.body"
+      };
+    case "save":
+      return {
+        title: "agent.settings.problem.save.title",
+        body: "agent.settings.problem.save.body"
+      };
+    case "custom":
+      return {
+        title: "agent.settings.problem.custom.title",
+        body: "agent.settings.problem.custom.body"
+      };
+  }
+}
+
+export function agentSettingsWithInstallation(
+  settings: AgentSettingsSnapshot,
+  installation: CliInstallationProjection
+): AgentSettingsSnapshot {
+  return {
+    ...settings,
+    installations: [...settings.installations, installation]
+  };
+}
+
+export function agentProfileFormWithInstallation(
+  values: AgentProfileFormValues,
+  installation: CliInstallationProjection
+): AgentProfileFormValues {
+  return {
+    ...values,
+    installationId: installation.installationId,
+    modelStrategy:
+      values.modelStrategy === "pinned" &&
+      (installation.kind === "custom" ||
+        !installation.capabilities.includes("model_selection"))
+        ? "provider_default"
+        : values.modelStrategy
+  };
+}
+
+function agentProfileFormValuesFor(
+  settings: AgentSettingsSnapshot,
+  profileId: string
+): AgentProfileFormValues | null {
+  const profile = settings.profiles.profiles.find(
+    (candidate) => candidate.id === profileId
+  );
+  if (profile === undefined) {
+    return null;
+  }
+  const discoveredSkillIds = new Set(settings.skills.map((skill) => skill.id));
+  const installation = settings.installations.find(
+    (candidate) => candidate.installationId === profile.runner.installationId
+  );
+  const supportsPinnedModel =
+    installation !== undefined &&
+    installation.kind !== "custom" &&
+    installation.capabilities.includes("model_selection");
+  return {
+    installationId: profile.runner.installationId,
+    modelStrategy:
+      profile.model.strategy === "pinned" && !supportsPinnedModel
+        ? "provider_default"
+        : profile.model.strategy,
+    pinnedModel: profile.model.strategy === "pinned" ? profile.model.model : "",
+    selectedSkillIds: profile.skills
+      .filter((skill) => discoveredSkillIds.has(skill.id))
+      .map((skill) => skill.id)
+  };
+}
+
+export function agentProfileFormsMatch(
+  left: AgentProfileFormValues,
+  right: AgentProfileFormValues
+): boolean {
+  return (
+    left.installationId === right.installationId &&
+    left.modelStrategy === right.modelStrategy &&
+    (left.modelStrategy === "provider_default" ||
+      left.pinnedModel === right.pinnedModel) &&
+    left.selectedSkillIds.length === right.selectedSkillIds.length &&
+    left.selectedSkillIds.every(
+      (skillId, index) => skillId === right.selectedSkillIds[index]
+    )
+  );
+}
+
+export function nextAgentProfileTabIndex(
+  key: string,
+  currentIndex: number,
+  count: number
+): number | null {
+  if (count <= 0 || currentIndex < 0 || currentIndex >= count) {
+    return null;
+  }
+  switch (key) {
+    case "ArrowRight":
+      return (currentIndex + 1) % count;
+    case "ArrowLeft":
+      return (currentIndex - 1 + count) % count;
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+export function secretProblemCopyFor(
+  code: string,
+  context: SecretProblemContext
+): ProblemCopy {
+  if (code === "secret.protection_unavailable") {
+    return {
+      title: "secret.problem.unavailable.title",
+      body: "secret.problem.unavailable.body"
+    };
+  }
+
+  switch (context) {
+    case "load":
+      return {
+        title: "secret.problem.loadFailed.title",
+        body: "secret.problem.loadFailed.body"
+      };
+    case "put":
+      return {
+        title: "secret.problem.saveFailed.title",
+        body: "secret.problem.saveFailed.body"
+      };
+    case "remove":
+      return {
+        title: "secret.problem.removeFailed.title",
+        body: "secret.problem.removeFailed.body"
+      };
+  }
+}
+
+export function secretSlotState(
+  status: SecretStoreStatus,
+  slotId: string
+): SecretSlotState {
+  if (!status.available) {
+    return "unavailable";
+  }
+  return status.slots.some((slot) => slot.id === slotId)
+    ? "configured"
+    : "notConfigured";
+}
+
+export function cliCapabilityPresentation(
+  capability: CliCapability
+): CliCapabilityPresentation {
+  if (capability.status === "available") {
+    return {
+      status: "available",
+      statusCopy: "status.available",
+      detailCopy: "cli.available.body",
+      version: capability.version
+    };
+  }
+
+  switch (capability.status) {
+    case "not_found":
+      return {
+        status: "not_found",
+        statusCopy: "status.notFound",
+        detailCopy: "cli.notFound.body",
+        version: null
+      };
+    case "unsupported":
+      return {
+        status: "unsupported",
+        statusCopy: "status.unsupported",
+        detailCopy: "cli.unsupported.body",
+        version: capability.version
+      };
+    case "needs_check":
+      return {
+        status: "needs_check",
+        statusCopy: "status.needsCheck",
+        detailCopy: "cli.needsCheck.body",
+        version: capability.version
+      };
+  }
+}
+
+export function cliDiscoveryProblemCopyFor(_code: string): ProblemCopy {
+  return {
+    title: "cli.problem.discoveryFailed.title",
+    body: "cli.problem.discoveryFailed.body"
+  };
+}
+
+export function agentTerminalProblemCopyFor(
+  _code: string,
+  context: AgentTerminalProblemContext
+): ProblemCopy {
+  switch (context) {
+    case "start":
+      return {
+        title: "agent.problem.startFailed.title",
+        body: "agent.problem.startFailed.body"
+      };
+    case "input":
+      return {
+        title: "agent.problem.inputFailed.title",
+        body: "agent.problem.inputFailed.body"
+      };
+    case "cancel":
+      return {
+        title: "agent.problem.cancelFailed.title",
+        body: "agent.problem.cancelFailed.body"
+      };
+    case "runtime":
+      return {
+        title: "agent.problem.interrupted.title",
+        body: "agent.problem.interrupted.body"
+      };
+  }
+}
+
+export function agentTerminalStatusCopyFor(
+  phase: AgentTerminalPhase
+): CopyKey {
+  switch (phase) {
+    case "idle":
+      return "agent.status.idle";
+    case "starting":
+      return "agent.status.starting";
+    case "running":
+      return "agent.status.running";
+    case "stopping":
+      return "agent.status.stopping";
+    case "exited":
+      return "agent.status.exited";
+    case "cancelled":
+      return "agent.status.cancelled";
+    case "failed":
+      return "agent.status.failed";
+  }
+}
+
+export function agentTerminalMetadataItems(
+  session: AgentTerminalSessionProjection
+): AgentTerminalMetadataItem[] {
+  const runnerLabel =
+    session.runnerKind === "codex"
+      ? text("cli.codex")
+      : session.runnerKind === "kimi"
+        ? text("cli.kimi")
+        : text("agent.cli.custom");
+  return [
+    { label: "agent.profile", value: session.profileLabel },
+    { label: "agent.cli", value: runnerLabel },
+    { label: "agent.model", value: session.model },
+    {
+      label: "agent.skills",
+      value:
+        session.skillIds.length === 0
+          ? text("agent.skills.empty")
+          : session.skillIds.join("、")
+    }
+  ];
+}
+
+export function appendAgentTerminalOutput(
+  currentOutput: string,
+  chunk: string
+): string {
+  const combined = `${currentOutput}${chunk}`;
+  if (combined.length <= maximumAgentTerminalOutputCharacters) {
+    return combined;
+  }
+
+  let bounded = combined.slice(-maximumAgentTerminalOutputCharacters);
+  const firstCharacter = bounded.charCodeAt(0);
+  if (firstCharacter >= 0xdc00 && firstCharacter <= 0xdfff) {
+    bounded = bounded.slice(1);
+  }
+  return bounded;
+}
+
+export function projectAgentTerminalEvent(
+  current: AgentTerminalEventProjection,
+  event: AgentTerminalPublicEvent
+): AgentTerminalEventProjection {
+  switch (event.type) {
+    case "output":
+      return {
+        ...current,
+        output: appendAgentTerminalOutput(current.output, event.data)
+      };
+    case "exit":
+      return {
+        ...current,
+        phase: event.reason === "cancelled" ? "cancelled" : "exited",
+        problem: null
+      };
+    case "problem":
+      return {
+        ...current,
+        phase: "failed",
+        problem: { code: event.code, context: "runtime" }
+      };
+  }
 }
 
 export function App() {
@@ -489,6 +996,9 @@ function ProjectWorkspace({
   onRetryEngine
 }: ProjectWorkspaceProps) {
   const [selectedStage, setSelectedStage] = useState<StageKey>("stage.script");
+  const [workspaceView, setWorkspaceView] = useState<"stage" | "settings">(
+    "stage"
+  );
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState<number>(
     inspectorWidths.initial
@@ -503,11 +1013,17 @@ function ProjectWorkspace({
       if (!event.metaKey) {
         return;
       }
+      if (event.key === ",") {
+        event.preventDefault();
+        setWorkspaceView("settings");
+        return;
+      }
       const stageIndex = Number(event.key) - 1;
       const stage = Number.isInteger(stageIndex) ? stages[stageIndex] : undefined;
       if (stage !== undefined) {
         event.preventDefault();
         setSelectedStage(stage);
+        setWorkspaceView("stage");
         return;
       }
       if (event.key.toLowerCase() === "j") {
@@ -521,7 +1037,11 @@ function ProjectWorkspace({
   }, []);
 
   return (
-    <div className="app-shell" data-view="project">
+    <div
+      className="app-shell"
+      data-view="project"
+      data-workspace-view={workspaceView}
+    >
       <header className="titlebar">
         <div className="brand" aria-label={text("app.name")}>
           <span className="brand-mark" aria-hidden="true">
@@ -543,17 +1063,34 @@ function ProjectWorkspace({
           <p className="eyebrow">{text("project.overview")}</p>
           <h1>{snapshot.project.title}</h1>
           <ul className="project-navigation-list">
-            <li className="is-current">{text("project.current")}</li>
+            <li className={workspaceView === "stage" ? "is-current" : undefined}>
+              {text("project.current")}
+            </li>
             <li>{text("project.episodes")}</li>
             <li>{text("project.assets")}</li>
             <li>{text("settings.agents")}</li>
-            <li>{text("project.settings")}</li>
+            <li
+              className={`project-navigation-action${
+                workspaceView === "settings" ? " is-current" : ""
+              }`}
+            >
+              <button
+                type="button"
+                aria-current={workspaceView === "settings" ? "page" : undefined}
+                onClick={() => setWorkspaceView("settings")}
+              >
+                {text("project.settings")}
+              </button>
+            </li>
           </ul>
         </aside>
         <section className="project-main">
           <StageRail
             selectedStage={selectedStage}
-            onSelectStage={setSelectedStage}
+            onSelectStage={(stage) => {
+              setSelectedStage(stage);
+              setWorkspaceView("stage");
+            }}
           />
           <div className="engine-notice-slot">
             {engineProblemCode !== null ? (
@@ -564,45 +1101,36 @@ function ProjectWorkspace({
               />
             ) : null}
           </div>
-          <section className="project-stage" aria-labelledby="project-stage-title">
-            <div className="stage-workspace-copy">
-              <p className="eyebrow">
-                {text(
-                  selectedStage === "stage.script"
-                    ? "status.ready"
-                    : "status.notStarted"
-                )}
-              </p>
-              <h2 id="project-stage-title">{text(selectedStage)}</h2>
-              <p>
-                {text(
-                  selectedStage === "stage.script"
-                    ? "project.readyDescription"
-                    : "project.stageUnavailable"
-                )}
-              </p>
-            </div>
-          </section>
-          <section
-            className={`agent-console${consoleOpen ? " is-open" : ""}`}
-            aria-label={text("agent.console")}
-          >
-            <button
-              className="agent-console-toggle"
-              type="button"
-              aria-expanded={consoleOpen}
-              onClick={() => setConsoleOpen((open) => !open)}
+          {workspaceView === "settings" ? (
+            <SecretSettings />
+          ) : (
+            <section
+              className="project-stage"
+              aria-labelledby="project-stage-title"
             >
-              <span>{text("agent.console")}</span>
-              <span aria-hidden="true">{consoleOpen ? "−" : "+"}</span>
-            </button>
-            {consoleOpen ? (
-              <div className="agent-console-body">
-                <p>{text("agent.rawOutput")}</p>
-                <output>{text("agent.empty")}</output>
+              <div className="stage-workspace-copy">
+                <p className="eyebrow">
+                  {text(
+                    selectedStage === "stage.script"
+                      ? "status.ready"
+                      : "status.notStarted"
+                  )}
+                </p>
+                <h2 id="project-stage-title">{text(selectedStage)}</h2>
+                <p>
+                  {text(
+                    selectedStage === "stage.script"
+                      ? "project.readyDescription"
+                      : "project.stageUnavailable"
+                  )}
+                </p>
               </div>
-            ) : null}
-          </section>
+            </section>
+          )}
+          <AgentConsole
+            open={consoleOpen}
+            onToggle={() => setConsoleOpen((open) => !open)}
+          />
         </section>
         <aside
           className="project-inspector"
@@ -678,6 +1206,1654 @@ function ProjectWorkspace({
           </dl>
         </aside>
       </main>
+    </div>
+  );
+}
+
+interface AgentConsoleProps {
+  open: boolean;
+  onToggle: () => void;
+}
+
+const initialAgentTerminalProjection: AgentTerminalEventProjection = {
+  output: "",
+  phase: "idle",
+  problem: null
+};
+
+function AgentConsole({ open, onToggle }: AgentConsoleProps) {
+  const [session, setSession] =
+    useState<AgentTerminalSessionProjection | null>(null);
+  const [terminal, setTerminal] = useState<AgentTerminalEventProjection>(
+    initialAgentTerminalProjection
+  );
+  const [input, setInput] = useState("");
+  const [sendingInput, setSendingInput] = useState(false);
+  const terminalHostRef = useRef<HTMLDivElement>(null);
+  const xtermRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const terminalInputEnabledRef = useRef(false);
+  const inputOperationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const startingRef = useRef(false);
+  const mountedRef = useRef(false);
+  const pendingEventsRef = useRef<AgentTerminalPublicEvent[]>([]);
+
+  terminalInputEnabledRef.current = terminal.phase === "running";
+
+  useEffect(() => {
+    const host = terminalHostRef.current;
+    if (host === null) {
+      return;
+    }
+    const xterm = new Terminal({
+      convertEol: false,
+      cursorBlink: true,
+      cursorStyle: "bar",
+      fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, monospace',
+      fontSize: 11,
+      lineHeight: 1.25,
+      minimumContrastRatio: 4.5,
+      screenReaderMode: true,
+      scrollback: 5_000,
+      theme: {
+        background: "#0a0a0a",
+        foreground: "#f4f4f4",
+        cursor: "#f4f4f4",
+        selectionBackground: "#444444"
+      }
+    });
+    const fitAddon = new FitAddon();
+    xterm.loadAddon(fitAddon);
+    xterm.open(host);
+    xtermRef.current = xterm;
+    fitAddonRef.current = fitAddon;
+
+    const fit = () => {
+      if (host.clientWidth > 0 && host.clientHeight > 0) {
+        try {
+          fitAddon.fit();
+        } catch {
+          // A collapsing drawer can briefly have no measurable geometry.
+        }
+      }
+    };
+    const resizeObserver = new ResizeObserver(fit);
+    resizeObserver.observe(host);
+
+    const inputSubscription = xterm.onData((data) => {
+      const sessionId = activeSessionIdRef.current;
+      if (sessionId === null || !terminalInputEnabledRef.current) {
+        return;
+      }
+      const operation = inputOperationQueueRef.current.then(async () => {
+        if (activeSessionIdRef.current !== sessionId) {
+          return;
+        }
+        try {
+          const result = await window.staticComic.sendAgentTerminalInput({
+            sessionId,
+            data
+          });
+          if (!result.ok && mountedRef.current) {
+            setTerminal((current) =>
+              current.phase === "running"
+                ? {
+                    ...current,
+                    problem: { code: result.problem.code, context: "input" }
+                  }
+                : current
+            );
+          }
+        } catch {
+          if (mountedRef.current) {
+            setTerminal((current) =>
+              current.phase === "running"
+                ? {
+                    ...current,
+                    problem: {
+                      code: "agent.terminal_input_failed",
+                      context: "input"
+                    }
+                  }
+                : current
+            );
+          }
+        }
+      });
+      inputOperationQueueRef.current = operation.catch(() => undefined);
+    });
+
+    const resizeSubscription = xterm.onResize(({ cols, rows }) => {
+      const sessionId = activeSessionIdRef.current;
+      if (sessionId === null) {
+        return;
+      }
+      void window.staticComic
+        .resizeAgentTerminal({ sessionId, columns: cols, rows })
+        .catch(() => undefined);
+    });
+
+    window.requestAnimationFrame(fit);
+    return () => {
+      resizeObserver.disconnect();
+      inputSubscription.dispose();
+      resizeSubscription.dispose();
+      xterm.dispose();
+      xtermRef.current = null;
+      fitAddonRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const unsubscribe = window.staticComic.onAgentTerminalEvent((event) => {
+      if (startingRef.current && activeSessionIdRef.current === null) {
+        pendingEventsRef.current.push(event);
+        return;
+      }
+      if (event.sessionId !== activeSessionIdRef.current) {
+        return;
+      }
+      if (event.type === "output") {
+        xtermRef.current?.write(event.data);
+      }
+      if (event.type === "exit" || event.type === "problem") {
+        activeSessionIdRef.current = null;
+      }
+      setTerminal((current) => projectAgentTerminalEvent(current, event));
+    });
+
+    return () => {
+      mountedRef.current = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      try {
+        fitAddonRef.current?.fit();
+      } catch {
+        // The drawer can be transitioning between collapsed and open sizes.
+      }
+    });
+  }, [open]);
+
+  const startAgent = async () => {
+    if (startingRef.current) {
+      return;
+    }
+    startingRef.current = true;
+    activeSessionIdRef.current = null;
+    pendingEventsRef.current = [];
+    xtermRef.current?.reset();
+    setSession(null);
+    setTerminal({ output: "", phase: "starting", problem: null });
+
+    try {
+      try {
+        fitAddonRef.current?.fit();
+      } catch {
+        // The default geometry below remains a valid PTY size.
+      }
+      const xterm = xtermRef.current;
+      const result = await window.staticComic.startAgentTerminal(
+        xterm === null
+          ? defaultAgentTerminalStartRequest
+          : {
+              ...defaultAgentTerminalStartRequest,
+              columns: xterm.cols,
+              rows: xterm.rows
+            }
+      );
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.ok) {
+        pendingEventsRef.current = [];
+        setTerminal({
+          output: "",
+          phase: "failed",
+          problem: { code: result.problem.code, context: "start" }
+        });
+        return;
+      }
+
+      const matchingPendingEvents = pendingEventsRef.current.filter(
+        (event) => event.sessionId === result.value.sessionId
+      );
+      pendingEventsRef.current = [];
+      activeSessionIdRef.current = result.value.sessionId;
+      setSession(result.value);
+      for (const event of matchingPendingEvents) {
+        if (event.type === "output") {
+          xtermRef.current?.write(event.data);
+        }
+      }
+      const nextTerminal = matchingPendingEvents.reduce(
+        projectAgentTerminalEvent,
+        { output: "", phase: "running", problem: null }
+      );
+      if (
+        nextTerminal.phase === "exited" ||
+        nextTerminal.phase === "cancelled" ||
+        nextTerminal.phase === "failed"
+      ) {
+        activeSessionIdRef.current = null;
+      }
+      setTerminal(nextTerminal);
+    } catch {
+      if (mountedRef.current) {
+        pendingEventsRef.current = [];
+        setTerminal({
+          output: "",
+          phase: "failed",
+          problem: { code: "agent.terminal_start_failed", context: "start" }
+        });
+      }
+    } finally {
+      startingRef.current = false;
+    }
+  };
+
+  const sendInput = async () => {
+    const sessionId = activeSessionIdRef.current;
+    if (
+      sessionId === null ||
+      terminal.phase !== "running" ||
+      input.trim().length === 0 ||
+      sendingInput
+    ) {
+      return;
+    }
+
+    const submittedInput = input;
+    setSendingInput(true);
+    setTerminal((current) => ({ ...current, problem: null }));
+    try {
+      const result = await window.staticComic.sendAgentTerminalInput({
+        sessionId,
+        data: `${submittedInput}\r`
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      if (!result.ok) {
+        setTerminal((current) =>
+          current.phase === "running"
+            ? {
+                ...current,
+                problem: { code: result.problem.code, context: "input" }
+              }
+            : current
+        );
+        return;
+      }
+      setInput("");
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    } catch {
+      if (mountedRef.current) {
+        setTerminal((current) =>
+          current.phase === "running"
+            ? {
+                ...current,
+                problem: {
+                  code: "agent.terminal_input_failed",
+                  context: "input"
+                }
+              }
+            : current
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSendingInput(false);
+      }
+    }
+  };
+
+  const stopAgent = async () => {
+    const sessionId = activeSessionIdRef.current;
+    if (sessionId === null || terminal.phase !== "running") {
+      return;
+    }
+    setTerminal((current) => ({
+      ...current,
+      phase: "stopping",
+      problem: null
+    }));
+
+    const showCancelProblem = (code: string) => {
+      setTerminal((current) =>
+        current.phase === "stopping"
+          ? {
+              ...current,
+              phase: "running",
+              problem: { code, context: "cancel" }
+            }
+          : current
+      );
+    };
+
+    try {
+      const result = await window.staticComic.cancelAgentTerminal({ sessionId });
+      if (mountedRef.current && !result.ok) {
+        showCancelProblem(result.problem.code);
+      }
+    } catch {
+      if (mountedRef.current) {
+        showCancelProblem("agent.terminal_cancel_failed");
+      }
+    }
+  };
+
+  const metadata =
+    session === null ? [] : agentTerminalMetadataItems(session);
+  const problemCopy =
+    terminal.problem === null
+      ? null
+      : agentTerminalProblemCopyFor(
+          terminal.problem.code,
+          terminal.problem.context
+        );
+  const inputEnabled = terminal.phase === "running";
+  const canSend =
+    inputEnabled && input.trim().length > 0 && !sendingInput;
+
+  let primaryControl: ReactNode = null;
+  if (terminal.phase === "idle") {
+    primaryControl = (
+      <button
+        className="button button-secondary agent-console-action"
+        type="button"
+        onClick={() => void startAgent()}
+      >
+        {text("agent.start")}
+      </button>
+    );
+  } else if (terminal.phase === "running" || terminal.phase === "stopping") {
+    primaryControl = (
+      <button
+        className="button button-quiet agent-console-action"
+        type="button"
+        disabled={terminal.phase === "stopping"}
+        onClick={() => void stopAgent()}
+      >
+        {text(terminal.phase === "stopping" ? "agent.status.stopping" : "agent.stop")}
+      </button>
+    );
+  } else if (
+    problemCopy === null &&
+    (terminal.phase === "exited" || terminal.phase === "cancelled")
+  ) {
+    primaryControl = (
+      <button
+        className="button button-secondary agent-console-action"
+        type="button"
+        onClick={() => void startAgent()}
+      >
+        {text("agent.rerun")}
+      </button>
+    );
+  }
+
+  const problemAction = terminal.problem?.context;
+
+  return (
+    <section
+      className={`agent-console${open ? " is-open" : ""}`}
+      aria-label={text("agent.console")}
+    >
+      <button
+        className="agent-console-toggle"
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <span>{text("agent.console")}</span>
+        <span className="agent-console-toggle-state" aria-hidden="true">
+          <span>{text(agentTerminalStatusCopyFor(terminal.phase))}</span>
+          <span>{open ? "−" : "+"}</span>
+        </span>
+      </button>
+      <span className="sr-only" role="status" aria-live="polite">
+        {text(agentTerminalStatusCopyFor(terminal.phase))}
+      </span>
+      <div className="agent-console-body" hidden={!open}>
+        <div className="agent-console-summary">
+          <div className="agent-console-boundary">
+            <p>{text("agent.rawOutput")}</p>
+            <small>{text("agent.sessionHint")}</small>
+          </div>
+          <div className="agent-console-controls">
+            <span
+              className="agent-console-status"
+              data-phase={terminal.phase}
+              aria-hidden="true"
+            >
+              {text(agentTerminalStatusCopyFor(terminal.phase))}
+            </span>
+            {primaryControl}
+          </div>
+        </div>
+
+        {metadata.length > 0 ? (
+          <dl
+            className="agent-console-metadata"
+            aria-label={text("agent.metadata")}
+          >
+            {metadata.map((item) => (
+              <div key={item.label} title={item.value}>
+                <dt>{text(item.label)}</dt>
+                <dd>{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+
+        {problemCopy !== null && problemAction !== undefined ? (
+          <div className="agent-console-problem" role="alert">
+            <span>
+              <strong>{text(problemCopy.title)}</strong>
+              {" · "}
+              {text(problemCopy.body)}
+            </span>
+            <button
+              className="button button-quiet"
+              type="button"
+              onClick={() => {
+                if (problemAction === "start" || problemAction === "runtime") {
+                  void startAgent();
+                } else if (problemAction === "cancel") {
+                  void stopAgent();
+                } else {
+                  setTerminal((current) => ({ ...current, problem: null }));
+                  inputRef.current?.focus();
+                }
+              }}
+            >
+              {text(
+                problemAction === "start" || problemAction === "runtime"
+                  ? "agent.rerun"
+                  : problemAction === "input"
+                    ? "agent.continueInput"
+                    : "action.tryAgain"
+              )}
+            </button>
+          </div>
+        ) : null}
+
+        <div
+          className="agent-console-terminal-shell"
+          data-empty={terminal.output.length === 0 ? "true" : undefined}
+          role="log"
+          aria-label={text("agent.outputLabel")}
+        >
+          <div ref={terminalHostRef} className="agent-console-terminal" />
+          {terminal.output.length === 0 ? (
+            <span className="agent-console-empty" aria-hidden="true">
+              {text("agent.empty")}
+            </span>
+          ) : null}
+        </div>
+
+        <form
+          className="agent-console-input-row"
+          aria-label={text("agent.inputForm")}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void sendInput();
+          }}
+        >
+          <input
+            ref={inputRef}
+            type="text"
+            aria-label={text("agent.inputLabel")}
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={4_000}
+            placeholder={text("agent.inputPlaceholder")}
+            value={input}
+            disabled={!inputEnabled || sendingInput}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && event.nativeEvent.isComposing) {
+                event.preventDefault();
+              }
+            }}
+          />
+          <button
+            className="button button-primary"
+            type="submit"
+            disabled={!canSend}
+          >
+            {text("agent.send")}
+          </button>
+        </form>
+      </div>
+    </section>
+  );
+}
+
+interface SecretEditorState {
+  slot: SecretSlotDefinition;
+  mode: "configure" | "replace";
+}
+
+interface SecretProblemState {
+  code: string;
+  context: SecretProblemContext;
+  slotId?: SecretSlotDefinition["id"];
+}
+
+function SecretSettings() {
+  const [status, setStatus] = useState<SecretStoreStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [removingSlotId, setRemovingSlotId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<SecretEditorState | null>(null);
+  const [problem, setProblem] = useState<SecretProblemState | null>(null);
+  const [cliCapabilities, setCliCapabilities] = useState<
+    CliCapability[] | null
+  >(null);
+  const [cliLoading, setCliLoading] = useState(true);
+  const [cliProblemCode, setCliProblemCode] = useState<string | null>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const slotActionRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  const loadSecretStatus = async () => {
+    setLoading(true);
+    setProblem(null);
+    try {
+      const result = await window.staticComic.getSecretStatus();
+      if (!result.ok) {
+        setProblem({ code: result.problem.code, context: "load" });
+        return;
+      }
+      setStatus(result.value);
+      if (!result.value.available) {
+        setProblem({
+          code: "secret.protection_unavailable",
+          context: "load"
+        });
+      }
+    } catch {
+      setProblem({ code: "secret.store_unavailable", context: "load" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadSecretStatus();
+  }, []);
+
+  const loadCliCapabilities = async () => {
+    setCliLoading(true);
+    setCliProblemCode(null);
+    try {
+      const result = await window.staticComic.discoverCliCapabilities();
+      if (!result.ok) {
+        setCliProblemCode(result.problem.code);
+        return;
+      }
+      setCliCapabilities(result.value);
+    } catch {
+      setCliProblemCode("cli.discovery_failed");
+    } finally {
+      setCliLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadCliCapabilities();
+  }, []);
+
+  const focusSlotAction = (slotId: string) => {
+    window.requestAnimationFrame(() => {
+      slotActionRefs.current.get(slotId)?.focus();
+    });
+  };
+
+  const closeEditor = () => {
+    const returnFocus = returnFocusRef.current;
+    setEditor(null);
+    window.requestAnimationFrame(() => returnFocus?.focus());
+  };
+
+  const saveStatus = (
+    nextStatus: SecretStoreStatus,
+    slotId: SecretSlotDefinition["id"]
+  ) => {
+    setStatus(nextStatus);
+    setProblem(
+      nextStatus.available
+        ? null
+        : { code: "secret.protection_unavailable", context: "put" }
+    );
+    setEditor(null);
+    focusSlotAction(slotId);
+  };
+
+  const removeSecret = async (slotId: SecretSlotDefinition["id"]) => {
+    setRemovingSlotId(slotId);
+    setProblem(null);
+    try {
+      const result = await window.staticComic.removeSecret({ slotId });
+      if (!result.ok) {
+        setProblem({
+          code: result.problem.code,
+          context: "remove",
+          slotId
+        });
+        return;
+      }
+      setStatus(result.value);
+      if (!result.value.available) {
+        setProblem({
+          code: "secret.protection_unavailable",
+          context: "remove",
+          slotId
+        });
+      }
+      focusSlotAction(slotId);
+    } catch {
+      setProblem({
+        code: "secret.store_unavailable",
+        context: "remove",
+        slotId
+      });
+    } finally {
+      setRemovingSlotId(null);
+    }
+  };
+
+  const retryProblem = () => {
+    if (problem?.context === "remove" && problem.slotId !== undefined) {
+      void removeSecret(problem.slotId);
+      return;
+    }
+    void loadSecretStatus();
+  };
+
+  const storeAvailable = status?.available === true;
+
+  return (
+    <section
+      className="settings-workspace"
+      aria-labelledby="secret-settings-title"
+      aria-busy={loading}
+    >
+      <header className="settings-heading">
+        <p className="eyebrow">{text("project.settings")}</p>
+        <h2 id="secret-settings-title">{text("settings.services")}</h2>
+        <p>{text("settings.secretsHint")}</p>
+      </header>
+
+      {loading ? (
+        <p className="operation-status" role="status">
+          {text("secret.loading")}
+        </p>
+      ) : null}
+      {removingSlotId !== null ? (
+        <p className="operation-status" role="status">
+          {text("secret.removing")}
+        </p>
+      ) : null}
+      {problem !== null ? (
+        <SecretProblemAlert
+          code={problem.code}
+          context={problem.context}
+          action={{
+            disabled: loading || removingSlotId !== null,
+            label: text("action.tryAgain"),
+            onClick: retryProblem
+          }}
+        />
+      ) : null}
+
+      <div
+        className="secret-settings-card"
+        aria-label={text("settings.secretListLabel")}
+      >
+        {secretSlots.map((slot) => {
+          const slotState =
+            status === null
+              ? "notConfigured"
+              : secretSlotState(status, slot.id);
+          const configured = slotState === "configured";
+          const busy = removingSlotId === slot.id;
+
+          return (
+            <div
+              className="secret-row"
+              role="group"
+              aria-label={text(slot.label)}
+              key={slot.id}
+            >
+              <div className="secret-row-label">
+                <strong>{text(slot.label)}</strong>
+                <span className="secret-state" data-state={slotState}>
+                  {text(
+                    configured
+                      ? "status.configured"
+                      : "status.notConfigured"
+                  )}
+                </span>
+              </div>
+              <div className="secret-row-actions">
+                {configured ? (
+                  <>
+                    <button
+                      ref={(element) => {
+                        if (element !== null) {
+                          slotActionRefs.current.set(slot.id, element);
+                        }
+                      }}
+                      className="button button-secondary"
+                      type="button"
+                      disabled={!storeAvailable || busy}
+                      onClick={(event) => {
+                        returnFocusRef.current = event.currentTarget;
+                        setEditor({ slot, mode: "replace" });
+                      }}
+                    >
+                      {text("secret.replace")}
+                    </button>
+                    <button
+                      className="button button-quiet"
+                      type="button"
+                      disabled={!storeAvailable || busy}
+                      onClick={() => void removeSecret(slot.id)}
+                    >
+                      {text("secret.remove")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    ref={(element) => {
+                      if (element !== null) {
+                        slotActionRefs.current.set(slot.id, element);
+                      }
+                    }}
+                    className="button button-secondary"
+                    type="button"
+                    disabled={!storeAvailable || loading}
+                    onClick={(event) => {
+                      returnFocusRef.current = event.currentTarget;
+                      setEditor({ slot, mode: "configure" });
+                    }}
+                  >
+                    {text("secret.configure")}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <section
+        className="cli-settings-section"
+        aria-labelledby="cli-settings-title"
+        aria-busy={cliLoading}
+      >
+        <header className="cli-settings-heading">
+          <div>
+            <h3 id="cli-settings-title">{text("cli.programs")}</h3>
+            <p>{text("cli.programsHint")}</p>
+          </div>
+          {cliProblemCode === null ? (
+            <button
+              className="button button-secondary"
+              type="button"
+              disabled={cliLoading}
+              onClick={() => void loadCliCapabilities()}
+            >
+              {text(cliLoading ? "cli.checking" : "cli.refresh")}
+            </button>
+          ) : null}
+        </header>
+
+        {cliProblemCode !== null ? (
+          <CliProblemAlert
+            code={cliProblemCode}
+            action={{
+              label: text("cli.refresh"),
+              onClick: () => void loadCliCapabilities()
+            }}
+          />
+        ) : null}
+
+        <div className="cli-settings-card">
+          {cliKinds.map((cli) => {
+            const capability = cliCapabilities?.find(
+              (candidate) => candidate.kind === cli.kind
+            );
+            const presentation =
+              capability === undefined
+                ? null
+                : cliCapabilityPresentation(capability);
+            const checking = cliLoading && presentation === null;
+            const state = checking
+              ? "checking"
+              : (presentation?.status ?? "needs_check");
+            const statusCopy = checking
+              ? "cli.checking"
+              : (presentation?.statusCopy ?? "status.needsCheck");
+            const detailCopy =
+              presentation?.detailCopy ?? "cli.needsCheck.body";
+
+            return (
+              <div
+                className="cli-row"
+                role="group"
+                aria-label={text(cli.label)}
+                key={cli.kind}
+              >
+                <div className="cli-row-label">
+                  <strong>{text(cli.label)}</strong>
+                  <span
+                    className="cli-state"
+                    data-state={state}
+                    role="status"
+                  >
+                    {text(statusCopy)}
+                  </span>
+                </div>
+                <div className="cli-row-detail">
+                  {presentation?.version !== null &&
+                  presentation?.version !== undefined ? (
+                    <span className="cli-version">
+                      {text("cli.version")} {presentation.version}
+                    </span>
+                  ) : null}
+                  {!checking ? <p>{text(detailCopy)}</p> : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <AgentProfileSettings />
+
+      {editor !== null ? (
+        <SecretEditorDialog
+          editor={editor}
+          onCancel={closeEditor}
+          onSaved={(nextStatus) => saveStatus(nextStatus, editor.slot.id)}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+type AgentSettingsOperation = "idle" | "loading" | "saving" | "choosing";
+
+interface AgentProfileSettingsProblemState {
+  code: string;
+  context: AgentSettingsProblemContext;
+}
+
+function AgentProfileSettings() {
+  const [settings, setSettings] = useState<AgentSettingsSnapshot | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
+    null
+  );
+  const [formValues, setFormValues] =
+    useState<AgentProfileFormValues | null>(null);
+  const [operation, setOperation] =
+    useState<AgentSettingsOperation>("loading");
+  const [problem, setProblem] =
+    useState<AgentProfileSettingsProblemState | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const applySnapshot = (
+    nextSettings: AgentSettingsSnapshot,
+    preferredProfileId?: string | null,
+    savedResult = false
+  ) => {
+    const selectedProfile =
+      nextSettings.profiles.profiles.find(
+        (profile) => profile.id === preferredProfileId
+      ) ?? nextSettings.profiles.profiles[0];
+    const nextProfileId = selectedProfile?.id ?? null;
+    setSettings(nextSettings);
+    setSelectedProfileId(nextProfileId);
+    setFormValues(
+      nextProfileId === null
+        ? null
+        : agentProfileFormValuesFor(nextSettings, nextProfileId)
+    );
+    setSaved(savedResult);
+  };
+
+  const loadAgentSettings = async (preferredProfileId?: string | null) => {
+    setOperation("loading");
+    setProblem(null);
+    try {
+      const result = await window.staticComic.getAgentSettings();
+      if (!result.ok) {
+        setProblem({ code: result.problem.code, context: "load" });
+        return;
+      }
+      applySnapshot(result.value, preferredProfileId);
+    } catch {
+      setProblem({ code: "agent.settings_unavailable", context: "load" });
+    } finally {
+      setOperation("idle");
+    }
+  };
+
+  useEffect(() => {
+    void loadAgentSettings();
+  }, []);
+
+  const selectedProfile =
+    settings?.profiles.profiles.find(
+      (profile) => profile.id === selectedProfileId
+    ) ?? null;
+  const baselineValues =
+    settings === null || selectedProfileId === null
+      ? null
+      : agentProfileFormValuesFor(settings, selectedProfileId);
+  const updateRequest =
+    settings === null || selectedProfileId === null || formValues === null
+      ? null
+      : buildAgentProfileUpdateRequest(
+          settings,
+          selectedProfileId,
+          formValues
+        );
+  const formChanged =
+    baselineValues !== null &&
+    formValues !== null &&
+    !agentProfileFormsMatch(baselineValues, formValues);
+  const profileChanged =
+    updateRequest !== null &&
+    selectedProfile !== null &&
+    JSON.stringify(updateRequest.profile) !== JSON.stringify(selectedProfile);
+  const dirty = formChanged || profileChanged;
+  const busy = operation !== "idle";
+  const editable = selectedProfile?.userEditable !== false;
+  const selectedInstallationAvailable =
+    settings !== null &&
+    formValues !== null &&
+    settings.installations.some(
+      (installation) =>
+        installation.installationId === formValues.installationId
+    );
+  const selectedInstallation =
+    settings === null || formValues === null
+      ? null
+      : settings.installations.find(
+          (installation) =>
+            installation.installationId === formValues.installationId
+        ) ?? null;
+  const canPinModel =
+    selectedInstallation !== null &&
+    selectedInstallation.kind !== "custom" &&
+    selectedInstallation.capabilities.includes("model_selection");
+
+  const reviseForm = (
+    revise: (current: AgentProfileFormValues) => AgentProfileFormValues
+  ) => {
+    setFormValues((current) => (current === null ? null : revise(current)));
+    setSaved(false);
+    setProblem(null);
+  };
+
+  const selectProfile = (profileId: string) => {
+    if (settings === null) {
+      return;
+    }
+    const nextValues = agentProfileFormValuesFor(settings, profileId);
+    if (nextValues === null) {
+      return;
+    }
+    setSelectedProfileId(profileId);
+    setFormValues(nextValues);
+    setSaved(false);
+    setProblem(null);
+  };
+
+  const saveAgentProfile = async () => {
+    if (updateRequest === null || !dirty || busy || !editable) {
+      return;
+    }
+    setOperation("saving");
+    setProblem(null);
+    try {
+      const result = await window.staticComic.updateAgentProfile(updateRequest);
+      if (!result.ok) {
+        setProblem({ code: result.problem.code, context: "save" });
+        return;
+      }
+      applySnapshot(result.value, selectedProfileId, true);
+    } catch {
+      setProblem({ code: "agent.profile_update_failed", context: "save" });
+    } finally {
+      setOperation("idle");
+    }
+  };
+
+  const chooseCustomCli = async () => {
+    if (settings === null || formValues === null || busy) {
+      return;
+    }
+    setOperation("choosing");
+    setProblem(null);
+    try {
+      const result = await window.staticComic.chooseCustomCliInstallation();
+      if (!result.ok) {
+        setProblem({ code: result.problem.code, context: "custom" });
+        return;
+      }
+      const installation = result.value;
+      if (installation === null) {
+        return;
+      }
+      setSettings(agentSettingsWithInstallation(settings, installation));
+      reviseForm((current) =>
+        agentProfileFormWithInstallation(current, installation)
+      );
+    } catch {
+      setProblem({ code: "cli.installation_failed", context: "custom" });
+    } finally {
+      setOperation("idle");
+    }
+  };
+
+  const discardChanges = () => {
+    if (baselineValues === null) {
+      return;
+    }
+    setFormValues(baselineValues);
+    setSaved(false);
+    setProblem(null);
+  };
+
+  const retryProblem = () => {
+    if (problem?.code === "agent.profiles_stale" || problem?.context === "load") {
+      void loadAgentSettings(selectedProfileId);
+    } else if (problem?.context === "custom") {
+      void chooseCustomCli();
+    } else {
+      void saveAgentProfile();
+    }
+  };
+
+  const problemCopy =
+    problem === null
+      ? null
+      : agentSettingsProblemCopyFor(problem.code, problem.context);
+  const validationCopy: CopyKey | null =
+    formValues === null || selectedProfile === null
+      ? null
+      : !selectedInstallationAvailable
+        ? "agent.settings.cliRequired"
+        : formValues.modelStrategy === "pinned" &&
+            formValues.pinnedModel.trim().length === 0
+          ? "agent.settings.modelRequired"
+          : formValues.selectedSkillIds.length === 0
+            ? "agent.settings.skillRequired"
+            : null;
+  const statusCopy: CopyKey | null =
+    operation === "loading"
+      ? "agent.settings.loading"
+      : operation === "saving"
+        ? "agent.settings.saving"
+        : operation === "choosing"
+          ? "agent.settings.choosingCli"
+          : saved
+            ? "agent.settings.saved"
+            : dirty
+              ? "agent.settings.unsaved"
+              : null;
+
+  return (
+    <section
+      className="agent-settings-section"
+      aria-labelledby="agent-settings-title"
+      aria-busy={busy}
+    >
+      <header className="agent-settings-heading">
+        <div>
+          <h3 id="agent-settings-title">{text("agent.settings.title")}</h3>
+          <p>{text("agent.settings.hint")}</p>
+        </div>
+      </header>
+
+      {problemCopy !== null && problem !== null ? (
+        <div className="problem-alert" role="alert">
+          <h2>{text(problemCopy.title)}</h2>
+          <span>{text(problemCopy.body)}</span>
+          <button
+            className="button button-secondary problem-action"
+            type="button"
+            disabled={busy}
+            onClick={retryProblem}
+          >
+            {text(
+              problem.code === "agent.profiles_stale"
+                ? "agent.settings.reload"
+                : problem.context === "custom"
+                  ? "agent.settings.addCustomCli"
+                  : "action.tryAgain"
+            )}
+          </button>
+        </div>
+      ) : null}
+
+      {settings === null && problem === null ? (
+        <p className="operation-status" role="status">
+          {text("agent.settings.loading")}
+        </p>
+      ) : null}
+
+      {settings !== null && settings.profiles.profiles.length === 0 ? (
+        <p className="agent-settings-empty" role="status">
+          {text("agent.settings.empty")}
+        </p>
+      ) : null}
+
+      {settings !== null && selectedProfile !== null && formValues !== null ? (
+        <>
+          <div
+            className="agent-profile-tabs"
+            role="tablist"
+            aria-label={text("agent.settings.profilePicker")}
+          >
+            {settings.profiles.profiles.map((profile, profileIndex) => (
+              <button
+                type="button"
+                id={`agent-profile-tab-${profile.id}`}
+                role="tab"
+                aria-selected={profile.id === selectedProfile.id}
+                aria-controls="agent-profile-panel"
+                tabIndex={profile.id === selectedProfile.id ? 0 : -1}
+                disabled={busy || (dirty && profile.id !== selectedProfile.id)}
+                key={profile.id}
+                onClick={() => {
+                  if (profile.id !== selectedProfile.id) {
+                    selectProfile(profile.id);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  const nextIndex = nextAgentProfileTabIndex(
+                    event.key,
+                    profileIndex,
+                    settings.profiles.profiles.length
+                  );
+                  if (nextIndex === null || dirty || busy) {
+                    return;
+                  }
+                  const nextProfile = settings.profiles.profiles[nextIndex];
+                  if (nextProfile === undefined) {
+                    return;
+                  }
+                  event.preventDefault();
+                  selectProfile(nextProfile.id);
+                  requestAnimationFrame(() => {
+                    document
+                      .getElementById(`agent-profile-tab-${nextProfile.id}`)
+                      ?.focus();
+                  });
+                }}
+              >
+                {profile.label}
+              </button>
+            ))}
+          </div>
+
+          <form
+            id="agent-profile-panel"
+            className="agent-profile-form"
+            role="tabpanel"
+            aria-labelledby={`agent-profile-tab-${selectedProfile.id}`}
+            aria-busy={operation === "saving"}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveAgentProfile();
+            }}
+          >
+            <fieldset
+              className="agent-profile-fields"
+              disabled={busy || !editable}
+            >
+              <legend>
+                {text("agent.settings.currentProfile")} · {selectedProfile.label}
+              </legend>
+
+              <div className="agent-profile-control agent-profile-cli-control">
+                <label htmlFor="agent-profile-installation">
+                  {text("agent.settings.cli")}
+                </label>
+                <div className="agent-profile-cli-row">
+                  <select
+                    id="agent-profile-installation"
+                    required
+                    value={
+                      selectedInstallationAvailable
+                        ? formValues.installationId
+                        : ""
+                    }
+                    onChange={(event) => {
+                      const installation = settings.installations.find(
+                        (candidate) =>
+                          candidate.installationId === event.target.value
+                      );
+                      if (installation !== undefined) {
+                        reviseForm((current) =>
+                          agentProfileFormWithInstallation(
+                            current,
+                            installation
+                          )
+                        );
+                      }
+                    }}
+                  >
+                    {!selectedInstallationAvailable ? (
+                      <option value="" disabled>
+                        {text("agent.settings.cliUnavailable")}
+                      </option>
+                    ) : null}
+                    {settings.installations.map((installation) => (
+                      <option
+                        value={installation.installationId}
+                        key={installation.installationId}
+                      >
+                        {installation.kind === "custom"
+                          ? `${text("agent.settings.customCli")} · `
+                          : ""}
+                        {installation.label} · {installation.version}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    onClick={() => void chooseCustomCli()}
+                  >
+                    {text("agent.settings.addCustomCli")}
+                  </button>
+                </div>
+                <p>{text("agent.settings.cliHint")}</p>
+              </div>
+
+              <fieldset className="agent-profile-model">
+                <legend>{text("agent.settings.model")}</legend>
+                <div className="agent-profile-model-options">
+                  <label
+                    className="agent-profile-model-option"
+                    data-selected={
+                      formValues.modelStrategy === "provider_default"
+                    }
+                  >
+                    <input
+                      name="agent-model-strategy"
+                      type="radio"
+                      value="provider_default"
+                      checked={formValues.modelStrategy === "provider_default"}
+                      onChange={() =>
+                        reviseForm((current) => ({
+                          ...current,
+                          modelStrategy: "provider_default"
+                        }))
+                      }
+                    />
+                    <span>
+                      <strong>{text("agent.settings.modelDefault")}</strong>
+                      <small>{text("agent.settings.modelDefaultHint")}</small>
+                    </span>
+                  </label>
+                  <label
+                    className="agent-profile-model-option"
+                    data-selected={formValues.modelStrategy === "pinned"}
+                  >
+                    <input
+                      name="agent-model-strategy"
+                      type="radio"
+                      value="pinned"
+                      disabled={!canPinModel}
+                      checked={formValues.modelStrategy === "pinned"}
+                      onChange={() =>
+                        reviseForm((current) => ({
+                          ...current,
+                          modelStrategy: "pinned"
+                        }))
+                      }
+                    />
+                    <span>
+                      <strong>{text("agent.settings.modelPinned")}</strong>
+                      <small>{text("agent.settings.modelPinnedHint")}</small>
+                    </span>
+                  </label>
+                </div>
+                {formValues.modelStrategy === "pinned" ? (
+                  <label className="agent-profile-model-input">
+                    <span>{text("agent.settings.modelName")}</span>
+                    <input
+                      type="text"
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={128}
+                      value={formValues.pinnedModel}
+                      placeholder={text("agent.settings.modelPlaceholder")}
+                      onChange={(event) =>
+                        reviseForm((current) => ({
+                          ...current,
+                          pinnedModel: event.target.value
+                        }))
+                      }
+                    />
+                  </label>
+                ) : null}
+              </fieldset>
+
+              <fieldset className="agent-profile-skills">
+                <legend>{text("agent.settings.skills")}</legend>
+                {settings.skills.length > 0 ? (
+                  <div className="agent-profile-skill-grid">
+                    {settings.skills.map((skill) => {
+                      const checked = formValues.selectedSkillIds.includes(
+                        skill.id
+                      );
+                      return (
+                        <label key={skill.id} data-selected={checked}>
+                          <input
+                            type="checkbox"
+                            value={skill.id}
+                            checked={checked}
+                            onChange={(event) =>
+                              reviseForm((current) => ({
+                                ...current,
+                                selectedSkillIds: event.target.checked
+                                  ? [...current.selectedSkillIds, skill.id]
+                                  : current.selectedSkillIds.filter(
+                                      (skillId) => skillId !== skill.id
+                                    )
+                              }))
+                            }
+                          />
+                          <span>{skill.id}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="agent-settings-empty">
+                    {text("agent.settings.skillsEmpty")}
+                  </p>
+                )}
+                <p>{text("agent.settings.skillsHint")}</p>
+              </fieldset>
+            </fieldset>
+
+            {!editable ? (
+              <p className="agent-profile-validation" role="status">
+                {text("agent.settings.readOnly")}
+              </p>
+            ) : validationCopy !== null ? (
+              <p className="agent-profile-validation" role="status">
+                {text(validationCopy)}
+              </p>
+            ) : dirty ? (
+              <p className="agent-profile-switch-hint">
+                {text("agent.settings.switchHint")}
+              </p>
+            ) : null}
+
+            <footer className="agent-profile-actions">
+              <span className="agent-profile-save-status" role="status">
+                {statusCopy === null ? "" : text(statusCopy)}
+              </span>
+              <div>
+                {dirty ? (
+                  <button
+                    className="button button-quiet"
+                    type="button"
+                    disabled={busy}
+                    onClick={discardChanges}
+                  >
+                    {text("agent.settings.discard")}
+                  </button>
+                ) : null}
+                <button
+                  className="button button-primary"
+                  type="submit"
+                  disabled={
+                    busy ||
+                    !editable ||
+                    !dirty ||
+                    updateRequest === null
+                  }
+                >
+                  {text(
+                    operation === "saving"
+                      ? "agent.settings.saving"
+                      : "agent.settings.save"
+                  )}
+                </button>
+              </div>
+            </footer>
+          </form>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function SecretEditorDialog({
+  editor,
+  onCancel,
+  onSaved
+}: {
+  editor: SecretEditorState;
+  onCancel: () => void;
+  onSaved: (status: SecretStoreStatus) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [problemCode, setProblemCode] = useState<string | null>(null);
+  const titleKey =
+    editor.mode === "configure"
+      ? editor.slot.configureTitle
+      : editor.slot.replaceTitle;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog !== null && !dialog.open) {
+      dialog.showModal();
+    }
+  }, []);
+
+  const saveSecret = async () => {
+    if (value.length === 0 || saving) {
+      return;
+    }
+    const submittedValue = value;
+    setValue("");
+    setProblemCode(null);
+    setSaving(true);
+    let saved = false;
+    try {
+      const result = await window.staticComic.putSecret({
+        slotId: editor.slot.id,
+        value: submittedValue
+      });
+      if (!result.ok) {
+        setProblemCode(result.problem.code);
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+        return;
+      }
+      if (!result.value.available) {
+        setProblemCode("secret.protection_unavailable");
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+        return;
+      }
+      saved = true;
+      onSaved(result.value);
+    } catch {
+      setProblemCode("secret.store_unavailable");
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    } finally {
+      if (!saved) {
+        setSaving(false);
+      }
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="project-dialog secret-dialog"
+      aria-labelledby="secret-editor-title"
+      aria-describedby="secret-editor-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!saving) {
+          onCancel();
+        }
+      }}
+    >
+      <form
+        className="project-form secret-form"
+        aria-busy={saving}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void saveSecret();
+        }}
+      >
+        <header className="dialog-heading">
+          <span className="dialog-index" aria-hidden="true">
+            ◇
+          </span>
+          <div>
+            <h2 id="secret-editor-title">{text(titleKey)}</h2>
+            <p id="secret-editor-description">{text("settings.secretsHint")}</p>
+          </div>
+        </header>
+
+        <label className="field">
+          <span>{text("secret.apiKey")}</span>
+          <input
+            ref={inputRef}
+            autoFocus
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            type="password"
+            value={value}
+            disabled={saving}
+            onChange={(event) => setValue(event.target.value)}
+          />
+        </label>
+
+        {saving ? (
+          <p className="operation-status" role="status">
+            {text("secret.saving")}
+          </p>
+        ) : null}
+        {problemCode !== null ? (
+          <SecretProblemAlert
+            code={problemCode}
+            context="put"
+            action={{
+              label: text("secret.reenter"),
+              onClick: () => {
+                setProblemCode(null);
+                inputRef.current?.focus();
+              }
+            }}
+          />
+        ) : null}
+
+        <footer className="dialog-actions">
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={saving}
+            onClick={onCancel}
+          >
+            {text("action.cancel")}
+          </button>
+          <button
+            className="button button-primary"
+            type="submit"
+            disabled={saving || value.length === 0}
+          >
+            {saving ? text("secret.saving") : text("secret.save")}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  );
+}
+
+function CliProblemAlert({
+  code,
+  action
+}: {
+  code: string;
+  action: {
+    label: string;
+    onClick: () => void;
+  };
+}) {
+  const problemCopy = cliDiscoveryProblemCopyFor(code);
+
+  return (
+    <div className="problem-alert" role="alert">
+      <h2>{text(problemCopy.title)}</h2>
+      <span>{text(problemCopy.body)}</span>
+      <button
+        className="button button-secondary problem-action"
+        type="button"
+        onClick={action.onClick}
+      >
+        {action.label}
+      </button>
+    </div>
+  );
+}
+
+function SecretProblemAlert({
+  code,
+  context,
+  action
+}: {
+  code: string;
+  context: SecretProblemContext;
+  action: {
+    disabled?: boolean;
+    label: string;
+    onClick: () => void;
+  };
+}) {
+  const problemCopy = secretProblemCopyFor(code, context);
+
+  return (
+    <div className="problem-alert" role="alert" aria-busy={action.disabled}>
+      <h2>{text(problemCopy.title)}</h2>
+      <span>{text(problemCopy.body)}</span>
+      <button
+        className="button button-secondary problem-action"
+        type="button"
+        disabled={action.disabled}
+        onClick={action.onClick}
+      >
+        {action.label}
+      </button>
     </div>
   );
 }

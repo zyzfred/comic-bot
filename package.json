@@ -12,6 +12,7 @@
   },
   "scripts": {
     "start": "electron-forge start",
+    "postinstall": "node scripts/prepare-node-pty.mjs",
     "schema:types": "json2ts --input docs/schemas/project.schema.json --output src/shared/generated/project-manifest.ts --cwd docs/schemas --no-enableConstEnums",
     "typecheck": "pnpm schema:types && tsc -b --pretty false",
     "test": "node scripts/run-tests.mjs",
@@ -25,8 +26,11 @@
     "make:mac": "electron-forge make --platform=darwin --arch=arm64"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
+    "node-pty": "1.1.0",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
@@ -49,7 +53,8 @@
   "pnpm": {
     "onlyBuiltDependencies": [
       "electron",
-      "esbuild"
+      "esbuild",
+      "node-pty"
     ]
   }
 }

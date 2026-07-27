@@ -12,6 +12,7 @@ import type {
 } from "../shared/desktop-api";
 import { desktopChannels } from "../shared/desktop-api";
 import { projectPackageSuffix } from "../shared/project-package";
+import { isTrustedMainFrame } from "./trusted-ipc";
 
 interface RecoverableProductionEngine extends ProductionEngine {
   retryRecovery(): Promise<Awaited<ReturnType<typeof inspectProject>> | null>;
@@ -22,7 +23,10 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
 
   ipcMain.handle(
     desktopChannels.chooseCreateDirectory,
-    async (): Promise<DesktopResult<string | null>> => {
+    async (event): Promise<DesktopResult<string | null>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
       try {
         const selection = await showDirectoryDialog();
         if (selection === null) {
@@ -39,9 +43,12 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
   ipcMain.handle(
     desktopChannels.createProject,
     async (
-      _event,
+      event,
       request: CreateProjectRequest
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectProject>>>> => {
+      if (!isTrustedMainFrame(event) || !isCreateProjectRequest(request)) {
+        return rejectedRequest();
+      }
       if (selectedCreateDirectory === null) {
         return { ok: false, problem: { code: "project.location_required" } };
       }
@@ -70,7 +77,10 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
 
   ipcMain.handle(
     desktopChannels.chooseAndOpenProject,
-    async (): Promise<DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>> => {
+    async (event): Promise<DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
       try {
         const packagePath = await showDirectoryDialog();
         if (packagePath === null) {
@@ -90,9 +100,12 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
 
   ipcMain.handle(
     desktopChannels.retryEngineRecovery,
-    async (): Promise<
+    async (event): Promise<
       DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>
     > => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
       try {
         return { ok: true, value: await engine.retryRecovery() };
       } catch (error) {
@@ -100,6 +113,22 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
       }
     }
   );
+}
+
+function isCreateProjectRequest(value: unknown): value is CreateProjectRequest {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).sort().join(",") === "primaryAspectRatio,title" &&
+    "title" in value &&
+    typeof value.title === "string" &&
+    "primaryAspectRatio" in value &&
+    (value.primaryAspectRatio === "9:16" || value.primaryAspectRatio === "16:9")
+  );
+}
+
+function rejectedRequest<T>(): DesktopResult<T> {
+  return { ok: false, problem: { code: "desktop.request_rejected" } };
 }
 
 async function inspectProject(engine: ProductionEngine) {

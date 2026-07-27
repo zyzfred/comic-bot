@@ -70,11 +70,11 @@ const schemaValidNonDefaultProject = {
     }
   ],
   agentProfileRefs: {
-    scriptEditor: "custom_script_editor",
-    characterDesigner: "custom_character_designer",
-    storyboardDirector: "custom_storyboard_director",
-    promptWriter: "custom_prompt_writer",
-    timelineReviewer: "custom_timeline_reviewer"
+    scriptEditor: "agent_profile_custom_script_editor",
+    characterDesigner: "agent_profile_custom_character_designer",
+    storyboardDirector: "agent_profile_custom_storyboard_director",
+    promptWriter: "agent_profile_custom_prompt_writer",
+    timelineReviewer: "agent_profile_custom_timeline_reviewer"
   },
   defaultBgmAssetIds: ["artifact_contract_bgm"]
 } satisfies ProjectManifest;
@@ -147,3 +147,27 @@ test("the Project Manifest type accepts non-default values allowed by its JSON S
     JSON.stringify(validate.errors)
   ).toBe(true);
 });
+
+test.each([
+  "scriptEditor",
+  "characterDesigner",
+  "storyboardDirector",
+  "promptWriter",
+  "timelineReviewer"
+] as const)(
+  "the Project rejects a path-like %s Agent Profile reference",
+  async (profileRef) => {
+    const projectSchema = JSON.parse(
+      await readFile("docs/schemas/project.schema.json", "utf8")
+    ) as object;
+    const ajv = new Ajv2020({ allErrors: true, strict: true });
+    addFormats(ajv);
+    const validate = ajv.compile(projectSchema);
+    const document = structuredClone(
+      schemaValidNonDefaultProject
+    ) as ProjectManifest;
+    document.agentProfileRefs[profileRef] = "agent_profile_../../private";
+
+    expect(validate(document)).toBe(false);
+  }
+);

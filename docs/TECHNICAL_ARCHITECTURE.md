@@ -75,7 +75,7 @@ interface ProductionEngine {
 - The UI reads a snapshot, then subscribes after that cursor without losing intervening events.
 - Long work ends only with an observed completed, failed, cancelled, or waiting-for-user event.
 - Human interaction is one protocol whether its source is a CLI question, missing key, Chrome verification, or business warning.
-- Secrets may enter a command transiently but never appear in a snapshot or event.
+- Secret values never enter Production Engine commands, snapshots, events, or Project documents. A Project-level Secret Slot requirement is not authority to release that secret.
 - The UI receives projected views, not raw Project documents or provider SDK objects.
 
 The internal Adapter registry is not a public plugin system in version one. A new public seam is introduced only after two genuine implementations need to vary at that seam.
@@ -97,10 +97,19 @@ The internal Adapter registry is not a public plugin system in version one. A ne
 **Interface:** run a target result for a Project or Episode, cancel, resume, retry failed items, and invalidate dependents.
 **Hides:** topological ordering, frontier selection, node concurrency, checkpoints, cache keys, and stale propagation.
 
-### Agent Runner
+### Batch Agent Runner
 
-**Interface:** execute an Agent Profile with a validated input and output contract, or open an interactive session.
-**Hides:** CLI discovery, arguments, JSONL parsing, PTY details, model flags, Skill directories, timeouts, session IDs, and secret-scoped environments.
+**Interface:** execute an ephemeral `ProfileExecutionPlan` with validated stage inputs and a Project-relative output contract.
+**Hides:** CLI arguments, JSONL parsing, model flags, isolated-stage construction, Skill materialization, timeouts, result validation, and credential-scoped environments.
+
+The batch runner is later work, not part of D10. Before execution, it must derive a `ProfileExecutionPlan` from the portable Agent Profile, the application-local CLI Installation, current Skill discovery results, stage inputs, and application-local Credential Grants. The plan is runtime-only: executable paths, resolved Skill paths, environment-variable mappings, and secret values never enter the Project package.
+
+### Interactive Agent Console
+
+**Interface:** open, resize, write to, and stop a PTY session for a validated application-local CLI Installation.
+**Hides:** PTY lifecycle, terminal arguments, session identifiers, cancellation, and output redaction.
+
+D10 implements this console separately from batch Profile execution. A selected Profile may help choose an Installation or model, but the console does not create an isolated stage, inject Profile Skills or an output schema, execute the Profile prompt, or release Profile-declared Secret Slots.
 
 ### Narration Pipeline
 
@@ -212,6 +221,8 @@ The scheduler enforces dependency edges and resource classes, not ad-hoc UI disa
 
 ### Batch mode
 
+D10 persists portable Profiles and discovers local capabilities but does not yet execute batch Profiles. The later batch path must first build and validate a runtime-only `ProfileExecutionPlan`; the CLI command examples below describe that future Adapter boundary.
+
 Codex batch roles use its stable non-interactive surface:
 
 ```text
@@ -222,7 +233,7 @@ codex exec --ephemeral --json --output-schema <schema> -o <result> <prompt>
 - `--output-schema` constrains the final result.
 - `-o` writes the final structured message.
 - `--ephemeral` avoids retaining unnecessary provider session state.
-- A configured `CODEX_API_KEY` is passed only to that child process. Saved CLI authentication may be reused if the user chooses it.
+- Saved CLI authentication may be reused if the user chooses it. A configured `CODEX_API_KEY` slot alone grants nothing; a later batch runner may pass its value only after the resolved Installation and an application-local Credential Grant authorize that exact release.
 - Inference-only roles use a read-only workspace and receive only the files needed for the stage.
 
 Codex documents these behaviors in its [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) and [CLI command reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli).
@@ -237,16 +248,18 @@ Kimi batch roles use the official stream-JSON output and an explicit Skills dire
 - Persist only redacted transcript events and the CLI session identifier when available.
 - Cancellation first sends the provider's graceful interrupt, then kills the process tree after a timeout.
 
+This D10 surface is an interactive local CLI session, not a batch Agent Profile run. It does not create an isolated stage, inject discovered Skills or structured-output schemas, run the Profile prompt, or convert `secretSlotIds` into environment variables. Those behaviors require a validated `ProfileExecutionPlan` and remain part of the later batch Agent Runner.
+
 ### Skill discovery
 
 Search in this order:
 
 1. Skills bundled with the application.
-2. Project `.agents/skills/`.
+2. Project `agents/skills/`.
 3. User-configured directories.
 4. Provider-discovered global Skills.
 
-Codex and Kimi both support reusable Agent Skills. Kimi explicitly documents project `.agents/skills/` and additional directories in its [Skills documentation](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html). The UI records a Skill by stable ID and resolved path; a run records the content hash so later changes correctly invalidate outputs.
+Codex and Kimi both support reusable Agent Skills. Kimi documents project and additional Skill directories in its [Skills documentation](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html). A portable Profile records each selected Skill by stable ID and content hash. Discovery resolves paths only in application-local memory; a later batch run copies authorized Skill content into its isolated stage and records hashes, never resolved host paths, so content changes correctly invalidate outputs.
 
 ### Default Agent Profiles
 
@@ -354,12 +367,13 @@ The final MP4 is validated with ffprobe-compatible metadata for dimensions, dura
 ## 15. Secret and permission model
 
 - Secrets live outside Project packages in an encrypted application settings file protected through Electron `safeStorage` on macOS.
-- Project documents store only secret slot IDs and configured/unconfigured status.
-- Child process environments are built from an allowlist. A key exists only in the invocation that needs it.
+- Project documents may store only Secret Slot IDs as credential requirements. Configured/unconfigured status is an application-local projection, not Project authority.
+- A configured Secret Slot does not authorize release. A later batch runner must match the Profile to an application-local CLI Installation and Credential Grant before adding an approved value to one child-process environment.
+- D10 has no Credential Grant store and therefore does not release Profile-declared secrets to the interactive console. Saved CLI authentication remains owned by the CLI itself.
 - Logs pass through redaction before persistence or UI display.
 - The Renderer never receives a secret value after submission.
 - Chrome login cookies remain inside the dedicated Chrome profile.
-- Agent workspaces contain only stage inputs and schema files; they do not receive the global Project tree by default.
+- Future batch Agent workspaces contain only inputs, Skill copies, and schema files named by a validated `ProfileExecutionPlan`; they do not receive the global Project tree by default.
 
 ## 16. UI architecture
 
@@ -378,7 +392,8 @@ Most behavior is tested through `ProductionEngine.execute`, `inspect`, and `even
 
 ### Adapter contract tests
 
-- Agent Runner: discovery, JSONL, schema result, cancellation, interactive input, redaction.
+- Batch Agent Runner: `ProfileExecutionPlan` validation, isolated-stage inputs, Skill hashes, JSONL, schema result, cancellation, credential grants, and redaction.
+- Interactive Agent Console: validated Installation selection, PTY input/output, resize, cancellation, and redaction; no batch workspace, Skill injection, or Profile secret release.
 - MiniMax: request mapping and status polling against a deterministic HTTP fixture; real API smoke test opt-in.
 - Chrome/JiMeng: Playwright against a local fixture; real account smoke test manual.
 - Render Engine: short media fixture, ffprobe-visible assertions.

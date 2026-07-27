@@ -64,11 +64,11 @@
     }
   ],
   "agentProfileRefs": {
-    "scriptEditor": "profile_script_editor",
-    "characterDesigner": "profile_character_designer",
-    "storyboardDirector": "profile_storyboard_director",
-    "promptWriter": "profile_prompt_writer",
-    "timelineReviewer": "profile_timeline_reviewer"
+    "scriptEditor": "agent_profile_script_editor",
+    "characterDesigner": "agent_profile_character_designer",
+    "storyboardDirector": "agent_profile_storyboard_director",
+    "promptWriter": "agent_profile_prompt_writer",
+    "timelineReviewer": "agent_profile_timeline_reviewer"
   },
   "defaultBgmAssetIds": []
 }

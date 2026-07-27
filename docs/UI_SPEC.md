@@ -306,7 +306,7 @@ Secret rows show only `未配置`, `已配置`, `替换`, and `移除`.
 - Raw output area may contain any language.
 - Input placeholder: `向 Agent 继续说明…`.
 - Controls: `发送`, `停止`, `重新运行`, `收起`.
-- A visible note separates raw output from the product UI: `以下内容由外部 CLI 原样输出`.
+- A visible note separates external output from the product UI without promising that a third-party CLI can never echo secrets: `以下内容来自外部 CLI，请勿输入敏感信息`.
 
 ## 7. Inspector behavior
 

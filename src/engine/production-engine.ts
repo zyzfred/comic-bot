@@ -2,6 +2,17 @@ import type {
   PrimaryAspectRatio,
   ProjectSnapshot
 } from "../shared/production-contract";
+import type {
+  AgentProfile,
+  AgentProfilesSnapshot,
+  ProjectSkill
+} from "../shared/agent-profile-contract";
+
+export type {
+  AgentProfilesSnapshot,
+  AgentProfile,
+  ProjectSkill
+} from "../shared/agent-profile-contract";
 
 export type {
   PrimaryAspectRatio,
@@ -27,9 +38,20 @@ export type ProductionCommand =
   | {
       type: "project.close";
       commandId: string;
+    }
+  | {
+      type: "agent.profile.update";
+      commandId: string;
+      input: {
+        expectedRevision: string;
+        profile: AgentProfile;
+      };
     };
 
-export type ProductionQuery = { type: "project.snapshot" };
+export type ProductionQuery =
+  | { type: "project.snapshot" }
+  | { type: "agent.profiles" }
+  | { type: "agent.skills" };
 
 export interface CommandReceipt {
   commandId: string;
@@ -37,7 +59,13 @@ export interface CommandReceipt {
 }
 
 export type QueryResult<Q extends ProductionQuery> =
-  Q["type"] extends "project.snapshot" ? ProjectSnapshot : never;
+  Q["type"] extends "project.snapshot"
+    ? ProjectSnapshot
+    : Q["type"] extends "agent.profiles"
+      ? AgentProfilesSnapshot
+      : Q["type"] extends "agent.skills"
+        ? ProjectSkill[]
+        : never;
 
 export interface ProductionEvent {
   cursor: number;

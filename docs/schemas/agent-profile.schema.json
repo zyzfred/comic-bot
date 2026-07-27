@@ -9,6 +9,7 @@
     "schemaVersion": { "const": 1 },
     "profiles": {
       "type": "array",
+      "maxItems": 64,
       "items": { "$ref": "#/$defs/profile" }
     }
   },
@@ -16,20 +17,34 @@
     "profile": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "label", "role", "enabled", "runner", "model", "skills", "promptTemplate", "outputSchemaPath", "permissions", "timeoutSeconds"],
+      "required": ["id", "label", "role", "enabled", "runner", "model", "skills", "promptTemplate", "outputSchemaPath", "permissions", "secretSlotIds", "timeoutSeconds"],
       "properties": {
-        "id": { "type": "string", "pattern": "^agent_profile_" },
-        "label": { "type": "string", "minLength": 1 },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^agent_profile_[A-Za-z0-9_-]+$"
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
         "role": { "enum": ["script_editor", "character_designer", "storyboard_director", "prompt_writer", "timeline_reviewer", "custom"] },
         "enabled": { "type": "boolean" },
         "runner": { "$ref": "#/$defs/runner" },
         "model": { "$ref": "#/$defs/modelSelector" },
         "skills": {
           "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
           "items": { "$ref": "#/$defs/skillBinding" }
         },
-        "promptTemplate": { "type": "string", "minLength": 1 },
-        "outputSchemaPath": { "type": "string", "minLength": 1 },
+        "promptTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "outputSchemaPath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^agents/schemas/(?!.*\\.\\.)(?!.*\\\\)(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\\.json$"
+        },
         "permissions": {
           "type": "object",
           "additionalProperties": false,
@@ -39,16 +54,15 @@
             "network": { "enum": ["provider_only", "disabled", "enabled"] }
           }
         },
-        "secretBindings": {
+        "secretSlotIds": {
+          "description": "Credential requirements only. Releasing a value requires an application-local Credential Grant for the resolved CLI Installation.",
           "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
           "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["environmentVariable", "secretSlotId"],
-            "properties": {
-              "environmentVariable": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
-              "secretSlotId": { "type": "string", "pattern": "^secret_slot_" }
-            }
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^secret_slot_[A-Za-z0-9_-]+$"
           }
         },
         "timeoutSeconds": { "type": "integer", "minimum": 10, "maximum": 7200 },
@@ -59,14 +73,20 @@
     "runner": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "executable", "mode", "arguments", "workingDirectoryPolicy"],
+      "required": ["kind", "installationId", "mode", "workingDirectoryPolicy"],
       "properties": {
-        "kind": { "enum": ["codex", "kimi", "custom"] },
-        "executable": { "type": "string", "minLength": 1 },
+        "kind": {
+          "description": "Declarative binding metadata; the application-local resolver must verify it against the resolved CLI Installation.",
+          "enum": ["codex", "kimi", "custom"]
+        },
+        "installationId": {
+          "description": "A symbolic reference resolved by application-local CLI discovery; never an executable path.",
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^cli_installation_[A-Za-z0-9_-]+$"
+        },
         "mode": { "enum": ["batch", "interactive"] },
-        "arguments": { "type": "array", "items": { "type": "string" } },
-        "workingDirectoryPolicy": { "enum": ["isolated_stage", "project_root", "custom"] },
-        "customWorkingDirectory": { "type": "string" },
+        "workingDirectoryPolicy": { "enum": ["isolated_stage", "project_root"] },
         "structuredOutput": { "enum": ["jsonl_and_schema", "stream_json", "final_json", "none"] },
         "sessionResume": { "type": "boolean", "default": false }
       }
@@ -77,23 +97,34 @@
       "required": ["strategy"],
       "properties": {
         "strategy": { "enum": ["provider_default", "pinned"] },
-        "model": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reasoningEffort": { "enum": ["low", "medium", "high", "xhigh", "max", "provider_default"] }
       },
       "allOf": [
         {
           "if": { "properties": { "strategy": { "const": "pinned" } } },
-          "then": { "required": ["model"] }
+          "then": {
+            "properties": {
+              "model": { "type": "string", "minLength": 1 }
+            },
+            "required": ["model"]
+          },
+          "else": {
+            "not": { "required": ["model"] }
+          }
         }
       ]
     },
     "skillBinding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "path", "sha256", "invocation"],
+      "required": ["id", "sha256", "invocation"],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "path": { "type": "string", "minLength": 1 },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+        },
         "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "invocation": { "enum": ["explicit", "implicit"] }
       }
