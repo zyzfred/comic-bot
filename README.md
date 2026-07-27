@@ -4,7 +4,10 @@
 
 ## 当前状态
 
-当前仓库完成了实现级设计，尚未进入产品代码实现。
+当前仓库已完成实现级设计，并交付了第一条可运行的桌面垂直切片：可以在沙箱化 Electron 界面中创建、关闭和重新打开可移植 Project。
+
+- 工单 01 已完成：Electron/React/TypeScript 骨架、Production Engine、原子 Project Store、中文欢迎与创建流程、打包应用烟测。
+- 当前交付前沿：工单 02，配置加密密钥并发现 CLI 能力。
 
 - [产品规格](.scratch/static-comic-studio/spec.md)
 - [下一会话实施目标](IMPLEMENTATION_GOAL.md)
@@ -27,4 +30,4 @@ python3 -m http.server 4173 --directory prototypes/codex-ui
 
 ## 下一步
 
-从 `.scratch/static-comic-studio/issues/01-bootstrap-desktop-project.md` 开始，严格按照 TDD 和 `docs/delivery-dag.yaml` 完成每个垂直切片。
+从 `.scratch/static-comic-studio/issues/02-secrets-cli-capabilities.md` 继续，严格按照 TDD 和 `docs/delivery-dag.yaml` 完成每个垂直切片。

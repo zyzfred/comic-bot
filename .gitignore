@@ -1,5 +1,7 @@
 .DS_Store
 node_modules/
+.pnpm-store/
+.vite/
 dist/
 out/
 release/
@@ -11,6 +13,7 @@ test-results/
 .env.*
 !.env.example
 *.log
+*.tsbuildinfo
 *.tmp
 *.staticcomic/project.lock
 prototypes/codex-ui/server.log

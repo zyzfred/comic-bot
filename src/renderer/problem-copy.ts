@@ -1,0 +1,66 @@
+import copy from "../../docs/copy.zh-CN.json";
+
+type CopyKey = keyof typeof copy;
+
+export type ProblemContext = "create" | "engine" | "location" | "open";
+
+export interface ProblemCopy {
+  title: CopyKey;
+  body: CopyKey;
+}
+
+const problemCopyByContext = {
+  create: {
+    title: "project.createFailed.title",
+    body: "project.createFailed.body"
+  },
+  location: {
+    title: "project.locationFailed.title",
+    body: "project.locationFailed.body"
+  }
+} as const satisfies Record<"create" | "location", ProblemCopy>;
+
+const invalidProjectCodes = new Set([
+  "project.path_invalid",
+  "project.document_invalid"
+]);
+
+export function problemCopyFor(
+  code: string,
+  context: ProblemContext
+): ProblemCopy {
+  if (code === "project.already_exists") {
+    return {
+      title: "project.exists.title",
+      body: "project.exists.body"
+    };
+  }
+
+  if (context === "engine") {
+    return code === "engine.recovery_failed"
+      ? {
+          title: "engine.recoveryFailed.title",
+          body: "engine.recoveryFailed.body"
+        }
+      : {
+          title: "engine.unavailable.title",
+          body: "engine.unavailable.body"
+        };
+  }
+
+  if (context !== "open") {
+    return problemCopyByContext[context];
+  }
+
+  if (invalidProjectCodes.has(code)) {
+    return {
+      title: "project.invalid.title",
+      body: "project.invalid.body"
+    };
+  }
+
+  return {
+    title: "project.unavailable.title",
+    body: "project.unavailable.body"
+  };
+}

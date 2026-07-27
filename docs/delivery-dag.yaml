@@ -53,67 +53,67 @@ gates:
     - chinese_product_copy_audit_green
 nodes:
   - id: D00
-    ticket: 01
+    ticket: "01"
     role: implementer
     title: Bootstrap the desktop and create/open a portable Project
     blocked_by: []
   - id: D10
-    ticket: 02
+    ticket: "02"
     role: implementer
     title: Configure encrypted secrets and discover CLI capabilities
     blocked_by: [D00]
   - id: D20
-    ticket: 03
+    ticket: "03"
     role: implementer
     title: Import and analyze one Source Script through an Agent Profile
     blocked_by: [D00, D10]
   - id: D30
-    ticket: 04
+    ticket: "04"
     role: implementer
     title: Generate, preview, and lock MiniMax narration
     blocked_by: [D20]
   - id: D35
-    ticket: 05
+    ticket: "05"
     role: implementer
     title: Finalize Episodes and compile Timeline plus SRT
     blocked_by: [D30]
   - id: D40
-    ticket: 06
+    ticket: "06"
     role: implementer
     title: Extract protagonists and manage Character Designs
     blocked_by: [D20]
   - id: D50
-    ticket: 07
+    ticket: "07"
     role: implementer
     title: Select BGM and build a narration-led rough mix
     blocked_by: [D35]
   - id: D60
-    ticket: 08
+    ticket: "08"
     role: implementer
     title: Generate timed Storyboard Shots and JiMeng prompts
     blocked_by: [D35, D40, D50]
   - id: D70
-    ticket: 09
+    ticket: "09"
     role: implementer
     title: Control dedicated Chrome and download JiMeng candidates
     blocked_by: [D10, D60]
   - id: D80
-    ticket: 10
+    ticket: "10"
     role: implementer
     title: Review candidates with first-successful default selection
     blocked_by: [D70]
   - id: D90
-    ticket: 11
+    ticket: "11"
     role: implementer
     title: Render the final static-comic video
     blocked_by: [D35, D50, D80]
   - id: D100
-    ticket: 12
+    ticket: "12"
     role: implementer
     title: Resume interrupted work and export a complete Delivery Bundle
     blocked_by: [D90]
   - id: D110
-    ticket: 13
+    ticket: "13"
     role: qa
     title: Package and run the real-provider acceptance journey
     blocked_by: [D100]

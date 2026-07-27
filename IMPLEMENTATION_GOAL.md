@@ -12,13 +12,18 @@ Build and verify the complete macOS functional prototype described by `.scratch/
 4. Work one vertical ticket at a time. Do not build all infrastructure before user-visible behavior.
 5. Keep the root integration branch green and commit each completed ticket separately.
 
+## Current checkpoint
+
+- Ticket 01 is complete: the packaged Electron app creates and reopens a portable Project through the Production Engine.
+- The current legal delivery frontier is Ticket 02: encrypted secrets and CLI capability discovery.
+
 ## Required first command sequence
 
 ```text
 git status
 git log --oneline --decorate -10
 read AGENTS.md and CONTEXT.md
-open .scratch/static-comic-studio/issues/01-bootstrap-desktop-project.md
+open .scratch/static-comic-studio/issues/02-secrets-cli-capabilities.md
 invoke the TDD skill
 ```
 
@@ -41,3 +46,4 @@ invoke the TDD skill
 - Do not add a database.
 - Do not add AI candidate ranking, supporting-character reference systems, multi-voice acting, or automatic script expansion.
 - Do not make Codex app-server an architectural dependency.
+- Do not rebuild Ticket 01 unless a regression test proves a released behavior is broken.
