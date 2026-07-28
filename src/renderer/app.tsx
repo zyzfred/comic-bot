@@ -51,6 +51,11 @@ import {
   type NarrationMasterInvalidationIntent,
 } from "./narration-workspace";
 import {
+  CharacterDesignInspector,
+  CharacterDesignWorkspace,
+} from "./character-design-workspace";
+import { useCharacterDesignWorkspace } from "./character-design-workspace-controller";
+import {
   canReuseNarrationInvalidationConfirmation,
   currentNarrationProjectRevision,
   runDesktopCommandWithNarrationConfirmation,
@@ -2484,9 +2489,9 @@ function ProjectWorkspace({
   onRetryEngine,
 }: ProjectWorkspaceProps) {
   const [selectedStage, setSelectedStage] = useState<StageKey>("stage.script");
-  const [workspaceView, setWorkspaceView] = useState<"stage" | "settings">(
-    "stage",
-  );
+  const [workspaceView, setWorkspaceView] = useState<
+    "stage" | "characters" | "settings"
+  >("stage");
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState<number>(
     inspectorWidths.initial,
@@ -2504,6 +2509,13 @@ function ProjectWorkspace({
     confirmLockedMasterInvalidation: narrationInvalidation.confirm,
     consumeLockedMasterConfirmation: narrationInvalidation.consume,
     onProjectStateChanged: scriptWorkspace.refreshProjectSources,
+  });
+  const characterWorkspace = useCharacterDesignWorkspace({
+    projectRevision: scriptWorkspace.projectRevision,
+    selectedSource: scriptWorkspace.selectedSource,
+    onProjectStateChanged: async () => {
+      await scriptWorkspace.reloadSources();
+    },
   });
   const ratioLabel =
     snapshot.project.primaryAspectRatio === "9:16"
@@ -2581,7 +2593,21 @@ function ProjectWorkspace({
               {text("project.current")}
             </li>
             <li>{text("project.episodes")}</li>
-            <li>{text("project.assets")}</li>
+            <li
+              className={`project-navigation-action${
+                workspaceView === "characters" ? " is-current" : ""
+              }`}
+            >
+              <button
+                type="button"
+                aria-current={
+                  workspaceView === "characters" ? "page" : undefined
+                }
+                onClick={() => setWorkspaceView("characters")}
+              >
+                {text("project.assets")}
+              </button>
+            </li>
             <li>{text("settings.agents")}</li>
             <li
               className={`project-navigation-action${
@@ -2600,7 +2626,7 @@ function ProjectWorkspace({
         </aside>
         <section className="project-main">
           <StageRail
-            selectedStage={selectedStage}
+            {...(workspaceView === "stage" ? { selectedStage } : {})}
             scriptState={scriptWorkspace.stageState}
             {...(scriptWorkspace.stageStates === undefined
               ? {}
@@ -2621,6 +2647,36 @@ function ProjectWorkspace({
           </div>
           {workspaceView === "settings" ? (
             <SecretSettings />
+          ) : workspaceView === "characters" ? (
+            <CharacterDesignWorkspace
+              sourceOptions={scriptWorkspace.sources.map((source) => ({
+                id: source.id,
+                label: source.originalFilename,
+              }))}
+              selectedSourceId={scriptWorkspace.selectedSourceId}
+              snapshot={characterWorkspace.snapshot}
+              loading={characterWorkspace.loading}
+              running={characterWorkspace.running}
+              mutating={characterWorkspace.mutating}
+              generationReady={
+                scriptWorkspace.selectedSource?.analysisStatus === "complete"
+              }
+              problemCode={characterWorkspace.problemCode}
+              invalidation={characterWorkspace.invalidation}
+              selectedIdentity={characterWorkspace.selectedIdentity}
+              referencePreviews={characterWorkspace.referencePreviews}
+              onSelectSource={scriptWorkspace.selectSource}
+              onGenerate={() => void characterWorkspace.generate()}
+              onReload={() => void characterWorkspace.reload()}
+              onChange={(change) => void characterWorkspace.change(change)}
+              onImportReference={(characterDesignId) =>
+                void characterWorkspace.importReference(characterDesignId)
+              }
+              onRetryReferencePreviews={
+                characterWorkspace.retryReferencePreviews
+              }
+              onSelectIdentity={characterWorkspace.selectIdentity}
+            />
           ) : selectedStage === "stage.script" ? (
             <ScriptWorkspaceView
               sources={scriptWorkspace.sources}
@@ -2726,16 +2782,22 @@ function ProjectWorkspace({
             <div>
               <p className="eyebrow">
                 {text(
-                  workspaceView === "stage" && selectedStage === "stage.script"
-                    ? "script.analysis.result"
-                    : "project.inspector",
+                  workspaceView === "characters"
+                    ? "characters.inspector.eyebrow"
+                    : workspaceView === "stage" &&
+                        selectedStage === "stage.script"
+                      ? "script.analysis.result"
+                      : "project.inspector",
                 )}
               </p>
               <h2>
-                {workspaceView === "stage" && selectedStage === "stage.script"
-                  ? (scriptWorkspace.selectedSource?.originalFilename ??
-                    text("script.empty.title"))
-                  : text("project.current")}
+                {workspaceView === "characters"
+                  ? text("characters.inspector.title")
+                  : workspaceView === "stage" &&
+                      selectedStage === "stage.script"
+                    ? (scriptWorkspace.selectedSource?.originalFilename ??
+                      text("script.empty.title"))
+                    : text("project.current")}
               </h2>
             </div>
             <div
@@ -2775,7 +2837,13 @@ function ProjectWorkspace({
               </button>
             </div>
           </header>
-          {workspaceView === "stage" && selectedStage === "stage.script" ? (
+          {workspaceView === "characters" ? (
+            <CharacterDesignInspector
+              snapshot={characterWorkspace.snapshot}
+              selectedIdentity={characterWorkspace.selectedIdentity}
+              invalidation={characterWorkspace.invalidation}
+            />
+          ) : workspaceView === "stage" && selectedStage === "stage.script" ? (
             <ScriptInspectorView
               source={scriptWorkspace.selectedSource}
               analysis={scriptWorkspace.analysis}

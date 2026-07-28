@@ -1,0 +1,429 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  CharacterDesignContractProblem,
+  assertValidCharacterDesignCatalog,
+  assertValidCharacterDesignerOutput,
+  characterIdentityInvalidationImpact,
+  applyCharacterDesignCatalogChange,
+  resolveVisualIdentity,
+  type CharacterDesignCatalogDocument,
+  type CharacterDesignerOutputDocument,
+} from "../../src/shared/character-design-contract";
+
+const catalog: CharacterDesignCatalogDocument = {
+  schemaVersion: 1,
+  projectId: "project_01",
+  sourceId: "source_01",
+  sourceSha256: "a".repeat(64),
+  analysisSha256: "b".repeat(64),
+  agentRunId: "agent_run_01",
+  revision: 1,
+  protagonists: [
+    {
+      id: "character_hero",
+      name: "阿青",
+      aliases: [],
+      states: [
+        {
+          id: "character_state_young",
+          label: "少年",
+          triggerDescription: "故事开篇至成年以前",
+          ageDescription: "十五岁",
+          characterDesignId: "character_design_young",
+        },
+        {
+          id: "character_state_armored",
+          label: "披甲",
+          triggerDescription: "入伍以后",
+          clothingDescription: "玄色轻甲",
+          characterDesignId: "character_design_armored",
+        },
+      ],
+    },
+  ],
+  characterDesigns: [
+    {
+      id: "character_design_young",
+      stateId: "character_state_young",
+      identityPrompt: "清瘦少年，束发，青布短衫",
+      localReferences: [
+        {
+          id: "local_reference_young",
+          relativePath:
+            `characters/references/character_design_young/` +
+            `${"c".repeat(64)}.png`,
+          sha256: "c".repeat(64),
+          mediaType: "image/png",
+        },
+      ],
+      approvalStatus: "approved",
+      userEdited: false,
+    },
+    {
+      id: "character_design_armored",
+      stateId: "character_state_armored",
+      identityPrompt: "青年将领，束发，玄色轻甲",
+      localReferences: [],
+      approvalStatus: "approved",
+      userEdited: false,
+    },
+  ],
+  textIdentities: [
+    {
+      id: "identity_guard",
+      kind: "supporting_character",
+      name: "守门人",
+      aliases: [],
+      description: "年长守卫，寡言，左眉有浅疤",
+      approvalStatus: "approved",
+      userEdited: false,
+    },
+  ],
+};
+
+describe("character design domain contract", () => {
+  it("selects the design owned by each protagonist state while supporting entities remain text identities", () => {
+    const young = resolveVisualIdentity(catalog, {
+      kind: "protagonist_state",
+      stateId: "character_state_young",
+    });
+    const armored = resolveVisualIdentity(catalog, {
+      kind: "protagonist_state",
+      stateId: "character_state_armored",
+    });
+    const guard = resolveVisualIdentity(catalog, {
+      kind: "text_identity",
+      textIdentityId: "identity_guard",
+    });
+
+    expect(young).toMatchObject({
+      kind: "character_design",
+      characterDesign: { id: "character_design_young" },
+    });
+    expect(armored).toMatchObject({
+      kind: "character_design",
+      characterDesign: { id: "character_design_armored" },
+    });
+    expect(young).not.toEqual(armored);
+    expect(guard).toEqual({
+      kind: "text_identity",
+      textIdentity: catalog.textIdentities[0],
+    });
+  });
+
+  it("accepts a structured Character Designer Agent result at the trust boundary", () => {
+    const output = characterDesignerOutputFixture();
+
+    expect(
+      assertValidCharacterDesignerOutput(output, {
+        sourceId: "source_01",
+        sourceSha256: "a".repeat(64),
+        analysisSha256: "b".repeat(64),
+        agentRunId: "agent_run_01",
+        sourceTextLength: 12,
+      }),
+    ).toBe(output);
+  });
+
+  it("requires Character Designer to return one to three protagonists", () => {
+    const output = characterDesignerOutputFixture();
+    output.protagonists = [];
+
+    expectCharacterDesignProblem(
+      () => assertValidCharacterDesignerOutput(output, outputExpectations()),
+      "character_designer.schema_invalid",
+      "minItems",
+    );
+  });
+
+  it("rejects a Character Designer result that gives a supporting entity reference images", () => {
+    const output = characterDesignerOutputFixture();
+    const supporting = output.textIdentities[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    supporting.localReferences = [];
+
+    expectCharacterDesignProblem(
+      () => assertValidCharacterDesignerOutput(output, outputExpectations()),
+      "character_designer.schema_invalid",
+      "additionalProperties",
+    );
+  });
+
+  it("rejects a persisted state whose selected Character Design belongs to another state", () => {
+    const invalid = structuredClone(catalog);
+    invalid.protagonists[0]!.states[0]!.characterDesignId =
+      "character_design_armored";
+
+    expectCharacterDesignProblem(
+      () =>
+        assertValidCharacterDesignCatalog(invalid, {
+          projectId: "project_01",
+          sourceId: "source_01",
+          sourceSha256: "a".repeat(64),
+          analysisSha256: "b".repeat(64),
+        }),
+      "character_designs.semantic_invalid",
+      "characterDesignState",
+    );
+  });
+
+  it("validates the portable Character Design catalog before project persistence", () => {
+    expect(
+      assertValidCharacterDesignCatalog(catalog, {
+        projectId: "project_01",
+        sourceId: "source_01",
+        sourceSha256: "a".repeat(64),
+        analysisSha256: "b".repeat(64),
+      }),
+    ).toBe(catalog);
+  });
+
+  it("invalidates only prompts, image work, selections, and renders that depend on the changed identity", () => {
+    const dependencies = [
+      {
+        promptId: "prompt_young",
+        characterDesignIds: ["character_design_young"],
+        textIdentityIds: ["identity_guard"],
+        imageJobIds: ["image_job_young"],
+        candidateSelectionIds: ["selection_young"],
+        renderIds: ["render_episode_01"],
+      },
+      {
+        promptId: "prompt_armored",
+        characterDesignIds: ["character_design_armored"],
+        textIdentityIds: ["identity_guard"],
+        imageJobIds: ["image_job_armored"],
+        candidateSelectionIds: ["selection_armored"],
+        renderIds: ["render_episode_02"],
+      },
+      {
+        promptId: "prompt_landscape",
+        characterDesignIds: [],
+        textIdentityIds: ["identity_mountain"],
+        imageJobIds: ["image_job_landscape"],
+        candidateSelectionIds: ["selection_landscape"],
+        renderIds: ["render_episode_03"],
+      },
+    ];
+
+    expect(
+      characterIdentityInvalidationImpact(
+        catalog,
+        { kind: "protagonist_state", stateId: "character_state_young" },
+        dependencies,
+      ),
+    ).toEqual({
+      promptIds: ["prompt_young"],
+      imageJobIds: ["image_job_young"],
+      candidateSelectionIds: ["selection_young"],
+      renderIds: ["render_episode_01"],
+    });
+
+    expect(
+      characterIdentityInvalidationImpact(
+        catalog,
+        { kind: "text_identity", textIdentityId: "identity_guard" },
+        dependencies,
+      ),
+    ).toEqual({
+      promptIds: ["prompt_armored", "prompt_young"],
+      imageJobIds: ["image_job_armored", "image_job_young"],
+      candidateSelectionIds: ["selection_armored", "selection_young"],
+      renderIds: ["render_episode_01", "render_episode_02"],
+    });
+  });
+
+  it("edits, approves, adds, and removes protagonist states while returning only affected downstream work", () => {
+    const dependencies = [
+      {
+        promptId: "prompt_young",
+        characterDesignIds: ["character_design_young"],
+        textIdentityIds: [],
+        imageJobIds: ["image_job_young"],
+        candidateSelectionIds: ["selection_young"],
+        renderIds: ["render_episode_01"],
+      },
+      {
+        promptId: "prompt_armored",
+        characterDesignIds: ["character_design_armored"],
+        textIdentityIds: [],
+        imageJobIds: ["image_job_armored"],
+        candidateSelectionIds: ["selection_armored"],
+        renderIds: ["render_episode_02"],
+      },
+    ];
+
+    const edited = applyCharacterDesignCatalogChange(
+      catalog,
+      {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        identityPrompt: "清瘦少年，高束发，深青短衫",
+      },
+      dependencies,
+    );
+    expect(edited.catalog).toMatchObject({
+      revision: 2,
+      characterDesigns: [
+        {
+          id: "character_design_young",
+          identityPrompt: "清瘦少年，高束发，深青短衫",
+          approvalStatus: "unapproved",
+          userEdited: true,
+        },
+        { id: "character_design_armored" },
+      ],
+    });
+    expect(edited.invalidation).toEqual({
+      promptIds: ["prompt_young"],
+      imageJobIds: ["image_job_young"],
+      candidateSelectionIds: ["selection_young"],
+      renderIds: ["render_episode_01"],
+    });
+
+    const approved = applyCharacterDesignCatalogChange(
+      edited.catalog,
+      {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+      dependencies,
+    );
+    expect(approved.invalidation).toEqual({
+      promptIds: [],
+      imageJobIds: [],
+      candidateSelectionIds: [],
+      renderIds: [],
+    });
+
+    const returnedToReview = applyCharacterDesignCatalogChange(
+      approved.catalog,
+      {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "unapproved",
+      },
+      dependencies,
+    );
+    expect(returnedToReview.invalidation).toEqual({
+      promptIds: ["prompt_young"],
+      imageJobIds: ["image_job_young"],
+      candidateSelectionIds: ["selection_young"],
+      renderIds: ["render_episode_01"],
+    });
+
+    const added = applyCharacterDesignCatalogChange(
+      returnedToReview.catalog,
+      {
+        type: "protagonist_state.add",
+        protagonistId: "character_hero",
+        state: {
+          id: "character_state_robed",
+          label: "道袍",
+          triggerDescription: "筑基以后",
+          clothingDescription: "青色道袍",
+          characterDesignId: "character_design_robed",
+        },
+        characterDesign: {
+          id: "character_design_robed",
+          stateId: "character_state_robed",
+          identityPrompt: "青年修士，高束发，青色道袍",
+          localReferences: [],
+          approvalStatus: "unapproved",
+          userEdited: true,
+        },
+      },
+      dependencies,
+    );
+    expect(added.catalog.protagonists[0]!.states).toHaveLength(3);
+    expect(added.catalog.characterDesigns).toHaveLength(3);
+
+    const removed = applyCharacterDesignCatalogChange(
+      added.catalog,
+      {
+        type: "protagonist_state.remove",
+        stateId: "character_state_armored",
+      },
+      dependencies,
+    );
+    expect(
+      removed.catalog.protagonists[0]!.states.map(({ id }) => id),
+    ).not.toContain("character_state_armored");
+    expect(
+      removed.catalog.characterDesigns.map(({ id }) => id),
+    ).not.toContain("character_design_armored");
+    expect(removed.invalidation.promptIds).toEqual(["prompt_armored"]);
+  });
+});
+
+function characterDesignerOutputFixture(): CharacterDesignerOutputDocument {
+  return {
+    schemaVersion: 1,
+    sourceId: "source_01",
+    sourceSha256: "a".repeat(64),
+    analysisSha256: "b".repeat(64),
+    agentRunId: "agent_run_01",
+    protagonists: [
+      {
+        id: "character_hero",
+        name: "阿青",
+        aliases: [],
+        evidence: [{ startCharacter: 0, endCharacter: 2 }],
+        states: [
+          {
+            id: "character_state_young",
+            label: "少年",
+            triggerDescription: "故事开篇至成年以前",
+            ageDescription: "十五岁",
+            evidence: [{ startCharacter: 0, endCharacter: 6 }],
+            characterDesign: {
+              id: "character_design_young",
+              identityPrompt: "清瘦少年，束发，青布短衫",
+            },
+          },
+        ],
+      },
+    ],
+    textIdentities: [
+      {
+        id: "identity_guard",
+        kind: "supporting_character",
+        name: "守门人",
+        aliases: [],
+        description: "年长守卫，寡言，左眉有浅疤",
+        evidence: [{ startCharacter: 8, endCharacter: 11 }],
+      },
+    ],
+  };
+}
+
+function outputExpectations() {
+  return {
+    sourceId: "source_01",
+    sourceSha256: "a".repeat(64),
+    analysisSha256: "b".repeat(64),
+    agentRunId: "agent_run_01",
+    sourceTextLength: 12,
+  } as const;
+}
+
+function expectCharacterDesignProblem(
+  action: () => unknown,
+  code: CharacterDesignContractProblem["code"],
+  issue: string,
+): void {
+  try {
+    action();
+    throw new Error("Expected CharacterDesignContractProblem");
+  } catch (error) {
+    expect(error).toBeInstanceOf(CharacterDesignContractProblem);
+    expect(error).toMatchObject({ code });
+    expect((error as CharacterDesignContractProblem).issues.join("\n")).toContain(
+      issue,
+    );
+  }
+}

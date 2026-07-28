@@ -12,6 +12,7 @@
 - Enumerations are closed. Unknown values fail validation and trigger migration rather than being silently accepted.
 - Secret values, executable paths, resolved Skill paths, secret-to-environment mappings, and Credential Grants are forbidden in Project contracts. A Project may persist Secret Slot IDs only as requirements; configured status and grants remain application-local.
 - Writes use `document.tmp` followed by `fsync` and atomic rename. The previous valid document is retained until the replacement succeeds.
+- One portable Project contains at most 128 Source Scripts. This is the validated whole-Project capacity for the single-file manifest, DAG, and Agent Run recovery model; larger libraries are split into independent Projects.
 
 ## 2. Project package
 
@@ -29,7 +30,7 @@ ProjectName.staticcomic/
 │       ├── narration_generation_<id>.timestamps.json
 │       └── source_<id>.<source-sha256>.<master-sha256>.master.json
 ├── characters/
-│   ├── designs.json
+│   ├── source_<id>.<source-sha256>.<catalog-sha256>.character-designs.json
 │   └── references/
 ├── episodes/
 │   └── episode_<id>/
@@ -57,6 +58,8 @@ ProjectName.staticcomic/
 │   ├── skills/
 │   │   └── <skill-id>/
 │   │       └── SKILL.md
+│   ├── outputs/
+│   │   └── <sha256>.character-designer-output.json
 │   └── runs/
 │       ├── agent_run_<id>.json
 │       └── agent_run_<id>.events.jsonl
@@ -118,6 +121,7 @@ flowchart LR
 - `script-analysis.schema.json` — Agent extraction from one Source Script.
 - `narration-master.schema.json` — explicitly locked source-level narration authority.
 - `character-designs.schema.json` — protagonists, protagonist states, and Text Identities.
+- `character-designer-output.schema.json` — validated Character Designer evidence and draft identities before product derivation or user edits.
 - `timeline.schema.json` — authoritative edit.
 - `beat-map.schema.json` — local BGM analysis.
 - `agent-profile.schema.json` — portable CLI Installation/model/Skill role binding with Secret Slot requirements, but no secret values, resolved paths, environment mappings, or grants.
@@ -147,7 +151,9 @@ flowchart LR
 - D20 implements no Credential Grant. Any non-empty Profile `secretSlotIds` list is rejected before execution, even if the corresponding Secret Store slot is configured. Saved CLI authentication remains owned by the CLI.
 - `profile.retryLimit` remains declarative until the DAG scheduler owns retry policy. D20 does not automatically retry a failed provider run. Each user-initiated retry creates a new Agent Run linked to its predecessor by `retryOfRunId` and incremented `attempt`; a hard safety ceiling of 10,000 attempts prevents an unbounded manual chain.
 - Agent Run IDs use `agent_run_` plus 1–150 portable ID characters, for a maximum total length of 160 across Run documents, events, `TASK.json`, and Script Analysis references. Usage token counts are non-negative safe integers; provider cost is stored only together with a three-letter uppercase currency code.
+- A succeeded Character Designer Agent Run references the exact validated structured output under `agents/outputs/<sha256>.character-designer-output.json` with `schemaId: character-designer-output/v1`; its SHA-256 covers the persisted bytes. The active Character Catalog remains a separate derived artifact referenced by `project.json` and the `characters.extract` DAG output, so Agent evidence survives catalog transformation and later user edits.
 - `analysisConfigurationKey` covers the portable Profile and output Schema. The full cache key also covers Source content and the resolved runtime execution fingerprint. Analysis is stale when the Source, Profile/Schema configuration, executable identity/capabilities, selected model policy, or provider-default process session changes, or when the runtime can no longer be resolved. A provider-default result may be reused within one application session but becomes stale after restart.
+- Character Designs use the same resolved-runtime freshness rule. Reopen resolves the active Character Designer runtime at most once per Project when succeeded Character nodes exist; an unavailable, invalid, or mismatched `runtime_execution_fingerprint` marks all affected nodes stale through one indexed bulk reconciliation.
 - Imported Source revisions, analysis results, and user narration overrides are immutable, content-addressed artifacts. `project.json` atomically changes the active reference; failed writes leave the previous reference and bytes intact. Replacing a Source removes the active override reference without deleting old artifact bytes.
 - Kimi satisfies the Adapter contract in tests only. The product runtime resolver rejects Kimi batch execution until a stage-only operating-system sandbox, isolated Kimi home, and global MCP isolation are available.
 

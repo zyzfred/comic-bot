@@ -342,6 +342,70 @@ test("recovery appends one interruption and cancels an unfinished Agent Run", as
   );
 });
 
+test("one recovery scan returns the complete Script and Character run snapshot", async () => {
+  const packagePath = await createProjectPackage();
+  const scriptRun = runningAgentRun("agent_run_snapshot_script");
+  const characterRun: AgentRunDocument = {
+    ...runningAgentRun("agent_run_snapshot_character"),
+    sourceId: "source_agent_run_store_character",
+    profileId: "agent_profile_character_designer",
+    role: "character_designer",
+  };
+  let runScans = 0;
+  const store = new AgentRunStore({
+    now: () => "2026-07-28T00:03:00.000Z",
+    onOperation: (operation, count) => {
+      if (operation === "runs.scan") {
+        runScans += count;
+      }
+    },
+  });
+  await store.begin(packagePath, scriptRun.projectId, scriptRun);
+  await store.begin(packagePath, characterRun.projectId, characterRun);
+
+  const snapshot = await store.recoverInterruptedWithSnapshot(
+    packagePath,
+    scriptRun.projectId,
+  );
+
+  expect(runScans).toBe(1);
+  expect(snapshot.runs.map(({ id }) => id).sort()).toEqual(
+    [scriptRun.id, characterRun.id].sort(),
+  );
+  expect(snapshot.recoveredRuns).toHaveLength(2);
+  expect(snapshot.runs.every(({ status }) => status === "cancelled")).toBe(
+    true,
+  );
+});
+
+test("recovery maps an interrupted Character Designer run to Character Designs copy", async () => {
+  const packagePath = await createProjectPackage();
+  const base = runningAgentRun("agent_run_character_interrupted");
+  const running: AgentRunDocument = {
+    ...base,
+    profileId: "agent_profile_character_designer",
+    role: "character_designer",
+  };
+  const store = new AgentRunStore({
+    now: () => "2026-07-28T00:03:00.000Z",
+  });
+  await store.begin(packagePath, running.projectId, running);
+
+  await expect(
+    store.recoverInterrupted(packagePath, running.projectId),
+  ).resolves.toMatchObject([
+    {
+      id: running.id,
+      status: "cancelled",
+      problem: {
+        code: "agent.run_interrupted",
+        messageKey: "character_designs.failed",
+        retryable: true,
+      },
+    },
+  ]);
+});
+
 test("recovery discards one torn terminal event tail before recording interruption", async () => {
   const packagePath = await createProjectPackage();
   const running = runningAgentRun("agent_run_torn_terminal_event");

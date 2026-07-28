@@ -44,6 +44,8 @@ import type {
 } from "../shared/production-contract";
 import type { NarrationAdapter } from "../narration/narration-adapter";
 import { NarrationCoordinator } from "./narration-coordinator";
+import { CharacterDesignCoordinator } from "../characters/character-design-coordinator";
+import type { CharacterDesignInvalidationAdapter } from "../characters/character-design-invalidation-adapter";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -51,6 +53,7 @@ export interface CreateProductionEngineOptions {
   narrationAdapter?: NarrationAdapter;
   narrationPollIntervalMs?: number;
   narrationPreviewTimeoutMs?: number;
+  characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter;
 }
 
 const scriptAnalysisContractId = "script-analysis/v2";
@@ -59,6 +62,7 @@ const scriptAnalysisContractHash = sha256Text(scriptAnalysisContractId);
 class LocalProductionEngine implements ProductionEngine {
   private readonly eventLog = new ProductionEventLog();
   private readonly narrationCoordinator: NarrationCoordinator;
+  private readonly characterDesignCoordinator: CharacterDesignCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
@@ -66,6 +70,7 @@ class LocalProductionEngine implements ProductionEngine {
     narrationAdapter?: NarrationAdapter,
     narrationPollIntervalMs?: number,
     narrationPreviewTimeoutMs?: number,
+    characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter,
   ) {
     this.narrationCoordinator = new NarrationCoordinator(projectStore, {
       ...(narrationAdapter === undefined ? {} : { adapter: narrationAdapter }),
@@ -77,9 +82,18 @@ class LocalProductionEngine implements ProductionEngine {
         : { previewTimeoutMs: narrationPreviewTimeoutMs }),
       emit: (type, sourceId) => this.emit(type, sourceId),
     });
+    this.characterDesignCoordinator = new CharacterDesignCoordinator(
+      projectStore,
+      agentRunner,
+      (type, sourceId) => this.emit(type, sourceId),
+      characterDesignInvalidationAdapter,
+    );
   }
 
-  async execute(command: ProductionCommand): Promise<CommandReceipt> {
+  async execute<C extends ProductionCommand>(
+    command: C,
+  ): Promise<CommandReceipt<C>> {
+    let characterDesignInvalidation: CommandReceipt["characterDesignInvalidation"];
     switch (command.type) {
       case "project.create":
         await this.projectStore.create(command.input);
@@ -91,6 +105,9 @@ class LocalProductionEngine implements ProductionEngine {
             await this.projectStore.open(
               command.input.packagePath,
               command.input.expectedRuntimeIdentity,
+              this.agentRunner === undefined
+                ? undefined
+                : (request) => this.agentRunner!.resolve(request),
             );
             openedByThisCommand = true;
             await this.narrationCoordinator.resume();
@@ -139,6 +156,14 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "project.pronunciation_lexicon.save":
         await this.projectStore.savePronunciationLexicon(command.input);
+        break;
+      case "characters.catalog.change":
+        characterDesignInvalidation =
+          await this.characterDesignCoordinator.change(command.input);
+        break;
+      case "characters.reference.import":
+        characterDesignInvalidation =
+          await this.characterDesignCoordinator.importReference(command.input);
         break;
       case "source.import":
         {
@@ -200,13 +225,38 @@ class LocalProductionEngine implements ProductionEngine {
         }
         break;
       case "production.run":
-        await this.runScriptAnalysis(command.input);
+        if (command.input.target.kind === "character_designs") {
+          await this.characterDesignCoordinator.run({
+            sourceId: command.input.target.sourceId,
+            expectedSourceSha256: command.input.expectedSourceSha256,
+          });
+        } else {
+          await this.runScriptAnalysis({
+            target: {
+              kind: "script_analysis",
+              sourceId: command.input.target.sourceId,
+            },
+            expectedSourceSha256: command.input.expectedSourceSha256,
+            ...(command.input.confirmLockedMasterInvalidation === undefined
+              ? {}
+              : {
+                  confirmLockedMasterInvalidation:
+                    command.input.confirmLockedMasterInvalidation,
+                }),
+          });
+        }
         break;
       default:
         return assertNever(command);
     }
 
-    return { commandId: command.commandId, status: "accepted" };
+    return {
+      commandId: command.commandId,
+      status: "accepted",
+      ...(characterDesignInvalidation === undefined
+        ? {}
+        : { characterDesignInvalidation }),
+    } as CommandReceipt<C>;
   }
 
   async inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>> {
@@ -241,6 +291,10 @@ class LocalProductionEngine implements ProductionEngine {
         return this.inspectNarrationDraftAudioReference(
           query.input.sourceId,
           query.input.generationId,
+        ) as Promise<QueryResult<Q>>;
+      case "source.character_designs":
+        return this.characterDesignCoordinator.inspect(
+          query.input.sourceId,
         ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<
@@ -771,6 +825,7 @@ export function createProductionEngine(
     options.narrationAdapter,
     options.narrationPollIntervalMs,
     options.narrationPreviewTimeoutMs,
+    options.characterDesignInvalidationAdapter,
   );
 }
 

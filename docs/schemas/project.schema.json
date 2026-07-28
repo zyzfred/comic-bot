@@ -98,7 +98,7 @@
     },
     "sources": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 128,
       "items": { "$ref": "#/$defs/sourceRef" }
     },
     "episodes": {
@@ -139,7 +139,9 @@
         "narrationOverridePath": ["narrationOverrideSha256"],
         "narrationOverrideSha256": ["narrationOverridePath"],
         "narrationMasterPath": ["narrationMasterSha256"],
-        "narrationMasterSha256": ["narrationMasterPath"]
+        "narrationMasterSha256": ["narrationMasterPath"],
+        "characterDesignsPath": ["characterDesignsSha256"],
+        "characterDesignsSha256": ["characterDesignsPath"]
       },
       "required": ["id", "relativePath", "originalFilename", "sha256", "importedAt"],
       "properties": {
@@ -175,7 +177,13 @@
           "maxLength": 320,
           "pattern": "^sources/narration/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.master\\.json$"
         },
-        "narrationMasterSha256": { "$ref": "#/$defs/sha256" }
+        "narrationMasterSha256": { "$ref": "#/$defs/sha256" },
+        "characterDesignsPath": {
+          "type": "string",
+          "maxLength": 328,
+          "pattern": "^characters/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.character-designs\\.json$"
+        },
+        "characterDesignsSha256": { "$ref": "#/$defs/sha256" }
       }
     },
     "episodeRef": {

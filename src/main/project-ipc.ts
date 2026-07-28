@@ -5,10 +5,19 @@ import { BrowserWindow, dialog, ipcMain } from "electron";
 import type { OpenDialogOptions } from "electron";
 
 import copy from "../../docs/copy.zh-CN.json";
-import type { ProductionEngine } from "../engine/production-engine";
+import type {
+  CharacterDesignCommandReceipt,
+  ProductionEngine
+} from "../engine/production-engine";
 import { ProductionProblem } from "../engine/production-engine";
+import { readLocalReferenceCandidate } from "../characters/local-reference-import";
 import type {
   CreateProjectRequest,
+  ChangeCharacterDesignsRequest,
+  CharacterDesignDesktopMutationResult,
+  CharacterDesignsRequest,
+  CharacterReferenceImage,
+  CharacterReferenceImageRequest,
   DesktopResult,
   ImportSourceScriptRequest,
   GenerateNarrationRequest,
@@ -23,10 +32,16 @@ import type {
   SaveSourceNarrationRequest,
   RunSourceAnalysisRequest,
   RunSourceAnalysisResult,
+  RunCharacterDesignsRequest,
   SavePronunciationLexiconRequest,
   SourceAnalysisRequest,
-  SourceNarrationRequest
+  SourceNarrationRequest,
+  ImportCharacterReferenceRequest
 } from "../shared/desktop-api";
+import type {
+  CharacterDesignCatalogChange,
+  CharacterIdentityInvalidationImpact
+} from "../shared/character-design-contract";
 import { desktopChannels } from "../shared/desktop-api";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
@@ -572,6 +587,169 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.sourceCharacterDesigns,
+    async (
+      event,
+      request: CharacterDesignsRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+      if (!isTrustedMainFrame(event) || !isCharacterDesignsRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectCharacterDesigns(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "character_designs.load_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceCharacterDesignsRun,
+    async (
+      event,
+      request: RunCharacterDesignsRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+      if (!isTrustedMainFrame(event) || !isRunCharacterDesignsRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "production.run",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: {
+              kind: "character_designs",
+              sourceId: request.sourceId
+            },
+            expectedSourceSha256: request.expectedSourceSha256
+          }
+        });
+        return {
+          ok: true,
+          value: await inspectCharacterDesigns(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "character_designs.run_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceCharacterDesignsChange,
+    async (
+      event,
+      request: ChangeCharacterDesignsRequest
+    ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>> => {
+      if (!isTrustedMainFrame(event) || !isChangeCharacterDesignsRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const receipt = await engine.execute({
+          type: "characters.catalog.change",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return {
+          ok: true,
+          value: {
+            snapshot: await inspectCharacterDesigns(engine, request.sourceId),
+            invalidation: characterInvalidationFromReceipt(receipt)
+          }
+        };
+      } catch (error) {
+        return problemResult(error, "character_designs.change_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.chooseAndImportCharacterReference,
+    async (
+      event,
+      request: ImportCharacterReferenceRequest
+    ): Promise<DesktopResult<CharacterDesignDesktopMutationResult | null>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isImportCharacterReferenceRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const sourcePath = await showCharacterReferenceDialog();
+        if (sourcePath === null) {
+          return { ok: true, value: null };
+        }
+        const receipt = await engine.execute({
+          type: "characters.reference.import",
+          commandId: `command_${randomUUID()}`,
+          input: { ...request, sourcePath }
+        });
+        return {
+          ok: true,
+          value: {
+            snapshot: await inspectCharacterDesigns(engine, request.sourceId),
+            invalidation: characterInvalidationFromReceipt(receipt)
+          }
+        };
+      } catch (error) {
+        return problemResult(error, "character_reference.import_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.characterReferenceImage,
+    async (
+      event,
+      request: CharacterReferenceImageRequest
+    ): Promise<DesktopResult<CharacterReferenceImage>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCharacterReferenceImageRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const project = await inspectProject(engine);
+        const snapshot = await inspectCharacterDesigns(
+          engine,
+          request.sourceId
+        );
+        const design = snapshot.catalog?.characterDesigns.find(
+          ({ id }) => id === request.characterDesignId
+        );
+        const reference = design?.localReferences.find(
+          ({ id }) => id === request.referenceId
+        );
+        if (reference === undefined) {
+          throw new Error("character_reference.preview_unavailable");
+        }
+        const candidate = await readLocalReferenceCandidate(
+          join(project.project.packagePath, reference.relativePath)
+        );
+        if (
+          candidate.sha256 !== reference.sha256 ||
+          candidate.mediaType !== reference.mediaType
+        ) {
+          throw new Error("character_reference.preview_unavailable");
+        }
+        return {
+          ok: true,
+          value: {
+            mediaType: candidate.mediaType,
+            imageBytes: new Uint8Array(candidate.bytes)
+          }
+        };
+      } catch (error) {
+        return problemResult(error, "character_reference.preview_unavailable");
+      }
+    }
+  );
+
+  ipcMain.handle(
     desktopChannels.retryEngineRecovery,
     async (event): Promise<
       DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>
@@ -866,6 +1044,329 @@ function isRunSourceAnalysisRequest(
   );
 }
 
+function isCharacterDesignsRequest(
+  value: unknown
+): value is CharacterDesignsRequest {
+  return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
+}
+
+function isRunCharacterDesignsRequest(
+  value: unknown
+): value is RunCharacterDesignsRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedSourceSha256 === "string" &&
+    sha256Pattern.test(value.expectedSourceSha256)
+  );
+}
+
+function isChangeCharacterDesignsRequest(
+  value: unknown
+): value is ChangeCharacterDesignsRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "change",
+      "expectedCatalogRevision",
+      "expectedProjectRevision",
+      "sourceId"
+    ]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isCatalogRevision(value.expectedCatalogRevision) &&
+    isCharacterDesignCatalogChange(value.change)
+  );
+}
+
+function isImportCharacterReferenceRequest(
+  value: unknown
+): value is ImportCharacterReferenceRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "characterDesignId",
+      "expectedCatalogRevision",
+      "expectedProjectRevision",
+      "sourceId"
+    ]) &&
+    isSourceId(value.sourceId) &&
+    isCharacterDesignId(value.characterDesignId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isCatalogRevision(value.expectedCatalogRevision)
+  );
+}
+
+function isCharacterReferenceImageRequest(
+  value: unknown
+): value is CharacterReferenceImageRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "characterDesignId",
+      "referenceId",
+      "sourceId"
+    ]) &&
+    isSourceId(value.sourceId) &&
+    isCharacterDesignId(value.characterDesignId) &&
+    isLocalReferenceId(value.referenceId)
+  );
+}
+
+function isCharacterDesignCatalogChange(
+  value: unknown
+): value is CharacterDesignCatalogChange {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("type" in value) ||
+    typeof value.type !== "string"
+  ) {
+    return false;
+  }
+  const change = value as Record<string, unknown>;
+  switch (change.type) {
+    case "character_design.set":
+      return (
+        hasRequiredAllowedKeys(
+          change,
+          ["characterDesignId", "type"],
+          [
+            "approvalStatus",
+            "characterDesignId",
+            "identityPrompt",
+            "negativePrompt",
+            "type"
+          ]
+        ) &&
+        Object.keys(change).length >= 3 &&
+        isCharacterDesignId(change.characterDesignId) &&
+        (!Object.hasOwn(change, "identityPrompt") ||
+          isBoundedCatalogText(change.identityPrompt, 4_096)) &&
+        (!Object.hasOwn(change, "negativePrompt") ||
+          change.negativePrompt === null ||
+          isBoundedCatalogText(change.negativePrompt, 4_096)) &&
+        (!Object.hasOwn(change, "approvalStatus") ||
+          isCharacterApprovalStatus(change.approvalStatus))
+      );
+    case "protagonist_state.add":
+      return (
+        hasExactObjectKeys(change, [
+          "characterDesign",
+          "protagonistId",
+          "state",
+          "type"
+        ]) &&
+        isProtagonistId(change.protagonistId) &&
+        isProtagonistState(change.state) &&
+        isNewCharacterDesign(change.characterDesign) &&
+        change.state.characterDesignId === change.characterDesign.id &&
+        change.characterDesign.stateId === change.state.id
+      );
+    case "protagonist_state.set":
+      return (
+        hasRequiredAllowedKeys(
+          change,
+          ["stateId", "type"],
+          [
+            "ageDescription",
+            "clothingDescription",
+            "formDescription",
+            "label",
+            "stateId",
+            "triggerDescription",
+            "type"
+          ]
+        ) &&
+        Object.keys(change).length >= 3 &&
+        isCharacterStateId(change.stateId) &&
+        (!Object.hasOwn(change, "label") ||
+          isBoundedCatalogText(change.label, 256)) &&
+        (!Object.hasOwn(change, "triggerDescription") ||
+          isBoundedCatalogText(change.triggerDescription, 4_096)) &&
+        isNullableOptionalCatalogText(change, "ageDescription") &&
+        isNullableOptionalCatalogText(change, "clothingDescription") &&
+        isNullableOptionalCatalogText(change, "formDescription")
+      );
+    case "protagonist_state.remove":
+      return (
+        hasExactObjectKeys(change, ["stateId", "type"]) &&
+        isCharacterStateId(change.stateId)
+      );
+    case "text_identity.set":
+      return (
+        hasRequiredAllowedKeys(
+          change,
+          ["textIdentityId", "type"],
+          [
+            "approvalStatus",
+            "description",
+            "negativeDescription",
+            "textIdentityId",
+            "type"
+          ]
+        ) &&
+        Object.keys(change).length >= 3 &&
+        isTextIdentityId(change.textIdentityId) &&
+        (!Object.hasOwn(change, "description") ||
+          isBoundedCatalogText(change.description, 4_096)) &&
+        (!Object.hasOwn(change, "negativeDescription") ||
+          change.negativeDescription === null ||
+          isBoundedCatalogText(change.negativeDescription, 4_096)) &&
+        (!Object.hasOwn(change, "approvalStatus") ||
+          isCharacterApprovalStatus(change.approvalStatus))
+      );
+    default:
+      return false;
+  }
+}
+
+function isProtagonistState(value: unknown): value is {
+  id: string;
+  label: string;
+  triggerDescription: string;
+  ageDescription?: string;
+  clothingDescription?: string;
+  formDescription?: string;
+  characterDesignId: string;
+} {
+  return (
+    hasRequiredAllowedKeys(
+      value,
+      ["characterDesignId", "id", "label", "triggerDescription"],
+      [
+        "ageDescription",
+        "characterDesignId",
+        "clothingDescription",
+        "formDescription",
+        "id",
+        "label",
+        "triggerDescription"
+      ]
+    ) &&
+    isCharacterStateId(value.id) &&
+    isCharacterDesignId(value.characterDesignId) &&
+    isBoundedCatalogText(value.label, 256) &&
+    isBoundedCatalogText(value.triggerDescription, 4_096) &&
+    isOptionalCatalogText(value, "ageDescription") &&
+    isOptionalCatalogText(value, "clothingDescription") &&
+    isOptionalCatalogText(value, "formDescription")
+  );
+}
+
+function isNewCharacterDesign(value: unknown): value is {
+  id: string;
+  stateId: string;
+  identityPrompt: string;
+  negativePrompt?: string;
+  localReferences: [];
+  approvalStatus: "unapproved" | "approved";
+  userEdited: boolean;
+} {
+  return (
+    (hasExactObjectKeys(value, [
+      "approvalStatus",
+      "id",
+      "identityPrompt",
+      "localReferences",
+      "stateId",
+      "userEdited"
+    ]) ||
+      hasExactObjectKeys(value, [
+        "approvalStatus",
+        "id",
+        "identityPrompt",
+        "localReferences",
+        "negativePrompt",
+        "stateId",
+        "userEdited"
+      ])) &&
+    isCharacterDesignId(value.id) &&
+    isCharacterStateId(value.stateId) &&
+    isBoundedCatalogText(value.identityPrompt, 4_096) &&
+    (!Object.hasOwn(value, "negativePrompt") ||
+      isBoundedCatalogText(value.negativePrompt, 4_096)) &&
+    Array.isArray(value.localReferences) &&
+    value.localReferences.length === 0 &&
+    isCharacterApprovalStatus(value.approvalStatus) &&
+    typeof value.userEdited === "boolean"
+  );
+}
+
+function isCatalogRevision(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
+function isCharacterApprovalStatus(
+  value: unknown
+): value is "unapproved" | "approved" {
+  return value === "unapproved" || value === "approved";
+}
+
+function isBoundedCatalogText(value: unknown, maximumLength: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximumLength &&
+    value === value.trim() &&
+    !value.includes("\u0000")
+  );
+}
+
+function isOptionalCatalogText(
+  value: Record<string, unknown>,
+  key: string
+): boolean {
+  return !Object.hasOwn(value, key) || isBoundedCatalogText(value[key], 4_096);
+}
+
+function isNullableOptionalCatalogText(
+  value: Record<string, unknown>,
+  key: string
+): boolean {
+  return (
+    !Object.hasOwn(value, key) ||
+    value[key] === null ||
+    isBoundedCatalogText(value[key], 4_096)
+  );
+}
+
+function hasRequiredAllowedKeys(
+  value: unknown,
+  required: readonly string[],
+  allowed: readonly string[]
+): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  return (
+    required.every((key) => Object.hasOwn(value, key)) &&
+    keys.every((key) => allowed.includes(key))
+  );
+}
+
+function isCharacterDesignId(value: unknown): value is string {
+  return (
+    typeof value === "string" && characterDesignIdPattern.test(value)
+  );
+}
+
+function isCharacterStateId(value: unknown): value is string {
+  return typeof value === "string" && characterStateIdPattern.test(value);
+}
+
+function isProtagonistId(value: unknown): value is string {
+  return typeof value === "string" && protagonistIdPattern.test(value);
+}
+
+function isTextIdentityId(value: unknown): value is string {
+  return typeof value === "string" && textIdentityIdPattern.test(value);
+}
+
+function isLocalReferenceId(value: unknown): value is string {
+  return typeof value === "string" && localReferenceIdPattern.test(value);
+}
+
 function hasExactObjectKeys(
   value: unknown,
   keys: readonly string[]
@@ -899,6 +1400,17 @@ async function inspectAnalysis(engine: ProductionEngine, sourceId: string) {
     input: { sourceId }
   });
 }
+
+async function inspectCharacterDesigns(
+  engine: ProductionEngine,
+  sourceId: string
+) {
+  return engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId }
+  });
+}
+
 async function inspectNarration(engine: ProductionEngine, sourceId: string) {
   return engine.inspect({
     type: "source.narration",
@@ -973,6 +1485,30 @@ async function showSourceScriptDialog(): Promise<string | null> {
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
+async function showCharacterReferenceDialog(): Promise<string | null> {
+  const options: OpenDialogOptions = {
+    properties: ["openFile"],
+    filters: [
+      {
+        name: copy["stage.images"],
+        extensions: ["png", "jpg", "jpeg", "webp"]
+      }
+    ]
+  };
+  const focusedWindow = BrowserWindow.getFocusedWindow();
+  const result =
+    focusedWindow === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(focusedWindow, options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
+function characterInvalidationFromReceipt(
+  receipt: CharacterDesignCommandReceipt
+): CharacterIdentityInvalidationImpact {
+  return receipt.characterDesignInvalidation;
+}
+
 function safeProjectFilename(title: string): string {
   const filename = title
     .trim()
@@ -1005,5 +1541,15 @@ function problemResult<T>(
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;
+const characterDesignIdPattern =
+  /^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$/u;
+const characterStateIdPattern =
+  /^character_state_[A-Za-z0-9][A-Za-z0-9._-]{0,104}$/u;
+const protagonistIdPattern =
+  /^character_[A-Za-z0-9][A-Za-z0-9._-]{0,110}$/u;
+const textIdentityIdPattern =
+  /^identity_[A-Za-z0-9][A-Za-z0-9._-]{0,113}$/u;
+const localReferenceIdPattern =
+  /^local_reference_[A-Za-z0-9][A-Za-z0-9._-]{0,102}$/u;
 const narrationGenerationIdPattern =
   /^narration_generation_[A-Za-z0-9_-]{1,128}$/u;

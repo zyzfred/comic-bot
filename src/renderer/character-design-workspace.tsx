@@ -1,0 +1,1207 @@
+import { useState, type FormEvent } from "react";
+
+import type {
+  CharacterDesign,
+  CharacterDesignCatalogDocument,
+  CharacterDesignCatalogChange,
+  CharacterDesignsSnapshot,
+  CharacterIdentityInvalidationImpact,
+  Protagonist,
+  ProtagonistState,
+  TextIdentity,
+} from "../shared/character-design-contract";
+
+import copy from "../../docs/copy.zh-CN.json";
+import { maximumVisibleCharacterReferencePreviews } from "./character-reference-preview-policy";
+import "./character-design-workspace.css";
+
+type CopyKey = keyof typeof copy;
+
+function text(key: CopyKey): string {
+  return copy[key];
+}
+
+function formatText(
+  key: CopyKey,
+  values: Readonly<Record<string, string | number>>,
+): string {
+  return Object.entries(values).reduce(
+    (result, [name, value]) => result.replaceAll(`{${name}}`, String(value)),
+    text(key),
+  );
+}
+
+function optionalText(value: string): string | null {
+  const normalized = value.trim();
+  return normalized.length === 0 ? null : normalized;
+}
+
+type CharacterCatalogScope = Pick<
+  CharacterDesignCatalogDocument,
+  "projectId" | "sourceId"
+>;
+
+function catalogScope(scope: CharacterCatalogScope) {
+  return { projectId: scope.projectId, sourceId: scope.sourceId };
+}
+
+export function characterStateCardInstanceKey(
+  scope: CharacterCatalogScope,
+  protagonist: Protagonist,
+  state: ProtagonistState,
+  design: CharacterDesign,
+): string {
+  return JSON.stringify({
+    scope: catalogScope(scope),
+    protagonistId: protagonist.id,
+    stateId: state.id,
+    characterDesignId: design.id,
+  });
+}
+
+export function textIdentityCardInstanceKey(
+  scope: CharacterCatalogScope,
+  identity: TextIdentity,
+): string {
+  return JSON.stringify({
+    scope: catalogScope(scope),
+    textIdentityId: identity.id,
+  });
+}
+
+export function addStateControlInstanceKey(
+  scope: CharacterCatalogScope,
+  protagonist: Protagonist,
+): string {
+  return JSON.stringify({
+    scope: catalogScope(scope),
+    protagonistId: protagonist.id,
+  });
+}
+
+export type CharacterIdentitySelection =
+  | { kind: "character_design"; id: string }
+  | { kind: "text_identity"; id: string };
+
+export type CharacterReferencePreviewPresentation =
+  | { status: "loading" }
+  | { status: "ready"; url: string }
+  | { status: "failed" };
+
+export interface CharacterDesignWorkspaceProps {
+  sourceOptions: readonly { id: string; label: string }[];
+  selectedSourceId: string | null;
+  snapshot: CharacterDesignsSnapshot | null;
+  loading: boolean;
+  running: boolean;
+  mutating: boolean;
+  generationReady: boolean;
+  problemCode: string | null;
+  invalidation: CharacterIdentityInvalidationImpact | null;
+  selectedIdentity: CharacterIdentitySelection | null;
+  referencePreviews: Readonly<
+    Record<string, CharacterReferencePreviewPresentation>
+  >;
+  onSelectSource(sourceId: string): void;
+  onGenerate(): void;
+  onReload(): void;
+  onChange(change: CharacterDesignCatalogChange): void;
+  onImportReference(characterDesignId: string): void;
+  onRetryReferencePreviews(): void;
+  onSelectIdentity(selection: CharacterIdentitySelection): void;
+}
+
+export interface CharacterDesignInspectorProps {
+  snapshot: CharacterDesignsSnapshot | null;
+  selectedIdentity: CharacterIdentitySelection | null;
+  invalidation: CharacterIdentityInvalidationImpact | null;
+}
+
+export function CharacterDesignInspector({
+  snapshot,
+  selectedIdentity,
+  invalidation,
+}: CharacterDesignInspectorProps) {
+  const catalog = snapshot?.catalog;
+  if (catalog === null || catalog === undefined || selectedIdentity === null) {
+    return (
+      <p className="character-inspector-empty">
+        {text("characters.inspector.empty")}
+      </p>
+    );
+  }
+  const design =
+    selectedIdentity.kind === "character_design"
+      ? catalog.characterDesigns.find(({ id }) => id === selectedIdentity.id)
+      : undefined;
+  const identity =
+    selectedIdentity.kind === "text_identity"
+      ? catalog.textIdentities.find(({ id }) => id === selectedIdentity.id)
+      : undefined;
+  const state =
+    design === undefined
+      ? undefined
+      : catalog.protagonists
+          .flatMap((protagonist) =>
+            protagonist.states.map((protagonistState) => ({
+              protagonist,
+              state: protagonistState,
+            })),
+          )
+          .find(({ state: protagonistState }) =>
+            protagonistState.characterDesignId === design.id
+          );
+  const approvalStatus = design?.approvalStatus ?? identity?.approvalStatus;
+  const changedItems =
+    invalidation === null
+      ? 0
+      : invalidation.promptIds.length +
+        invalidation.imageJobIds.length +
+        invalidation.candidateSelectionIds.length +
+        invalidation.renderIds.length;
+
+  return (
+    <dl className="project-facts character-inspector-facts">
+      <div>
+        <dt>{text("characters.inspector.identity")}</dt>
+        <dd>{state?.protagonist.name ?? identity?.name}</dd>
+      </div>
+      <div>
+        <dt>{text("characters.inspector.type")}</dt>
+        <dd>
+          {state === undefined
+            ? text("characters.inspector.textIdentity")
+            : text("characters.inspector.characterDesign")}
+        </dd>
+      </div>
+      {state === undefined ? null : (
+        <div>
+          <dt>{text("characters.inspector.state")}</dt>
+          <dd>{state.state.label}</dd>
+        </div>
+      )}
+      <div>
+        <dt>{text("characters.inspector.approval")}</dt>
+        <dd>
+          {approvalStatus === "approved"
+            ? text("characters.approved")
+            : text("characters.unapproved")}
+        </dd>
+      </div>
+      {design === undefined ? null : (
+        <div>
+          <dt>{text("characters.inspector.references")}</dt>
+          <dd>{design.localReferences.length}</dd>
+        </div>
+      )}
+      <div>
+        <dt>{text("characters.inspector.impact")}</dt>
+        <dd>
+          {changedItems === 0
+            ? text("characters.inspector.impactNone")
+            : formatText("characters.inspector.impactCount", {
+                count: changedItems,
+              })}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+function pendingApprovalCount(snapshot: CharacterDesignsSnapshot): number {
+  if (snapshot.catalog === null) {
+    return 0;
+  }
+  return [
+    ...snapshot.catalog.characterDesigns,
+    ...snapshot.catalog.textIdentities,
+  ].filter(({ approvalStatus }) => approvalStatus === "unapproved").length;
+}
+
+function CharacterStatus({ snapshot }: { snapshot: CharacterDesignsSnapshot }) {
+  const pending = pendingApprovalCount(snapshot);
+  const ready = snapshot.status === "ready" && pending === 0;
+  const label =
+    snapshot.status === "stale"
+      ? text("characters.status.stale")
+      : snapshot.status === "failed"
+        ? text("characters.status.failed")
+        : ready
+          ? text("characters.status.ready")
+          : formatText("characters.status.pending", { count: pending });
+  return (
+    <div
+      className={`character-catalog-status ${
+        snapshot.status === "failed"
+          ? "is-failed"
+          : snapshot.status === "stale"
+            ? "is-stale"
+            : ready
+              ? "is-ready"
+              : "is-pending"
+      }`}
+      role="status"
+    >
+      <span className="character-status-dot" aria-hidden="true" />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+interface CharacterProblemPresentation {
+  title: CopyKey;
+  body: CopyKey;
+  action: CopyKey;
+  actionKind: "generate" | "reload";
+  tone: "attention" | "failed";
+}
+
+function characterProblemPresentation(
+  snapshot: CharacterDesignsSnapshot | null,
+  problemCode: string | null,
+): CharacterProblemPresentation | null {
+  if (snapshot?.status === "stale") {
+    return {
+      title: "characters.problem.stale.title",
+      body: "characters.problem.stale.body",
+      action: "characters.regenerate",
+      actionKind: "generate",
+      tone: "attention",
+    };
+  }
+  if (snapshot?.status === "failed") {
+    return {
+      title: "characters.problem.failed.title",
+      body: "characters.problem.failed.body",
+      action: "characters.retry",
+      actionKind: "generate",
+      tone: "failed",
+    };
+  }
+  if (snapshot?.catalog === null || snapshot?.catalog === undefined) {
+    return null;
+  }
+  if (problemCode?.startsWith("character_reference.") === true) {
+    return {
+      title: "characters.problem.reference.title",
+      body: "characters.problem.reference.body",
+      action: "characters.reload",
+      actionKind: "reload",
+      tone: "failed",
+    };
+  }
+  if (problemCode !== null) {
+    return {
+      title: "characters.problem.mutation.title",
+      body: "characters.problem.mutation.body",
+      action: "characters.reload",
+      actionKind: "reload",
+      tone: "failed",
+    };
+  }
+  return null;
+}
+
+function CharacterProblemBanner({
+  presentation,
+  generationReady,
+  running,
+  onGenerate,
+  onReload,
+}: {
+  presentation: CharacterProblemPresentation;
+  generationReady: boolean;
+  running: boolean;
+  onGenerate(): void;
+  onReload(): void;
+}) {
+  const generates = presentation.actionKind === "generate";
+  return (
+    <div
+      className={`character-problem-banner is-${presentation.tone}`}
+      role="alert"
+    >
+      <div>
+        <strong>{text(presentation.title)}</strong>
+        <span>{text(presentation.body)}</span>
+      </div>
+      <button
+        className="button button-secondary"
+        type="button"
+        disabled={generates && (!generationReady || running)}
+        onClick={generates ? onGenerate : onReload}
+      >
+        {text(presentation.action)}
+      </button>
+    </div>
+  );
+}
+
+function InvalidationNotice({
+  impact,
+}: {
+  impact: CharacterIdentityInvalidationImpact;
+}) {
+  const total =
+    impact.promptIds.length +
+    impact.imageJobIds.length +
+    impact.candidateSelectionIds.length +
+    impact.renderIds.length;
+  if (total === 0) {
+    return (
+      <div className="character-impact is-clear" role="status">
+        <strong>{text("characters.impact.clear.title")}</strong>
+        <span>{text("characters.impact.clear.body")}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="character-impact" role="status">
+      <strong>{text("characters.impact.title")}</strong>
+      <span>
+        {formatText("characters.impact.body", {
+          prompts: impact.promptIds.length,
+          images: impact.imageJobIds.length,
+          selections: impact.candidateSelectionIds.length,
+          renders: impact.renderIds.length,
+        })}
+      </span>
+    </div>
+  );
+}
+
+interface CharacterStateCardProps {
+  protagonist: Protagonist;
+  state: ProtagonistState;
+  design: CharacterDesign;
+  selected: boolean;
+  mutating: boolean;
+  referencePreviews: Readonly<
+    Record<string, CharacterReferencePreviewPresentation>
+  >;
+  onChange(change: CharacterDesignCatalogChange): void;
+  onImportReference(characterDesignId: string): void;
+  onRetryReferencePreviews(): void;
+  onSelectIdentity(selection: CharacterIdentitySelection): void;
+}
+
+function CharacterStateCard({
+  protagonist,
+  state,
+  design,
+  selected,
+  mutating,
+  referencePreviews,
+  onChange,
+  onImportReference,
+  onRetryReferencePreviews,
+  onSelectIdentity,
+}: CharacterStateCardProps) {
+  const [label, setLabel] = useState(state.label);
+  const [triggerDescription, setTriggerDescription] = useState(
+    state.triggerDescription,
+  );
+  const [ageDescription, setAgeDescription] = useState(
+    state.ageDescription ?? "",
+  );
+  const [clothingDescription, setClothingDescription] = useState(
+    state.clothingDescription ?? "",
+  );
+  const [formDescription, setFormDescription] = useState(
+    state.formDescription ?? "",
+  );
+  const [identityPrompt, setIdentityPrompt] = useState(design.identityPrompt);
+  const [negativePrompt, setNegativePrompt] = useState(
+    design.negativePrompt ?? "",
+  );
+  const visibleReferences = selected
+    ? design.localReferences.slice(0, maximumVisibleCharacterReferencePreviews)
+    : [];
+  const hiddenReferenceCount =
+    design.localReferences.length - visibleReferences.length;
+
+  const saveState = (event: FormEvent) => {
+    event.preventDefault();
+    onChange({
+      type: "protagonist_state.set",
+      stateId: state.id,
+      label: label.trim(),
+      triggerDescription: triggerDescription.trim(),
+      ageDescription: optionalText(ageDescription),
+      clothingDescription: optionalText(clothingDescription),
+      formDescription: optionalText(formDescription),
+    });
+  };
+  const saveDesign = (event: FormEvent) => {
+    event.preventDefault();
+    onChange({
+      type: "character_design.set",
+      characterDesignId: design.id,
+      identityPrompt: identityPrompt.trim(),
+      negativePrompt: optionalText(negativePrompt),
+    });
+  };
+
+  return (
+    <article
+      className={`character-state-card${selected ? " is-selected" : ""}`}
+      aria-label={formatText("characters.state.cardLabel", {
+        name: protagonist.name,
+        state: state.label,
+      })}
+    >
+      <header className="character-state-heading">
+        <button
+          className="character-state-select"
+          type="button"
+          aria-pressed={selected}
+          onClick={() =>
+            onSelectIdentity({ kind: "character_design", id: design.id })
+          }
+        >
+          <span className="character-state-index" aria-hidden="true">
+            {String(protagonist.states.indexOf(state) + 1).padStart(2, "0")}
+          </span>
+          <span>
+            <strong>{state.label}</strong>
+            <small>
+              {design.approvalStatus === "approved"
+                ? text("characters.approved")
+                : text("characters.unapproved")}
+            </small>
+          </span>
+        </button>
+        <button
+          className="button button-quiet"
+          type="button"
+          disabled={mutating || protagonist.states.length <= 1}
+          title={
+            protagonist.states.length <= 1
+              ? text("characters.state.keepOne")
+              : undefined
+          }
+          onClick={() =>
+            onChange({ type: "protagonist_state.remove", stateId: state.id })
+          }
+        >
+          {text("characters.state.remove")}
+        </button>
+      </header>
+
+      <div className="character-state-content">
+        <form className="character-edit-form" onSubmit={saveState}>
+          <div className="character-form-grid">
+            <label>
+              <span>{text("characters.state.label")}</span>
+              <input
+                name="state-label"
+                required
+                maxLength={256}
+                value={label}
+                disabled={mutating}
+                onChange={(event) => setLabel(event.currentTarget.value)}
+              />
+            </label>
+            <label className="is-wide">
+              <span>{text("characters.state.trigger")}</span>
+              <input
+                required
+                maxLength={4096}
+                value={triggerDescription}
+                disabled={mutating}
+                onChange={(event) =>
+                  setTriggerDescription(event.currentTarget.value)
+                }
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.age")}</span>
+              <input
+                maxLength={256}
+                value={ageDescription}
+                disabled={mutating}
+                onChange={(event) =>
+                  setAgeDescription(event.currentTarget.value)
+                }
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.clothing")}</span>
+              <input
+                maxLength={256}
+                value={clothingDescription}
+                disabled={mutating}
+                onChange={(event) =>
+                  setClothingDescription(event.currentTarget.value)
+                }
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.form")}</span>
+              <input
+                maxLength={256}
+                value={formDescription}
+                disabled={mutating}
+                onChange={(event) =>
+                  setFormDescription(event.currentTarget.value)
+                }
+              />
+            </label>
+          </div>
+          <div className="character-form-actions">
+            <button className="button button-secondary" disabled={mutating}>
+              {text("characters.state.save")}
+            </button>
+          </div>
+        </form>
+
+        <form className="character-edit-form is-design" onSubmit={saveDesign}>
+          <label>
+            <span>{text("characters.prompt.identity")}</span>
+            <textarea
+              name="identity-prompt"
+              required
+              rows={4}
+              maxLength={4096}
+              value={identityPrompt}
+              disabled={mutating}
+              onChange={(event) => setIdentityPrompt(event.currentTarget.value)}
+            />
+          </label>
+          <label>
+            <span>{text("characters.prompt.negative")}</span>
+            <textarea
+              rows={2}
+              maxLength={4096}
+              value={negativePrompt}
+              disabled={mutating}
+              onChange={(event) => setNegativePrompt(event.currentTarget.value)}
+            />
+          </label>
+          <div className="character-form-actions">
+            <button className="button button-secondary" disabled={mutating}>
+              {text("characters.prompt.save")}
+            </button>
+            <button
+              className="button button-primary"
+              type="button"
+              disabled={mutating || design.approvalStatus === "approved"}
+              onClick={() =>
+                onChange({
+                  type: "character_design.set",
+                  characterDesignId: design.id,
+                  identityPrompt: identityPrompt.trim(),
+                  negativePrompt: optionalText(negativePrompt),
+                  approvalStatus: "approved",
+                })
+              }
+            >
+              {design.approvalStatus === "approved"
+                ? text("characters.approved")
+                : text("characters.approveDesign")}
+            </button>
+          </div>
+        </form>
+
+        <section className="character-references">
+          <div className="character-section-heading">
+            <div>
+              <p className="eyebrow">{text("characters.references.eyebrow")}</p>
+              <h4>{text("characters.references.title")}</h4>
+            </div>
+            <button
+              className="button button-secondary"
+              type="button"
+              disabled={mutating}
+              onClick={() => onImportReference(design.id)}
+            >
+              {text("characters.references.choose")}
+            </button>
+          </div>
+          {design.localReferences.length === 0 ? (
+            <p className="character-reference-empty">
+              {text("characters.references.empty")}
+            </p>
+          ) : !selected ? (
+            <p className="character-reference-empty">
+              {formatText("characters.references.selectToPreview", {
+                count: design.localReferences.length,
+              })}
+            </p>
+          ) : (
+            <>
+              <div className="character-reference-grid">
+                {visibleReferences.map((reference, index) => {
+                  const preview = referencePreviews[reference.id] ?? {
+                    status: "loading" as const,
+                  };
+                  const alt = formatText("characters.references.alt", {
+                    name: protagonist.name,
+                    state: state.label,
+                    index: index + 1,
+                  });
+                  return (
+                    <figure key={reference.id}>
+                      {preview.status === "loading" ? (
+                        <div className="character-reference-placeholder">
+                          {text("characters.references.loading")}
+                        </div>
+                      ) : preview.status === "failed" ? (
+                        <div
+                          className="character-reference-placeholder is-failed"
+                          role="status"
+                        >
+                          <span>{text("characters.references.failed")}</span>
+                          <button
+                            className="button button-quiet"
+                            type="button"
+                            onClick={onRetryReferencePreviews}
+                          >
+                            {text("characters.references.retry")}
+                          </button>
+                        </div>
+                      ) : (
+                        <img src={preview.url} alt={alt} />
+                      )}
+                      <figcaption>
+                        {formatText("characters.references.item", {
+                          index: index + 1,
+                        })}
+                      </figcaption>
+                    </figure>
+                  );
+                })}
+              </div>
+              {hiddenReferenceCount > 0 ? (
+                <p className="character-reference-more">
+                  {formatText("characters.references.more", {
+                    count: hiddenReferenceCount,
+                  })}
+                </p>
+              ) : null}
+            </>
+          )}
+        </section>
+      </div>
+    </article>
+  );
+}
+
+function AddStateControl({
+  protagonist,
+  mutating,
+  onChange,
+}: {
+  protagonist: Protagonist;
+  mutating: boolean;
+  onChange(change: CharacterDesignCatalogChange): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [label, setLabel] = useState("");
+  const [trigger, setTrigger] = useState("");
+  const [ageDescription, setAgeDescription] = useState("");
+  const [clothingDescription, setClothingDescription] = useState("");
+  const [formDescription, setFormDescription] = useState("");
+  const [identityPrompt, setIdentityPrompt] = useState("");
+  const [visualDetailsMissing, setVisualDetailsMissing] = useState(false);
+
+  const addState = (event: FormEvent) => {
+    event.preventDefault();
+    const age = optionalText(ageDescription);
+    const clothing = optionalText(clothingDescription);
+    const form = optionalText(formDescription);
+    const prompt = identityPrompt.trim();
+    if (age === null && clothing === null && form === null) {
+      setVisualDetailsMissing(true);
+      return;
+    }
+    if (prompt.length === 0) {
+      return;
+    }
+    const suffix = `${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    const stateId = `character_state_${suffix}`;
+    const characterDesignId = `character_design_${suffix}`;
+    onChange({
+      type: "protagonist_state.add",
+      protagonistId: protagonist.id,
+      state: {
+        id: stateId,
+        label: label.trim(),
+        triggerDescription: trigger.trim(),
+        ...(age === null ? {} : { ageDescription: age }),
+        ...(clothing === null ? {} : { clothingDescription: clothing }),
+        ...(form === null ? {} : { formDescription: form }),
+        characterDesignId,
+      },
+      characterDesign: {
+        id: characterDesignId,
+        stateId,
+        identityPrompt: prompt,
+        localReferences: [],
+        approvalStatus: "unapproved",
+        userEdited: true,
+      },
+    });
+    setOpen(false);
+    setLabel("");
+    setTrigger("");
+    setAgeDescription("");
+    setClothingDescription("");
+    setFormDescription("");
+    setIdentityPrompt("");
+    setVisualDetailsMissing(false);
+  };
+
+  return (
+    <div className="character-add-state">
+      {open ? (
+        <form aria-label={text("characters.state.new")} onSubmit={addState}>
+          <p className="eyebrow">{text("characters.state.new")}</p>
+          <div className="character-form-grid">
+            <label>
+              <span>{text("characters.state.label")}</span>
+              <input
+                name="new-state-label"
+                required
+                maxLength={256}
+                value={label}
+                onChange={(event) => setLabel(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.trigger")}</span>
+              <input
+                name="new-state-trigger"
+                required
+                maxLength={4096}
+                value={trigger}
+                onChange={(event) => setTrigger(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.age")}</span>
+              <input
+                name="new-state-age"
+                maxLength={256}
+                value={ageDescription}
+                onChange={(event) => {
+                  setAgeDescription(event.currentTarget.value);
+                  setVisualDetailsMissing(false);
+                }}
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.clothing")}</span>
+              <input
+                name="new-state-clothing"
+                maxLength={256}
+                value={clothingDescription}
+                onChange={(event) => {
+                  setClothingDescription(event.currentTarget.value);
+                  setVisualDetailsMissing(false);
+                }}
+              />
+            </label>
+            <label>
+              <span>{text("characters.state.form")}</span>
+              <input
+                name="new-state-form"
+                maxLength={256}
+                value={formDescription}
+                onChange={(event) => {
+                  setFormDescription(event.currentTarget.value);
+                  setVisualDetailsMissing(false);
+                }}
+              />
+            </label>
+            <label className="is-wide">
+              <span>{text("characters.prompt.identity")}</span>
+              <textarea
+                name="new-state-identity-prompt"
+                required
+                rows={3}
+                maxLength={4096}
+                value={identityPrompt}
+                onChange={(event) => setIdentityPrompt(event.currentTarget.value)}
+              />
+            </label>
+          </div>
+          {visualDetailsMissing ? (
+            <p className="character-form-problem" role="alert">
+              {text("characters.state.visualRequired")}
+            </p>
+          ) : null}
+          <div className="character-form-actions">
+            <button
+              className="button button-quiet"
+              type="button"
+              onClick={() => setOpen(false)}
+            >
+              {text("characters.cancel")}
+            </button>
+            <button className="button button-primary" disabled={mutating}>
+              {text("characters.state.addConfirm")}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button
+          className="character-add-state-button"
+          type="button"
+          disabled={mutating || protagonist.states.length >= 64}
+          onClick={() => setOpen(true)}
+        >
+          <span aria-hidden="true">＋</span>
+          {text("characters.state.add")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function TextIdentityCard({
+  identity,
+  selected,
+  mutating,
+  onChange,
+  onSelectIdentity,
+}: {
+  identity: TextIdentity;
+  selected: boolean;
+  mutating: boolean;
+  onChange(change: CharacterDesignCatalogChange): void;
+  onSelectIdentity(selection: CharacterIdentitySelection): void;
+}) {
+  const [description, setDescription] = useState(identity.description);
+  const [negativeDescription, setNegativeDescription] = useState(
+    identity.negativeDescription ?? "",
+  );
+  return (
+    <article
+      className={`text-identity-card${selected ? " is-selected" : ""}`}
+    >
+      <button
+        className="text-identity-select"
+        type="button"
+        aria-pressed={selected}
+        onClick={() =>
+          onSelectIdentity({ kind: "text_identity", id: identity.id })
+        }
+      >
+        <span className="text-identity-kind">
+          {text(`characters.identity.kind.${identity.kind}` as CopyKey)}
+        </span>
+        <strong>{identity.name}</strong>
+        <small>
+          {identity.approvalStatus === "approved"
+            ? text("characters.approved")
+            : text("characters.unapproved")}
+        </small>
+      </button>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onChange({
+            type: "text_identity.set",
+            textIdentityId: identity.id,
+            description: description.trim(),
+            negativeDescription: optionalText(negativeDescription),
+          });
+        }}
+      >
+        <label>
+          <span>{text("characters.identity.description")}</span>
+          <textarea
+            name="identity-description"
+            required
+            rows={4}
+            maxLength={4096}
+            value={description}
+            disabled={mutating}
+            onChange={(event) => setDescription(event.currentTarget.value)}
+          />
+        </label>
+        <label>
+          <span>{text("characters.identity.negative")}</span>
+          <textarea
+            name="identity-negative-description"
+            rows={2}
+            maxLength={4096}
+            value={negativeDescription}
+            disabled={mutating}
+            onChange={(event) =>
+              setNegativeDescription(event.currentTarget.value)
+            }
+          />
+        </label>
+        <div className="character-form-actions">
+          <button className="button button-secondary" disabled={mutating}>
+            {text("characters.identity.save")}
+          </button>
+          <button
+            className="button button-primary"
+            type="button"
+            disabled={mutating || identity.approvalStatus === "approved"}
+            onClick={() =>
+              onChange({
+                type: "text_identity.set",
+                textIdentityId: identity.id,
+                description: description.trim(),
+                negativeDescription: optionalText(negativeDescription),
+                approvalStatus: "approved",
+              })
+            }
+          >
+            {identity.approvalStatus === "approved"
+              ? text("characters.approved")
+              : text("characters.identity.approve")}
+          </button>
+        </div>
+      </form>
+    </article>
+  );
+}
+
+export function CharacterDesignWorkspace({
+  sourceOptions,
+  selectedSourceId,
+  snapshot,
+  loading,
+  running,
+  mutating,
+  generationReady,
+  problemCode,
+  invalidation,
+  selectedIdentity,
+  referencePreviews,
+  onSelectSource,
+  onGenerate,
+  onReload,
+  onChange,
+  onImportReference,
+  onRetryReferencePreviews,
+  onSelectIdentity,
+}: CharacterDesignWorkspaceProps) {
+  const isEmpty = snapshot === null || snapshot.status === "empty";
+  const catalog = snapshot?.catalog ?? null;
+  const problemPresentation = characterProblemPresentation(
+    snapshot,
+    problemCode,
+  );
+  const catalogAllowsMutation =
+    snapshot?.status === "ready" || snapshot?.status === "unapproved";
+  const mutationLocked = mutating || !catalogAllowsMutation;
+  const submitChange = (change: CharacterDesignCatalogChange) => {
+    if (catalogAllowsMutation) {
+      onChange(change);
+    }
+  };
+  const submitReferenceImport = (characterDesignId: string) => {
+    if (catalogAllowsMutation) {
+      onImportReference(characterDesignId);
+    }
+  };
+  return (
+    <section
+      className="character-workspace"
+      role="region"
+      aria-label={text("characters.workspace")}
+      aria-busy={loading || running || mutating}
+    >
+      <header className="character-workspace-header">
+        <div>
+          <p className="eyebrow">{text("characters.eyebrow")}</p>
+          <h2>{text("characters.title")}</h2>
+        </div>
+        <div className="character-header-actions">
+          {snapshot !== null && !isEmpty ? (
+            <CharacterStatus snapshot={snapshot} />
+          ) : null}
+          {sourceOptions.length > 0 ? (
+            <label className="character-source-picker">
+              <span>{text("characters.source")}</span>
+              <select
+                aria-label={text("characters.source")}
+                value={selectedSourceId ?? ""}
+                disabled={loading || running || mutating}
+                onChange={(event) => onSelectSource(event.currentTarget.value)}
+              >
+                {sourceOptions.map((source) => (
+                  <option value={source.id} key={source.id}>
+                    {source.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="character-workspace-scroll">
+        {!loading && problemPresentation !== null && catalog === null ? (
+          <div className="character-problem-shell">
+            <CharacterProblemBanner
+              presentation={problemPresentation}
+              generationReady={generationReady}
+              running={running}
+              onGenerate={onGenerate}
+              onReload={onReload}
+            />
+          </div>
+        ) : null}
+        {loading ? (
+          <p className="character-loading" role="status">
+            {text("characters.loading")}
+          </p>
+        ) : problemPresentation !== null && catalog === null ? null : problemCode !==
+            null && catalog === null ? (
+          <div className="character-problem" role="alert">
+            <p className="eyebrow">{text("characters.problem.eyebrow")}</p>
+            <h3>{text("characters.problem.title")}</h3>
+            <p>{text("characters.problem.body")}</p>
+            <button className="button button-primary" onClick={onReload}>
+              {text("characters.retry")}
+            </button>
+          </div>
+        ) : isEmpty ? (
+          <div className="character-empty-state">
+            <span className="character-empty-mark" aria-hidden="true">
+              {text("characters.empty.mark")}
+            </span>
+            <p className="eyebrow">{text("characters.empty.eyebrow")}</p>
+            <h3>{text("characters.empty.title")}</h3>
+            <p>{text("characters.empty.body")}</p>
+            {!generationReady && selectedSourceId !== null ? (
+              <p className="character-generation-gate" role="status">
+                {text("characters.empty.analysisRequired")}
+              </p>
+            ) : null}
+            <button
+              className="button button-primary"
+              type="button"
+              disabled={
+                running || selectedSourceId === null || !generationReady
+              }
+              onClick={onGenerate}
+            >
+              {text(running ? "characters.generating" : "characters.generate")}
+            </button>
+          </div>
+        ) : catalog === null ? null : (
+          <div className="character-catalog">
+            {problemPresentation === null ? null : (
+              <CharacterProblemBanner
+                presentation={problemPresentation}
+                generationReady={generationReady}
+                running={running}
+                onGenerate={onGenerate}
+                onReload={onReload}
+              />
+            )}
+            {invalidation === null ? null : (
+              <InvalidationNotice impact={invalidation} />
+            )}
+            <section className="character-protagonists">
+              <div className="character-collection-heading">
+                <div>
+                  <p className="eyebrow">
+                    {text("characters.protagonists.eyebrow")}
+                  </p>
+                  <h3>{text("characters.protagonists.title")}</h3>
+                </div>
+                <span>
+                  {formatText("characters.protagonists.count", {
+                    count: catalog.protagonists.length,
+                  })}
+                </span>
+              </div>
+              {catalog.protagonists.map((protagonist) => (
+                <section className="character-protagonist" key={protagonist.id}>
+                  <header>
+                    <h4>{protagonist.name}</h4>
+                    <span>
+                      {formatText("characters.state.count", {
+                        count: protagonist.states.length,
+                      })}
+                    </span>
+                  </header>
+                  <div className="character-state-list">
+                    {protagonist.states.map((state) => {
+                      const design = catalog.characterDesigns.find(
+                        ({ id }) => id === state.characterDesignId,
+                      );
+                      return design === undefined ? null : (
+                        <CharacterStateCard
+                          key={characterStateCardInstanceKey(
+                            catalog,
+                            protagonist,
+                            state,
+                            design,
+                          )}
+                          protagonist={protagonist}
+                          state={state}
+                          design={design}
+                          selected={
+                            selectedIdentity?.kind === "character_design" &&
+                            selectedIdentity.id === design.id
+                          }
+                          mutating={mutationLocked}
+                          referencePreviews={referencePreviews}
+                          onChange={submitChange}
+                          onImportReference={submitReferenceImport}
+                          onRetryReferencePreviews={onRetryReferencePreviews}
+                          onSelectIdentity={onSelectIdentity}
+                        />
+                      );
+                    })}
+                  </div>
+                  <AddStateControl
+                    key={addStateControlInstanceKey(catalog, protagonist)}
+                    protagonist={protagonist}
+                    mutating={mutationLocked}
+                    onChange={submitChange}
+                  />
+                </section>
+              ))}
+            </section>
+
+            <section className="character-text-identities">
+              <div className="character-collection-heading">
+                <div>
+                  <p className="eyebrow">
+                    {text("characters.identities.eyebrow")}
+                  </p>
+                  <h3>{text("characters.identities.title")}</h3>
+                </div>
+                <span>{text("characters.identities.textOnly")}</span>
+              </div>
+              {catalog.textIdentities.length === 0 ? (
+                <p className="character-reference-empty">
+                  {text("characters.identities.empty")}
+                </p>
+              ) : (
+                <div className="text-identity-list">
+                  {catalog.textIdentities.map((identity) => (
+                    <TextIdentityCard
+                      key={textIdentityCardInstanceKey(catalog, identity)}
+                      identity={identity}
+                      selected={
+                        selectedIdentity?.kind === "text_identity" &&
+                        selectedIdentity.id === identity.id
+                      }
+                      mutating={mutationLocked}
+                      onChange={submitChange}
+                      onSelectIdentity={onSelectIdentity}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

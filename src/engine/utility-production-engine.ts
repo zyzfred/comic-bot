@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import { utilityProcess } from "electron";
 import type { UtilityProcess } from "electron";
 
 import type { BatchAgentRunner } from "../agents/batch-agent-runner";
+import { isBatchAgentTaskContext } from "../agents/batch-agent-runner";
+import { readBoundedRegularFileBytes } from "../node/bounded-regular-file";
+import { assertProjectDocument } from "../project-store/project-document";
+import {
+  assertValidCharacterDesignCatalog,
+  characterDesignCatalogStatus,
+  type CharacterDesignsSnapshot,
+  type CharacterIdentityInvalidationImpact,
+} from "../shared/character-design-contract";
 import {
   assertNarrationRequest,
   assertNarrationTaskIdentifier,
@@ -49,6 +58,7 @@ const shutdownTimeoutMs = 2_000;
 const maximumConsecutiveRestarts = 3;
 const initialRestartDelayMs = 100;
 const stagedNarrationArtifactTtlMs = 10 * 60 * 1_000;
+const maximumProjectDocumentBytes = 2 * 1024 * 1024;
 
 type PendingRequest = {
   timeout: ReturnType<typeof setTimeout> | null;
@@ -226,15 +236,17 @@ export class UtilityProductionEngine implements ProductionEngine {
     child?.kill();
   }
 
-  async execute(command: ProductionCommand): Promise<CommandReceipt> {
+  async execute<C extends ProductionCommand>(
+    command: C,
+  ): Promise<CommandReceipt<C>> {
     const opensProject =
       command.type === "project.create" || command.type === "project.open";
     const authorization: { current: PendingProjectAuthorization | null } = {
       current: null,
     };
-    let receipt: CommandReceipt;
+    let receipt: CommandReceipt<C>;
     try {
-      receipt = await this.request<CommandReceipt>(
+      const value = await this.request<unknown>(
         {
           operation: "execute",
           payload: command,
@@ -245,6 +257,7 @@ export class UtilityProductionEngine implements ProductionEngine {
             }
           : undefined,
       );
+      receipt = decodeCommandReceipt(value, command) as CommandReceipt<C>;
     } catch (error) {
       this.completeProjectAuthorization(
         authorization.current?.child ?? null,
@@ -289,10 +302,37 @@ export class UtilityProductionEngine implements ProductionEngine {
   }
 
   async inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>> {
-    return this.request<QueryResult<Q>>({
+    const characterProjectIdentity =
+      query.type === "source.character_designs"
+        ? this.recoveryProjectIdentity
+        : null;
+    const value = await this.request<unknown>({
       operation: "inspect",
       payload: query,
     });
+    if (query.type !== "source.character_designs") {
+      return value as QueryResult<Q>;
+    }
+    return (await decodeCharacterDesignsSnapshot(
+      value,
+      query.input.sourceId,
+      async () => {
+        if (
+          characterProjectIdentity === null ||
+          this.recoveryProjectIdentity !== characterProjectIdentity
+        ) {
+          throw invalidUtilityResponse();
+        }
+        const authority = await readCharacterDesignSnapshotAuthority(
+          characterProjectIdentity,
+          query.input.sourceId,
+        );
+        if (this.recoveryProjectIdentity !== characterProjectIdentity) {
+          throw invalidUtilityResponse();
+        }
+        return authority;
+      },
+    )) as QueryResult<Q>;
   }
 
   events(scope: EventScope): AsyncIterable<ProductionEvent> {
@@ -1455,7 +1495,13 @@ function isBatchAgentRequest(
       payload.sourceText.length <= 2_000_000 &&
       "structure" in payload &&
       typeof payload.structure === "object" &&
-      payload.structure !== null)
+      payload.structure !== null &&
+      (!("taskContext" in payload) ||
+        isBatchAgentTaskContext(
+          payload.taskContext,
+          payload.source,
+          payload.sourceText,
+        )))
   );
 }
 
@@ -1773,7 +1819,7 @@ function isTransportIdentifier(value: unknown): value is string {
     typeof value === "string" &&
     value.length > 0 &&
     value.length <= 256 &&
-    !/[\u0000-\u001f\u007f]/u.test(value)
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
   );
 }
 
@@ -1790,6 +1836,227 @@ function hasExactKeys(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function decodeCommandReceipt(
+  value: unknown,
+  command: ProductionCommand,
+): CommandReceipt {
+  const requiresCharacterInvalidation =
+    command.type === "characters.catalog.change" ||
+    command.type === "characters.reference.import";
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(
+      value,
+      requiresCharacterInvalidation
+        ? ["characterDesignInvalidation", "commandId", "status"]
+        : ["commandId", "status"],
+    ) ||
+    value.commandId !== command.commandId ||
+    value.status !== "accepted"
+  ) {
+    throw invalidUtilityResponse();
+  }
+  if (!requiresCharacterInvalidation) {
+    return { commandId: command.commandId, status: "accepted" };
+  }
+  const impact = decodeCharacterInvalidationImpact(
+    value.characterDesignInvalidation,
+  );
+  return {
+    commandId: command.commandId,
+    status: "accepted",
+    characterDesignInvalidation: impact,
+  };
+}
+
+function decodeCharacterInvalidationImpact(
+  value: unknown,
+): CharacterIdentityInvalidationImpact {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "candidateSelectionIds",
+      "imageJobIds",
+      "promptIds",
+      "renderIds",
+    ])
+  ) {
+    throw invalidUtilityResponse();
+  }
+  const promptIds = decodeTransportIdentifiers(value.promptIds);
+  const imageJobIds = decodeTransportIdentifiers(value.imageJobIds);
+  const candidateSelectionIds = decodeTransportIdentifiers(
+    value.candidateSelectionIds,
+  );
+  const renderIds = decodeTransportIdentifiers(value.renderIds);
+  if (
+    promptIds === null ||
+    imageJobIds === null ||
+    candidateSelectionIds === null ||
+    renderIds === null
+  ) {
+    throw invalidUtilityResponse();
+  }
+  return { promptIds, imageJobIds, candidateSelectionIds, renderIds };
+}
+
+function decodeTransportIdentifiers(value: unknown): string[] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length > 100_000 ||
+    !value.every(isTransportIdentifier) ||
+    new Set(value).size !== value.length
+  ) {
+    return null;
+  }
+  return [...value];
+}
+
+interface CharacterDesignSnapshotAuthority {
+  projectId: string;
+  sourceId: string;
+  sourceSha256: string;
+  analysisSha256: string;
+}
+
+async function decodeCharacterDesignsSnapshot(
+  value: unknown,
+  expectedSourceId: string,
+  resolveAuthority: () => Promise<CharacterDesignSnapshotAuthority>,
+): Promise<CharacterDesignsSnapshot> {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["catalog", "problem", "sourceId", "status"]) ||
+    value.sourceId !== expectedSourceId ||
+    ![
+      "empty",
+      "running",
+      "unapproved",
+      "ready",
+      "stale",
+      "failed",
+    ].includes(typeof value.status === "string" ? value.status : "")
+  ) {
+    throw invalidUtilityResponse();
+  }
+  const status = value.status as CharacterDesignsSnapshot["status"];
+  const problem = decodeCharacterDesignProblem(value.problem);
+  if (problem === undefined) {
+    throw invalidUtilityResponse();
+  }
+  if (value.catalog === null) {
+    if (status === "ready" || status === "unapproved") {
+      throw invalidUtilityResponse();
+    }
+    return { sourceId: expectedSourceId, status, catalog: null, problem };
+  }
+  if (
+    status === "empty" ||
+    !isRecord(value.catalog) ||
+    typeof value.catalog.projectId !== "string" ||
+    typeof value.catalog.sourceId !== "string" ||
+    typeof value.catalog.sourceSha256 !== "string" ||
+    typeof value.catalog.analysisSha256 !== "string"
+  ) {
+    throw invalidUtilityResponse();
+  }
+  try {
+    const authority = await resolveAuthority();
+    const catalog = assertValidCharacterDesignCatalog(value.catalog, {
+      projectId: authority.projectId,
+      sourceId: authority.sourceId,
+      sourceSha256: authority.sourceSha256,
+      analysisSha256: authority.analysisSha256,
+    });
+    if (
+      (status === "ready" || status === "unapproved") &&
+      characterDesignCatalogStatus(catalog) !== status
+    ) {
+      throw invalidUtilityResponse();
+    }
+    return { sourceId: expectedSourceId, status, catalog, problem };
+  } catch (error) {
+    if (error instanceof ProductionProblem) {
+      throw error;
+    }
+    throw invalidUtilityResponse(error);
+  }
+}
+
+async function readCharacterDesignSnapshotAuthority(
+  identity: ProjectRuntimeIdentity,
+  sourceId: string,
+): Promise<CharacterDesignSnapshotAuthority> {
+  await assertCurrentProjectIdentity(identity);
+  let value: unknown;
+  try {
+    const bytes = await readBoundedRegularFileBytes(
+      join(identity.packagePath, "project.json"),
+      maximumProjectDocumentBytes,
+      { requireSingleLink: true },
+    );
+    value = JSON.parse(bytes.toString("utf8"));
+    assertProjectDocument(value);
+  } catch (error) {
+    throw invalidUtilityResponse(error);
+  }
+  await assertCurrentProjectIdentity(identity);
+  if (value.id !== identity.projectId) {
+    throw invalidUtilityResponse();
+  }
+  const source = value.sources.find((candidate) => candidate.id === sourceId);
+  if (source?.analysisPath === undefined) {
+    throw invalidUtilityResponse();
+  }
+  const analysisSha256 = /\.([a-f0-9]{64})\.analysis\.json$/u.exec(
+    source.analysisPath,
+  )?.[1];
+  if (analysisSha256 === undefined) {
+    throw invalidUtilityResponse();
+  }
+  return {
+    projectId: value.id,
+    sourceId: source.id,
+    sourceSha256: source.sha256,
+    analysisSha256,
+  };
+}
+
+function decodeCharacterDesignProblem(
+  value: unknown,
+): CharacterDesignsSnapshot["problem"] | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["code", "messageKey", "retryable"]) ||
+    !isTransportIdentifier(value.code) ||
+    !isTransportIdentifier(value.messageKey) ||
+    typeof value.retryable !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    code: value.code,
+    messageKey: value.messageKey,
+    retryable: value.retryable,
+  };
+}
+
+function invalidUtilityResponse(cause?: unknown): ProductionProblem {
+  return cause === undefined
+    ? new ProductionProblem(
+        "engine.response_invalid",
+        "The Production Engine returned an invalid response.",
+      )
+    : new ProductionProblem(
+        "engine.response_invalid",
+        "The Production Engine returned an invalid response.",
+        { cause },
+      );
 }
 
 function asBatchAgentProblem(error: unknown): {
@@ -1832,13 +2099,13 @@ function sanitizeBatchAgentValue(
         value.kind !== "kimi" &&
         value.kind !== "custom") ||
       !("installationId" in value) ||
-      typeof value.installationId !== "string" ||
+      !isBatchRuntimeText(value.installationId) ||
       !("version" in value) ||
-      typeof value.version !== "string" ||
+      !isBatchRuntimeText(value.version) ||
       !("model" in value) ||
-      typeof value.model !== "string" ||
+      !isBatchRuntimeText(value.model) ||
       !("adapterVersion" in value) ||
-      typeof value.adapterVersion !== "string" ||
+      !isBatchRuntimeText(value.adapterVersion) ||
       !("executionFingerprint" in value) ||
       typeof value.executionFingerprint !== "string" ||
       !/^[a-f0-9]{64}$/u.test(value.executionFingerprint)
@@ -1890,6 +2157,15 @@ function sanitizeBatchAgentUsage(
     sanitized.currency = record.currency;
   }
   return sanitized;
+}
+
+function isBatchRuntimeText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
+  );
 }
 
 function asProductionProblem(

@@ -53,6 +53,19 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.sourceAnalysis, request),
   runSourceAnalysis: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceAnalysisRun, request),
+  getCharacterDesigns: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceCharacterDesigns, request),
+  runCharacterDesigns: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceCharacterDesignsRun, request),
+  changeCharacterDesigns: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceCharacterDesignsChange, request),
+  chooseAndImportCharacterReference: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.chooseAndImportCharacterReference,
+      request
+    ),
+  getCharacterReferenceImage: (request) =>
+    ipcRenderer.invoke(desktopChannels.characterReferenceImage, request),
   onProductionEvent: (listener) => {
     const handler = (
       _event: Electron.IpcRendererEvent,

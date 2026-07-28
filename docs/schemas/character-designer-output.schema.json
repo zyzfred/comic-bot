@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/character-designer-output.schema.json",
+  "title": "Character Designer Agent Output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "sourceId",
+    "sourceSha256",
+    "analysisSha256",
+    "agentRunId",
+    "protagonists",
+    "textIdentities"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "sourceSha256": { "$ref": "#/$defs/sha256" },
+    "analysisSha256": { "$ref": "#/$defs/sha256" },
+    "agentRunId": { "$ref": "#/$defs/agentRunId" },
+    "protagonists": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/protagonist" }
+    },
+    "textIdentities": {
+      "type": "array",
+      "maxItems": 2048,
+      "items": { "$ref": "#/$defs/textIdentity" }
+    }
+  },
+  "$defs": {
+    "nonEmptyText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
+    },
+    "agentRunId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "aliases": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/shortText" }
+    },
+    "sourceSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startCharacter", "endCharacter"],
+      "properties": {
+        "startCharacter": { "type": "integer", "minimum": 0 },
+        "endCharacter": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/sourceSpan" }
+    },
+    "characterDesignDraft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "identityPrompt"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$"
+        },
+        "identityPrompt": { "$ref": "#/$defs/nonEmptyText" },
+        "negativePrompt": { "$ref": "#/$defs/nonEmptyText" }
+      }
+    },
+    "protagonistState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "triggerDescription",
+        "evidence",
+        "characterDesign"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^character_state_[A-Za-z0-9][A-Za-z0-9._-]{0,104}$"
+        },
+        "label": { "$ref": "#/$defs/shortText" },
+        "triggerDescription": { "$ref": "#/$defs/nonEmptyText" },
+        "ageDescription": { "$ref": "#/$defs/shortText" },
+        "clothingDescription": { "$ref": "#/$defs/shortText" },
+        "formDescription": { "$ref": "#/$defs/shortText" },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "characterDesign": { "$ref": "#/$defs/characterDesignDraft" }
+      },
+      "anyOf": [
+        {
+          "required": ["ageDescription"],
+          "properties": { "ageDescription": true }
+        },
+        {
+          "required": ["clothingDescription"],
+          "properties": { "clothingDescription": true }
+        },
+        {
+          "required": ["formDescription"],
+          "properties": { "formDescription": true }
+        }
+      ]
+    },
+    "protagonist": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "aliases", "evidence", "states"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^character_[A-Za-z0-9][A-Za-z0-9._-]{0,110}$"
+        },
+        "name": { "$ref": "#/$defs/shortText" },
+        "aliases": { "$ref": "#/$defs/aliases" },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "states": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/protagonistState" }
+        }
+      }
+    },
+    "textIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "name", "aliases", "description", "evidence"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^identity_[A-Za-z0-9][A-Za-z0-9._-]{0,113}$"
+        },
+        "kind": {
+          "enum": ["supporting_character", "setting", "prop"]
+        },
+        "name": { "$ref": "#/$defs/shortText" },
+        "aliases": { "$ref": "#/$defs/aliases" },
+        "description": { "$ref": "#/$defs/nonEmptyText" },
+        "negativeDescription": { "$ref": "#/$defs/nonEmptyText" },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    }
+  }
+}

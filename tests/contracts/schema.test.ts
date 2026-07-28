@@ -75,7 +75,11 @@ const schemaValidNonDefaultProject = {
       narrationMasterPath:
         `sources/narration/source_contract.${"a".repeat(64)}.` +
         `${"f".repeat(64)}.master.json`,
-      narrationMasterSha256: "f".repeat(64)
+      narrationMasterSha256: "f".repeat(64),
+      characterDesignsPath:
+        `characters/source_contract.${"a".repeat(64)}.` +
+        `${"7".repeat(64)}.character-designs.json`,
+      characterDesignsSha256: "7".repeat(64)
     }
   ],
   episodes: [
@@ -268,6 +272,46 @@ test("the Project accepts only the pronunciation lexicon content-addressed locat
   );
 });
 
+test("the Project capacity is capped at 128 portable Source Scripts", async () => {
+  const projectSchema = JSON.parse(
+    await readFile("docs/schemas/project.schema.json", "utf8")
+  ) as object;
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  addFormats(ajv);
+  const validate = ajv.compile(projectSchema);
+  const document = structuredClone(
+    schemaValidNonDefaultProject
+  ) as ProjectManifest;
+  document.episodes = [];
+  document.sources = Array.from({ length: 128 }, (_, index) => {
+    const id = `source_capacity_${index + 1}`;
+    const sha256 = index.toString(16).padStart(64, "0");
+    return {
+      id,
+      relativePath: `sources/${id}.${sha256}.txt`,
+      originalFilename: `${index + 1}.txt`,
+      sha256,
+      importedAt: "2026-07-27T00:00:00.000Z"
+    };
+  });
+
+  expect(validate(document), JSON.stringify(validate.errors)).toBe(true);
+  expect(() => assertProjectDocument(document)).not.toThrow();
+
+  document.sources.push({
+    id: "source_capacity_129",
+    relativePath: `sources/source_capacity_129.${"f".repeat(64)}.txt`,
+    originalFilename: "129.txt",
+    sha256: "f".repeat(64),
+    importedAt: "2026-07-27T00:00:00.000Z"
+  });
+
+  expect(validate(document)).toBe(false);
+  expect(() => assertProjectDocument(document)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" })
+  );
+});
+
 test.each([
   [
     "duplicate Source IDs",
@@ -316,6 +360,20 @@ test.each([
       document.sources[0]!.narrationMasterPath =
         `sources/narration/source_contract.${"9".repeat(64)}.` +
         `${document.sources[0]!.narrationMasterSha256}.master.json`;
+    }
+  ],
+  [
+    "an unpaired Character Design catalog checksum",
+    (document: ProjectManifest) => {
+      delete document.sources[0]!.characterDesignsPath;
+    }
+  ],
+  [
+    "a Character Design catalog path for a different Source revision",
+    (document: ProjectManifest) => {
+      document.sources[0]!.characterDesignsPath =
+        `characters/source_contract.${"8".repeat(64)}.` +
+        `${document.sources[0]!.characterDesignsSha256}.character-designs.json`;
     }
   ],
   [

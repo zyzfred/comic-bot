@@ -54,6 +54,15 @@ export interface DagNarrationMasterAuthority {
   sha256: string;
 }
 
+export interface DagCharacterDesignInputHashes extends Record<string, string> {
+  source_sha256: string;
+  analysis_sha256: string;
+  agent_profile_sha256: string;
+  output_schema_sha256: string;
+  runtime_execution_fingerprint: string;
+  contract_version: string;
+}
+
 export interface DagStateProblem {
   code: string;
   messageKey: string;
@@ -137,6 +146,21 @@ export interface DagStateDocument {
 
 export interface DagStateStoreOptions {
   now?: () => string;
+  onOperation?(
+    operation:
+      | "dag.read"
+      | "dag.write"
+      | "dag.node_indexed"
+      | "dag.dependency_indexed"
+      | "dag.source_lookup",
+    count: number,
+  ): void;
+}
+
+export interface DagCharacterDesignOutputRepair {
+  sourceId: string;
+  inputHashes: DagCharacterDesignInputHashes;
+  output: DagArtifactOutput;
 }
 
 export class DagStateStoreProblem extends Error {
@@ -157,6 +181,14 @@ export class DagStateStoreProblem extends Error {
 const maximumStateBytes = 4 * 1024 * 1024;
 const scriptAnalysisCacheInputKeys = [
   "agent_profile_sha256",
+  "contract_version",
+  "output_schema_sha256",
+  "runtime_execution_fingerprint",
+  "source_sha256",
+] as const;
+const characterDesignInputKeys = [
+  "agent_profile_sha256",
+  "analysis_sha256",
   "contract_version",
   "output_schema_sha256",
   "runtime_execution_fingerprint",
@@ -263,6 +295,7 @@ export class DagStateStore {
       ) {
         throw new DagStateStoreProblem("dag_state.conflict");
       }
+      this.options.onOperation?.("dag.read", 1);
       return document;
     } catch (error) {
       throw asDagStateProblem(error);
@@ -615,6 +648,193 @@ export class DagStateStore {
         const statePath = await stateDocumentPath(packagePath);
         await atomicReplaceFile(
           statePath,
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markCharacterDesignsRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagCharacterDesignInputHashes,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertCharacterDesignInputHashes(inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = scriptAnalysisNodeFor(document, sourceId);
+        const characters = characterDesignNode(document, sourceId);
+        assertCharacterDesignAnalysisAuthority(analysis, inputHashes);
+        if (characters.status === "running") {
+          if (equalJson(characters.inputHashes, inputHashes)) {
+            return document;
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          !["ready", "succeeded", "failed", "stale", "cancelled"].includes(
+            characters.status,
+          ) ||
+          characters.attempts >= characters.maxAttempts
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== characters.id) {
+            return node;
+          }
+          return {
+            ...withoutDerivedExecutionState(node),
+            status: "running",
+            inputHashes: { ...inputHashes },
+            cacheKey: hashCanonical(inputHashes),
+            outputs: [],
+            attempts: node.attempts + 1,
+            startedAt,
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markCharacterDesignsSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagCharacterDesignInputHashes,
+    output: DagArtifactOutput,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertCharacterDesignInputHashes(inputHashes);
+    assertArtifactOutput(output);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = scriptAnalysisNodeFor(document, sourceId);
+        const characters = characterDesignNode(document, sourceId);
+        assertCharacterDesignAnalysisAuthority(analysis, inputHashes);
+        if (
+          characters.status === "succeeded" &&
+          equalJson(characters.inputHashes, inputHashes) &&
+          characters.outputs.length === 1 &&
+          equalJson(characters.outputs[0], output)
+        ) {
+          return document;
+        }
+        if (
+          !["ready", "running", "succeeded", "failed", "stale", "cancelled"].includes(
+            characters.status,
+          ) ||
+          (!["running", "succeeded"].includes(characters.status) &&
+            characters.attempts >= characters.maxAttempts) ||
+          (characters.status === "running" &&
+            !equalJson(characters.inputHashes, inputHashes))
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const observedAt = this.now();
+        const finishedAt =
+          characters.status === "running" && characters.startedAt !== undefined
+            ? terminalTimestamp(observedAt, characters.startedAt)
+            : observedAt;
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== characters.id) {
+            return node;
+          }
+          return {
+            ...withoutDerivedExecutionState(node),
+            status: "succeeded",
+            inputHashes: { ...inputHashes },
+            cacheKey: hashCanonical(inputHashes),
+            outputs: [{ ...output }],
+            attempts:
+              node.attempts +
+              (["running", "succeeded"].includes(characters.status) ? 0 : 1),
+            ...(characters.status === "running" &&
+            characters.startedAt !== undefined
+              ? { startedAt: characters.startedAt }
+              : {}),
+            finishedAt,
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markCharacterDesignsFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertCharacterDesignProblem(problem);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const characters = characterDesignNode(document, sourceId);
+        if (
+          characters.status !== "running" ||
+          characters.startedAt === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), characters.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === characters.id
+            ? {
+                ...node,
+                status: "failed",
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
           serializeDagState(next),
           serializeDagState(document),
         );
@@ -1249,6 +1469,170 @@ export class DagStateStore {
     ]);
   }
 
+  async invalidateCharacterDesigns(
+    packagePath: string,
+    projectId: string,
+    sourceIds: readonly string[],
+  ): Promise<DagStateDocument> {
+    return this.reconcileCharacterDesigns(packagePath, projectId, {
+      staleSourceIds: sourceIds,
+      outputRepairs: [],
+    });
+  }
+
+  async reconcileCharacterDesigns(
+    packagePath: string,
+    projectId: string,
+    reconciliation: {
+      staleSourceIds: readonly string[];
+      outputRepairs: readonly DagCharacterDesignOutputRepair[];
+    },
+  ): Promise<DagStateDocument> {
+    reconciliation.staleSourceIds.forEach(assertSourceId);
+    reconciliation.outputRepairs.forEach(({ sourceId, inputHashes, output }) => {
+      assertSourceId(sourceId);
+      assertCharacterDesignInputHashes(inputHashes);
+      assertArtifactOutput(output);
+    });
+    const requestedSourceIds = [
+      ...reconciliation.staleSourceIds,
+      ...reconciliation.outputRepairs.map(({ sourceId }) => sourceId),
+    ];
+    if (new Set(requestedSourceIds).size !== requestedSourceIds.length) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysisBySourceId = new Map<string, DagStateNode>();
+        const characterBySourceId = new Map<string, DagStateNode>();
+        const dependantsById = new Map<string, string[]>();
+        let dependencyCount = 0;
+        for (const node of document.nodes) {
+          if (node.scope.sourceId !== undefined) {
+            if (node.type === "script.analyze") {
+              analysisBySourceId.set(node.scope.sourceId, node);
+            } else if (node.type === "characters.extract") {
+              characterBySourceId.set(node.scope.sourceId, node);
+            }
+          }
+          for (const dependency of node.dependencies) {
+            const dependants = dependantsById.get(dependency) ?? [];
+            dependants.push(node.id);
+            dependantsById.set(dependency, dependants);
+            dependencyCount += 1;
+          }
+        }
+        this.options.onOperation?.(
+          "dag.node_indexed",
+          document.nodes.length,
+        );
+        this.options.onOperation?.(
+          "dag.dependency_indexed",
+          dependencyCount,
+        );
+        this.options.onOperation?.(
+          "dag.source_lookup",
+          requestedSourceIds.length,
+        );
+
+        const staleCharacterNodes = reconciliation.staleSourceIds.map(
+          (sourceId) => {
+            const node = characterBySourceId.get(sourceId);
+            if (node === undefined) {
+              throw new DagStateStoreProblem("dag_state.not_found");
+            }
+            return node;
+          },
+        );
+        const repairsByNodeId = new Map<
+          string,
+          DagCharacterDesignOutputRepair
+        >();
+        for (const repair of reconciliation.outputRepairs) {
+          const analysis = analysisBySourceId.get(repair.sourceId);
+          const characters = characterBySourceId.get(repair.sourceId);
+          if (analysis === undefined || characters === undefined) {
+            throw new DagStateStoreProblem("dag_state.not_found");
+          }
+          assertCharacterDesignAnalysisAuthority(analysis, repair.inputHashes);
+          if (
+            characters.status !== "succeeded" ||
+            !equalJson(characters.inputHashes, repair.inputHashes)
+          ) {
+            throw new DagStateStoreProblem("dag_state.conflict");
+          }
+          repairsByNodeId.set(characters.id, repair);
+        }
+
+        const affectedNodeIds = new Set<string>();
+        const pendingNodeIds = staleCharacterNodes.map(({ id }) => id);
+        for (let index = 0; index < pendingNodeIds.length; index += 1) {
+          const nodeId = pendingNodeIds[index]!;
+          if (affectedNodeIds.has(nodeId)) {
+            continue;
+          }
+          affectedNodeIds.add(nodeId);
+          for (const dependantId of dependantsById.get(nodeId) ?? []) {
+            pendingNodeIds.push(dependantId);
+          }
+        }
+        const updatedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (affectedNodeIds.has(node.id)) {
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "stale",
+              inputHashes: {},
+              outputs: [],
+            };
+          }
+          const repair = repairsByNodeId.get(node.id);
+          if (repair === undefined) {
+            return node;
+          }
+          return {
+            ...withoutDerivedExecutionState(node),
+            status: "succeeded",
+            inputHashes: { ...repair.inputHashes },
+            cacheKey: hashCanonical(repair.inputHashes),
+            outputs: [{ ...repair.output }],
+            attempts: node.attempts,
+            ...(node.startedAt === undefined
+              ? {}
+              : { startedAt: node.startedAt }),
+            finishedAt: updatedAt,
+          };
+        });
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => !affectedNodeIds.has(nodeId),
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        this.options.onOperation?.("dag.write", 1);
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async invalidateScriptAnalysisDependants(
     packagePath: string,
     projectId: string,
@@ -1616,6 +2000,13 @@ function assertNodeExecutionState(node: DagStateNode): void {
     ) {
       throw new DagStateStoreProblem("dag_state.invalid");
     }
+  } else if (
+    node.type === "characters.extract" &&
+    (node.status === "running" || node.status === "succeeded")
+  ) {
+    assertCharacterDesignInputHashes(
+      node.inputHashes as DagCharacterDesignInputHashes,
+    );
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -1786,6 +2177,19 @@ function assertScriptAnalysisInputHashes(value: Record<string, string>): void {
   }
 }
 
+function assertCharacterDesignInputHashes(
+  value: DagCharacterDesignInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== characterDesignInputKeys.length ||
+    keys.some((key, index) => key !== characterDesignInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
 function assertScriptAnalysisInvalidationSources(
   sources: readonly DagScriptAnalysisInvalidationSource[],
 ): void {
@@ -1916,6 +2320,28 @@ function assertNarrationProblem(
   }
 }
 
+function assertCharacterDesignProblem(problem: DagStateProblem): void {
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    typeof problem.code !== "string" ||
+    !/^[a-z][a-z0-9_.-]{0,127}$/u.test(problem.code) ||
+    ![
+      "character_designs.failed",
+      "character_designs.invalid",
+      "character_designs.resource_limit",
+      "character_designs.cancelled",
+    ].includes(problem.messageKey) ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean" ||
+    problem.detailsRedacted !== undefined
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
 function assertArtifactOutput(output: DagArtifactOutput): void {
   if (
     output === null ||
@@ -1989,6 +2415,50 @@ function nextRevision(revision: number): number {
 
 function analysisNodeId(sourceId: string): string {
   return `node_script_analyze_${sourceId}`;
+}
+
+function scriptAnalysisNodeFor(
+  document: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const node = document.nodes.find(
+    (candidate) =>
+      candidate.type === "script.analyze" &&
+      candidate.scope.sourceId === sourceId,
+  );
+  if (node === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return node;
+}
+
+function characterDesignNode(
+  document: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const node = document.nodes.find(
+    (candidate) =>
+      candidate.type === "characters.extract" &&
+      candidate.scope.sourceId === sourceId,
+  );
+  if (node === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return node;
+}
+
+function assertCharacterDesignAnalysisAuthority(
+  analysis: DagStateNode,
+  inputHashes: DagCharacterDesignInputHashes,
+): void {
+  if (
+    analysis.status !== "succeeded" ||
+    analysis.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+    analysis.outputs.length !== 1 ||
+    analysis.outputs[0]!.sha256 !== inputHashes.analysis_sha256
+  ) {
+    throw new DagStateStoreProblem("dag_state.conflict");
+  }
 }
 
 function charactersNodeId(sourceId: string): string {

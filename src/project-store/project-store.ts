@@ -15,7 +15,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join, relative } from "node:path";
 
 import { ProductionProblem } from "../engine/production-engine";
 import type { ProjectRuntimeIdentity } from "../engine/production-engine";
@@ -62,6 +62,23 @@ import {
 import type { NarrationDownloadedArtifact } from "../narration/narration-adapter";
 import { assertValidScriptAnalysis } from "../shared/script-analysis-contract";
 import type { ScriptAnalysisDocument } from "../shared/script-analysis-contract";
+import {
+  applyCharacterDesignCatalogChange,
+  assertValidCharacterDesignCatalog,
+  assertValidCharacterDesignerOutput,
+  CHARACTER_DESIGNER_OUTPUT_SCHEMA_ID,
+  CharacterDesignContractProblem,
+  characterIdentityInvalidationImpact,
+  type CharacterDesignCatalogDocument,
+  type CharacterDesignCatalogChange,
+  type CharacterDesignCatalogMutationResult,
+  type CharacterDesignerOutputDocument,
+  type CharacterIdentityPromptDependency,
+} from "../shared/character-design-contract";
+import {
+  readLocalReferenceCandidate,
+  maximumLocalReferenceBytes,
+} from "../characters/local-reference-import";
 import { projectPackageSuffix } from "../shared/project-package";
 import type {
   AgentRunDocument,
@@ -70,6 +87,8 @@ import type {
 import { AgentRunStore, type AgentRunTerminalOutcome } from "./agent-run-store";
 import {
   DagStateStore,
+  type DagCharacterDesignInputHashes,
+  type DagCharacterDesignOutputRepair,
   type DagNarrationGenerationInputHashes,
   type DagStateDocument,
   type DagStateNode,
@@ -150,9 +169,44 @@ export interface ScriptEditorExecutionProfile {
   configurationKey: string;
 }
 
+export type CharacterDesignerExecutionProfile = ScriptEditorExecutionProfile;
+
 export interface StoredSourceAnalysisArtifact {
   relativePath: string;
   sha256: string;
+}
+
+export interface StoredCharacterDesignArtifact {
+  relativePath: string;
+  sha256: string;
+}
+
+export interface StoredCharacterDesignerOutputArtifact {
+  relativePath: string;
+  sha256: string;
+}
+
+export interface PreparedCharacterDesignInput {
+  projectId: string;
+  source: StoredSourceProjection;
+  sourceText: string;
+  analysis: ScriptAnalysisDocument;
+  analysisSha256: string;
+}
+
+export interface UpdateCharacterDesignCatalogInput {
+  sourceId: string;
+  expectedProjectRevision: string;
+  expectedCatalogRevision: number;
+  change: CharacterDesignCatalogChange;
+}
+
+export interface ImportCharacterReferenceInput {
+  sourceId: string;
+  characterDesignId: string;
+  sourcePath: string;
+  expectedProjectRevision: string;
+  expectedCatalogRevision: number;
 }
 
 export interface ScriptAnalysisInputHashes extends Record<string, string> {
@@ -162,6 +216,23 @@ export interface ScriptAnalysisInputHashes extends Record<string, string> {
   runtime_execution_fingerprint: string;
   contract_version: string;
 }
+
+export type CharacterDesignInputHashes = DagCharacterDesignInputHashes;
+
+export interface CharacterDesignDagState {
+  status: DagStateNode["status"];
+  problem: AgentRunProblem | null;
+}
+
+export interface CharacterDesignerRuntimeResolveRequest {
+  profileId: string;
+  projectPath: string;
+  expectedProjectIdentity: ProjectRuntimeIdentity;
+}
+
+export type CharacterDesignerRuntimeResolver = (
+  request: CharacterDesignerRuntimeResolveRequest,
+) => Promise<{ executionFingerprint: string }>;
 
 export interface SourceAnalysisDagState {
   status: DagStateNode["status"];
@@ -210,12 +281,37 @@ export interface ProjectStoreFileSystemBoundary {
   beforeSourceStorageAccess?(
     access: Readonly<SourceStorageAccess>,
   ): void | Promise<void>;
+  onReopenOperation?(
+    operation: "runs.scan" | "run.indexed" | "run.lookup",
+    count: number,
+  ): void;
+  beforeBundledAgentMigrationWrite?(access: {
+    phase: "upgrade" | "rollback";
+    relativePath: string;
+  }): void | Promise<void>;
+  beforeProjectStoragePathOperation?(access: {
+    operation:
+      | "cleanup"
+      | "cleanup_verify"
+      | "copy"
+      | "link"
+      | "rename"
+      | "verify";
+    purpose:
+      | "agent_migration"
+      | "agent_migration_backup"
+      | "character_catalog"
+      | "character_designer_output";
+    phase?: "backup" | "create" | "rollback" | "upgrade";
+    relativePath: string;
+  }): void | Promise<void>;
 }
 
 export class ProjectStore {
-  private readonly agentRunStore = new AgentRunStore();
-  private readonly dagStateStore = new DagStateStore();
+  private readonly agentRunStore: AgentRunStore;
+  private readonly dagStateStore: DagStateStore;
   private manifestWriteQueue: Promise<void> = Promise.resolve();
+  private characterReferenceImportQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
   private currentProjectRootIdentity: ProjectRootIdentity | null = null;
   private lockHandle: FileHandle | null = null;
@@ -223,7 +319,13 @@ export class ProjectStore {
 
   constructor(
     private readonly fileSystemBoundary: Readonly<ProjectStoreFileSystemBoundary> = {},
-  ) {}
+  ) {
+    this.agentRunStore = new AgentRunStore({
+      onOperation: (operation, count) =>
+        this.fileSystemBoundary.onReopenOperation?.(operation, count),
+    });
+    this.dagStateStore = new DagStateStore();
+  }
 
   async create(input: CreateProjectInput): Promise<OpenProject> {
     this.assertNoProjectOpen();
@@ -245,7 +347,10 @@ export class ProjectStore {
     try {
       await mkdir(temporaryPackagePath);
       await createPackageDirectories(temporaryPackagePath);
-      await ensureDefaultAgentProfiles(temporaryPackagePath);
+      await ensureDefaultAgentProfiles(
+        temporaryPackagePath,
+        this.fileSystemBoundary,
+      );
       await this.dagStateStore.create(temporaryPackagePath, manifest.id);
       await atomicWriteFile(
         join(temporaryPackagePath, "project.json"),
@@ -265,6 +370,7 @@ export class ProjectStore {
   async open(
     packagePath: string,
     expectedRuntimeIdentity?: ProjectRuntimeIdentity,
+    resolveCharacterDesignerRuntime?: CharacterDesignerRuntimeResolver,
   ): Promise<OpenProject> {
     this.assertNoProjectOpen();
     assertPackagePath(packagePath);
@@ -293,7 +399,11 @@ export class ProjectStore {
       }
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       await assertSourceStorageDirectories(canonicalPackagePath);
-      await ensureDefaultAgentProfiles(canonicalPackagePath);
+      await assertCharacterStorageDirectories(canonicalPackagePath);
+      await ensureDefaultAgentProfiles(
+        canonicalPackagePath,
+        this.fileSystemBoundary,
+      );
       await reconcileDagState(
         this.dagStateStore,
         canonicalPackagePath,
@@ -305,23 +415,46 @@ export class ProjectStore {
         canonicalPackagePath,
         value,
       );
+      await reconcileCharacterDesignConfiguration(
+        this.dagStateStore,
+        canonicalPackagePath,
+        value,
+        resolveCharacterDesignerRuntime,
+        {
+          profileId: value.agentProfileRefs.characterDesigner,
+          projectPath: canonicalPackagePath,
+          expectedProjectIdentity: {
+            projectId: value.id,
+            packagePath: canonicalPackagePath,
+            device: rootIdentity.dev.toString(),
+            inode: rootIdentity.ino.toString(),
+          },
+        },
+      );
       this.currentProject = {
         packagePath: canonicalPackagePath,
         manifest: value,
         revision: projectRevision(serializeProject(value)),
       };
       this.currentProjectRootIdentity = rootIdentity;
-      const recoveredRuns = await this.agentRunStore.recoverInterrupted(
-        canonicalPackagePath,
-        value.id,
-      );
+      const runRecovery =
+        await this.agentRunStore.recoverInterruptedWithSnapshot(
+          canonicalPackagePath,
+          value.id,
+        );
       await reconcileInterruptedScriptAnalysisRuns(
         this.dagStateStore,
         canonicalPackagePath,
         value,
-        recoveredRuns,
+        runRecovery.recoveredRuns,
       );
-      await this.reconcileRunningScriptAnalysisNodes();
+      await reconcileInterruptedCharacterDesignRuns(
+        this.dagStateStore,
+        canonicalPackagePath,
+        value,
+        runRecovery.recoveredRuns,
+      );
+      await this.reconcileRunningAgentNodes(runRecovery.runs);
       await reconcileDagState(
         this.dagStateStore,
         canonicalPackagePath,
@@ -405,6 +538,45 @@ export class ProjectStore {
         profileSha256,
         outputSchemaSha256,
         configurationKey: scriptAnalysisConfigurationKey({
+          profileSha256,
+          outputSchemaSha256,
+        }),
+      };
+    } catch (error) {
+      throw asProjectProblem("agent.output_schema_unavailable", error);
+    }
+  }
+
+  async inspectCharacterDesignerExecutionProfile(): Promise<CharacterDesignerExecutionProfile> {
+    const openProject = await this.inspectVerifiedProject();
+    const profiles = await readAgentProfilesDocument(openProject.packagePath);
+    const profileId = openProject.manifest.agentProfileRefs.characterDesigner;
+    const profile = profiles.document.profiles.find(
+      (candidate) => candidate.id === profileId,
+    );
+    if (
+      profile === undefined ||
+      !profile.enabled ||
+      profile.role !== "character_designer" ||
+      profile.runner.mode !== "batch"
+    ) {
+      throw new ProductionProblem(
+        "agent.profile_unavailable",
+        "The Character Designer Agent Profile is not available for batch execution.",
+      );
+    }
+    try {
+      const schemaBytes = await readBoundedRegularFileBytes(
+        join(openProject.packagePath, profile.outputSchemaPath),
+        maximumAgentOutputSchemaBytes,
+      );
+      const profileSha256 = sha256(JSON.stringify(profile));
+      const outputSchemaSha256 = sha256(schemaBytes);
+      return {
+        profile,
+        profileSha256,
+        outputSchemaSha256,
+        configurationKey: characterDesignConfigurationKey({
           profileSha256,
           outputSchemaSha256,
         }),
@@ -523,6 +695,8 @@ export class ProjectStore {
       narrationOverrideSha256: _previousNarrationOverrideSha256,
       narrationMasterPath: _previousNarrationMasterPath,
       narrationMasterSha256: _previousNarrationMasterSha256,
+      characterDesignsPath: _previousCharacterDesignsPath,
+      characterDesignsSha256: _previousCharacterDesignsSha256,
       ...sourceWithoutNarrationState
     } = sourceReference;
     const updatedSource = {
@@ -849,7 +1023,9 @@ export class ProjectStore {
       }
       const updatedAt = new Date().toISOString();
       const sourceAuthority = analysisContentChanged
-        ? withoutNarrationMasterReference(sourceReference)
+        ? withoutCharacterDesignReference(
+            withoutNarrationMasterReference(sourceReference),
+          )
         : sourceReference;
       const updatedSource = {
         ...sourceAuthority,
@@ -1100,6 +1276,130 @@ export class ProjectStore {
     }
   }
 
+  async markCharacterDesignsRunning(
+    sourceId: string,
+    inputHashes: CharacterDesignInputHashes,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    try {
+      await this.dagStateStore.markCharacterDesignsRunning(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        inputHashes,
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("character_designs.save_failed", error);
+    }
+  }
+
+  async markCharacterDesignsSucceeded(
+    sourceId: string,
+    inputHashes: CharacterDesignInputHashes,
+    artifact: StoredCharacterDesignArtifact,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    try {
+      await this.dagStateStore.markCharacterDesignsSucceeded(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        inputHashes,
+        {
+          name: "character_designs",
+          artifactId: `artifact_character_designs_${sourceId}`,
+          sha256: artifact.sha256,
+        },
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("character_designs.save_failed", error);
+    }
+  }
+
+  private async refreshCharacterDesignArtifact(
+    sourceId: string,
+    artifact: StoredCharacterDesignArtifact,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const node = state.nodes.find(
+      (candidate) =>
+        candidate.type === "characters.extract" &&
+        candidate.scope.sourceId === sourceId,
+    );
+    if (node?.status !== "succeeded") {
+      return;
+    }
+    await this.markCharacterDesignsSucceeded(
+      sourceId,
+      node.inputHashes as CharacterDesignInputHashes,
+      artifact,
+    );
+  }
+
+  async markCharacterDesignsFailed(
+    sourceId: string,
+    problem: AgentRunProblem,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    try {
+      await this.dagStateStore.markCharacterDesignsFailed(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        dagProblemFromAgentRun(problem),
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("character_designs.save_failed", error);
+    }
+  }
+
+  async inspectCharacterDesignDagState(
+    sourceId: string,
+  ): Promise<CharacterDesignDagState> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    try {
+      const state = await this.dagStateStore.inspect(
+        openProject.packagePath,
+        openProject.manifest.id,
+      );
+      const node = state.nodes.find(
+        (candidate) =>
+          candidate.type === "characters.extract" &&
+          candidate.scope.sourceId === sourceId,
+      );
+      if (node === undefined) {
+        throw new ProductionProblem(
+          "character_designs.invalid",
+          "The Character Design production node is unavailable.",
+        );
+      }
+      return {
+        status: node.status,
+        problem:
+          node.problem === undefined
+            ? null
+            : {
+                code: node.problem.code,
+                messageKey: node.problem.messageKey,
+                retryable: node.problem.retryable,
+              },
+      };
+    } catch (error) {
+      throw asProjectProblem("character_designs.invalid", error);
+    }
+  }
+
   async findAgentRunRetry(input: {
     sourceId: string;
     profileId: string;
@@ -1153,6 +1453,556 @@ export class ProjectStore {
       }
       throw asProjectProblem("source.analysis_invalid", error);
     }
+  }
+
+  async prepareCharacterDesignInput(
+    sourceId: string,
+    expectedSourceSha256: string,
+  ): Promise<PreparedCharacterDesignInput> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (source.sha256 !== expectedSourceSha256) {
+      throw new ProductionProblem(
+        "source.changed",
+        "The Source Script changed before Character Designs could be prepared.",
+      );
+    }
+    const loaded = await this.loadSourceScript(sourceId, expectedSourceSha256);
+    const storedAnalysis = await this.readSourceAnalysis(sourceId);
+    if (source.analysisPath === undefined || storedAnalysis === null) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "Analyze the current Source Script before extracting Character Designs.",
+      );
+    }
+    const analysisSha256 = analysisContentSha256(source.analysisPath);
+    let analysis: ScriptAnalysisDocument;
+    try {
+      analysis = assertValidScriptAnalysis(storedAnalysis, {
+        sourceId,
+        sourceSha256: source.sha256,
+        agentRunId: narrationAnalysisRunId(storedAnalysis),
+        sourceText: loaded.sourceText,
+      });
+    } catch (error) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "The current Script Analysis is not available for Character Designs.",
+        { cause: error },
+      );
+    }
+    const dagState = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const analysisNode = scriptAnalysisNode(dagState, sourceId);
+    if (
+      analysisNode.status !== "succeeded" ||
+      analysisNode.outputs.length !== 1 ||
+      analysisNode.outputs[0]!.sha256 !== analysisSha256
+    ) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "Complete Script Analysis before extracting Character Designs.",
+      );
+    }
+    return {
+      projectId: openProject.manifest.id,
+      source: loaded.source,
+      sourceText: loaded.sourceText,
+      analysis,
+      analysisSha256,
+    };
+  }
+
+  async readCharacterDesignCatalog(
+    sourceId: string,
+  ): Promise<CharacterDesignCatalogDocument | null> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (
+      source.characterDesignsPath === undefined ||
+      source.characterDesignsSha256 === undefined
+    ) {
+      return null;
+    }
+    if (source.analysisPath === undefined) {
+      throw new ProductionProblem(
+        "character_designs.invalid",
+        "The Character Design catalog has no matching Script Analysis.",
+      );
+    }
+    try {
+      await assertCharacterStorageDirectories(openProject.packagePath);
+      const serialized = await readContentAddressedUtf8(
+        join(openProject.packagePath, source.characterDesignsPath),
+        maximumCharacterDesignCatalogBytes,
+        source.characterDesignsSha256,
+      );
+      await this.inspectVerifiedProject();
+      if (serialized === null) {
+        throw new ProductionProblem(
+          "character_designs.invalid",
+          "The Character Design catalog no longer matches its checksum.",
+        );
+      }
+      const catalog = assertValidCharacterDesignCatalog(JSON.parse(serialized), {
+        projectId: openProject.manifest.id,
+        sourceId,
+        sourceSha256: source.sha256,
+        analysisSha256: analysisContentSha256(source.analysisPath),
+      });
+      for (const design of catalog.characterDesigns) {
+        if (design.localReferences.length === 0) {
+          continue;
+        }
+        await assertRealDirectory(
+          join(
+            openProject.packagePath,
+            "characters/references",
+            design.id,
+          ),
+        );
+        for (const reference of design.localReferences) {
+          await assertLocalReferenceMetadata(
+            join(openProject.packagePath, reference.relativePath),
+            reference.mediaType,
+          );
+        }
+      }
+      await this.inspectVerifiedProject();
+      return catalog;
+    } catch (error) {
+      throw asProjectProblem("character_designs.invalid", error);
+    }
+  }
+
+  async persistCharacterDesignerOutput(
+    output: CharacterDesignerOutputDocument,
+    expectedAgentRunId: string,
+  ): Promise<StoredCharacterDesignerOutputArtifact> {
+    const openProject = await this.inspectVerifiedProject();
+    const loaded = await this.loadSourceScript(output.sourceId);
+    const source = findSourceReference(openProject.manifest, output.sourceId);
+    if (source.analysisPath === undefined) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "Complete Script Analysis before saving Character Designer output.",
+      );
+    }
+    const validated = assertValidCharacterDesignerOutput(output, {
+      sourceId: source.id,
+      sourceSha256: source.sha256,
+      analysisSha256: analysisContentSha256(source.analysisPath),
+      agentRunId: expectedAgentRunId,
+      sourceTextLength: loaded.sourceText.length,
+    });
+    const serialized = `${JSON.stringify(validated, null, 2)}\n`;
+    if (
+      Buffer.byteLength(serialized, "utf8") >
+      maximumCharacterDesignerOutputBytes
+    ) {
+      throw new ProductionProblem(
+        "character_designer.resource_limit",
+        "The Character Designer output exceeds the supported file size.",
+      );
+    }
+    const outputSha256 = sha256(serialized);
+    const relativePath =
+      `agents/outputs/${outputSha256}.` +
+      "character-designer-output.json";
+    try {
+      await assertAgentOutputStorageDirectories(openProject.packagePath);
+      await this.inspectVerifiedProject();
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        relativePath,
+        serialized,
+        maximumCharacterDesignerOutputBytes,
+        "character_designer_output",
+        this.fileSystemBoundary,
+      );
+      await this.inspectVerifiedProject();
+      return { relativePath, sha256: outputSha256 };
+    } catch (error) {
+      throw asProjectProblem("character_designs.save_failed", error);
+    }
+  }
+
+  async readCharacterDesignerAgentOutput(
+    run: AgentRunDocument,
+  ): Promise<CharacterDesignerOutputDocument | null> {
+    const openProject = await this.inspectVerifiedProject();
+    const artifact = run.output;
+    if (
+      run.projectId !== openProject.manifest.id ||
+      run.role !== "character_designer" ||
+      run.status !== "succeeded" ||
+      run.sourceId === undefined ||
+      artifact === undefined ||
+      artifact.schemaId !== CHARACTER_DESIGNER_OUTPUT_SCHEMA_ID ||
+      artifact.relativePath !==
+        `agents/outputs/${artifact.sha256}.character-designer-output.json`
+    ) {
+      return null;
+    }
+    const source = findSourceReference(openProject.manifest, run.sourceId);
+    if (source.analysisPath === undefined) {
+      return null;
+    }
+    try {
+      await assertAgentOutputStorageDirectories(openProject.packagePath);
+      const serialized = await readContentAddressedUtf8(
+        join(openProject.packagePath, artifact.relativePath),
+        maximumCharacterDesignerOutputBytes,
+        artifact.sha256,
+      );
+      await this.inspectVerifiedProject();
+      if (serialized === null) {
+        return null;
+      }
+      const loaded = await this.loadSourceScript(source.id);
+      return assertValidCharacterDesignerOutput(JSON.parse(serialized), {
+        sourceId: source.id,
+        sourceSha256: source.sha256,
+        analysisSha256: analysisContentSha256(source.analysisPath),
+        agentRunId: run.id,
+        sourceTextLength: loaded.sourceText.length,
+      });
+    } catch (error) {
+      if (
+        error instanceof SyntaxError ||
+        error instanceof CharacterDesignContractProblem
+      ) {
+        return null;
+      }
+      if (error instanceof BoundedRegularFileProblem) {
+        if (error.reason === "symlink") {
+          throw projectSymlinkProblem();
+        }
+        return null;
+      }
+      throw asProjectProblem("character_designs.invalid", error);
+    }
+  }
+
+  async persistCharacterDesignCatalog(
+    catalog: CharacterDesignCatalogDocument,
+    expectedProjectRevision?: string,
+  ): Promise<StoredCharacterDesignArtifact> {
+    const openProject = await this.inspectVerifiedProject();
+    if (
+      expectedProjectRevision !== undefined &&
+      openProject.revision !== expectedProjectRevision
+    ) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before Character Designs could be saved.",
+      );
+    }
+    const source = findSourceReference(openProject.manifest, catalog.sourceId);
+    if (source.analysisPath === undefined) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "Complete Script Analysis before saving Character Designs.",
+      );
+    }
+    const validated = assertValidCharacterDesignCatalog(catalog, {
+      projectId: openProject.manifest.id,
+      sourceId: source.id,
+      sourceSha256: source.sha256,
+      analysisSha256: analysisContentSha256(source.analysisPath),
+    });
+    const serialized = `${JSON.stringify(validated, null, 2)}\n`;
+    if (
+      Buffer.byteLength(serialized, "utf8") > maximumCharacterDesignCatalogBytes
+    ) {
+      throw new ProductionProblem(
+        "character_designs.resource_limit",
+        "The Character Design catalog exceeds the supported file size.",
+      );
+    }
+    const catalogSha256 = sha256(serialized);
+    const relativePath =
+      `characters/${source.id}.${source.sha256}.` +
+      `${catalogSha256}.character-designs.json`;
+    try {
+      await assertCharacterStorageDirectories(openProject.packagePath);
+      await this.prepareCharacterDesignInput(source.id, source.sha256);
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        relativePath,
+        serialized,
+        maximumCharacterDesignCatalogBytes,
+        "character_catalog",
+        this.fileSystemBoundary,
+      );
+      await this.prepareCharacterDesignInput(source.id, source.sha256);
+      const currentProject = await this.inspectVerifiedProject();
+      if (currentProject.revision !== openProject.revision) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Project changed before Character Designs could be saved.",
+        );
+      }
+      const manifest: ProjectManifest = {
+        ...currentProject.manifest,
+        updatedAt: new Date().toISOString(),
+        sources: currentProject.manifest.sources.map((candidate) =>
+          candidate.id === source.id
+            ? {
+                ...candidate,
+                characterDesignsPath: relativePath,
+                characterDesignsSha256: catalogSha256,
+              }
+            : candidate,
+        ),
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifest(manifest, openProject.revision);
+      return { relativePath, sha256: catalogSha256 };
+    } catch (error) {
+      throw asProjectProblem("character_designs.save_failed", error);
+    }
+  }
+
+  async updateCharacterDesignCatalog(
+    input: UpdateCharacterDesignCatalogInput,
+    dependencies: readonly CharacterIdentityPromptDependency[],
+    beforeCommit: (
+      impact: CharacterDesignCatalogMutationResult["invalidation"],
+    ) => void | Promise<void> = () => {},
+  ): Promise<CharacterDesignCatalogMutationResult> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed since Character Designs were last read.",
+      );
+    }
+    const catalog = await this.readCharacterDesignCatalog(input.sourceId);
+    if (catalog === null) {
+      throw new ProductionProblem(
+        "character_designs.required",
+        "Generate Character Designs before editing them.",
+      );
+    }
+    if (catalog.revision !== input.expectedCatalogRevision) {
+      throw new ProductionProblem(
+        "character_designs.revision_stale",
+        "Character Designs changed since they were last read.",
+      );
+    }
+    let result: CharacterDesignCatalogMutationResult;
+    try {
+      result = applyCharacterDesignCatalogChange(
+        catalog,
+        input.change,
+        dependencies,
+      );
+    } catch (error) {
+      throw asProjectProblem("character_designs.change_invalid", error);
+    }
+    if (result.catalog === catalog) {
+      return result;
+    }
+    await beforeCommit(result.invalidation);
+    const artifact = await this.persistCharacterDesignCatalog(
+      result.catalog,
+      input.expectedProjectRevision,
+    );
+    await this.refreshCharacterDesignArtifact(input.sourceId, artifact);
+    return result;
+  }
+
+  async importCharacterReference(
+    input: ImportCharacterReferenceInput,
+    dependencies: readonly CharacterIdentityPromptDependency[],
+    beforeCommit: (
+      impact: CharacterDesignCatalogMutationResult["invalidation"],
+    ) => void | Promise<void> = () => {},
+  ): Promise<CharacterDesignCatalogMutationResult> {
+    const operation = this.characterReferenceImportQueue.then(() =>
+      this.performCharacterReferenceImport(input, dependencies, beforeCommit),
+    );
+    this.characterReferenceImportQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private async performCharacterReferenceImport(
+    input: ImportCharacterReferenceInput,
+    dependencies: readonly CharacterIdentityPromptDependency[],
+    beforeCommit: (
+      impact: CharacterDesignCatalogMutationResult["invalidation"],
+    ) => void | Promise<void>,
+  ): Promise<CharacterDesignCatalogMutationResult> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed since Character Designs were last read.",
+      );
+    }
+    const catalog = await this.readCharacterDesignCatalog(input.sourceId);
+    if (catalog === null) {
+      throw new ProductionProblem(
+        "character_designs.required",
+        "Generate Character Designs before importing a Local Reference.",
+      );
+    }
+    if (catalog.revision !== input.expectedCatalogRevision) {
+      throw new ProductionProblem(
+        "character_designs.revision_stale",
+        "Character Designs changed since they were last read.",
+      );
+    }
+    const design = catalog.characterDesigns.find(
+      ({ id }) => id === input.characterDesignId,
+    );
+    if (design === undefined) {
+      throw new ProductionProblem(
+        "character_designs.change_invalid",
+        "The Character Design could not be found.",
+      );
+    }
+
+    const candidate = await readLocalReferenceCandidate(input.sourcePath);
+    const existing = design.localReferences.find(
+      ({ sha256: referenceSha256 }) => referenceSha256 === candidate.sha256,
+    );
+    if (existing !== undefined) {
+      return {
+        catalog,
+        invalidation: {
+          promptIds: [],
+          imageJobIds: [],
+          candidateSelectionIds: [],
+          renderIds: [],
+        },
+      };
+    }
+    const relativePath =
+      `characters/references/${design.id}/` +
+      `${candidate.sha256}.${candidate.extension}`;
+    const reference = {
+      id: `local_reference_${sha256(
+        `${design.id}\u0000${candidate.sha256}`,
+      )}`,
+      relativePath,
+      sha256: candidate.sha256,
+      mediaType: candidate.mediaType,
+    } as const;
+    const next = structuredClone(catalog);
+    const nextDesign = next.characterDesigns.find(({ id }) => id === design.id)!;
+    nextDesign.localReferences.push(reference);
+    nextDesign.approvalStatus = "unapproved";
+    nextDesign.userEdited = true;
+    next.revision += 1;
+    const invalidation = characterIdentityInvalidationImpact(
+      catalog,
+      { kind: "character_design", characterDesignId: design.id },
+      dependencies,
+    );
+    let createdReference: CreatedFileIdentity | null = null;
+    const destinationPath = join(openProject.packagePath, relativePath);
+    try {
+      assertValidCharacterDesignCatalog(next, {
+        projectId: catalog.projectId,
+        sourceId: catalog.sourceId,
+        sourceSha256: catalog.sourceSha256,
+        analysisSha256: catalog.analysisSha256,
+      });
+      await assertCharacterStorageDirectories(openProject.packagePath);
+      const designDirectory = join(
+        openProject.packagePath,
+        "characters/references",
+        design.id,
+      );
+      await ensureRealDirectory(designDirectory);
+      const characterStorageIdentities =
+        await captureCharacterStorageDirectoryIdentities(
+          openProject.packagePath,
+          design.id,
+        );
+      const currentProject = await this.inspectVerifiedProject();
+      if (currentProject.revision !== input.expectedProjectRevision) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Project changed before the Local Reference could be saved.",
+        );
+      }
+      const currentCatalog = await this.readCharacterDesignCatalog(
+        input.sourceId,
+      );
+      if (currentCatalog?.revision !== input.expectedCatalogRevision) {
+        throw new ProductionProblem(
+          "character_designs.revision_stale",
+          "Character Designs changed before the Local Reference could be saved.",
+        );
+      }
+      await beforeCommit(invalidation);
+      await assertCharacterStorageDirectoryIdentities(
+        characterStorageIdentities,
+      );
+      createdReference = await atomicCreateOrVerifyFile(
+        destinationPath,
+        candidate.bytes,
+        maximumLocalReferenceBytes,
+        () =>
+          assertCharacterStorageDirectoryIdentities(
+            characterStorageIdentities,
+          ),
+      );
+      await assertCharacterStorageDirectoryIdentities(
+        characterStorageIdentities,
+      );
+      const artifact = await this.persistCharacterDesignCatalog(
+        next,
+        input.expectedProjectRevision,
+      );
+      await this.refreshCharacterDesignArtifact(input.sourceId, artifact);
+    } catch (error) {
+      if (createdReference?.created === true) {
+        let active = true;
+        try {
+          const activeCatalog = await this.readCharacterDesignCatalog(
+            input.sourceId,
+          );
+          active =
+            activeCatalog?.characterDesigns
+              .find(({ id }) => id === design.id)
+              ?.localReferences.some(
+                (candidateReference) =>
+                  candidateReference.id === reference.id &&
+                  candidateReference.relativePath === reference.relativePath &&
+                  candidateReference.sha256 === reference.sha256,
+              ) ?? false;
+        } catch {
+          // Keep the file when current authority cannot be established safely.
+        }
+        if (!active) {
+          try {
+            await rollbackCreatedRegularFile(
+              destinationPath,
+              createdReference,
+            );
+          } catch (rollbackError) {
+            throw asProjectProblem(
+              "character_reference.import_failed",
+              new AggregateError([error, rollbackError]),
+            );
+          }
+        }
+      }
+      throw asProjectProblem("character_reference.import_failed", error);
+    }
+    return {
+      catalog: next,
+      invalidation,
+    };
   }
 
   async prepareNarrationInput(
@@ -2248,6 +3098,15 @@ export class ProjectStore {
           })),
         );
       }
+      if (
+        profile.id === openProject.manifest.agentProfileRefs.characterDesigner
+      ) {
+        await this.dagStateStore.invalidateCharacterDesigns(
+          packagePath,
+          openProject.manifest.id,
+          openProject.manifest.sources.map(({ id }) => id),
+        );
+      }
       await this.inspectVerifiedProject();
     } catch (error) {
       if (profileWasWritten) {
@@ -2268,18 +3127,16 @@ export class ProjectStore {
     }
   }
 
-  private async reconcileRunningScriptAnalysisNodes(): Promise<void> {
+  private async reconcileRunningAgentNodes(
+    runs: readonly AgentRunDocument[],
+  ): Promise<void> {
     const openProject = await this.inspectVerifiedProject();
-    const [state, runs] = await Promise.all([
-      this.dagStateStore.inspect(
-        openProject.packagePath,
-        openProject.manifest.id,
-      ),
-      this.agentRunStore.inspectAll(
-        openProject.packagePath,
-        openProject.manifest.id,
-      ),
-    ]);
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const latestRunByRecoveryKey = indexLatestAgentRuns(runs);
+    this.fileSystemBoundary.onReopenOperation?.("run.indexed", runs.length);
     for (const node of state.nodes) {
       if (
         node.type !== "script.analyze" ||
@@ -2289,18 +3146,15 @@ export class ProjectStore {
         continue;
       }
       const sourceId = node.scope.sourceId;
-      const matchingRuns = runs
-        .filter((run) => {
-          const inputHashes = scriptAnalysisInputHashesFromRun(run);
-          return (
-            run.role === "script_editor" &&
-            run.sourceId === sourceId &&
-            inputHashes !== null &&
-            sameScriptAnalysisInputHashes(inputHashes, node.inputHashes)
-          );
-        })
-        .sort(compareAgentRunRecency);
-      const terminalRun = matchingRuns[0];
+      this.fileSystemBoundary.onReopenOperation?.("run.lookup", 1);
+      const recoveryKey = scriptAnalysisRecoveryKey(
+        sourceId,
+        node.inputHashes,
+      );
+      const terminalRun =
+        recoveryKey === null
+          ? undefined
+          : latestRunByRecoveryKey.get(recoveryKey);
       if (
         terminalRun === undefined ||
         terminalRun.status === "queued" ||
@@ -2388,6 +3242,75 @@ export class ProjectStore {
         );
       }
       await this.markSourceAnalysisSucceeded(sourceId, inputHashes, output);
+    }
+
+    for (const node of state.nodes) {
+      if (
+        node.type !== "characters.extract" ||
+        node.status !== "running" ||
+        node.scope.sourceId === undefined
+      ) {
+        continue;
+      }
+      const sourceId = node.scope.sourceId;
+      this.fileSystemBoundary.onReopenOperation?.("run.lookup", 1);
+      const recoveryKey = characterDesignRecoveryKey(
+        sourceId,
+        node.inputHashes,
+      );
+      const terminalRun =
+        recoveryKey === null
+          ? undefined
+          : latestRunByRecoveryKey.get(recoveryKey);
+      if (
+        terminalRun === undefined ||
+        terminalRun.status === "queued" ||
+        terminalRun.status === "running" ||
+        terminalRun.status === "waiting_for_user"
+      ) {
+        await this.markCharacterDesignsFailed(
+          sourceId,
+          characterDesignRecoveryProblem(),
+        );
+        continue;
+      }
+      if (terminalRun.status !== "succeeded") {
+        await this.markCharacterDesignsFailed(
+          sourceId,
+          characterProblemFromAgentRun(terminalRun.problem),
+        );
+        continue;
+      }
+
+      const inputHashes = characterDesignInputHashesFromRun(terminalRun)!;
+      const agentOutput = await this.readCharacterDesignerAgentOutput(
+        terminalRun,
+      );
+      let catalog: CharacterDesignCatalogDocument | null = null;
+      try {
+        catalog = await this.readCharacterDesignCatalog(sourceId);
+      } catch {
+        // A damaged immutable catalog remains visible to the normal query as
+        // an actionable Project problem; the running DAG node must still end.
+      }
+      const source = findSourceReference(this.inspect().manifest, sourceId);
+      if (
+        agentOutput === null ||
+        catalog === null ||
+        catalog.agentRunId !== terminalRun.id ||
+        source.characterDesignsPath === undefined ||
+        source.characterDesignsSha256 === undefined
+      ) {
+        await this.markCharacterDesignsFailed(
+          sourceId,
+          characterDesignRecoveryProblem("character_designs.invalid"),
+        );
+        continue;
+      }
+      await this.markCharacterDesignsSucceeded(sourceId, inputHashes, {
+        relativePath: source.characterDesignsPath,
+        sha256: source.characterDesignsSha256,
+      });
     }
   }
 
@@ -2774,6 +3697,7 @@ async function reconcileDagState(
 
 interface DagSourceNodeIndex {
   analysis: Map<string, DagStateNode>;
+  characters: Map<string, DagStateNode>;
   narration: Map<string, DagStateNode>;
   narrationLock: Map<string, DagStateNode>;
 }
@@ -2781,6 +3705,7 @@ interface DagSourceNodeIndex {
 function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
   const index: DagSourceNodeIndex = {
     analysis: new Map(),
+    characters: new Map(),
     narration: new Map(),
     narrationLock: new Map(),
   };
@@ -2792,6 +3717,8 @@ function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
     const target =
       node.type === "script.analyze"
         ? index.analysis
+        : node.type === "characters.extract"
+          ? index.characters
         : node.type === "narration.synthesize"
           ? index.narration
           : node.type === "narration.lock"
@@ -2828,6 +3755,129 @@ async function reconcileScriptAnalysisConfiguration(
       manifest.id,
       staleSources,
     );
+  }
+}
+
+async function reconcileCharacterDesignConfiguration(
+  store: DagStateStore,
+  packagePath: string,
+  manifest: ProjectManifest,
+  resolveRuntime: CharacterDesignerRuntimeResolver | undefined,
+  resolveRequest: CharacterDesignerRuntimeResolveRequest,
+): Promise<void> {
+  const [state, configuration] = await Promise.all([
+    store.inspect(packagePath, manifest.id),
+    readCharacterDesignerConfiguration(packagePath, manifest),
+  ]);
+  const sourceNodes = indexDagSourceNodes(state);
+  const hasSucceededCharacterDesigns = manifest.sources.some(
+    ({ id }) => sourceNodes.characters.get(id)?.status === "succeeded",
+  );
+  const runtimeExecutionFingerprint = hasSucceededCharacterDesigns
+    ? await resolveCharacterDesignerRuntimeExecutionFingerprint(
+        resolveRuntime,
+        resolveRequest,
+      )
+    : null;
+  const staleSourceIds: string[] = [];
+  const outputRepairs: DagCharacterDesignOutputRepair[] = [];
+  for (const source of manifest.sources) {
+    const node = sourceNodes.characters.get(source.id);
+    if (node?.status !== "succeeded") {
+      continue;
+    }
+    const configurationMatches =
+      configuration !== null &&
+      runtimeExecutionFingerprint !== null &&
+      source.analysisPath !== undefined &&
+      node.inputHashes.source_sha256 === source.sha256 &&
+      node.inputHashes.analysis_sha256 ===
+        analysisContentSha256(source.analysisPath) &&
+      node.inputHashes.agent_profile_sha256 === configuration.profileSha256 &&
+      node.inputHashes.output_schema_sha256 ===
+        configuration.outputSchemaSha256 &&
+      node.inputHashes.runtime_execution_fingerprint ===
+        runtimeExecutionFingerprint &&
+      node.inputHashes.contract_version ===
+        sha256("character-designs/v1");
+    if (
+      !configurationMatches ||
+      source.characterDesignsPath === undefined ||
+      source.characterDesignsSha256 === undefined
+    ) {
+      staleSourceIds.push(source.id);
+      continue;
+    }
+    if (
+      node.outputs.length !== 1 ||
+      node.outputs[0]?.sha256 !== source.characterDesignsSha256
+    ) {
+      outputRepairs.push({
+        sourceId: source.id,
+        inputHashes: node.inputHashes as CharacterDesignInputHashes,
+        output: {
+          name: "character_designs",
+          artifactId: `artifact_character_designs_${source.id}`,
+          sha256: source.characterDesignsSha256,
+        },
+      });
+    }
+  }
+  if (staleSourceIds.length > 0 || outputRepairs.length > 0) {
+    await store.reconcileCharacterDesigns(packagePath, manifest.id, {
+      staleSourceIds,
+      outputRepairs,
+    });
+  }
+}
+
+async function resolveCharacterDesignerRuntimeExecutionFingerprint(
+  resolveRuntime: CharacterDesignerRuntimeResolver | undefined,
+  request: CharacterDesignerRuntimeResolveRequest,
+): Promise<string | null> {
+  if (resolveRuntime === undefined) {
+    return null;
+  }
+  try {
+    const { executionFingerprint } = await resolveRuntime(request);
+    return /^[a-f0-9]{64}$/u.test(executionFingerprint)
+      ? executionFingerprint
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readCharacterDesignerConfiguration(
+  packagePath: string,
+  manifest: ProjectManifest,
+): Promise<{
+  profileSha256: string;
+  outputSchemaSha256: string;
+} | null> {
+  const profiles = await readAgentProfilesDocument(packagePath);
+  const profile = profiles.document.profiles.find(
+    ({ id }) => id === manifest.agentProfileRefs.characterDesigner,
+  );
+  if (
+    profile === undefined ||
+    !profile.enabled ||
+    profile.role !== "character_designer" ||
+    profile.runner.mode !== "batch"
+  ) {
+    return null;
+  }
+  try {
+    const outputSchemaBytes = await readBoundedRegularFileBytes(
+      join(packagePath, profile.outputSchemaPath),
+      maximumAgentOutputSchemaBytes,
+    );
+    return {
+      profileSha256: sha256(JSON.stringify(profile)),
+      outputSchemaSha256: sha256(outputSchemaBytes),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -2917,11 +3967,14 @@ async function reconcileInterruptedScriptAnalysisRuns(
   manifest: ProjectManifest,
   recoveredRuns: readonly AgentRunDocument[],
 ): Promise<void> {
+  const sourceById = new Map(
+    manifest.sources.map((source) => [source.id, source]),
+  );
   for (const run of recoveredRuns) {
     if (run.role !== "script_editor" || run.sourceId === undefined) {
       continue;
     }
-    const source = manifest.sources.find(({ id }) => id === run.sourceId);
+    const source = sourceById.get(run.sourceId);
     const inputHashes = scriptAnalysisInputHashesFromRun(run);
     if (
       source === undefined ||
@@ -2957,6 +4010,56 @@ async function reconcileInterruptedScriptAnalysisRuns(
   }
 }
 
+async function reconcileInterruptedCharacterDesignRuns(
+  store: DagStateStore,
+  packagePath: string,
+  manifest: ProjectManifest,
+  recoveredRuns: readonly AgentRunDocument[],
+): Promise<void> {
+  const sourceById = new Map(
+    manifest.sources.map((source) => [source.id, source]),
+  );
+  for (const run of recoveredRuns) {
+    if (run.role !== "character_designer" || run.sourceId === undefined) {
+      continue;
+    }
+    const source = sourceById.get(run.sourceId);
+    const inputHashes = characterDesignInputHashesFromRun(run);
+    if (
+      source === undefined ||
+      source.analysisPath === undefined ||
+      source.sha256 !== run.inputHashes.source ||
+      analysisContentSha256(source.analysisPath) !== run.inputHashes.analysis ||
+      inputHashes === null
+    ) {
+      continue;
+    }
+
+    let state = await store.inspect(packagePath, manifest.id);
+    const characters = characterDesignNode(state, run.sourceId);
+    if (characters.status === "failed" || characters.status === "succeeded") {
+      continue;
+    }
+    if (characters.status !== "running") {
+      state = await store.markCharacterDesignsRunning(
+        packagePath,
+        manifest.id,
+        run.sourceId,
+        inputHashes,
+      );
+    }
+    const running = characterDesignNode(state, run.sourceId);
+    if (running.status === "running") {
+      await store.markCharacterDesignsFailed(
+        packagePath,
+        manifest.id,
+        run.sourceId,
+        dagProblemFromAgentRun(characterProblemFromAgentRun(run.problem)),
+      );
+    }
+  }
+}
+
 function scriptAnalysisInputHashesFromRun(
   run: AgentRunDocument,
 ): ScriptAnalysisInputHashes | null {
@@ -2979,12 +4082,131 @@ function scriptAnalysisInputHashesFromRun(
   return inputHashes;
 }
 
+function characterDesignInputHashesFromRun(
+  run: AgentRunDocument,
+): CharacterDesignInputHashes | null {
+  const inputHashes: CharacterDesignInputHashes = {
+    source_sha256: run.inputHashes.source ?? "",
+    analysis_sha256: run.inputHashes.analysis ?? "",
+    agent_profile_sha256: run.inputHashes.profile ?? "",
+    output_schema_sha256: run.inputHashes.outputSchema ?? "",
+    runtime_execution_fingerprint: run.inputHashes.runtime ?? "",
+    contract_version: run.inputHashes.contract ?? "",
+  };
+  if (
+    Object.values(inputHashes).some((hash) => !/^[a-f0-9]{64}$/u.test(hash)) ||
+    inputHashes.agent_profile_sha256 !== run.profileSha256 ||
+    inputHashes.output_schema_sha256 !== run.outputSchemaSha256 ||
+    inputHashes.runtime_execution_fingerprint !==
+      run.runner.executionFingerprint
+  ) {
+    return null;
+  }
+  return inputHashes;
+}
+
+function indexLatestAgentRuns(
+  runs: readonly AgentRunDocument[],
+): Map<string, AgentRunDocument> {
+  const latestByKey = new Map<string, AgentRunDocument>();
+  for (const run of runs) {
+    if (run.sourceId === undefined) {
+      continue;
+    }
+    let key: string | null = null;
+    if (run.role === "script_editor") {
+      const inputHashes = scriptAnalysisInputHashesFromRun(run);
+      if (inputHashes !== null) {
+        key = scriptAnalysisRecoveryKey(run.sourceId, inputHashes);
+      }
+    } else if (run.role === "character_designer") {
+      const inputHashes = characterDesignInputHashesFromRun(run);
+      if (inputHashes !== null) {
+        key = characterDesignRecoveryKey(run.sourceId, inputHashes);
+      }
+    }
+    if (key === null) {
+      continue;
+    }
+    const current = latestByKey.get(key);
+    if (current === undefined || compareAgentRunRecency(run, current) < 0) {
+      latestByKey.set(key, run);
+    }
+  }
+  return latestByKey;
+}
+
+function scriptAnalysisRecoveryKey(
+  sourceId: string,
+  inputHashes: Readonly<Record<string, string>>,
+): string | null {
+  if (
+    !sameScriptAnalysisInputHashes(
+      inputHashes as ScriptAnalysisInputHashes,
+      inputHashes,
+    )
+  ) {
+    return null;
+  }
+  return [
+    "script_editor",
+    sourceId,
+    inputHashes.source_sha256 ?? "",
+    inputHashes.agent_profile_sha256 ?? "",
+    inputHashes.output_schema_sha256 ?? "",
+    inputHashes.runtime_execution_fingerprint ?? "",
+    inputHashes.contract_version ?? "",
+  ].join("\0");
+}
+
+function characterDesignRecoveryKey(
+  sourceId: string,
+  inputHashes: Readonly<Record<string, string>>,
+): string | null {
+  if (
+    !sameCharacterDesignInputHashes(
+      inputHashes as CharacterDesignInputHashes,
+      inputHashes,
+    )
+  ) {
+    return null;
+  }
+  return [
+    "character_designer",
+    sourceId,
+    inputHashes.source_sha256 ?? "",
+    inputHashes.analysis_sha256 ?? "",
+    inputHashes.agent_profile_sha256 ?? "",
+    inputHashes.output_schema_sha256 ?? "",
+    inputHashes.runtime_execution_fingerprint ?? "",
+    inputHashes.contract_version ?? "",
+  ].join("\0");
+}
+
 function sameScriptAnalysisInputHashes(
   left: ScriptAnalysisInputHashes,
   right: Record<string, string>,
 ): boolean {
   const keys = [
     "agent_profile_sha256",
+    "contract_version",
+    "output_schema_sha256",
+    "runtime_execution_fingerprint",
+    "source_sha256",
+  ] as const;
+  return (
+    Object.keys(right).length === keys.length &&
+    keys.every((key) => left[key] === right[key])
+  );
+}
+
+function sameCharacterDesignInputHashes(
+  left: CharacterDesignInputHashes,
+  right: Record<string, string>,
+): boolean {
+  const keys = [
+    "agent_profile_sha256",
+    "analysis_sha256",
     "contract_version",
     "output_schema_sha256",
     "runtime_execution_fingerprint",
@@ -3017,6 +4239,38 @@ function analysisRecoveryProblem(): AgentRunProblem {
   };
 }
 
+function characterDesignRecoveryProblem(
+  messageKey: "character_designs.failed" | "character_designs.invalid" =
+    "character_designs.failed",
+): AgentRunProblem {
+  return {
+    code:
+      messageKey === "character_designs.invalid"
+        ? "character_designs.invalid"
+        : "agent.run_interrupted",
+    messageKey,
+    retryable: true,
+  };
+}
+
+function characterProblemFromAgentRun(
+  problem: AgentRunProblem | undefined,
+): AgentRunProblem {
+  if (problem === undefined) {
+    return characterDesignRecoveryProblem();
+  }
+  const messageKey =
+    problem.code === "agent.batch_cancelled" ||
+    problem.messageKey === "character_designs.cancelled"
+      ? "character_designs.cancelled"
+      : /resource_limit/u.test(problem.code)
+        ? "character_designs.resource_limit"
+        : /(?:invalid|schema|semantic)/u.test(problem.code)
+          ? "character_designs.invalid"
+          : "character_designs.failed";
+  return { ...problem, messageKey };
+}
+
 function scriptAnalysisNode(
   state: DagStateDocument,
   sourceId: string,
@@ -3028,6 +4282,21 @@ function scriptAnalysisNode(
   );
   if (node === undefined) {
     throw new Error("The Script Analysis DAG node is unavailable.");
+  }
+  return node;
+}
+
+function characterDesignNode(
+  state: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const node = state.nodes.find(
+    (candidate) =>
+      candidate.type === "characters.extract" &&
+      candidate.scope.sourceId === sourceId,
+  );
+  if (node === undefined) {
+    throw new Error("The Character Designs DAG node is unavailable.");
   }
   return node;
 }
@@ -3544,6 +4813,7 @@ async function createPackageDirectories(packagePath: string): Promise<void> {
     "sources/narration",
     "characters/references",
     "episodes",
+    "agents/outputs",
     "agents/runs",
     "agents/schemas",
     "agents/skills",
@@ -3559,22 +4829,42 @@ async function createPackageDirectories(packagePath: string): Promise<void> {
   );
 }
 
-async function ensureDefaultAgentProfiles(packagePath: string): Promise<void> {
+async function ensureDefaultAgentProfiles(
+  packagePath: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<void> {
   const agentsPath = join(packagePath, "agents");
   const schemasPath = join(agentsPath, "schemas");
   const skillsPath = join(agentsPath, "skills");
+  const outputsPath = join(agentsPath, "outputs");
   const profilesPath = join(packagePath, "agents/profiles.json");
   await ensureRealDirectory(agentsPath);
   await ensureRealDirectory(schemasPath);
   await ensureRealDirectory(skillsPath);
+  await createOrVerifyRealDirectory(outputsPath);
 
   const profilesExist = await realFileExists(profilesPath);
-  await discoverProjectSkills(packagePath);
+  const discoveredSkills = await discoverProjectSkills(packagePath);
   const schemaMigrations =
     await planKnownBundledAgentSchemaMigrations(packagePath);
   if (profilesExist) {
-    await readAgentProfilesDocument(packagePath);
-    await applyKnownBundledAgentSchemaMigrations(schemaMigrations);
+    const profiles = await readAgentProfilesDocument(packagePath);
+    const characterDesignerMigration =
+      await planHistoricalBundledCharacterDesignerMigration(
+        packagePath,
+        profiles,
+        discoveredSkills,
+      );
+    await applyKnownBundledAgentSchemaMigrations(
+      packagePath,
+      schemaMigrations,
+      boundary,
+    );
+    await applyHistoricalBundledCharacterDesignerMigration(
+      packagePath,
+      characterDesignerMigration,
+      boundary,
+    );
     return;
   }
 
@@ -3605,7 +4895,11 @@ async function ensureDefaultAgentProfiles(packagePath: string): Promise<void> {
     profilesPath,
     serializeBoundedAgentProfilesDocument(document),
   );
-  await applyKnownBundledAgentSchemaMigrations(schemaMigrations);
+  await applyKnownBundledAgentSchemaMigrations(
+    packagePath,
+    schemaMigrations,
+    boundary,
+  );
 }
 
 const historicalBundledAgentSchemaSemanticHashes: Readonly<
@@ -3670,6 +4964,349 @@ function canonicalJsonValue(value: unknown): string {
     .join(",")}}`;
 }
 
+const historicalBundledCharacterDesignerSchemaSemanticSha256 =
+  "49b6e1ccd098a749574ad50a1fbd5db48258cc60229ec68104c98f227253c802";
+const historicalBundledCharacterDesignerSkillSha256 =
+  "d5f56ddee633453fd2d2f31fb7608380db4f0b34f4985a4de73d0d711ec9557f";
+const historicalBundledCharacterDesignerSkillPackageSha256 =
+  "fab398e893c51f98b42d4caa4a3ca26218163f34688ea952bb678dee1b8295b1";
+
+const historicalBundledCharacterDesignerProfile: AgentProfile = {
+  id: "agent_profile_character_designer",
+  label: "主角设计",
+  role: "character_designer",
+  enabled: true,
+  runner: {
+    kind: "codex",
+    installationId: "cli_installation_codex_default",
+    mode: "batch",
+    workingDirectoryPolicy: "isolated_stage",
+    structuredOutput: "jsonl_and_schema",
+    sessionResume: false,
+  },
+  model: {
+    strategy: "provider_default",
+    reasoningEffort: "provider_default",
+  },
+  skills: [
+    {
+      id: "staticcomic-character-designer",
+      sha256: historicalBundledCharacterDesignerSkillPackageSha256,
+      invocation: "explicit",
+    },
+  ],
+  promptTemplate:
+    "提取主角、主角状态和 Text Identity，严格按输出 Schema 返回。",
+  outputSchemaPath: "agents/schemas/character-designs.schema.json",
+  permissions: {
+    filesystem: "stage_workspace_write",
+    network: "provider_only",
+  },
+  secretSlotIds: [],
+  timeoutSeconds: 600,
+  retryLimit: 1,
+  userEditable: true,
+};
+
+interface BundledCharacterDesignerMigration {
+  schema: BundledAgentSchemaMigration;
+  skill: BundledAgentSchemaMigration;
+  profiles: BundledAgentSchemaMigration;
+  expectedSkillPackageSha256: string;
+}
+
+async function planHistoricalBundledCharacterDesignerMigration(
+  packagePath: string,
+  loadedProfiles: LoadedAgentProfiles,
+  discoveredSkills: readonly ProjectSkill[],
+): Promise<BundledCharacterDesignerMigration | null> {
+  const schemaFile = defaultAgentSchemaFiles.find(
+    ({ relativePath }) =>
+      relativePath === "agents/schemas/character-designs.schema.json",
+  );
+  const skillFile = defaultProjectSkillFiles.find(
+    ({ relativePath }) =>
+      relativePath ===
+      "agents/skills/staticcomic-character-designer/SKILL.md",
+  );
+  if (schemaFile === undefined || skillFile === undefined) {
+    return null;
+  }
+
+  const schemaPath = join(packagePath, schemaFile.relativePath);
+  const skillPath = join(packagePath, skillFile.relativePath);
+  const profilesPath = join(packagePath, "agents/profiles.json");
+  const [schemaBytes, skillBytes, profilesBytes] = await Promise.all([
+    readBoundedRegularFileBytes(
+      schemaPath,
+      maximumAgentOutputSchemaBytes,
+    ),
+    readBoundedRegularFileBytes(skillPath, maximumAgentOutputSchemaBytes),
+    readBoundedRegularFileBytes(profilesPath, maximumAgentProfilesBytes),
+  ]);
+  const profileIndex = loadedProfiles.document.profiles.findIndex(
+    ({ id }) => id === historicalBundledCharacterDesignerProfile.id,
+  );
+  const profile = loadedProfiles.document.profiles[profileIndex];
+  const discoveredSkill = discoveredSkills.find(
+    ({ id }) => id === "staticcomic-character-designer",
+  );
+  if (
+    agentSchemaSemanticSha256(schemaBytes.toString("utf8")) !==
+      historicalBundledCharacterDesignerSchemaSemanticSha256 ||
+    sha256(skillBytes) !== historicalBundledCharacterDesignerSkillSha256 ||
+    discoveredSkill?.sha256 !==
+      historicalBundledCharacterDesignerSkillPackageSha256 ||
+    profile === undefined ||
+    canonicalJsonValue(profile) !==
+      canonicalJsonValue(historicalBundledCharacterDesignerProfile) ||
+    sha256(profilesBytes) !== loadedProfiles.revision
+  ) {
+    return null;
+  }
+
+  const expectedSkillPackageSha256 = bundledSingleFileSkillPackageSha256(
+    "SKILL.md",
+    skillFile.contents,
+  );
+  const updatedProfiles: AgentProfilesDocument = {
+    schemaVersion: 1,
+    profiles: loadedProfiles.document.profiles.map((candidate, index) =>
+      index === profileIndex
+        ? {
+            ...candidate,
+            skills: candidate.skills.map((binding) =>
+              binding.id === "staticcomic-character-designer"
+                ? { ...binding, sha256: expectedSkillPackageSha256 }
+                : binding,
+            ),
+          }
+        : candidate,
+    ),
+  };
+  if (!isAgentProfilesDocument(updatedProfiles)) {
+    throw new Error(
+      "The migrated Character Designer Agent Profile is invalid.",
+    );
+  }
+
+  const schemaSha256 = sha256(schemaBytes);
+  const skillSha256 = sha256(skillBytes);
+  const profilesSha256 = sha256(profilesBytes);
+  const migration: BundledCharacterDesignerMigration = {
+    schema: {
+      absolutePath: schemaPath,
+      backupPath: `${schemaPath}.backup-${schemaSha256}`,
+      originalBytes: schemaBytes,
+      originalSha256: schemaSha256,
+      upgrade: schemaFile.contents,
+    },
+    skill: {
+      absolutePath: skillPath,
+      backupPath: join(
+        packagePath,
+        "agents",
+        `staticcomic-character-designer.SKILL.md.backup-${skillSha256}`,
+      ),
+      originalBytes: skillBytes,
+      originalSha256: skillSha256,
+      upgrade: skillFile.contents,
+    },
+    profiles: {
+      absolutePath: profilesPath,
+      backupPath: `${profilesPath}.backup-${profilesSha256}`,
+      originalBytes: profilesBytes,
+      originalSha256: profilesSha256,
+      upgrade: serializeBoundedAgentProfilesDocument(updatedProfiles),
+    },
+    expectedSkillPackageSha256,
+  };
+  await Promise.all(
+    [migration.schema, migration.skill, migration.profiles].map((file) =>
+      assertCompatibleSchemaMigrationBackup(file),
+    ),
+  );
+  return migration;
+}
+
+function bundledSingleFileSkillPackageSha256(
+  relativePath: string,
+  contents: string,
+): string {
+  const relativePathBytes = Buffer.from(relativePath, "utf8");
+  const relativePathLength = Buffer.alloc(4);
+  relativePathLength.writeUInt32BE(relativePathBytes.byteLength);
+  const contentLength = Buffer.alloc(8);
+  contentLength.writeBigUInt64BE(BigInt(Buffer.byteLength(contents, "utf8")));
+  return createHash("sha256")
+    .update("staticcomic-skill-package-v1\0", "utf8")
+    .update(relativePathLength)
+    .update(relativePathBytes)
+    .update(contentLength)
+    .update(contents, "utf8")
+    .digest("hex");
+}
+
+async function applyHistoricalBundledCharacterDesignerMigration(
+  packagePath: string,
+  migration: BundledCharacterDesignerMigration | null,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<void> {
+  if (migration === null) {
+    return;
+  }
+  const files = [migration.schema, migration.skill, migration.profiles];
+  const attempted: BundledAgentSchemaMigration[] = [];
+  const createdBackups: CreatedSchemaMigrationBackup[] = [];
+  try {
+    await Promise.all(files.map(assertSchemaMigrationSourceUnchanged));
+    for (const file of files) {
+      const created = await createSchemaMigrationBackup(
+        packagePath,
+        file,
+        boundary,
+      );
+      if (created !== null) {
+        createdBackups.push(created);
+      }
+    }
+
+    await beforeBundledAgentMigrationWrite(
+      packagePath,
+      migration.schema,
+      "upgrade",
+      boundary,
+    );
+    await assertSchemaMigrationSourceUnchanged(migration.schema);
+    attempted.push(migration.schema);
+    await conditionallyPublishBundledAgentMigrationFile(
+      packagePath,
+      migration.schema,
+      "upgrade",
+      maximumAgentOutputSchemaBytes,
+      boundary,
+      async (temporaryPath) => {
+        const serialized = await readBoundedRegularFileUtf8(
+          temporaryPath,
+          maximumAgentOutputSchemaBytes,
+        );
+        if (
+          serialized !== migration.schema.upgrade ||
+          !isValidAgentOutputSchemaDocument(serialized)
+        ) {
+          throw new Error(
+            "The migrated Character Designer output Schema is invalid.",
+          );
+        }
+      },
+    );
+
+    await beforeBundledAgentMigrationWrite(
+      packagePath,
+      migration.skill,
+      "upgrade",
+      boundary,
+    );
+    await assertSchemaMigrationSourceUnchanged(migration.skill);
+    attempted.push(migration.skill);
+    await conditionallyPublishBundledAgentMigrationFile(
+      packagePath,
+      migration.skill,
+      "upgrade",
+      maximumAgentOutputSchemaBytes,
+      boundary,
+      async (temporaryPath) => {
+        const serialized = await readBoundedRegularFileUtf8(
+          temporaryPath,
+          maximumAgentOutputSchemaBytes,
+        );
+        if (serialized !== migration.skill.upgrade) {
+          throw new Error("The migrated Character Designer Skill is invalid.");
+        }
+      },
+    );
+
+    await beforeBundledAgentMigrationWrite(
+      packagePath,
+      migration.profiles,
+      "upgrade",
+      boundary,
+    );
+    await assertSchemaMigrationSourceUnchanged(migration.profiles);
+    attempted.push(migration.profiles);
+    await conditionallyPublishBundledAgentMigrationFile(
+      packagePath,
+      migration.profiles,
+      "upgrade",
+      maximumAgentProfilesBytes,
+      boundary,
+      async (temporaryPath) => {
+        const serialized = await readBoundedRegularFileUtf8(
+          temporaryPath,
+          maximumAgentProfilesBytes,
+        );
+        const value: unknown = JSON.parse(serialized);
+        if (
+          serialized !== migration.profiles.upgrade ||
+          !isAgentProfilesDocument(value)
+        ) {
+          throw new Error(
+            "The migrated Character Designer Agent Profile is invalid.",
+          );
+        }
+      },
+    );
+
+    const migratedSkill = (await discoverProjectSkills(packagePath)).find(
+      ({ id }) => id === "staticcomic-character-designer",
+    );
+    const migratedProfiles = await readAgentProfilesDocument(packagePath);
+    const migratedProfile = migratedProfiles.document.profiles.find(
+      ({ id }) => id === "agent_profile_character_designer",
+    );
+    if (
+      migratedSkill?.sha256 !== migration.expectedSkillPackageSha256 ||
+      migratedProfile?.skills.length !== 1 ||
+      migratedProfile.skills[0]?.sha256 !==
+        migration.expectedSkillPackageSha256
+    ) {
+      throw new Error(
+        "The migrated Character Designer Skill binding is inconsistent.",
+      );
+    }
+  } catch (error) {
+    const sourceRollbackErrors: unknown[] = [];
+    for (const file of attempted.reverse()) {
+      try {
+        await rollbackBundledAgentMigrationFile(packagePath, file, boundary);
+      } catch (rollbackError) {
+        sourceRollbackErrors.push(rollbackError);
+      }
+    }
+    const backupCleanupErrors: unknown[] = [];
+    if (
+      sourceRollbackErrors.length === 0 &&
+      !(error instanceof BundledAgentMigrationConflict)
+    ) {
+      for (const created of createdBackups.reverse()) {
+        try {
+          await removeCreatedSchemaMigrationBackup(created);
+        } catch (rollbackError) {
+          backupCleanupErrors.push(rollbackError);
+        }
+      }
+    }
+    const rollbackErrors = [...sourceRollbackErrors, ...backupCleanupErrors];
+    if (rollbackErrors.length > 0) {
+      throw new AggregateError(
+        [error, ...rollbackErrors],
+        "Character Designer bundle migration could not be rolled back.",
+      );
+    }
+    throw error;
+  }
+}
+
 async function planKnownBundledAgentSchemaMigrations(
   packagePath: string,
 ): Promise<BundledAgentSchemaMigration[]> {
@@ -3704,20 +5341,37 @@ async function planKnownBundledAgentSchemaMigrations(
 }
 
 async function applyKnownBundledAgentSchemaMigrations(
+  packagePath: string,
   migrations: BundledAgentSchemaMigration[],
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
 ): Promise<void> {
   const attempted: BundledAgentSchemaMigration[] = [];
-  const createdBackups: BundledAgentSchemaMigration[] = [];
+  const createdBackups: CreatedSchemaMigrationBackup[] = [];
   try {
     for (const migration of migrations) {
       await assertSchemaMigrationSourceUnchanged(migration);
-      if (await createSchemaMigrationBackup(migration)) {
-        createdBackups.push(migration);
+      const created = await createSchemaMigrationBackup(
+        packagePath,
+        migration,
+        boundary,
+      );
+      if (created !== null) {
+        createdBackups.push(created);
       }
+      await beforeBundledAgentMigrationWrite(
+        packagePath,
+        migration,
+        "upgrade",
+        boundary,
+      );
+      await assertSchemaMigrationSourceUnchanged(migration);
       attempted.push(migration);
-      await atomicWriteFile(
-        migration.absolutePath,
-        migration.upgrade,
+      await conditionallyPublishBundledAgentMigrationFile(
+        packagePath,
+        migration,
+        "upgrade",
+        maximumAgentOutputSchemaBytes,
+        boundary,
         async (temporaryPath) => {
           const serialized = await readBoundedRegularFileUtf8(
             temporaryPath,
@@ -3736,17 +5390,23 @@ async function applyKnownBundledAgentSchemaMigrations(
     const sourceRollbackErrors: unknown[] = [];
     for (const migration of attempted.reverse()) {
       try {
-        await atomicWriteFile(migration.absolutePath, migration.originalBytes);
+        await rollbackBundledAgentMigrationFile(
+          packagePath,
+          migration,
+          boundary,
+        );
       } catch (rollbackError) {
         sourceRollbackErrors.push(rollbackError);
       }
     }
     const backupCleanupErrors: unknown[] = [];
-    if (sourceRollbackErrors.length === 0) {
-      for (const migration of createdBackups.reverse()) {
+    if (
+      sourceRollbackErrors.length === 0 &&
+      !(error instanceof BundledAgentMigrationConflict)
+    ) {
+      for (const created of createdBackups.reverse()) {
         try {
-          await unlinkIfPresent(migration.backupPath);
-          await syncDirectory(dirname(migration.backupPath));
+          await removeCreatedSchemaMigrationBackup(created);
         } catch (rollbackError) {
           backupCleanupErrors.push(rollbackError);
         }
@@ -3769,6 +5429,564 @@ interface BundledAgentSchemaMigration {
   originalBytes: Buffer;
   originalSha256: string;
   upgrade: string;
+}
+
+interface CreatedSchemaMigrationBackup {
+  migration: BundledAgentSchemaMigration;
+  identity: CreatedFileIdentity;
+  directoryIdentities: readonly SourceStorageDirectoryIdentity[];
+}
+
+class BundledAgentMigrationConflict extends Error {
+  constructor(readonly recoveryRelativePath?: string, options?: ErrorOptions) {
+    super(
+      recoveryRelativePath === undefined
+        ? "A bundled Agent asset changed while it was being migrated."
+        : `A bundled Agent asset changed while it was being migrated; recover it from ${recoveryRelativePath}.`,
+      options,
+    );
+    this.name = "BundledAgentMigrationConflict";
+  }
+}
+
+async function conditionallyPublishBundledAgentMigrationFile(
+  packagePath: string,
+  migration: BundledAgentSchemaMigration,
+  phase: "upgrade" | "rollback",
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  validateReplacement: (temporaryPath: string) => Promise<void>,
+): Promise<void> {
+  const targetPath = migration.absolutePath;
+  const targetRelativePath = projectStorageRelativePath(packagePath, targetPath);
+  const directory = dirname(targetPath);
+  const identities = await captureProjectStorageDirectoryIdentities(
+    packagePath,
+    targetPath,
+  );
+  const expectedBytes =
+    phase === "upgrade"
+      ? migration.originalBytes
+      : Buffer.from(migration.upgrade, "utf8");
+  const replacementBytes =
+    phase === "upgrade"
+      ? Buffer.from(migration.upgrade, "utf8")
+      : migration.originalBytes;
+  if (
+    expectedBytes.byteLength > maximumBytes ||
+    replacementBytes.byteLength > maximumBytes
+  ) {
+    throw new BoundedRegularFileProblem("too_large");
+  }
+
+  const temporaryPath = join(
+    directory,
+    `.${basename(targetPath)}.migration-stage-${randomUUID()}`,
+  );
+  const guardPath = join(
+    directory,
+    `.${basename(targetPath).slice(0, 120)}.migration-recovery-${randomUUID()}`,
+  );
+  const recoveryRelativePath = projectStorageRelativePath(
+    packagePath,
+    guardPath,
+  );
+  let temporaryHandle: FileHandle | null = null;
+  let temporaryIdentity: CreatedFileIdentity | null = null;
+  let guardHandle: FileHandle | null = null;
+  let guardIdentity: CreatedFileIdentity | null = null;
+  let guardCaptured = false;
+  let publishedIdentity: CreatedFileIdentity | null = null;
+
+  const cleanupOwnedMigrationPath = (
+    path: string,
+    expected: CreatedFileIdentity,
+    expectedOwnedBytes?: Buffer,
+    ownedMaximumBytes = Number.MAX_SAFE_INTEGER,
+    retainIsolated = false,
+  ): Promise<boolean> =>
+    unlinkCreatedFileIfIdentityMatches(
+      path,
+      expected,
+      expectedOwnedBytes,
+      ownedMaximumBytes,
+      async () => {
+        await boundary.beforeProjectStoragePathOperation?.({
+          operation: "cleanup",
+          purpose: "agent_migration",
+          phase,
+          relativePath: projectStorageRelativePath(packagePath, path),
+        });
+      },
+      async () => {
+        await boundary.beforeProjectStoragePathOperation?.({
+          operation: "cleanup_verify",
+          purpose: "agent_migration",
+          phase,
+          relativePath: projectStorageRelativePath(packagePath, path),
+        });
+      },
+      retainIsolated,
+      retainIsolated ? join(packagePath, "agents") : undefined,
+    );
+
+  const recoverCapturedAuthority = async (): Promise<void> => {
+    if (!guardCaptured || guardIdentity === null) {
+      return;
+    }
+    await assertStorageDirectoryIdentities(identities);
+    if (
+      (await readCreatedRegularFileBytes(
+        guardPath,
+        maximumBytes,
+        guardIdentity,
+      )) === null
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    if (publishedIdentity !== null) {
+      const publishedBytes = await readCreatedRegularFileBytes(
+        targetPath,
+        maximumBytes,
+        publishedIdentity,
+      );
+      if (publishedBytes === null || !publishedBytes.equals(replacementBytes)) {
+        throw new BundledAgentMigrationConflict(recoveryRelativePath);
+      }
+      if (
+        !(await cleanupOwnedMigrationPath(
+          targetPath,
+          publishedIdentity,
+          replacementBytes,
+          maximumBytes,
+          true,
+        ))
+      ) {
+        throw new BundledAgentMigrationConflict(recoveryRelativePath);
+      }
+      publishedIdentity = null;
+    } else if ((await lstatBigIntIfPresent(targetPath)) !== null) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    await assertStorageDirectoryIdentities(identities);
+    if (
+      (await readCreatedRegularFileBytes(
+        guardPath,
+        maximumBytes,
+        guardIdentity,
+      )) === null
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    try {
+      await link(guardPath, targetPath);
+    } catch (error) {
+      if (isExistingPathError(error)) {
+        throw new BundledAgentMigrationConflict(recoveryRelativePath, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    await assertStorageDirectoryIdentities(identities);
+    const restored = await lstat(targetPath, { bigint: true });
+    if (
+      restored.isSymbolicLink() ||
+      !restored.isFile() ||
+      restored.dev !== guardIdentity.device ||
+      restored.ino !== guardIdentity.inode ||
+      !(await cleanupOwnedMigrationPath(
+        guardPath,
+        guardIdentity,
+        expectedBytes,
+        maximumBytes,
+        true,
+      ))
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    guardCaptured = false;
+    guardIdentity = null;
+    await syncDirectory(directory);
+  };
+
+  try {
+    temporaryHandle = await open(temporaryPath, "wx");
+    const openedTemporaryMetadata = await temporaryHandle.stat({ bigint: true });
+    if (!openedTemporaryMetadata.isFile() || openedTemporaryMetadata.nlink !== 1n) {
+      throw new BundledAgentMigrationConflict();
+    }
+    temporaryIdentity = {
+      created: true,
+      device: openedTemporaryMetadata.dev,
+      inode: openedTemporaryMetadata.ino,
+    };
+    await temporaryHandle.writeFile(replacementBytes);
+    await temporaryHandle.sync();
+    const temporaryMetadata = await temporaryHandle.stat({ bigint: true });
+    if (
+      !temporaryMetadata.isFile() ||
+      temporaryMetadata.nlink !== 1n ||
+      temporaryMetadata.dev !== temporaryIdentity.device ||
+      temporaryMetadata.ino !== temporaryIdentity.inode
+    ) {
+      throw new BundledAgentMigrationConflict();
+    }
+    await temporaryHandle.close();
+    temporaryHandle = null;
+    await validateReplacement(temporaryPath);
+    await assertStorageDirectoryIdentities(identities);
+
+    guardHandle = await open(guardPath, "wx");
+    const openedGuardMetadata = await guardHandle.stat({ bigint: true });
+    if (!openedGuardMetadata.isFile() || openedGuardMetadata.nlink !== 1n) {
+      throw new BundledAgentMigrationConflict();
+    }
+    guardIdentity = {
+      created: true,
+      device: openedGuardMetadata.dev,
+      inode: openedGuardMetadata.ino,
+    };
+    await guardHandle.sync();
+    const guardPlaceholderMetadata = await guardHandle.stat({ bigint: true });
+    if (
+      !guardPlaceholderMetadata.isFile() ||
+      guardPlaceholderMetadata.nlink !== 1n ||
+      guardPlaceholderMetadata.dev !== guardIdentity.device ||
+      guardPlaceholderMetadata.ino !== guardIdentity.inode
+    ) {
+      throw new BundledAgentMigrationConflict();
+    }
+    await guardHandle.close();
+    guardHandle = null;
+    await syncDirectory(directory);
+    await assertStorageDirectoryIdentities(identities);
+    await boundary.beforeProjectStoragePathOperation?.({
+      operation: "rename",
+      purpose: "agent_migration",
+      phase,
+      relativePath: targetRelativePath,
+    });
+    await assertStorageDirectoryIdentities(identities);
+    if (
+      (await readCreatedRegularFileBytes(guardPath, 0, guardIdentity)) === null
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    await rename(targetPath, guardPath);
+    guardCaptured = true;
+    const capturedMetadata = await lstat(guardPath, { bigint: true });
+    if (
+      capturedMetadata.isSymbolicLink() ||
+      !capturedMetadata.isFile() ||
+      capturedMetadata.nlink !== 1n
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    guardIdentity = {
+      created: false,
+      device: capturedMetadata.dev,
+      inode: capturedMetadata.ino,
+    };
+    await assertStorageDirectoryIdentities(identities);
+
+    const capturedBytes = await readBoundedRegularFileBytes(
+      guardPath,
+      maximumBytes,
+      { requireSingleLink: true },
+    );
+    if (!capturedBytes.equals(expectedBytes)) {
+      throw new BundledAgentMigrationConflict();
+    }
+
+    await assertStorageDirectoryIdentities(identities);
+    await boundary.beforeProjectStoragePathOperation?.({
+      operation: "link",
+      purpose: "agent_migration",
+      phase,
+      relativePath: targetRelativePath,
+    });
+    await assertStorageDirectoryIdentities(identities);
+    if (
+      temporaryIdentity === null ||
+      !(
+        await readCreatedRegularFileBytes(
+          temporaryPath,
+          maximumBytes,
+          temporaryIdentity,
+        )
+      )?.equals(replacementBytes)
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    try {
+      await link(temporaryPath, targetPath);
+      publishedIdentity = temporaryIdentity;
+    } catch (error) {
+      if (isExistingPathError(error)) {
+        throw new BundledAgentMigrationConflict(recoveryRelativePath, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    if (
+      temporaryIdentity === null ||
+      !(await cleanupOwnedMigrationPath(
+        temporaryPath,
+        temporaryIdentity,
+        replacementBytes,
+        maximumBytes,
+      ))
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    temporaryIdentity = null;
+    await boundary.beforeProjectStoragePathOperation?.({
+      operation: "verify",
+      purpose: "agent_migration",
+      phase,
+      relativePath: targetRelativePath,
+    });
+    await assertStorageDirectoryIdentities(identities);
+    const publishedBytes = await readBoundedRegularFileBytes(
+      targetPath,
+      maximumBytes,
+      { requireSingleLink: true },
+    );
+    if (!publishedBytes.equals(replacementBytes)) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    if (
+      guardIdentity === null ||
+      !(await cleanupOwnedMigrationPath(
+        guardPath,
+        guardIdentity,
+        expectedBytes,
+        maximumBytes,
+        true,
+      ))
+    ) {
+      throw new BundledAgentMigrationConflict(recoveryRelativePath);
+    }
+    guardCaptured = false;
+    guardIdentity = null;
+    await syncDirectory(directory);
+  } catch (error) {
+    const recoveryErrors: unknown[] = [];
+    try {
+      await temporaryHandle?.close();
+    } catch (closeError) {
+      recoveryErrors.push(closeError);
+    }
+    temporaryHandle = null;
+    if (temporaryIdentity !== null) {
+      try {
+        if (
+          !(await cleanupOwnedMigrationPath(
+            temporaryPath,
+            temporaryIdentity,
+            replacementBytes,
+            maximumBytes,
+          ))
+        ) {
+          throw new BundledAgentMigrationConflict(
+            projectStorageRelativePath(packagePath, temporaryPath),
+          );
+        }
+        temporaryIdentity = null;
+      } catch (cleanupError) {
+        recoveryErrors.push(cleanupError);
+      }
+    }
+    try {
+      await guardHandle?.close();
+    } catch (closeError) {
+      recoveryErrors.push(closeError);
+    }
+    guardHandle = null;
+    if (guardCaptured) {
+      try {
+        await recoverCapturedAuthority();
+      } catch (recoveryError) {
+        recoveryErrors.push(recoveryError);
+      }
+    } else if (guardIdentity !== null) {
+      try {
+        if (
+          !(await cleanupOwnedMigrationPath(
+            guardPath,
+            guardIdentity,
+            Buffer.alloc(0),
+            0,
+          ))
+        ) {
+          throw new BundledAgentMigrationConflict(recoveryRelativePath);
+        }
+        guardIdentity = null;
+      } catch (cleanupError) {
+        recoveryErrors.push(cleanupError);
+      }
+    }
+    if (recoveryErrors.length > 0) {
+      throw new BundledAgentMigrationConflict(
+        recoveryRelativePath,
+        {
+          cause: new AggregateError(
+            [error, ...recoveryErrors],
+            `Bundled Agent migration recovery is retained at ${recoveryRelativePath}.`,
+          ),
+        },
+      );
+    }
+    throw error;
+  } finally {
+    await temporaryHandle?.close();
+    await guardHandle?.close();
+  }
+}
+
+async function readCreatedRegularFileBytes(
+  path: string,
+  maximumBytes: number,
+  expected: CreatedFileIdentity,
+  requiredLinkCount?: bigint,
+): Promise<Buffer | null> {
+  const before = await lstatBigIntIfPresent(path);
+  if (
+    before === null ||
+    before.isSymbolicLink() ||
+    !before.isFile() ||
+    before.dev !== expected.device ||
+    before.ino !== expected.inode ||
+    (requiredLinkCount !== undefined && before.nlink !== requiredLinkCount)
+  ) {
+    return null;
+  }
+  const bytes = await readBoundedRegularFileBytes(path, maximumBytes);
+  const after = await lstatBigIntIfPresent(path);
+  if (
+    after === null ||
+    after.isSymbolicLink() ||
+    !after.isFile() ||
+    after.dev !== expected.device ||
+    after.ino !== expected.inode ||
+    (requiredLinkCount !== undefined && after.nlink !== requiredLinkCount)
+  ) {
+    return null;
+  }
+  return bytes;
+}
+
+async function unlinkCreatedFileIfIdentityMatches(
+  path: string,
+  expected: CreatedFileIdentity,
+  expectedBytes?: Buffer,
+  maximumBytes = Number.MAX_SAFE_INTEGER,
+  beforePathRemoval?: () => Promise<void>,
+  afterIsolationVerified?: () => Promise<void>,
+  retainIsolated = false,
+  recoveryDirectory?: string,
+): Promise<boolean> {
+  const metadata = await lstatBigIntIfPresent(path);
+  if (metadata === null) {
+    return true;
+  }
+  if (
+    metadata.isSymbolicLink() ||
+    !metadata.isFile() ||
+    metadata.dev !== expected.device ||
+    metadata.ino !== expected.inode
+  ) {
+    return false;
+  }
+  if (expectedBytes !== undefined) {
+    const currentBytes = await readCreatedRegularFileBytes(
+      path,
+      maximumBytes,
+      expected,
+    );
+    if (currentBytes === null || !currentBytes.equals(expectedBytes)) {
+      return false;
+    }
+  }
+  const latest = await lstatBigIntIfPresent(path);
+  if (
+    latest === null ||
+    latest.isSymbolicLink() ||
+    !latest.isFile() ||
+    latest.dev !== expected.device ||
+    latest.ino !== expected.inode
+  ) {
+    return false;
+  }
+  await beforePathRemoval?.();
+  const directory = dirname(path);
+  const isolationDirectory = recoveryDirectory ?? directory;
+  if (recoveryDirectory !== undefined) {
+    await assertRealDirectory(isolationDirectory);
+  }
+  const recoveryPath = join(
+    isolationDirectory,
+    recoveryDirectory === undefined
+      ? `.${basename(path).slice(0, 120)}.cleanup-recovery-${randomUUID()}`
+      : `.cleanup-recovery-${sha256(path).slice(0, 16)}-${randomUUID()}`,
+  );
+  try {
+    await rename(path, recoveryPath);
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return (await lstatBigIntIfPresent(path)) === null;
+    }
+    throw error;
+  }
+  await syncDirectory(directory);
+  if (isolationDirectory !== directory) {
+    await syncDirectory(isolationDirectory);
+  }
+  const isolatedBytes = await readCreatedRegularFileBytes(
+    recoveryPath,
+    maximumBytes,
+    expected,
+  );
+  const isolatedMatches =
+    isolatedBytes !== null &&
+    (expectedBytes === undefined || isolatedBytes.equals(expectedBytes));
+  const restoreIsolatedPath = async (): Promise<boolean> => {
+    try {
+      await link(recoveryPath, path);
+      await syncDirectory(directory);
+    } catch (error) {
+      if (!isExistingPathError(error)) {
+        throw new AggregateError(
+          [error],
+          `A concurrent file is retained at ${recoveryPath}.`,
+        );
+      }
+    }
+    return false;
+  };
+  if (!isolatedMatches) {
+    return restoreIsolatedPath();
+  }
+  await afterIsolationVerified?.();
+  const finalIsolatedBytes = await readCreatedRegularFileBytes(
+    recoveryPath,
+    maximumBytes,
+    expected,
+  );
+  if (
+    finalIsolatedBytes === null ||
+    (expectedBytes !== undefined && !finalIsolatedBytes.equals(expectedBytes))
+  ) {
+    return restoreIsolatedPath();
+  }
+  if (retainIsolated) {
+    return true;
+  }
+  await unlink(recoveryPath);
+  await syncDirectory(isolationDirectory);
+  return true;
 }
 
 async function assertCompatibleSchemaMigrationBackup(
@@ -3799,49 +6017,196 @@ async function assertSchemaMigrationSourceUnchanged(
     maximumAgentOutputSchemaBytes,
   );
   if (sha256(currentBytes) !== migration.originalSha256) {
-    throw new Error("The Agent output Schema changed during migration.");
+    throw new BundledAgentMigrationConflict();
   }
 }
 
-async function createSchemaMigrationBackup(
+async function beforeBundledAgentMigrationWrite(
+  packagePath: string,
   migration: BundledAgentSchemaMigration,
-): Promise<boolean> {
-  if (await assertCompatibleSchemaMigrationBackup(migration)) {
-    return false;
+  phase: "upgrade" | "rollback",
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<void> {
+  const relativePath = relative(packagePath, migration.absolutePath).replaceAll(
+    "\\",
+    "/",
+  );
+  if (
+    relativePath.length === 0 ||
+    relativePath === ".." ||
+    relativePath.startsWith("../")
+  ) {
+    throw new BundledAgentMigrationConflict();
   }
-  try {
-    await link(migration.absolutePath, migration.backupPath);
-  } catch (error) {
-    if (isExistingPathError(error)) {
-      await assertCompatibleSchemaMigrationBackup(migration);
-      return false;
-    }
-    if (!isHardLinkUnavailableError(error)) {
-      throw error;
-    }
-    try {
-      await copyFile(
-        migration.absolutePath,
-        migration.backupPath,
-        fileSystemConstants.COPYFILE_EXCL,
+  await boundary.beforeBundledAgentMigrationWrite?.({ phase, relativePath });
+}
+
+async function rollbackBundledAgentMigrationFile(
+  packagePath: string,
+  migration: BundledAgentSchemaMigration,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<void> {
+  await beforeBundledAgentMigrationWrite(
+    packagePath,
+    migration,
+    "rollback",
+    boundary,
+  );
+  const currentBytes = await readBoundedRegularFileBytes(
+    migration.absolutePath,
+    maximumAgentOutputSchemaBytes,
+  );
+  if (sha256(currentBytes) === migration.originalSha256) {
+    return;
+  }
+  if (!currentBytes.equals(Buffer.from(migration.upgrade, "utf8"))) {
+    throw new BundledAgentMigrationConflict();
+  }
+  await conditionallyPublishBundledAgentMigrationFile(
+    packagePath,
+    migration,
+    "rollback",
+    maximumAgentOutputSchemaBytes,
+    boundary,
+    async (temporaryPath) => {
+      const restoredBytes = await readBoundedRegularFileBytes(
+        temporaryPath,
+        maximumAgentOutputSchemaBytes,
       );
-    } catch (copyError) {
-      if (isExistingPathError(copyError)) {
-        await assertCompatibleSchemaMigrationBackup(migration);
-        return false;
+      if (!restoredBytes.equals(migration.originalBytes)) {
+        throw new BundledAgentMigrationConflict();
       }
-      throw copyError;
-    }
+    },
+  );
+}
+
+async function createSchemaMigrationBackup(
+  packagePath: string,
+  migration: BundledAgentSchemaMigration,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<CreatedSchemaMigrationBackup | null> {
+  if (await assertCompatibleSchemaMigrationBackup(migration)) {
+    return null;
   }
+  const identityGroups = await Promise.all([
+    captureProjectStorageDirectoryIdentities(
+      packagePath,
+      migration.absolutePath,
+    ),
+    captureProjectStorageDirectoryIdentities(packagePath, migration.backupPath),
+  ]);
+  const identityByPath = new Map<string, SourceStorageDirectoryIdentity>();
+  for (const identity of identityGroups.flat()) {
+    const existing = identityByPath.get(identity.path);
+    if (
+      existing !== undefined &&
+      (existing.dev !== identity.dev || existing.ino !== identity.ino)
+    ) {
+      throw new BundledAgentMigrationConflict();
+    }
+    identityByPath.set(identity.path, identity);
+  }
+  const directoryIdentities = [...identityByPath.values()];
+  const backupRelativePath = projectStorageRelativePath(
+    packagePath,
+    migration.backupPath,
+  );
+  let identity: CreatedFileIdentity | null = null;
   try {
-    await assertCompatibleSchemaMigrationBackup(migration);
-    await syncFile(migration.backupPath);
-    await syncDirectory(dirname(migration.backupPath));
-    return true;
+    await assertStorageDirectoryIdentities(directoryIdentities);
+    await assertSchemaMigrationSourceUnchanged(migration);
+    await boundary.beforeProjectStoragePathOperation?.({
+      operation: "copy",
+      purpose: "agent_migration_backup",
+      phase: "backup",
+      relativePath: backupRelativePath,
+    });
+    await assertStorageDirectoryIdentities(directoryIdentities);
+    await assertSchemaMigrationSourceUnchanged(migration);
+    await copyFile(
+      migration.absolutePath,
+      migration.backupPath,
+      fileSystemConstants.COPYFILE_EXCL,
+    );
+    const copiedMetadata = await lstat(migration.backupPath, { bigint: true });
+    if (
+      copiedMetadata.isSymbolicLink() ||
+      !copiedMetadata.isFile() ||
+      copiedMetadata.nlink !== 1n
+    ) {
+      throw new BundledAgentMigrationConflict(backupRelativePath);
+    }
+    identity = {
+      created: true,
+      device: copiedMetadata.dev,
+      inode: copiedMetadata.ino,
+    };
   } catch (error) {
-    await unlinkIfPresent(migration.backupPath);
+    if (identity === null && isExistingPathError(error)) {
+      await assertStorageDirectoryIdentities(directoryIdentities);
+      await assertCompatibleSchemaMigrationBackup(migration);
+      return null;
+    }
     throw error;
   }
+  try {
+    await boundary.beforeProjectStoragePathOperation?.({
+      operation: "verify",
+      purpose: "agent_migration_backup",
+      phase: "backup",
+      relativePath: backupRelativePath,
+    });
+    await assertStorageDirectoryIdentities(directoryIdentities);
+    await assertSchemaMigrationSourceUnchanged(migration);
+    const copiedBytes = await readCreatedRegularFileBytes(
+      migration.backupPath,
+      maximumAgentOutputSchemaBytes,
+      identity,
+      1n,
+    );
+    if (copiedBytes === null || !copiedBytes.equals(migration.originalBytes)) {
+      throw new BundledAgentMigrationConflict(backupRelativePath);
+    }
+    await syncFile(migration.backupPath);
+    await syncDirectory(dirname(migration.backupPath));
+    await assertStorageDirectoryIdentities(directoryIdentities);
+    return { migration, identity, directoryIdentities };
+  } catch (error) {
+    const created = { migration, identity, directoryIdentities };
+    if (error instanceof BundledAgentMigrationConflict) {
+      throw new BundledAgentMigrationConflict(backupRelativePath, {
+        cause: error,
+      });
+    }
+    try {
+      await removeCreatedSchemaMigrationBackup(created);
+    } catch (recoveryError) {
+      throw new AggregateError(
+        [error, recoveryError],
+        `The Agent migration backup is retained at ${backupRelativePath}.`,
+      );
+    }
+    throw error;
+  }
+}
+
+async function removeCreatedSchemaMigrationBackup(
+  created: CreatedSchemaMigrationBackup,
+): Promise<void> {
+  await assertStorageDirectoryIdentities(created.directoryIdentities);
+  if (
+    !(await unlinkCreatedFileIfIdentityMatches(
+      created.migration.backupPath,
+      created.identity,
+      created.migration.originalBytes,
+      maximumAgentOutputSchemaBytes,
+    ))
+  ) {
+    throw new BundledAgentMigrationConflict(
+      created.migration.backupPath,
+    );
+  }
+  await assertStorageDirectoryIdentities(created.directoryIdentities);
 }
 
 async function syncFile(path: string): Promise<void> {
@@ -3906,6 +6271,8 @@ const maximumAgentProfilesBytes = 1024 * 1024;
 const maximumAgentOutputSchemaBytes = 8 * 1024 * 1024;
 const maximumSourceScriptBytes = 4 * 1024 * 1024;
 const maximumAnalysisBytes = 8 * 1024 * 1024;
+const maximumCharacterDesignerOutputBytes = 16 * 1024 * 1024;
+const maximumCharacterDesignCatalogBytes = 16 * 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
 const maximumNarrationOverrideCharacters = 2_000_000;
 const maximumNarrationAudioBytes = 64 * 1024 * 1024;
@@ -3928,6 +6295,56 @@ async function readContentAddressedUtf8(
 
 interface SourceStorageDirectoryIdentity extends ProjectRootIdentity {
   path: string;
+}
+
+function projectStorageRelativePath(
+  packagePath: string,
+  absolutePath: string,
+): string {
+  const relativePath = relative(packagePath, absolutePath).replaceAll("\\", "/");
+  if (
+    relativePath.length === 0 ||
+    relativePath === ".." ||
+    relativePath.startsWith("../")
+  ) {
+    throw projectLayoutProblem();
+  }
+  return relativePath;
+}
+
+async function captureProjectStorageDirectoryIdentities(
+  packagePath: string,
+  targetPath: string,
+): Promise<SourceStorageDirectoryIdentity[]> {
+  projectStorageRelativePath(packagePath, targetPath);
+  const reversed: string[] = [];
+  let cursor = dirname(targetPath);
+  for (let depth = 0; depth < 64; depth += 1) {
+    reversed.push(cursor);
+    if (cursor === packagePath) {
+      break;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      throw projectLayoutProblem();
+    }
+    cursor = parent;
+  }
+  if (reversed.at(-1) !== packagePath) {
+    throw projectLayoutProblem();
+  }
+  const identities: SourceStorageDirectoryIdentity[] = [];
+  for (const path of reversed.reverse()) {
+    const metadata = await lstat(path, { bigint: true });
+    if (metadata.isSymbolicLink()) {
+      throw projectSymlinkProblem();
+    }
+    if (!metadata.isDirectory()) {
+      throw projectLayoutProblem();
+    }
+    identities.push({ path, dev: metadata.dev, ino: metadata.ino });
+  }
+  return identities;
 }
 
 async function readSourceStorageBytes(
@@ -3988,10 +6405,105 @@ async function createOrVerifySourceStorageFile(
   );
 }
 
+async function createOrVerifyProjectStorageFile(
+  packagePath: string,
+  relativePath: string,
+  contents: string | Buffer,
+  maximumBytes: number,
+  purpose: "character_catalog" | "character_designer_output",
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<CreatedFileIdentity> {
+  const path = join(packagePath, relativePath);
+  const identities = await captureProjectStorageDirectoryIdentities(
+    packagePath,
+    path,
+  );
+  const expectedBytes =
+    typeof contents === "string" ? Buffer.from(contents, "utf8") : contents;
+  let published: CreatedFileIdentity | null = null;
+  try {
+    published = await atomicCreateOrVerifyFile(
+      path,
+      expectedBytes,
+      maximumBytes,
+      async () => {
+        await assertStorageDirectoryIdentities(identities);
+        await boundary.beforeProjectStoragePathOperation?.({
+          operation: "link",
+          purpose,
+          phase: "create",
+          relativePath,
+        });
+        await assertStorageDirectoryIdentities(identities);
+      },
+    );
+    await assertStorageDirectoryIdentities(identities);
+    await boundary.beforeProjectStoragePathOperation?.({
+      operation: "verify",
+      purpose,
+      phase: "create",
+      relativePath,
+    });
+    await assertStorageDirectoryIdentities(identities);
+    const publishedBytes = await readCreatedRegularFileBytes(
+      path,
+      maximumBytes,
+      published,
+    );
+    if (publishedBytes === null || !publishedBytes.equals(expectedBytes)) {
+      throw new Error("The project artifact changed while it was published.");
+    }
+    return published;
+  } catch (error) {
+    if (published?.created === true) {
+      try {
+        if (
+          !(await unlinkCreatedFileIfIdentityMatches(
+            path,
+            published,
+            expectedBytes,
+            maximumBytes,
+          ))
+        ) {
+          throw new Error(
+            `The project artifact recovery is retained at ${relativePath}.`,
+          );
+        }
+      } catch (recoveryError) {
+        throw new AggregateError(
+          [error, recoveryError],
+          `The project artifact could not be recovered at ${relativePath}.`,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
 interface CreatedFileIdentity {
   created: boolean;
   device: bigint;
   inode: bigint;
+}
+
+async function rollbackCreatedRegularFile(
+  path: string,
+  expected: CreatedFileIdentity,
+): Promise<void> {
+  await assertRealDirectory(dirname(path));
+  const metadata = await lstatBigIntIfPresent(path);
+  if (
+    metadata === null ||
+    metadata.isSymbolicLink() ||
+    !metadata.isFile() ||
+    metadata.nlink !== 1n ||
+    metadata.dev !== expected.device ||
+    metadata.ino !== expected.inode
+  ) {
+    return;
+  }
+  await unlink(path);
+  await syncDirectory(dirname(path));
 }
 
 async function rollbackCreatedSourceStorageFile(
@@ -4038,10 +6550,10 @@ async function withStableSourceStorageDirectories<T>(
   try {
     result = await operation();
   } catch (error) {
-    await assertSourceStorageDirectoryIdentities(identities);
+    await assertStorageDirectoryIdentities(identities);
     throw error;
   }
-  await assertSourceStorageDirectoryIdentities(identities);
+  await assertStorageDirectoryIdentities(identities);
   return result;
 }
 
@@ -4064,7 +6576,7 @@ async function captureSourceStorageDirectoryIdentities(
   return identities;
 }
 
-async function assertSourceStorageDirectoryIdentities(
+async function assertStorageDirectoryIdentities(
   identities: readonly SourceStorageDirectoryIdentity[],
 ): Promise<void> {
   for (const identity of identities) {
@@ -4081,6 +6593,53 @@ async function assertSourceStorageDirectoryIdentities(
       throw projectLayoutProblem();
     }
   }
+}
+
+async function captureCharacterStorageDirectoryIdentities(
+  packagePath: string,
+  characterDesignId: string,
+): Promise<SourceStorageDirectoryIdentity[]> {
+  try {
+    const identities: SourceStorageDirectoryIdentity[] = [];
+    for (const path of [
+      packagePath,
+      join(packagePath, "characters"),
+      join(packagePath, "characters/references"),
+      join(packagePath, "characters/references", characterDesignId),
+    ]) {
+      const metadata = await lstat(path, { bigint: true });
+      if (metadata.isSymbolicLink()) {
+        throw projectSymlinkProblem();
+      }
+      if (!metadata.isDirectory()) {
+        throw projectLayoutProblem();
+      }
+      identities.push({ path, dev: metadata.dev, ino: metadata.ino });
+    }
+    return identities;
+  } catch (error) {
+    throw characterReferenceStorageChangedProblem(error);
+  }
+}
+
+async function assertCharacterStorageDirectoryIdentities(
+  identities: readonly SourceStorageDirectoryIdentity[],
+): Promise<void> {
+  try {
+    await assertStorageDirectoryIdentities(identities);
+  } catch (error) {
+    throw characterReferenceStorageChangedProblem(error);
+  }
+}
+
+function characterReferenceStorageChangedProblem(
+  cause: unknown,
+): ProductionProblem {
+  return new ProductionProblem(
+    "character_reference.import_failed",
+    "The Project reference directory changed during import.",
+    { cause },
+  );
 }
 
 async function lstatBigIntIfPresent(path: string) {
@@ -4189,6 +6748,19 @@ function scriptAnalysisConfigurationKey(input: {
   return sha256(
     JSON.stringify({
       contract: "script-analysis-configuration/v1",
+      profileSha256: input.profileSha256,
+      outputSchemaSha256: input.outputSchemaSha256,
+    }),
+  );
+}
+
+function characterDesignConfigurationKey(input: {
+  profileSha256: string;
+  outputSchemaSha256: string;
+}): string {
+  return sha256(
+    JSON.stringify({
+      contract: "character-designs-configuration/v1",
       profileSha256: input.profileSha256,
       outputSchemaSha256: input.outputSchemaSha256,
     }),
@@ -4304,6 +6876,17 @@ function withoutNarrationMasterReference(
   return sourceWithoutMaster;
 }
 
+function withoutCharacterDesignReference(
+  source: ProjectManifest["sources"][number],
+): ProjectManifest["sources"][number] {
+  const {
+    characterDesignsPath: _characterDesignsPath,
+    characterDesignsSha256: _characterDesignsSha256,
+    ...sourceWithoutCharacterDesigns
+  } = source;
+  return sourceWithoutCharacterDesigns;
+}
+
 function sourceReadProblemCode(error: BoundedRegularFileProblem): string {
   switch (error.reason) {
     case "too_large":
@@ -4395,6 +6978,7 @@ async function atomicCreateOrVerifyFile(
   path: string,
   contents: string | Buffer,
   maximumBytes: number,
+  beforeCreate?: () => Promise<void>,
 ): Promise<CreatedFileIdentity> {
   const directory = dirname(path);
   const temporaryPath = join(
@@ -4410,16 +6994,70 @@ async function atomicCreateOrVerifyFile(
     throw new BoundedRegularFileProblem("too_large");
   }
   let handle: FileHandle | null = null;
+  let temporaryIdentity: CreatedFileIdentity | null = null;
+  let operationError: unknown;
 
   try {
     handle = await open(temporaryPath, "wx");
+    const openedTemporaryMetadata = await handle.stat({ bigint: true });
+    if (
+      !openedTemporaryMetadata.isFile() ||
+      openedTemporaryMetadata.nlink !== 1n
+    ) {
+      throw new Error("The staged content-addressed artifact is unsafe.");
+    }
+    temporaryIdentity = {
+      created: true,
+      device: openedTemporaryMetadata.dev,
+      inode: openedTemporaryMetadata.ino,
+    };
     await handle.writeFile(expectedBytes);
     await handle.sync();
+    const temporaryMetadata = await handle.stat({ bigint: true });
+    if (
+      !temporaryMetadata.isFile() ||
+      temporaryMetadata.nlink !== 1n ||
+      temporaryMetadata.dev !== temporaryIdentity.device ||
+      temporaryMetadata.ino !== temporaryIdentity.inode
+    ) {
+      throw new Error("The staged content-addressed artifact is unsafe.");
+    }
     await handle.close();
     handle = null;
+    let linkedIdentity: CreatedFileIdentity | null = null;
     try {
+      await beforeCreate?.();
+      if (
+        temporaryIdentity === null ||
+        !(
+          await readCreatedRegularFileBytes(
+            temporaryPath,
+            maximumBytes,
+            temporaryIdentity,
+            1n,
+          )
+        )?.equals(expectedBytes)
+      ) {
+        throw new Error(
+          "The staged content-addressed artifact changed before publication.",
+        );
+      }
       await link(temporaryPath, path);
-      await unlink(temporaryPath);
+      linkedIdentity = temporaryIdentity;
+      if (
+        temporaryIdentity === null ||
+        !(await unlinkCreatedFileIfIdentityMatches(
+          temporaryPath,
+          temporaryIdentity,
+          expectedBytes,
+          maximumBytes,
+        ))
+      ) {
+        throw new Error(
+          "The staged content-addressed artifact could not be removed safely.",
+        );
+      }
+      temporaryIdentity = null;
       const persistedBytes = await readBoundedRegularFileBytes(
         path,
         maximumBytes,
@@ -4432,7 +7070,10 @@ async function atomicCreateOrVerifyFile(
       if (
         persistedMetadata.isSymbolicLink() ||
         !persistedMetadata.isFile() ||
-        persistedMetadata.nlink !== 1n
+        persistedMetadata.nlink !== 1n ||
+        linkedIdentity === null ||
+        persistedMetadata.dev !== linkedIdentity.device ||
+        persistedMetadata.ino !== linkedIdentity.inode
       ) {
         throw new Error("The content-addressed artifact path is unsafe.");
       }
@@ -4444,6 +7085,27 @@ async function atomicCreateOrVerifyFile(
       };
     } catch (error) {
       if (!isExistingPathError(error)) {
+        if (linkedIdentity !== null) {
+          try {
+            if (
+              !(await unlinkCreatedFileIfIdentityMatches(
+                path,
+                linkedIdentity,
+                expectedBytes,
+                maximumBytes,
+              ))
+            ) {
+              throw new Error(
+                "The published content-addressed artifact changed before rollback.",
+              );
+            }
+          } catch (rollbackError) {
+            throw new AggregateError(
+              [error, rollbackError],
+              "The content-addressed artifact creation could not be rolled back.",
+            );
+          }
+        }
         throw error;
       }
     }
@@ -4473,9 +7135,42 @@ async function atomicCreateOrVerifyFile(
       device: metadataAfter.dev,
       inode: metadataAfter.ino,
     };
+  } catch (error) {
+    operationError = error;
+    throw error;
   } finally {
-    await handle?.close();
-    await rm(temporaryPath, { force: true });
+    const cleanupErrors: unknown[] = [];
+    try {
+      await handle?.close();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    if (temporaryIdentity !== null) {
+      try {
+        if (
+          !(await unlinkCreatedFileIfIdentityMatches(
+            temporaryPath,
+            temporaryIdentity,
+            expectedBytes,
+            maximumBytes,
+          ))
+        ) {
+          throw new Error(
+            `The staged content-addressed artifact is retained at ${temporaryPath}.`,
+          );
+        }
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(
+        operationError === undefined
+          ? cleanupErrors
+          : [operationError, ...cleanupErrors],
+        `The staged content-addressed artifact could not be recovered at ${temporaryPath}.`,
+      );
+    }
   }
 }
 
@@ -4534,6 +7229,60 @@ async function assertSourceStorageDirectories(
   await assertRealDirectory(join(packagePath, "sources"));
   await assertRealDirectory(join(packagePath, "sources/analysis"));
   await assertRealDirectory(join(packagePath, "sources/narration"));
+}
+
+async function assertCharacterStorageDirectories(
+  packagePath: string,
+): Promise<void> {
+  await assertRealDirectory(packagePath);
+  await assertRealDirectory(join(packagePath, "characters"));
+  await assertRealDirectory(join(packagePath, "characters/references"));
+}
+
+async function assertAgentOutputStorageDirectories(
+  packagePath: string,
+): Promise<void> {
+  await assertRealDirectory(packagePath);
+  await assertRealDirectory(join(packagePath, "agents"));
+  await assertRealDirectory(join(packagePath, "agents/outputs"));
+}
+
+async function createOrVerifyRealDirectory(path: string): Promise<void> {
+  try {
+    await mkdir(path);
+    await syncDirectory(dirname(path));
+  } catch (error) {
+    if (!isExistingPathError(error)) {
+      throw error;
+    }
+  }
+  await ensureRealDirectory(path);
+}
+
+async function assertLocalReferenceMetadata(
+  path: string,
+  mediaType: "image/jpeg" | "image/png" | "image/webp",
+): Promise<void> {
+  const metadata = await lstat(path, { bigint: true });
+  const extension = extname(path).toLocaleLowerCase("en-US");
+  const mediaTypeMatchesPath =
+    (mediaType === "image/png" && extension === ".png") ||
+    (mediaType === "image/webp" && extension === ".webp") ||
+    (mediaType === "image/jpeg" &&
+      (extension === ".jpg" || extension === ".jpeg"));
+  if (
+    metadata.isSymbolicLink() ||
+    !metadata.isFile() ||
+    metadata.nlink !== 1n ||
+    metadata.size <= 0n ||
+    metadata.size > BigInt(maximumLocalReferenceBytes) ||
+    !mediaTypeMatchesPath
+  ) {
+    throw new ProductionProblem(
+      "character_designs.invalid",
+      "A Local Reference has unsafe Project metadata.",
+    );
+  }
 }
 
 async function realFileExists(path: string): Promise<boolean> {
@@ -4710,26 +7459,6 @@ function isExistingPathError(error: unknown): boolean {
     error instanceof Error &&
     "code" in error &&
     (error as NodeJS.ErrnoException).code === "EEXIST"
-  );
-}
-
-const hardLinkUnavailableErrorCodes = new Set([
-  "EACCES",
-  "EMLINK",
-  "ENOSYS",
-  "ENOTSUP",
-  "EOPNOTSUPP",
-  "EPERM",
-  "EXDEV",
-]);
-
-function isHardLinkUnavailableError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    hardLinkUnavailableErrorCodes.has(
-      (error as NodeJS.ErrnoException).code ?? "",
-    )
   );
 }
 

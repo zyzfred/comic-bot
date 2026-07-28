@@ -52,6 +52,12 @@ export type AgentRunTerminalOutcome =
 
 export interface AgentRunStoreOptions {
   now?: () => string;
+  onOperation?(operation: "runs.scan", count: number): void;
+}
+
+export interface AgentRunRecoverySnapshot {
+  runs: AgentRunDocument[];
+  recoveredRuns: AgentRunDocument[];
 }
 
 export interface AgentRunRetryCriteria {
@@ -172,7 +178,16 @@ export class AgentRunStore {
     packagePath: string,
     projectId: string,
   ): Promise<AgentRunDocument[]> {
+    return (await this.recoverInterruptedWithSnapshot(packagePath, projectId))
+      .recoveredRuns;
+  }
+
+  async recoverInterruptedWithSnapshot(
+    packagePath: string,
+    projectId: string,
+  ): Promise<AgentRunRecoverySnapshot> {
     try {
+      this.options.onOperation?.("runs.scan", 1);
       const records = await scanRunRecords(packagePath, projectId, true);
       const recoverable = records.filter(
         ({ document }) => document.status === "running",
@@ -195,7 +210,10 @@ export class AgentRunStore {
             ),
             problem: {
               code: "agent.run_interrupted",
-              messageKey: "script.analysis.interrupted",
+              messageKey:
+                record.document.role === "character_designer"
+                  ? "character_designs.failed"
+                  : "script.analysis.interrupted",
               retryable: true,
             },
           };
@@ -213,9 +231,13 @@ export class AgentRunStore {
           record.documentPath,
           serializeAgentRunDocument(terminalDocument),
         );
+        record.document = terminalDocument;
         recovered.push(terminalDocument);
       }
-      return recovered;
+      return {
+        runs: records.map(({ document }) => document),
+        recoveredRuns: recovered,
+      };
     } catch (error) {
       throw asStoreProblem(error);
     }

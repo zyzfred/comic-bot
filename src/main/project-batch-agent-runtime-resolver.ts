@@ -15,13 +15,20 @@ import type {
 import { readBoundedRegularFileBytes } from "../node/bounded-regular-file";
 import { hashProjectSkillPackage } from "../project-store/project-skill-package";
 import { isAgentProfilesDocument } from "../shared/agent-profile-contract";
-import type { AgentProfile } from "../shared/agent-profile-contract";
+import type {
+  AgentProfile,
+  AgentRole,
+} from "../shared/agent-profile-contract";
 import type { BatchAgentResolveRequest } from "../agents/batch-agent-runner";
 
 const maximumProfilesBytes = 1024 * 1024;
 const maximumProjectDocumentBytes = 2 * 1024 * 1024;
 const maximumOutputSchemaBytes = 8 * 1024 * 1024;
 const adapterVersion = "staticcomic-batch/v2";
+const supportedProductionBatchRoles: ReadonlySet<AgentRole> = new Set<AgentRole>([
+  "script_editor",
+  "character_designer",
+]);
 
 export interface ProjectBatchAgentRuntimeResolverOptions {
   homePath: string;
@@ -216,7 +223,7 @@ async function readProfile(
   if (
     profile === undefined ||
     !profile.enabled ||
-    profile.role !== "script_editor" ||
+    !supportedProductionBatchRoles.has(profile.role) ||
     profile.runner.mode !== "batch" ||
     profile.runner.workingDirectoryPolicy !== "isolated_stage" ||
     profile.runner.sessionResume === true ||

@@ -36,9 +36,21 @@ _Avoid_: Music timeline
 One timed visual instruction on the Timeline.
 _Avoid_: Image when timing and narrative intent are meant
 
+**Protagonist**:
+One of at most three primary recurring characters extracted from a Source Script and managed through explicit visual states.
+_Avoid_: Giving every recurring entity a Character Design
+
+**Protagonist State**:
+A distinct age, clothing, or physical-form state of one Protagonist that selects exactly one Character Design.
+_Avoid_: Treating transient pose, expression, or camera angle as a new state
+
 **Character Design**:
-A user-editable visual identity for one protagonist state, with an optional local reference asset.
+A user-editable visual identity for one Protagonist State, with zero or more local reference assets.
 _Avoid_: Supporting-character reference system
+
+**Local Reference**:
+A Project-contained image imported to guide one Character Design and never shared implicitly across Protagonist States.
+_Avoid_: External-path-only references or references for supporting entities
 
 **Text Identity**:
 A stable and visually distinctive textual description for a recurring supporting character, place, or prop.

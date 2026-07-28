@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   access,
   link,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -20,10 +21,10 @@ import { createProductionEngine } from "../../src/engine/create-production-engin
 import type { AgentProfile } from "../../src/engine/production-engine";
 import { defaultAgentSchemaFiles } from "../../src/shared/agent-profile-contract";
 
-const schemaMigrationHardLinkFault = vi.hoisted(() => ({
-  code: null as string | null,
-  attempted: false,
+const schemaMigrationBackupFault = vi.hoisted(() => ({
+  linkAttempted: false,
   copyAttempted: false,
+  sourceMutationAfterBackup: null as string | null,
   competingBackupContents: null as string | null,
 }));
 
@@ -33,29 +34,47 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     link: async (...arguments_: Parameters<typeof actual.link>) => {
       if (
-        schemaMigrationHardLinkFault.code !== null &&
         String(arguments_[1]).includes(".schema.json.backup-")
       ) {
-        schemaMigrationHardLinkFault.attempted = true;
-        if (schemaMigrationHardLinkFault.competingBackupContents !== null) {
+        schemaMigrationBackupFault.linkAttempted = true;
+        if (schemaMigrationBackupFault.competingBackupContents !== null) {
           await actual.writeFile(
             arguments_[1],
-            schemaMigrationHardLinkFault.competingBackupContents,
+            schemaMigrationBackupFault.competingBackupContents,
             { flag: "wx" },
           );
         }
-        throw Object.assign(new Error("Hard links are unavailable."), {
-          code: schemaMigrationHardLinkFault.code,
-        });
+        const result = await actual.link(...arguments_);
+        if (schemaMigrationBackupFault.sourceMutationAfterBackup !== null) {
+          await actual.writeFile(
+            arguments_[0],
+            schemaMigrationBackupFault.sourceMutationAfterBackup,
+          );
+        }
+        return result;
       }
       return actual.link(...arguments_);
     },
     copyFile: async (...arguments_: Parameters<typeof actual.copyFile>) => {
       if (
-        schemaMigrationHardLinkFault.code !== null &&
         String(arguments_[1]).includes(".schema.json.backup-")
       ) {
-        schemaMigrationHardLinkFault.copyAttempted = true;
+        schemaMigrationBackupFault.copyAttempted = true;
+        if (schemaMigrationBackupFault.competingBackupContents !== null) {
+          await actual.writeFile(
+            arguments_[1],
+            schemaMigrationBackupFault.competingBackupContents,
+            { flag: "wx" },
+          );
+        }
+        const result = await actual.copyFile(...arguments_);
+        if (schemaMigrationBackupFault.sourceMutationAfterBackup !== null) {
+          await actual.writeFile(
+            arguments_[0],
+            schemaMigrationBackupFault.sourceMutationAfterBackup,
+          );
+        }
+        return result;
       }
       return actual.copyFile(...arguments_);
     },
@@ -66,10 +85,10 @@ describe("portable Agent Profiles", () => {
   const temporaryRoots: string[] = [];
 
   afterEach(async () => {
-    schemaMigrationHardLinkFault.code = null;
-    schemaMigrationHardLinkFault.attempted = false;
-    schemaMigrationHardLinkFault.copyAttempted = false;
-    schemaMigrationHardLinkFault.competingBackupContents = null;
+    schemaMigrationBackupFault.linkAttempted = false;
+    schemaMigrationBackupFault.copyAttempted = false;
+    schemaMigrationBackupFault.sourceMutationAfterBackup = null;
+    schemaMigrationBackupFault.competingBackupContents = null;
     await Promise.all(
       temporaryRoots
         .splice(0)
@@ -1084,7 +1103,7 @@ describe("portable Agent Profiles", () => {
     ).resolves.toBe(legacySchema);
   });
 
-  test("opening copies the migration backup when the filesystem cannot create hard links", async () => {
+  test("a migration backup stays independent when its source changes after backup creation", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
     temporaryRoots.push(rootPath);
     const packagePath = join(rootPath, "Ticket 02 复制备份.staticcomic");
@@ -1117,35 +1136,40 @@ describe("portable Agent Profiles", () => {
     const legacySchemaSha256 = createHash("sha256")
       .update(legacySchema)
       .digest("hex");
+    const backupPath = `${schemaPath}.backup-${legacySchemaSha256}`;
+    const concurrentSchemaEdit = '{"title":"concurrent user edit"}\n';
     await writeFile(schemaPath, legacySchema);
-    schemaMigrationHardLinkFault.code = "ENOTSUP";
+    schemaMigrationBackupFault.sourceMutationAfterBackup =
+      concurrentSchemaEdit;
 
     const opener = createProductionEngine();
     try {
-      await opener.execute({
-        type: "project.open",
-        commandId: "command_upgrade_with_copy_backup",
-        input: { packagePath },
-      });
+      await expect(
+        opener.execute({
+          type: "project.open",
+          commandId: "command_reject_source_changed_after_backup",
+          input: { packagePath },
+        }),
+      ).rejects.toMatchObject({ code: "project.open_failed" });
     } finally {
-      schemaMigrationHardLinkFault.code = null;
+      schemaMigrationBackupFault.sourceMutationAfterBackup = null;
       await opener.execute({
         type: "project.close",
-        commandId: "command_close_copy_backup_project_after_upgrade",
+        commandId: "command_close_source_changed_after_backup",
       });
     }
 
-    expect(schemaMigrationHardLinkFault.attempted).toBe(true);
-    expect(schemaMigrationHardLinkFault.copyAttempted).toBe(true);
-    await expect(
-      readFile(`${schemaPath}.backup-${legacySchemaSha256}`, "utf8"),
-    ).resolves.toBe(legacySchema);
+    expect(schemaMigrationBackupFault.linkAttempted).toBe(false);
+    expect(schemaMigrationBackupFault.copyAttempted).toBe(true);
+    await expect(readFile(backupPath, "utf8")).resolves.toBe(legacySchema);
     await expect(readFile(schemaPath, "utf8")).resolves.toBe(
-      defaultAgentSchemaFiles.find(
-        ({ relativePath }) =>
-          relativePath === "agents/schemas/script-analysis.schema.json",
-      )?.contents,
+      concurrentSchemaEdit,
     );
+    const [sourceMetadata, backupMetadata] = await Promise.all([
+      lstat(schemaPath, { bigint: true }),
+      lstat(backupPath, { bigint: true }),
+    ]);
+    expect(backupMetadata.ino).not.toBe(sourceMetadata.ino);
   });
 
   test("opening upgrades a semantically identical reformatted Ticket 02 Script Analysis Schema", async () => {
@@ -1368,7 +1392,7 @@ describe("portable Agent Profiles", () => {
     await expect(readFile(backupPath, "utf8")).resolves.toBe(preservedBackup);
   });
 
-  test("copy fallback never overwrites a migration backup created after preflight", async () => {
+  test("exclusive backup copy never overwrites a migration backup created after preflight", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
     temporaryRoots.push(rootPath);
     const packagePath = join(rootPath, "Ticket 02 复制竞态.staticcomic");
@@ -1404,8 +1428,7 @@ describe("portable Agent Profiles", () => {
     const backupPath = `${schemaPath}.backup-${legacySchemaSha256}`;
     const competingBackup = "并发创建的备份不可覆盖\n";
     await writeFile(schemaPath, legacySchema);
-    schemaMigrationHardLinkFault.code = "ENOTSUP";
-    schemaMigrationHardLinkFault.competingBackupContents = competingBackup;
+    schemaMigrationBackupFault.competingBackupContents = competingBackup;
 
     const opener = createProductionEngine();
     try {
@@ -1417,16 +1440,15 @@ describe("portable Agent Profiles", () => {
         }),
       ).rejects.toMatchObject({ code: "project.open_failed" });
     } finally {
-      schemaMigrationHardLinkFault.code = null;
-      schemaMigrationHardLinkFault.competingBackupContents = null;
+      schemaMigrationBackupFault.competingBackupContents = null;
       await opener.execute({
         type: "project.close",
         commandId: "command_cleanup_copy_backup_race",
       });
     }
 
-    expect(schemaMigrationHardLinkFault.attempted).toBe(true);
-    expect(schemaMigrationHardLinkFault.copyAttempted).toBe(true);
+    expect(schemaMigrationBackupFault.linkAttempted).toBe(false);
+    expect(schemaMigrationBackupFault.copyAttempted).toBe(true);
     await expect(readFile(schemaPath, "utf8")).resolves.toBe(legacySchema);
     await expect(readFile(backupPath, "utf8")).resolves.toBe(competingBackup);
   });

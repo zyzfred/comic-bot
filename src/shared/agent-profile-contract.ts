@@ -1,7 +1,7 @@
 import Ajv2020 from "ajv/dist/2020.js";
 
 import agentProfileSchema from "../../docs/schemas/agent-profile.schema.json";
-import characterDesignsSchema from "../../docs/schemas/character-designs.schema.json";
+import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
 import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
 import timelineSchema from "../../docs/schemas/timeline.schema.json";
 
@@ -133,7 +133,7 @@ export const defaultAgentSchemaFiles: readonly DefaultProjectFile[] = [
   },
   {
     relativePath: "agents/schemas/character-designs.schema.json",
-    contents: `${JSON.stringify(characterDesignsSchema, null, 2)}\n`,
+    contents: `${JSON.stringify(characterDesignerOutputSchema, null, 2)}\n`,
   },
   {
     relativePath: "agents/schemas/timeline.schema.json",
@@ -178,7 +178,16 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
   projectSkill(
     "staticcomic-character-designer",
     "主角设计",
-    "识别一至三名主角及其状态，并为配角、场景和道具产生稳定的 Text Identity。",
+    [
+      "识别不超过三名主角及其状态，并为配角、场景和道具产生稳定的 Text Identity。",
+      "",
+      "必须遵守以下不变量：",
+      "- 每个主角状态只描述可持续的年龄、服装或形态变化，并选择一个唯一 Character Design。",
+      "- 瞬时姿势、表情、动作和镜头变化不得新建主角状态。",
+      "- 配角、场景和道具只能输出 Text Identity，不得输出 Character Design 或参考图。",
+      "- 所有 evidence 使用原始 sourceText 的 JavaScript UTF-16 索引，且不得越出原文。",
+      "- 所有主角、状态、设计和 Text Identity 的 ID 必须唯一。",
+    ].join("\n"),
   ),
   projectSkill(
     "staticcomic-storyboard",

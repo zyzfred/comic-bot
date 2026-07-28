@@ -56,7 +56,7 @@ export interface StaticComicProject {
     maxAttemptsPerShot?: number;
   };
   /**
-   * @maxItems 10000
+   * @maxItems 128
    */
   sources: SourceRef[];
   episodes: EpisodeRef[];
@@ -82,6 +82,8 @@ export interface SourceRef {
   narrationOverrideSha256?: Sha256;
   narrationMasterPath?: string;
   narrationMasterSha256?: Sha256;
+  characterDesignsPath?: string;
+  characterDesignsSha256?: Sha256;
 }
 export interface EpisodeRef {
   id: string;

@@ -14,6 +14,7 @@ import { afterEach, expect, test } from "vitest";
 
 import {
   DagStateStore,
+  type DagCharacterDesignInputHashes,
   type DagStateDocument,
 } from "../../src/project-store/dag-state-store";
 import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
@@ -1575,6 +1576,271 @@ test("concurrent mutations serialize revisions without losing a Source", async (
   );
 });
 
+test("one indexed Character reconcile handles every Source at the 128-Source Project limit", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_character_reconcile_limit";
+  const sourceIds = Array.from(
+    { length: 128 },
+    (_, index) => `source_character_limit_${index + 1}`,
+  );
+  const inputHashesBySource = new Map<
+    string,
+    DagCharacterDesignInputHashes
+  >();
+  const document: DagStateDocument = {
+    schemaVersion: 1,
+    graphVersion: "static-comic-production-v1",
+    projectId,
+    revision: 8,
+    updatedAt: "2026-07-28T02:00:00.000Z",
+    pendingInteractions: [],
+    nodes: sourceIds.flatMap((sourceId, index) => {
+      const sourceHash = index.toString(16).padStart(64, "0");
+      const analysisHash = (index + sourceIds.length)
+        .toString(16)
+        .padStart(64, "0");
+      const inputHashes = characterDesignInputHashes(
+        sourceHash,
+        analysisHash,
+      );
+      inputHashesBySource.set(sourceId, inputHashes);
+      const analysisId = `node_script_analyze_${sourceId}`;
+      const characterId = `node_characters_extract_${sourceId}`;
+      return [
+        {
+          id: analysisId,
+          type: "script.analyze",
+          version: 1,
+          scope: { projectId, sourceId },
+          dependencies: [],
+          status: "succeeded" as const,
+          executor: "agent" as const,
+          resourceClass: "agent" as const,
+          inputHashes: scriptAnalysisInputHashes(sourceHash),
+          outputs: [
+            {
+              name: "script_analysis",
+              artifactId: `artifact_script_analysis_${sourceId}`,
+              sha256: analysisHash,
+            },
+          ],
+          attempts: 1,
+          maxAttempts: 10_000,
+          finishedAt: "2026-07-28T02:00:00.000Z",
+        },
+        {
+          id: characterId,
+          type: "characters.extract",
+          version: 1,
+          scope: { projectId, sourceId },
+          dependencies: [analysisId],
+          status: "succeeded" as const,
+          executor: "agent" as const,
+          resourceClass: "agent" as const,
+          inputHashes,
+          outputs: [
+            {
+              name: "character_designs",
+              artifactId: `artifact_character_designs_${sourceId}`,
+              sha256: "a".repeat(64),
+            },
+          ],
+          attempts: 1,
+          maxAttempts: 3,
+          finishedAt: "2026-07-28T02:00:00.000Z",
+        },
+        {
+          id: `node_narration_synthesize_${sourceId}`,
+          type: "narration.synthesize",
+          version: 1,
+          scope: { projectId, sourceId },
+          dependencies: [analysisId],
+          status: "ready" as const,
+          executor: "external" as const,
+          resourceClass: "tts" as const,
+          inputHashes: { analysis: analysisHash },
+          outputs: [],
+          attempts: 0,
+          maxAttempts: 3,
+        },
+        {
+          id: `node_character_consumer_${sourceId}`,
+          type: "prompts.generate",
+          version: 1,
+          scope: { projectId, sourceId },
+          dependencies: [characterId],
+          status: "succeeded" as const,
+          executor: "local" as const,
+          resourceClass: "filesystem" as const,
+          inputHashes: { character_designs_sha256: "a".repeat(64) },
+          outputs: [
+            {
+              name: "prompts",
+              artifactId: `artifact_prompts_${sourceId}`,
+              sha256: "b".repeat(64),
+            },
+          ],
+          attempts: 1,
+          maxAttempts: 3,
+          finishedAt: "2026-07-28T02:00:00.000Z",
+        },
+      ];
+    }),
+  };
+  const serialized = canonicalJson(document);
+  expect(Buffer.byteLength(serialized, "utf8")).toBeLessThan(4 * 1024 * 1024);
+  await writeFile(join(packagePath, "dag/state.json"), serialized, "utf8");
+  const operationCounts = new Map<string, number>();
+  const store = new DagStateStore({
+    now: () => "2026-07-28T02:01:00.000Z",
+    onOperation: (operation, count) => {
+      operationCounts.set(
+        operation,
+        (operationCounts.get(operation) ?? 0) + count,
+      );
+    },
+  });
+  const staleSourceIds = sourceIds.slice(0, sourceIds.length / 2);
+  const repairedSourceIds = sourceIds.slice(sourceIds.length / 2);
+
+  const reconciled = await store.reconcileCharacterDesigns(
+    packagePath,
+    projectId,
+    {
+      staleSourceIds,
+      outputRepairs: repairedSourceIds.map((sourceId) => ({
+        sourceId,
+        inputHashes: inputHashesBySource.get(sourceId)!,
+        output: {
+          name: "character_designs",
+          artifactId: `artifact_character_designs_${sourceId}`,
+          sha256: "c".repeat(64),
+        },
+      })),
+    },
+  );
+
+  expect(reconciled.revision).toBe(9);
+  expect(operationCounts).toEqual(
+    new Map([
+      ["dag.read", 1],
+      ["dag.node_indexed", document.nodes.length],
+      ["dag.dependency_indexed", sourceIds.length * 3],
+      ["dag.source_lookup", sourceIds.length],
+      ["dag.write", 1],
+    ]),
+  );
+  const reconciledCharacters = new Map(
+    reconciled.nodes
+      .filter(({ type }) => type === "characters.extract")
+      .map((node) => [node.scope.sourceId!, node]),
+  );
+  expect(
+    staleSourceIds.every(
+      (sourceId) => reconciledCharacters.get(sourceId)?.status === "stale",
+    ),
+  ).toBe(true);
+  expect(
+    repairedSourceIds.every(
+      (sourceId) =>
+        reconciledCharacters.get(sourceId)?.status === "succeeded" &&
+        reconciledCharacters.get(sourceId)?.outputs[0]?.sha256 ===
+          "c".repeat(64),
+    ),
+  ).toBe(true);
+  const staleConsumers = reconciled.nodes.filter(
+    (node) =>
+      node.type === "prompts.generate" &&
+      staleSourceIds.includes(node.scope.sourceId!),
+  );
+  expect(staleConsumers.every(({ status }) => status === "stale")).toBe(true);
+});
+
+test("Character Design artifact refresh preserves attempts and profile invalidation only stales its lineage", async () => {
+  const packagePath = await createProjectPackage();
+  let minute = 0;
+  const store = new DagStateStore({
+    now: () => `2026-07-28T02:${String(minute++).padStart(2, "0")}:00.000Z`,
+  });
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_character_fixture";
+  const sourceHash = "a".repeat(64);
+  const analysisHash = "b".repeat(64);
+  const inputHashes = characterDesignInputHashes(sourceHash, analysisHash);
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    scriptAnalysisInputHashes(sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: `artifact_script_analysis_${sourceId}`,
+      sha256: analysisHash,
+    },
+  );
+  await store.markCharacterDesignsRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+  );
+  await store.markCharacterDesignsSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    {
+      name: "character_designs",
+      artifactId: `artifact_character_designs_${sourceId}`,
+      sha256: "c".repeat(64),
+    },
+  );
+
+  const refreshed = await store.markCharacterDesignsSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    {
+      name: "character_designs",
+      artifactId: `artifact_character_designs_${sourceId}`,
+      sha256: "d".repeat(64),
+    },
+  );
+  expect(
+    refreshed.nodes.find(({ type }) => type === "characters.extract"),
+  ).toMatchObject({
+    status: "succeeded",
+    attempts: 1,
+    outputs: [{ sha256: "d".repeat(64) }],
+  });
+
+  const invalidated = await store.invalidateCharacterDesigns(
+    packagePath,
+    projectId,
+    [sourceId],
+  );
+  expect(
+    invalidated.nodes.find(({ type }) => type === "script.analyze"),
+  ).toMatchObject({ status: "succeeded", outputs: [{ sha256: analysisHash }] });
+  expect(
+    invalidated.nodes.find(({ type }) => type === "characters.extract"),
+  ).toMatchObject({
+    status: "stale",
+    attempts: 1,
+    inputHashes: {},
+    outputs: [],
+  });
+  expect(
+    invalidated.nodes.find(({ type }) => type === "narration.synthesize"),
+  ).toMatchObject({
+    status: "ready",
+    inputHashes: { analysis: analysisHash },
+  });
+});
+
 async function createProjectPackage(): Promise<string> {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-dag-state-"));
   temporaryRoots.push(rootPath);
@@ -1594,6 +1860,20 @@ function scriptAnalysisInputHashes(sourceHash: string): Record<string, string> {
     output_schema_sha256: "2".repeat(64),
     runtime_execution_fingerprint: "3".repeat(64),
     contract_version: "4".repeat(64),
+  };
+}
+
+function characterDesignInputHashes(
+  sourceHash: string,
+  analysisHash: string,
+): DagCharacterDesignInputHashes {
+  return {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    agent_profile_sha256: "5".repeat(64),
+    output_schema_sha256: "6".repeat(64),
+    runtime_execution_fingerprint: "7".repeat(64),
+    contract_version: "8".repeat(64),
   };
 }
 

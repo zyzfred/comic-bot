@@ -17,6 +17,7 @@ import {
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import type { ProductionEngine } from "../../src/engine/production-engine";
 import { DagStateStore } from "../../src/project-store/dag-state-store";
+import { ProjectStore } from "../../src/project-store/project-store";
 import {
   serializeAgentRunDocument,
   serializeAgentRunEvent,
@@ -604,13 +605,29 @@ test("a succeeded but unactivated Agent Run is reused without another Agent call
     },
   );
 
-  const reopened = createProductionEngine({ agentRunner: runner });
+  const reopenOperations = new Map<string, number>();
+  const projectStore = new ProjectStore({
+    onReopenOperation: (operation, count) => {
+      reopenOperations.set(
+        operation,
+        (reopenOperations.get(operation) ?? 0) + count,
+      );
+    },
+  });
+  const reopened = createProductionEngine({ agentRunner: runner, projectStore });
   openEngines.push(reopened);
   await reopened.execute({
     type: "project.open",
     commandId: "command_open_for_activation_recovery",
     input: { packagePath: fixture.packagePath },
   });
+  expect(reopenOperations).toEqual(
+    new Map([
+      ["runs.scan", 1],
+      ["run.indexed", 1],
+      ["run.lookup", 1],
+    ]),
+  );
   await expect(
     reopened.inspect({
       type: "source.analysis",

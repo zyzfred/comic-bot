@@ -1,0 +1,927 @@
+import Ajv2020 from "ajv/dist/2020.js";
+
+import characterDesignCatalogSchema from "../../docs/schemas/character-designs.schema.json";
+import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
+import type { SourceSpan } from "./script-analysis-contract";
+
+export type CharacterDesignApprovalStatus = "unapproved" | "approved";
+
+export const CHARACTER_DESIGNER_OUTPUT_SCHEMA_ID =
+  "character-designer-output/v1";
+
+export const CHARACTER_DESIGN_LIMITS = {
+  protagonists: 3,
+  statesPerProtagonist: 64,
+  textIdentities: 2_048,
+  localReferencesPerDesign: 64,
+} as const;
+
+export interface CharacterDesignDraft {
+  id: string;
+  identityPrompt: string;
+  negativePrompt?: string;
+}
+
+export interface CharacterDesignerStateDraft {
+  id: string;
+  label: string;
+  triggerDescription: string;
+  ageDescription?: string;
+  clothingDescription?: string;
+  formDescription?: string;
+  evidence: SourceSpan[];
+  characterDesign: CharacterDesignDraft;
+}
+
+export interface CharacterDesignerProtagonistDraft {
+  id: string;
+  name: string;
+  aliases: string[];
+  evidence: SourceSpan[];
+  states: CharacterDesignerStateDraft[];
+}
+
+export interface CharacterDesignerTextIdentityDraft {
+  id: string;
+  kind: "supporting_character" | "setting" | "prop";
+  name: string;
+  aliases: string[];
+  description: string;
+  negativeDescription?: string;
+  evidence: SourceSpan[];
+}
+
+export interface CharacterDesignerOutputDocument {
+  schemaVersion: 1;
+  sourceId: string;
+  sourceSha256: string;
+  analysisSha256: string;
+  agentRunId: string;
+  protagonists: CharacterDesignerProtagonistDraft[];
+  textIdentities: CharacterDesignerTextIdentityDraft[];
+}
+
+export interface CharacterDesignerOutputExpectations {
+  sourceId: string;
+  sourceSha256: string;
+  analysisSha256: string;
+  agentRunId: string;
+  sourceTextLength: number;
+}
+
+export interface CharacterDesignCatalogExpectations {
+  projectId: string;
+  sourceId: string;
+  sourceSha256: string;
+  analysisSha256: string;
+}
+
+export class CharacterDesignContractProblem extends Error {
+  constructor(
+    readonly code:
+      | "character_designer.resource_limit"
+      | "character_designer.schema_invalid"
+      | "character_designer.semantic_invalid"
+      | "character_designs.resource_limit"
+      | "character_designs.schema_invalid"
+      | "character_designs.semantic_invalid",
+    readonly issues: readonly string[] = [],
+  ) {
+    super(code);
+    this.name = "CharacterDesignContractProblem";
+  }
+}
+
+const ajv = new Ajv2020({ allErrors: true, strict: true });
+const validateCharacterDesignerOutput =
+  ajv.compile<CharacterDesignerOutputDocument>(characterDesignerOutputSchema);
+const validateCharacterDesignCatalog =
+  ajv.compile<CharacterDesignCatalogDocument>(characterDesignCatalogSchema);
+
+export function assertValidCharacterDesignerOutput(
+  value: unknown,
+  expectations: CharacterDesignerOutputExpectations,
+): CharacterDesignerOutputDocument {
+  assertCharacterDesignerCollectionBudgets(value);
+  if (!validateCharacterDesignerOutput(value)) {
+    throw new CharacterDesignContractProblem(
+      "character_designer.schema_invalid",
+      (validateCharacterDesignerOutput.errors ?? []).map(
+        ({ instancePath, keyword }) => `${instancePath || "/"}:${keyword}`,
+      ),
+    );
+  }
+
+  const issues = characterDesignerSemanticIssues(value, expectations);
+  if (issues.length > 0) {
+    throw new CharacterDesignContractProblem(
+      "character_designer.semantic_invalid",
+      issues,
+    );
+  }
+  return value;
+}
+
+export function assertValidCharacterDesignCatalog(
+  value: unknown,
+  expectations: CharacterDesignCatalogExpectations,
+): CharacterDesignCatalogDocument {
+  assertCharacterDesignCatalogCollectionBudgets(value);
+  if (!validateCharacterDesignCatalog(value)) {
+    throw new CharacterDesignContractProblem(
+      "character_designs.schema_invalid",
+      (validateCharacterDesignCatalog.errors ?? []).map(
+        ({ instancePath, keyword }) => `${instancePath || "/"}:${keyword}`,
+      ),
+    );
+  }
+
+  const issues = characterDesignCatalogSemanticIssues(value, expectations);
+  if (issues.length > 0) {
+    throw new CharacterDesignContractProblem(
+      "character_designs.semantic_invalid",
+      issues,
+    );
+  }
+  return value;
+}
+
+export interface LocalReference {
+  id: string;
+  relativePath: string;
+  sha256: string;
+  mediaType: "image/jpeg" | "image/png" | "image/webp";
+}
+
+export interface ProtagonistState {
+  id: string;
+  label: string;
+  triggerDescription: string;
+  ageDescription?: string;
+  clothingDescription?: string;
+  formDescription?: string;
+  characterDesignId: string;
+}
+
+export interface Protagonist {
+  id: string;
+  name: string;
+  aliases: string[];
+  states: ProtagonistState[];
+}
+
+export interface CharacterDesign {
+  id: string;
+  stateId: string;
+  identityPrompt: string;
+  negativePrompt?: string;
+  localReferences: LocalReference[];
+  approvalStatus: CharacterDesignApprovalStatus;
+  userEdited: boolean;
+}
+
+export interface TextIdentity {
+  id: string;
+  kind: "supporting_character" | "setting" | "prop";
+  name: string;
+  aliases: string[];
+  description: string;
+  negativeDescription?: string;
+  approvalStatus: CharacterDesignApprovalStatus;
+  userEdited: boolean;
+}
+
+export interface CharacterDesignCatalogDocument {
+  schemaVersion: 1;
+  projectId: string;
+  sourceId: string;
+  sourceSha256: string;
+  analysisSha256: string;
+  agentRunId: string;
+  revision: number;
+  protagonists: Protagonist[];
+  characterDesigns: CharacterDesign[];
+  textIdentities: TextIdentity[];
+}
+
+export type CharacterDesignCatalogStatus =
+  | "empty"
+  | "running"
+  | "unapproved"
+  | "ready"
+  | "stale"
+  | "failed";
+
+export interface CharacterDesignProblemProjection {
+  code: string;
+  messageKey: string;
+  retryable: boolean;
+}
+
+export interface CharacterDesignsSnapshot {
+  sourceId: string;
+  status: CharacterDesignCatalogStatus;
+  catalog: CharacterDesignCatalogDocument | null;
+  problem: CharacterDesignProblemProjection | null;
+}
+
+export function createCharacterDesignCatalog(
+  output: CharacterDesignerOutputDocument,
+  projectId: string,
+): CharacterDesignCatalogDocument {
+  return {
+    schemaVersion: 1,
+    projectId,
+    sourceId: output.sourceId,
+    sourceSha256: output.sourceSha256,
+    analysisSha256: output.analysisSha256,
+    agentRunId: output.agentRunId,
+    revision: 1,
+    protagonists: output.protagonists.map((protagonist) => ({
+      id: protagonist.id,
+      name: protagonist.name,
+      aliases: [...protagonist.aliases],
+      states: protagonist.states.map((state) => ({
+        id: state.id,
+        label: state.label,
+        triggerDescription: state.triggerDescription,
+        ...(state.ageDescription === undefined
+          ? {}
+          : { ageDescription: state.ageDescription }),
+        ...(state.clothingDescription === undefined
+          ? {}
+          : { clothingDescription: state.clothingDescription }),
+        ...(state.formDescription === undefined
+          ? {}
+          : { formDescription: state.formDescription }),
+        characterDesignId: state.characterDesign.id,
+      })),
+    })),
+    characterDesigns: output.protagonists.flatMap((protagonist) =>
+      protagonist.states.map((state) => ({
+        id: state.characterDesign.id,
+        stateId: state.id,
+        identityPrompt: state.characterDesign.identityPrompt,
+        ...(state.characterDesign.negativePrompt === undefined
+          ? {}
+          : { negativePrompt: state.characterDesign.negativePrompt }),
+        localReferences: [],
+        approvalStatus: "unapproved" as const,
+        userEdited: false,
+      })),
+    ),
+    textIdentities: output.textIdentities.map((identity) => ({
+      id: identity.id,
+      kind: identity.kind,
+      name: identity.name,
+      aliases: [...identity.aliases],
+      description: identity.description,
+      ...(identity.negativeDescription === undefined
+        ? {}
+        : { negativeDescription: identity.negativeDescription }),
+      approvalStatus: "unapproved" as const,
+      userEdited: false,
+    })),
+  };
+}
+
+export function characterDesignCatalogStatus(
+  catalog: CharacterDesignCatalogDocument,
+): "unapproved" | "ready" {
+  return catalog.characterDesigns.every(
+    ({ approvalStatus }) => approvalStatus === "approved",
+  ) &&
+    catalog.textIdentities.every(
+      ({ approvalStatus }) => approvalStatus === "approved",
+    )
+    ? "ready"
+    : "unapproved";
+}
+
+export type VisualIdentityTarget =
+  | { kind: "protagonist_state"; stateId: string }
+  | { kind: "text_identity"; textIdentityId: string };
+
+export type ResolvedVisualIdentity =
+  | { kind: "character_design"; characterDesign: CharacterDesign }
+  | { kind: "text_identity"; textIdentity: TextIdentity };
+
+export type CharacterIdentityChange =
+  | { kind: "protagonist_state"; stateId: string }
+  | { kind: "character_design"; characterDesignId: string }
+  | { kind: "text_identity"; textIdentityId: string };
+
+export interface CharacterIdentityPromptDependency {
+  promptId: string;
+  characterDesignIds: readonly string[];
+  textIdentityIds: readonly string[];
+  imageJobIds: readonly string[];
+  candidateSelectionIds: readonly string[];
+  renderIds: readonly string[];
+}
+
+export interface CharacterIdentityInvalidationImpact {
+  promptIds: string[];
+  imageJobIds: string[];
+  candidateSelectionIds: string[];
+  renderIds: string[];
+}
+
+export type CharacterDesignCatalogChange =
+  | {
+      type: "character_design.set";
+      characterDesignId: string;
+      identityPrompt?: string;
+      negativePrompt?: string | null;
+      approvalStatus?: CharacterDesignApprovalStatus;
+    }
+  | {
+      type: "protagonist_state.add";
+      protagonistId: string;
+      state: ProtagonistState;
+      characterDesign: CharacterDesign;
+    }
+  | {
+      type: "protagonist_state.set";
+      stateId: string;
+      label?: string;
+      triggerDescription?: string;
+      ageDescription?: string | null;
+      clothingDescription?: string | null;
+      formDescription?: string | null;
+    }
+  | { type: "protagonist_state.remove"; stateId: string }
+  | {
+      type: "text_identity.set";
+      textIdentityId: string;
+      description?: string;
+      negativeDescription?: string | null;
+      approvalStatus?: CharacterDesignApprovalStatus;
+    };
+
+export interface CharacterDesignCatalogMutationResult {
+  catalog: CharacterDesignCatalogDocument;
+  invalidation: CharacterIdentityInvalidationImpact;
+}
+
+export class CharacterDesignMutationProblem extends Error {
+  constructor(readonly code: "character_designs.change_invalid") {
+    super(code);
+    this.name = "CharacterDesignMutationProblem";
+  }
+}
+
+export function applyCharacterDesignCatalogChange(
+  catalog: CharacterDesignCatalogDocument,
+  change: CharacterDesignCatalogChange,
+  dependencies: readonly CharacterIdentityPromptDependency[],
+): CharacterDesignCatalogMutationResult {
+  const next = structuredClone(catalog);
+  let invalidation = emptyCharacterIdentityInvalidationImpact();
+
+  switch (change.type) {
+    case "character_design.set": {
+      const design = next.characterDesigns.find(
+        ({ id }) => id === change.characterDesignId,
+      );
+      if (design === undefined) {
+        throw new CharacterDesignMutationProblem(
+          "character_designs.change_invalid",
+        );
+      }
+      const wasApproved = design.approvalStatus === "approved";
+      let contentChanged = false;
+      if (
+        change.identityPrompt !== undefined &&
+        change.identityPrompt !== design.identityPrompt
+      ) {
+        design.identityPrompt = change.identityPrompt;
+        contentChanged = true;
+      }
+      if (change.negativePrompt !== undefined) {
+        const value = change.negativePrompt ?? undefined;
+        if (value !== design.negativePrompt) {
+          if (value === undefined) {
+            delete design.negativePrompt;
+          } else {
+            design.negativePrompt = value;
+          }
+          contentChanged = true;
+        }
+      }
+      if (contentChanged) {
+        design.userEdited = true;
+        design.approvalStatus = "unapproved";
+        invalidation = characterIdentityInvalidationImpact(
+          catalog,
+          { kind: "character_design", characterDesignId: design.id },
+          dependencies,
+        );
+      }
+      if (change.approvalStatus !== undefined) {
+        design.approvalStatus = change.approvalStatus;
+        if (
+          wasApproved &&
+          change.approvalStatus === "unapproved" &&
+          !contentChanged
+        ) {
+          invalidation = characterIdentityInvalidationImpact(
+            catalog,
+            { kind: "character_design", characterDesignId: design.id },
+            dependencies,
+          );
+        }
+      }
+      break;
+    }
+    case "protagonist_state.add": {
+      const protagonist = next.protagonists.find(
+        ({ id }) => id === change.protagonistId,
+      );
+      if (
+        protagonist === undefined ||
+        change.state.characterDesignId !== change.characterDesign.id ||
+        change.characterDesign.stateId !== change.state.id
+      ) {
+        throw new CharacterDesignMutationProblem(
+          "character_designs.change_invalid",
+        );
+      }
+      protagonist.states.push(structuredClone(change.state));
+      next.characterDesigns.push(structuredClone(change.characterDesign));
+      invalidation = characterIdentityInvalidationImpact(
+        next,
+        { kind: "character_design", characterDesignId: change.characterDesign.id },
+        dependencies,
+      );
+      break;
+    }
+    case "protagonist_state.set": {
+      const state = next.protagonists
+        .flatMap(({ states }) => states)
+        .find(({ id }) => id === change.stateId);
+      if (state === undefined) {
+        throw new CharacterDesignMutationProblem(
+          "character_designs.change_invalid",
+        );
+      }
+      const serializedStateBefore = JSON.stringify(state);
+      setOptionalText(state, "label", change.label);
+      setOptionalText(
+        state,
+        "triggerDescription",
+        change.triggerDescription,
+      );
+      setNullableText(state, "ageDescription", change.ageDescription);
+      setNullableText(
+        state,
+        "clothingDescription",
+        change.clothingDescription,
+      );
+      setNullableText(state, "formDescription", change.formDescription);
+      if (JSON.stringify(state) !== serializedStateBefore) {
+        const design = next.characterDesigns.find(
+          ({ id }) => id === state.characterDesignId,
+        );
+        if (design === undefined) {
+          throw new CharacterDesignMutationProblem(
+            "character_designs.change_invalid",
+          );
+        }
+        design.approvalStatus = "unapproved";
+        invalidation = characterIdentityInvalidationImpact(
+          catalog,
+          { kind: "protagonist_state", stateId: change.stateId },
+          dependencies,
+        );
+      }
+      break;
+    }
+    case "protagonist_state.remove": {
+      const protagonist = next.protagonists.find(({ states }) =>
+        states.some(({ id }) => id === change.stateId),
+      );
+      const state = protagonist?.states.find(({ id }) => id === change.stateId);
+      if (protagonist === undefined || state === undefined) {
+        throw new CharacterDesignMutationProblem(
+          "character_designs.change_invalid",
+        );
+      }
+      invalidation = characterIdentityInvalidationImpact(
+        catalog,
+        { kind: "protagonist_state", stateId: change.stateId },
+        dependencies,
+      );
+      protagonist.states = protagonist.states.filter(
+        ({ id }) => id !== change.stateId,
+      );
+      next.characterDesigns = next.characterDesigns.filter(
+        ({ id }) => id !== state.characterDesignId,
+      );
+      break;
+    }
+    case "text_identity.set": {
+      const identity = next.textIdentities.find(
+        ({ id }) => id === change.textIdentityId,
+      );
+      if (identity === undefined) {
+        throw new CharacterDesignMutationProblem(
+          "character_designs.change_invalid",
+        );
+      }
+      const wasApproved = identity.approvalStatus === "approved";
+      let contentChanged = false;
+      if (
+        change.description !== undefined &&
+        change.description !== identity.description
+      ) {
+        identity.description = change.description;
+        contentChanged = true;
+      }
+      if (change.negativeDescription !== undefined) {
+        const value = change.negativeDescription ?? undefined;
+        if (value !== identity.negativeDescription) {
+          if (value === undefined) {
+            delete identity.negativeDescription;
+          } else {
+            identity.negativeDescription = value;
+          }
+          contentChanged = true;
+        }
+      }
+      if (contentChanged) {
+        identity.userEdited = true;
+        identity.approvalStatus = "unapproved";
+        invalidation = characterIdentityInvalidationImpact(
+          catalog,
+          { kind: "text_identity", textIdentityId: identity.id },
+          dependencies,
+        );
+      }
+      if (change.approvalStatus !== undefined) {
+        identity.approvalStatus = change.approvalStatus;
+        if (
+          wasApproved &&
+          change.approvalStatus === "unapproved" &&
+          !contentChanged
+        ) {
+          invalidation = characterIdentityInvalidationImpact(
+            catalog,
+            { kind: "text_identity", textIdentityId: identity.id },
+            dependencies,
+          );
+        }
+      }
+      break;
+    }
+    default:
+      return assertNeverChange(change);
+  }
+
+  const serializedBefore = JSON.stringify(catalog);
+  const serializedAfter = JSON.stringify(next);
+  if (serializedAfter === serializedBefore) {
+    return { catalog, invalidation: emptyCharacterIdentityInvalidationImpact() };
+  }
+  if (!Number.isSafeInteger(catalog.revision) || catalog.revision >= Number.MAX_SAFE_INTEGER) {
+    throw new CharacterDesignMutationProblem("character_designs.change_invalid");
+  }
+  next.revision = catalog.revision + 1;
+  try {
+    assertValidCharacterDesignCatalog(next, {
+      projectId: catalog.projectId,
+      sourceId: catalog.sourceId,
+      sourceSha256: catalog.sourceSha256,
+      analysisSha256: catalog.analysisSha256,
+    });
+  } catch {
+    throw new CharacterDesignMutationProblem("character_designs.change_invalid");
+  }
+  return { catalog: next, invalidation };
+}
+
+export function resolveVisualIdentity(
+  catalog: CharacterDesignCatalogDocument,
+  target: VisualIdentityTarget,
+): ResolvedVisualIdentity {
+  if (target.kind === "text_identity") {
+    const textIdentity = catalog.textIdentities.find(
+      (candidate) => candidate.id === target.textIdentityId,
+    );
+    if (!textIdentity) {
+      throw new Error(`Unknown Text Identity: ${target.textIdentityId}`);
+    }
+    return { kind: "text_identity", textIdentity };
+  }
+
+  const state = catalog.protagonists
+    .flatMap((protagonist) => protagonist.states)
+    .find((candidate) => candidate.id === target.stateId);
+  if (!state) {
+    throw new Error(`Unknown Protagonist State: ${target.stateId}`);
+  }
+
+  const characterDesign = catalog.characterDesigns.find(
+    (candidate) => candidate.id === state.characterDesignId,
+  );
+  if (!characterDesign) {
+    throw new Error(`Unknown Character Design: ${state.characterDesignId}`);
+  }
+
+  return { kind: "character_design", characterDesign };
+}
+
+export function characterIdentityInvalidationImpact(
+  catalog: CharacterDesignCatalogDocument,
+  change: CharacterIdentityChange,
+  dependencies: readonly CharacterIdentityPromptDependency[],
+): CharacterIdentityInvalidationImpact {
+  let characterDesignId: string | undefined;
+  let textIdentityId: string | undefined;
+
+  if (change.kind === "protagonist_state") {
+    const resolved = resolveVisualIdentity(catalog, change);
+    if (resolved.kind !== "character_design") {
+      throw new Error(`State did not resolve to a Character Design`);
+    }
+    characterDesignId = resolved.characterDesign.id;
+  } else if (change.kind === "character_design") {
+    if (
+      !catalog.characterDesigns.some(
+        (candidate) => candidate.id === change.characterDesignId,
+      )
+    ) {
+      throw new Error(`Unknown Character Design: ${change.characterDesignId}`);
+    }
+    characterDesignId = change.characterDesignId;
+  } else {
+    resolveVisualIdentity(catalog, change);
+    textIdentityId = change.textIdentityId;
+  }
+
+  const promptIds = new Set<string>();
+  const imageJobIds = new Set<string>();
+  const candidateSelectionIds = new Set<string>();
+  const renderIds = new Set<string>();
+  for (const dependency of dependencies) {
+    const affected =
+      (characterDesignId !== undefined &&
+        dependency.characterDesignIds.includes(characterDesignId)) ||
+      (textIdentityId !== undefined &&
+        dependency.textIdentityIds.includes(textIdentityId));
+    if (!affected) {
+      continue;
+    }
+    promptIds.add(dependency.promptId);
+    addAll(imageJobIds, dependency.imageJobIds);
+    addAll(candidateSelectionIds, dependency.candidateSelectionIds);
+    addAll(renderIds, dependency.renderIds);
+  }
+
+  return {
+    promptIds: [...promptIds].sort(),
+    imageJobIds: [...imageJobIds].sort(),
+    candidateSelectionIds: [...candidateSelectionIds].sort(),
+    renderIds: [...renderIds].sort(),
+  };
+}
+
+function assertCharacterDesignerCollectionBudgets(value: unknown): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return;
+  }
+  const document = value as Record<string, unknown>;
+  if (
+    Array.isArray(document.protagonists) &&
+    document.protagonists.length > CHARACTER_DESIGN_LIMITS.protagonists
+  ) {
+    throw new CharacterDesignContractProblem(
+      "character_designer.resource_limit",
+      ["protagonists"],
+    );
+  }
+  if (
+    Array.isArray(document.textIdentities) &&
+    document.textIdentities.length > CHARACTER_DESIGN_LIMITS.textIdentities
+  ) {
+    throw new CharacterDesignContractProblem(
+      "character_designer.resource_limit",
+      ["textIdentities"],
+    );
+  }
+  if (Array.isArray(document.protagonists)) {
+    for (const protagonist of document.protagonists) {
+      if (
+        protagonist !== null &&
+        typeof protagonist === "object" &&
+        Array.isArray((protagonist as Record<string, unknown>).states) &&
+        ((protagonist as Record<string, unknown>).states as unknown[]).length >
+          CHARACTER_DESIGN_LIMITS.statesPerProtagonist
+      ) {
+        throw new CharacterDesignContractProblem(
+          "character_designer.resource_limit",
+          ["states"],
+        );
+      }
+    }
+  }
+}
+
+function characterDesignerSemanticIssues(
+  document: CharacterDesignerOutputDocument,
+  expectations: CharacterDesignerOutputExpectations,
+): string[] {
+  const issues: string[] = [];
+  for (const field of [
+    "sourceId",
+    "sourceSha256",
+    "analysisSha256",
+    "agentRunId",
+  ] as const) {
+    if (document[field] !== expectations[field]) {
+      issues.push(field);
+    }
+  }
+
+  const ids = new Set<string>();
+  const registerId = (id: string): void => {
+    if (ids.has(id)) {
+      issues.push(`duplicateId:${id}`);
+    }
+    ids.add(id);
+  };
+  const inspectEvidence = (evidence: readonly SourceSpan[]): void => {
+    for (const span of evidence) {
+      if (
+        span.startCharacter >= span.endCharacter ||
+        span.endCharacter > expectations.sourceTextLength
+      ) {
+        issues.push("sourceSpan");
+      }
+    }
+  };
+
+  for (const protagonist of document.protagonists) {
+    registerId(protagonist.id);
+    inspectEvidence(protagonist.evidence);
+    for (const state of protagonist.states) {
+      registerId(state.id);
+      registerId(state.characterDesign.id);
+      inspectEvidence(state.evidence);
+    }
+  }
+  for (const identity of document.textIdentities) {
+    registerId(identity.id);
+    inspectEvidence(identity.evidence);
+  }
+  return issues;
+}
+
+function assertCharacterDesignCatalogCollectionBudgets(value: unknown): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return;
+  }
+  const document = value as Record<string, unknown>;
+  for (const [field, limit] of [
+    ["protagonists", CHARACTER_DESIGN_LIMITS.protagonists],
+    [
+      "characterDesigns",
+      CHARACTER_DESIGN_LIMITS.protagonists *
+        CHARACTER_DESIGN_LIMITS.statesPerProtagonist,
+    ],
+    ["textIdentities", CHARACTER_DESIGN_LIMITS.textIdentities],
+  ] as const) {
+    const collection = document[field];
+    if (Array.isArray(collection) && collection.length > limit) {
+      throw new CharacterDesignContractProblem(
+        "character_designs.resource_limit",
+        [field],
+      );
+    }
+  }
+}
+
+function characterDesignCatalogSemanticIssues(
+  document: CharacterDesignCatalogDocument,
+  expectations: CharacterDesignCatalogExpectations,
+): string[] {
+  const issues: string[] = [];
+  for (const field of [
+    "projectId",
+    "sourceId",
+    "sourceSha256",
+    "analysisSha256",
+  ] as const) {
+    if (document[field] !== expectations[field]) {
+      issues.push(field);
+    }
+  }
+
+  const allIds = new Set<string>();
+  const registerId = (id: string): void => {
+    if (allIds.has(id)) {
+      issues.push(`duplicateId:${id}`);
+    }
+    allIds.add(id);
+  };
+
+  const stateById = new Map<string, ProtagonistState>();
+  for (const protagonist of document.protagonists) {
+    registerId(protagonist.id);
+    for (const state of protagonist.states) {
+      registerId(state.id);
+      stateById.set(state.id, state);
+    }
+  }
+
+  const designById = new Map<string, CharacterDesign>();
+  const designByStateId = new Map<string, CharacterDesign>();
+  for (const design of document.characterDesigns) {
+    registerId(design.id);
+    designById.set(design.id, design);
+    if (designByStateId.has(design.stateId)) {
+      issues.push(`duplicateStateDesign:${design.stateId}`);
+    }
+    designByStateId.set(design.stateId, design);
+    for (const reference of design.localReferences) {
+      registerId(reference.id);
+      if (
+        !reference.relativePath.startsWith(
+          `characters/references/${design.id}/`,
+        )
+      ) {
+        issues.push(`localReferenceDesign:${reference.id}`);
+      }
+      if (!reference.relativePath.includes(`/${reference.sha256}.`)) {
+        issues.push(`localReferenceSha256:${reference.id}`);
+      }
+    }
+  }
+
+  for (const state of stateById.values()) {
+    const design = designById.get(state.characterDesignId);
+    if (design === undefined) {
+      issues.push(`missingCharacterDesign:${state.id}`);
+    } else if (design.stateId !== state.id) {
+      issues.push(`characterDesignState:${design.id}`);
+    }
+  }
+  for (const design of document.characterDesigns) {
+    const state = stateById.get(design.stateId);
+    if (state === undefined) {
+      issues.push(`orphanCharacterDesign:${design.id}`);
+    } else if (state.characterDesignId !== design.id) {
+      issues.push(`stateCharacterDesign:${state.id}`);
+    }
+  }
+
+  for (const identity of document.textIdentities) {
+    registerId(identity.id);
+  }
+  return issues;
+}
+
+function addAll(target: Set<string>, values: readonly string[]): void {
+  for (const value of values) {
+    target.add(value);
+  }
+}
+
+function emptyCharacterIdentityInvalidationImpact(): CharacterIdentityInvalidationImpact {
+  return {
+    promptIds: [],
+    imageJobIds: [],
+    candidateSelectionIds: [],
+    renderIds: [],
+  };
+}
+
+function setOptionalText(
+  target: ProtagonistState,
+  key: "label" | "triggerDescription",
+  value: string | undefined,
+): void {
+  if (value !== undefined) {
+    target[key] = value;
+  }
+}
+
+function setNullableText(
+  target: ProtagonistState,
+  key: "ageDescription" | "clothingDescription" | "formDescription",
+  value: string | null | undefined,
+): void {
+  if (value === undefined) {
+    return;
+  }
+  if (value === null) {
+    delete target[key];
+  } else {
+    target[key] = value;
+  }
+}
+
+function assertNeverChange(value: never): never {
+  void value;
+  throw new CharacterDesignMutationProblem("character_designs.change_invalid");
+}

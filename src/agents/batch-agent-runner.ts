@@ -1,7 +1,16 @@
 import type {
+  ScriptAnalysisDocument,
   ScriptStructure,
   SourceScriptProjection,
 } from "../shared/script-analysis-contract";
+import { assertValidScriptAnalysis } from "../shared/script-analysis-contract";
+
+export type BatchAgentTaskContext =
+  | {
+      kind: "character_design";
+      analysisSha256: string;
+      scriptAnalysis: ScriptAnalysisDocument;
+    };
 
 export interface BatchAgentResolveRequest {
   profileId: string;
@@ -32,6 +41,7 @@ export interface BatchAgentRunRequest extends BatchAgentResolveRequest {
   source: SourceScriptProjection;
   sourceText: string;
   structure: ScriptStructure;
+  taskContext?: BatchAgentTaskContext;
 }
 
 export interface BatchAgentRunResult {
@@ -50,4 +60,47 @@ export interface BatchAgentRunner {
     request: BatchAgentResolveRequest,
   ): Promise<BatchAgentRuntimeIdentity>;
   run(request: BatchAgentRunRequest): Promise<BatchAgentRunResult>;
+}
+
+export function isBatchAgentTaskContext(
+  value: unknown,
+  source: unknown,
+  sourceText: unknown,
+): value is BatchAgentTaskContext {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Object.keys(value).sort().join(",") !==
+      "analysisSha256,kind,scriptAnalysis" ||
+    !("kind" in value) ||
+    value.kind !== "character_design" ||
+    !("analysisSha256" in value) ||
+    typeof value.analysisSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.analysisSha256) ||
+    !("scriptAnalysis" in value) ||
+    typeof value.scriptAnalysis !== "object" ||
+    value.scriptAnalysis === null ||
+    typeof source !== "object" ||
+    source === null ||
+    !("id" in source) ||
+    typeof source.id !== "string" ||
+    !("sha256" in source) ||
+    typeof source.sha256 !== "string" ||
+    typeof sourceText !== "string" ||
+    !("agentRunId" in value.scriptAnalysis) ||
+    typeof value.scriptAnalysis.agentRunId !== "string"
+  ) {
+    return false;
+  }
+  try {
+    assertValidScriptAnalysis(value.scriptAnalysis, {
+      sourceId: source.id,
+      sourceSha256: source.sha256,
+      agentRunId: value.scriptAnalysis.agentRunId,
+      sourceText,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

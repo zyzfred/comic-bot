@@ -17,6 +17,11 @@ import type {
 } from "../shared/narration-contract";
 import type { SourceNarrationSnapshot } from "../shared/narration-production-contract";
 import type { PronunciationLexiconSnapshot } from "../shared/pronunciation-lexicon-contract";
+import type {
+  CharacterDesignCatalogChange,
+  CharacterDesignsSnapshot,
+  CharacterIdentityInvalidationImpact,
+} from "../shared/character-design-contract";
 
 export type {
   AgentProfilesSnapshot,
@@ -131,11 +136,32 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "characters.catalog.change";
+      commandId: string;
+      input: {
+        sourceId: string;
+        expectedProjectRevision: string;
+        expectedCatalogRevision: number;
+        change: CharacterDesignCatalogChange;
+      };
+    }
+  | {
+      type: "characters.reference.import";
+      commandId: string;
+      input: {
+        sourceId: string;
+        characterDesignId: string;
+        sourcePath: string;
+        expectedProjectRevision: string;
+        expectedCatalogRevision: number;
+      };
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: {
         target: {
-          kind: "script_analysis";
+          kind: "script_analysis" | "character_designs";
           sourceId: string;
         };
         expectedSourceSha256: string;
@@ -165,6 +191,10 @@ export type ProductionQuery =
   | {
       type: "source.narration.draft_audio";
       input: { sourceId: string; generationId: string };
+    }
+  | {
+      type: "source.character_designs";
+      input: { sourceId: string };
     };
 
 export interface NarrationPreviewAudio {
@@ -187,10 +217,27 @@ export interface NarrationGenerationRequest {
   pronunciationDictionary?: readonly NarrationPronunciationEntry[];
 }
 
-export interface CommandReceipt {
+interface AcceptedCommandReceipt {
   commandId: string;
   status: "accepted";
 }
+
+export type CharacterDesignMutationCommand = Extract<
+  ProductionCommand,
+  {
+    type: "characters.catalog.change" | "characters.reference.import";
+  }
+>;
+
+export type CommandReceipt<
+  C extends ProductionCommand = ProductionCommand,
+> = C extends CharacterDesignMutationCommand
+  ? AcceptedCommandReceipt & {
+      characterDesignInvalidation: CharacterIdentityInvalidationImpact;
+    }
+  : AcceptedCommandReceipt & { characterDesignInvalidation?: never };
+
+export type CharacterDesignCommandReceipt = CommandReceipt<CharacterDesignMutationCommand>;
 
 export interface ProjectRuntimeIdentity {
   projectId: string;
@@ -220,6 +267,8 @@ export type QueryResult<Q extends ProductionQuery> =
                     ? NarrationPreviewAudio
                     : Q["type"] extends "source.narration.draft_audio"
                       ? NarrationDraftAudio
+                      : Q["type"] extends "source.character_designs"
+                        ? CharacterDesignsSnapshot
                       : never;
 
 export interface ProductionEvent {
@@ -237,7 +286,7 @@ export interface EventScope {
 }
 
 export interface ProductionEngine {
-  execute(command: ProductionCommand): Promise<CommandReceipt>;
+  execute<C extends ProductionCommand>(command: C): Promise<CommandReceipt<C>>;
   inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>>;
   events(scope: EventScope): AsyncIterable<ProductionEvent>;
 }

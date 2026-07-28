@@ -1,0 +1,270 @@
+import { afterEach, expect, test, vi } from "vitest";
+
+import type { ProductionEngine } from "../../src/engine/production-engine";
+import { registerProjectIpc } from "../../src/main/project-ipc";
+import { desktopChannels } from "../../src/shared/desktop-api";
+
+const electronBoundary = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  showOpenDialog: vi.fn(),
+  readLocalReferenceCandidate: vi.fn(),
+}));
+
+vi.mock("electron", () => ({
+  BrowserWindow: {
+    getAllWindows: () => [],
+    getFocusedWindow: () => null,
+  },
+  dialog: { showOpenDialog: electronBoundary.showOpenDialog },
+  ipcMain: {
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      electronBoundary.handlers.set(channel, handler);
+    }),
+  },
+}));
+
+vi.mock("../../src/main/trusted-ipc", () => ({
+  isTrustedMainFrame: () => true,
+}));
+
+vi.mock("../../src/characters/local-reference-import", () => ({
+  readLocalReferenceCandidate: electronBoundary.readLocalReferenceCandidate,
+}));
+
+afterEach(() => {
+  electronBoundary.handlers.clear();
+  electronBoundary.showOpenDialog.mockReset();
+  electronBoundary.readLocalReferenceCandidate.mockReset();
+});
+
+test("Character Designs IPC exposes query, generation, and precise catalog mutation through narrow commands", async () => {
+  const snapshot = characterSnapshot(2);
+  const invalidation = {
+    promptIds: ["prompt_young"],
+    imageJobIds: ["image_job_young"],
+    candidateSelectionIds: ["selection_young"],
+    renderIds: ["render_episode_01"],
+  };
+  const execute = vi
+    .fn()
+    .mockResolvedValueOnce({ commandId: "run", status: "accepted" })
+    .mockResolvedValueOnce({
+      commandId: "change",
+      status: "accepted",
+      characterDesignInvalidation: invalidation,
+    });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+
+  const sourceRequest = { sourceId: "source_fixture" };
+  await expect(
+    handler(desktopChannels.sourceCharacterDesigns)({}, sourceRequest),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+
+  const runRequest = {
+    ...sourceRequest,
+    expectedSourceSha256: "a".repeat(64),
+  };
+  await expect(
+    handler(desktopChannels.sourceCharacterDesignsRun)({}, runRequest),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+
+  const changeRequest = {
+    ...sourceRequest,
+    expectedProjectRevision: "b".repeat(64),
+    expectedCatalogRevision: 1,
+    change: {
+      type: "character_design.set" as const,
+      characterDesignId: "character_design_young",
+      identityPrompt: "清瘦少年，高束发，深青短衫",
+    },
+  };
+  await expect(
+    handler(desktopChannels.sourceCharacterDesignsChange)({}, changeRequest),
+  ).resolves.toEqual({
+    ok: true,
+    value: { snapshot, invalidation },
+  });
+
+  expect(execute.mock.calls.map(([command]) => command)).toEqual([
+    {
+      type: "production.run",
+      commandId: expect.stringMatching(/^command_/u),
+      input: {
+        target: { kind: "character_designs", sourceId: "source_fixture" },
+        expectedSourceSha256: "a".repeat(64),
+      },
+    },
+    {
+      type: "characters.catalog.change",
+      commandId: expect.stringMatching(/^command_/u),
+      input: changeRequest,
+    },
+  ]);
+  expect(inspect).toHaveBeenCalledWith({
+    type: "source.character_designs",
+    input: sourceRequest,
+  });
+});
+
+test("Character Designs IPC owns the image picker and never sends an unvalidated path-shaped payload", async () => {
+  const snapshot = characterSnapshot(3);
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "import",
+    status: "accepted",
+    characterDesignInvalidation: {
+      promptIds: ["prompt_young"],
+      imageJobIds: [],
+      candidateSelectionIds: [],
+      renderIds: [],
+    },
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  electronBoundary.showOpenDialog.mockResolvedValue({
+    canceled: false,
+    filePaths: ["/private/tmp/hero-reference.webp"],
+  });
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = {
+    sourceId: "source_fixture",
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: "b".repeat(64),
+    expectedCatalogRevision: 2,
+  };
+
+  await expect(
+    handler(desktopChannels.chooseAndImportCharacterReference)({}, request),
+  ).resolves.toEqual({
+    ok: true,
+    value: {
+      snapshot,
+      invalidation: {
+        promptIds: ["prompt_young"],
+        imageJobIds: [],
+        candidateSelectionIds: [],
+        renderIds: [],
+      },
+    },
+  });
+  expect(electronBoundary.showOpenDialog).toHaveBeenCalledWith({
+    properties: ["openFile"],
+    filters: [
+      {
+        name: expect.any(String),
+        extensions: ["png", "jpg", "jpeg", "webp"],
+      },
+    ],
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "characters.reference.import",
+    commandId: expect.stringMatching(/^command_/u),
+    input: {
+      ...request,
+      sourcePath: "/private/tmp/hero-reference.webp",
+    },
+  });
+
+  execute.mockClear();
+  electronBoundary.showOpenDialog.mockClear();
+  await expect(
+    handler(desktopChannels.chooseAndImportCharacterReference)({}, {
+      ...request,
+      sourcePath: "/must/not/cross/ipc",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(electronBoundary.showOpenDialog).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test("Character Designs IPC returns only a catalog-bound, revalidated local reference preview", async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const referenceSha = "d".repeat(64);
+  const snapshot = {
+    sourceId: "source_fixture",
+    status: "ready",
+    problem: null,
+    catalog: {
+      revision: 3,
+      protagonists: [],
+      textIdentities: [],
+      characterDesigns: [
+        {
+          id: "character_design_young",
+          localReferences: [
+            {
+              id: "local_reference_young_1",
+              relativePath:
+                `characters/references/character_design_young/${referenceSha}.png`,
+              sha256: referenceSha,
+              mediaType: "image/png",
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const inspect = vi.fn(async (query: { type: string }) =>
+    query.type === "project.snapshot"
+      ? {
+          revision: "a".repeat(64),
+          project: { packagePath: "/project/fixture.staticcomic" },
+        }
+      : snapshot,
+  );
+  electronBoundary.readLocalReferenceCandidate.mockResolvedValue({
+    bytes: pngBytes,
+    extension: "png",
+    mediaType: "image/png",
+    sha256: referenceSha,
+  });
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }));
+
+  const request = {
+    sourceId: "source_fixture",
+    characterDesignId: "character_design_young",
+    referenceId: "local_reference_young_1",
+  };
+  await expect(
+    handler(desktopChannels.characterReferenceImage)({}, request),
+  ).resolves.toEqual({
+    ok: true,
+    value: { mediaType: "image/png", imageBytes: new Uint8Array(pngBytes) },
+  });
+  expect(electronBoundary.readLocalReferenceCandidate).toHaveBeenCalledWith(
+    `/project/fixture.staticcomic/characters/references/character_design_young/${referenceSha}.png`,
+  );
+});
+
+function handler(channel: string): (...args: unknown[]) => unknown {
+  const registered = electronBoundary.handlers.get(channel);
+  expect(registered, channel).toBeDefined();
+  return registered!;
+}
+
+function engineWith(overrides: {
+  execute: ReturnType<typeof vi.fn>;
+  inspect: ReturnType<typeof vi.fn>;
+}): ProductionEngine & { retryRecovery(): Promise<null> } {
+  return {
+    ...overrides,
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+}
+
+function characterSnapshot(revision: number) {
+  return {
+    sourceId: "source_fixture",
+    status: "unapproved",
+    problem: null,
+    catalog: {
+      revision,
+      characterDesigns: [],
+      protagonists: [],
+      textIdentities: [],
+    },
+  };
+}

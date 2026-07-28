@@ -28,6 +28,7 @@ import type {
   BatchAgentRunner,
   BatchAgentRuntimeIdentity,
 } from "./batch-agent-runner";
+import { isBatchAgentTaskContext } from "./batch-agent-runner";
 import {
   buildBatchAgentPrompt,
   serializeBatchAgentTask,
@@ -864,7 +865,13 @@ function validateRunRequest(request: BatchAgentRunRequest): void {
     !validText(request.profileId, 128) ||
     typeof request.sourceText !== "string" ||
     request.sourceText.length > 2_000_000 ||
-    !validIdentity(request.expectedRuntimeIdentity)
+    !validIdentity(request.expectedRuntimeIdentity) ||
+    (request.taskContext !== undefined &&
+      !isBatchAgentTaskContext(
+        request.taskContext,
+        request.source,
+        request.sourceText,
+      ))
   ) {
     throw new LocalBatchAgentProblem(
       "agent.batch_configuration_invalid",

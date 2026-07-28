@@ -103,6 +103,18 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
       return false;
     }
 
+    if (source.characterDesignsPath === undefined) {
+      if (source.characterDesignsSha256 !== undefined) {
+        return false;
+      }
+    } else if (
+      source.characterDesignsSha256 === undefined ||
+      source.characterDesignsPath !==
+        `characters/${source.id}.${source.sha256}.` +
+          `${source.characterDesignsSha256}.character-designs.json`
+    ) {
+      return false;
+    }
   }
 
   const episodeIds = new Set<string>();

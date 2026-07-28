@@ -16,6 +16,7 @@ import { afterEach, expect, test } from "vitest";
 import { ProjectBatchAgentRuntimeResolver } from "../../src/main/project-batch-agent-runtime-resolver";
 import { ProjectStore } from "../../src/project-store/project-store";
 import type { BatchAgentProjectIdentity } from "../../src/agents/batch-agent-runner";
+import { LocalBatchAgentRunner } from "../../src/agents/local-batch-agent-runner";
 
 const temporaryRoots: string[] = [];
 
@@ -148,6 +149,112 @@ test("the Project batch resolver produces an allowlisted local runtime without p
     runtime.identity.executionFingerprint,
   );
   expect(synchronized).toBe(1);
+
+  await projectStore.close();
+});
+
+test("the production batch runner resolves the default Character Designer Profile", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-character-resolver-"),
+  );
+  temporaryRoots.push(rootPath);
+  const requestedProjectPath = join(rootPath, "characters.staticcomic");
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: requestedProjectPath,
+    title: "主角设计",
+    primaryAspectRatio: "9:16",
+  });
+  const projectPath = openProject.packagePath;
+  const expectedProjectIdentity = await readProjectIdentity(projectPath);
+  const runner = new LocalBatchAgentRunner(
+    productionResolver(rootPath, process.execPath),
+  );
+
+  const runtime = await runner.resolve({
+    profileId: "agent_profile_character_designer",
+    projectPath,
+    expectedProjectIdentity,
+  });
+
+  expect(runtime).toMatchObject({
+    kind: "codex",
+    installationId: "cli_installation_codex_default",
+    model: "provider_default",
+  });
+  expect(runtime.executionFingerprint).toMatch(/^[a-f0-9]{64}$/u);
+
+  await projectStore.close();
+});
+
+test("the production batch runner rejects a batch Profile outside the supported roles", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-unsupported-role-"),
+  );
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "unsupported-role.staticcomic"),
+    title: "未开放角色",
+    primaryAspectRatio: "9:16",
+  });
+  const runner = new LocalBatchAgentRunner(
+    productionResolver(rootPath, process.execPath),
+  );
+
+  await expect(
+    runner.resolve({
+      profileId: "agent_profile_storyboard_director",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+    }),
+  ).rejects.toMatchObject({
+    code: "agent.batch_configuration_invalid",
+    retryable: false,
+  });
+
+  await projectStore.close();
+});
+
+test("the production batch runner rejects an interactive Character Designer Profile", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-character-mode-"),
+  );
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "interactive-character.staticcomic"),
+    title: "交互角色",
+    primaryAspectRatio: "9:16",
+  });
+  const profiles = await projectStore.inspectAgentProfiles();
+  const characterDesigner = profiles.profiles.find(
+    ({ id }) => id === "agent_profile_character_designer",
+  )!;
+  await projectStore.updateAgentProfile(
+    {
+      ...characterDesigner,
+      runner: {
+        ...characterDesigner.runner,
+        mode: "interactive",
+      },
+    },
+    profiles.revision,
+  );
+  const runner = new LocalBatchAgentRunner(
+    productionResolver(rootPath, process.execPath),
+  );
+
+  await expect(
+    runner.resolve({
+      profileId: "agent_profile_character_designer",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+    }),
+  ).rejects.toMatchObject({
+    code: "agent.batch_configuration_invalid",
+    retryable: false,
+  });
 
   await projectStore.close();
 });
@@ -302,6 +409,31 @@ function identityCheckingResolver(rootPath: string) {
     installationStore: {
       async list() {
         return [];
+      },
+    },
+  });
+}
+
+function productionResolver(rootPath: string, executablePath: string) {
+  return new ProjectBatchAgentRuntimeResolver({
+    homePath: rootPath,
+    pathValue: "/usr/bin:/bin",
+    synchronizeCliInstallations: async () => undefined,
+    installationStore: {
+      async list() {
+        return [
+          {
+            installationId: "cli_installation_codex_default",
+            kind: "codex" as const,
+            executablePath,
+            version: "1.2.3",
+            capabilities: [
+              "batch_jsonl" as const,
+              "output_schema" as const,
+              "model_selection" as const,
+            ],
+          },
+        ];
       },
     },
   });

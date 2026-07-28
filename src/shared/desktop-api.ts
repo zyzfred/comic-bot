@@ -13,6 +13,11 @@ import type {
 import type { SourceNarrationSnapshot } from "./narration-production-contract";
 import type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 import type {
+  CharacterDesignCatalogChange,
+  CharacterDesignsSnapshot,
+  CharacterIdentityInvalidationImpact,
+} from "./character-design-contract";
+import type {
   AgentTerminalCancelRequest,
   AgentTerminalInputRequest,
   AgentTerminalPublicEvent,
@@ -55,6 +60,11 @@ export const desktopChannels = {
   projectSources: "source.project-list",
   sourceAnalysis: "source.analysis",
   sourceAnalysisRun: "source.analysis-run",
+  sourceCharacterDesigns: "source.character-designs",
+  sourceCharacterDesignsRun: "source.character-designs-run",
+  sourceCharacterDesignsChange: "source.character-designs-change",
+  chooseAndImportCharacterReference: "source.character-reference-import",
+  characterReferenceImage: "source.character-reference-image",
   productionEvent: "engine.production-event",
   engineProblem: "engine.problem",
   retryEngineRecovery: "engine.retry-recovery",
@@ -116,6 +126,44 @@ export interface RunSourceAnalysisRequest extends SourceAnalysisRequest {
 export interface RunSourceAnalysisResult {
   snapshot: SourceAnalysisSnapshot;
   resultDisposition: "generated" | "reused";
+}
+
+export interface CharacterDesignsRequest {
+  sourceId: string;
+}
+
+export interface RunCharacterDesignsRequest extends CharacterDesignsRequest {
+  expectedSourceSha256: string;
+}
+
+export interface ChangeCharacterDesignsRequest
+  extends CharacterDesignsRequest {
+  expectedProjectRevision: string;
+  expectedCatalogRevision: number;
+  change: CharacterDesignCatalogChange;
+}
+
+export interface ImportCharacterReferenceRequest
+  extends CharacterDesignsRequest {
+  characterDesignId: string;
+  expectedProjectRevision: string;
+  expectedCatalogRevision: number;
+}
+
+export interface CharacterReferenceImageRequest
+  extends CharacterDesignsRequest {
+  characterDesignId: string;
+  referenceId: string;
+}
+
+export interface CharacterReferenceImage {
+  mediaType: "image/jpeg" | "image/png" | "image/webp";
+  imageBytes: Uint8Array;
+}
+
+export interface CharacterDesignDesktopMutationResult {
+  snapshot: CharacterDesignsSnapshot;
+  invalidation: CharacterIdentityInvalidationImpact;
 }
 
 export interface SourceNarrationRequest {
@@ -244,6 +292,21 @@ export interface StaticComicDesktopApi {
   runSourceAnalysis(
     request: RunSourceAnalysisRequest
   ): Promise<DesktopResult<RunSourceAnalysisResult>>;
+  getCharacterDesigns(
+    request: CharacterDesignsRequest
+  ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
+  runCharacterDesigns(
+    request: RunCharacterDesignsRequest
+  ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
+  changeCharacterDesigns(
+    request: ChangeCharacterDesignsRequest
+  ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>>;
+  chooseAndImportCharacterReference(
+    request: ImportCharacterReferenceRequest
+  ): Promise<DesktopResult<CharacterDesignDesktopMutationResult | null>>;
+  getCharacterReferenceImage(
+    request: CharacterReferenceImageRequest
+  ): Promise<DesktopResult<CharacterReferenceImage>>;
   onProductionEvent(
     listener: (event: DesktopProductionEvent) => void
   ): () => void;

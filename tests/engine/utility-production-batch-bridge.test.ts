@@ -1,5 +1,13 @@
 import { EventEmitter } from "node:events";
-import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +23,7 @@ import type {
 } from "../../src/agents/batch-agent-runner";
 import { UtilityProductionEngine } from "../../src/engine/utility-production-engine";
 import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
+import { assertValidCharacterDesignCatalog } from "../../src/shared/character-design-contract";
 
 it("uses utility protocol v8 for narration draft and lexicon RPC", () => {
   expect(productionUtilityProtocolVersion).toBe(8);
@@ -240,6 +249,328 @@ it("preserves a utility operation problem's retryability", async () => {
   await engine.shutdown();
 });
 
+it("rejects a malformed Character Designs mutation receipt from the utility boundary", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const execution = engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_malformed_character_receipt",
+    input: {
+      sourceId: "source_fixture",
+      expectedProjectRevision: "a".repeat(64),
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+  const request = child.posted[0] as { id: string };
+  child.emit("message", {
+    kind: "response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: request.id,
+    ok: true,
+    value: {
+      commandId: "command_malformed_character_receipt",
+      status: "accepted",
+      characterDesignInvalidation: {
+        promptIds: "prompt_must_not_be_a_string",
+        imageJobIds: [],
+        candidateSelectionIds: [],
+        renderIds: [],
+      },
+    },
+  });
+
+  await expect(execution).rejects.toMatchObject({
+    code: "engine.response_invalid",
+  });
+  await engine.shutdown();
+});
+
+it("rejects a Character Designs mutation receipt without invalidation impact", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const execution = engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_missing_character_invalidation",
+    input: {
+      sourceId: "source_fixture",
+      expectedProjectRevision: "a".repeat(64),
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+  const request = child.posted[0] as { id: string };
+  child.emit("message", {
+    kind: "response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: request.id,
+    ok: true,
+    value: {
+      commandId: "command_missing_character_invalidation",
+      status: "accepted",
+    },
+  });
+
+  await expect(execution).rejects.toMatchObject({
+    code: "engine.response_invalid",
+  });
+  await engine.shutdown();
+});
+
+it("decodes a valid Character Designs invalidation receipt from the utility boundary", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const execution = engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_valid_character_receipt",
+    input: {
+      sourceId: "source_fixture",
+      expectedProjectRevision: "a".repeat(64),
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+  const request = child.posted[0] as { id: string };
+  const impact = {
+    promptIds: ["prompt_young"],
+    imageJobIds: ["image_job_young"],
+    candidateSelectionIds: ["selection_young"],
+    renderIds: ["render_episode_01"],
+  };
+  child.emit("message", {
+    kind: "response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: request.id,
+    ok: true,
+    value: {
+      commandId: "command_valid_character_receipt",
+      status: "accepted",
+      characterDesignInvalidation: impact,
+    },
+  });
+
+  await expect(execution).resolves.toEqual({
+    commandId: "command_valid_character_receipt",
+    status: "accepted",
+    characterDesignInvalidation: impact,
+  });
+  await engine.shutdown();
+});
+
+it("rejects a malformed Character Designs query snapshot from the utility boundary", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const inspection = engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: "source_fixture" },
+  });
+  await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+  const request = child.posted[0] as { id: string };
+  child.emit("message", {
+    kind: "response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: request.id,
+    ok: true,
+    value: {
+      sourceId: "source_fixture",
+      status: "ready",
+      catalog: { revision: "not-an-integer" },
+      problem: null,
+    },
+  });
+
+  await expect(inspection).rejects.toMatchObject({
+    code: "engine.response_invalid",
+  });
+  await engine.shutdown();
+});
+
+it.each([
+  ["matching local Project authority", {}, true],
+  ["another Project", { projectId: "project_other" }, false],
+  ["an incorrect source hash", { sourceSha256: "2".repeat(64) }, false],
+  ["an incorrect analysis hash", { analysisSha256: "3".repeat(64) }, false],
+])(
+  "validates a Character Designs snapshot claiming %s",
+  async (_description, identityClaim, accepted) => {
+    const temporaryRoot = await mkdtemp(
+      join(tmpdir(), "static-comic-character-snapshot-"),
+    );
+    const packagePath = join(temporaryRoot, "story.staticcomic");
+    await mkdir(packagePath);
+    const projectDocument = JSON.parse(
+      await readFile(
+        join(process.cwd(), "docs/schemas/examples/minimal-project.json"),
+        "utf8",
+      ),
+    ) as {
+      id: string;
+      sources: Array<{
+        id: string;
+        sha256: string;
+        analysisPath: string;
+      }>;
+    };
+    await writeFile(
+      join(packagePath, "project.json"),
+      `${JSON.stringify(projectDocument, null, 2)}\n`,
+      "utf8",
+    );
+    const metadata = await lstat(packagePath, { bigint: true });
+    const child = new FakeUtilityProcess(packagePath, {
+      projectId: projectDocument.id,
+      device: metadata.dev.toString(),
+      inode: metadata.ino.toString(),
+    });
+    mocks.fork.mockReturnValue(child);
+    const engine = new UtilityProductionEngine("/app/production-utility.js");
+
+    try {
+      const starting = engine.start();
+      child.emit("message", {
+        kind: "ready",
+        protocolVersion: productionUtilityProtocolVersion,
+      });
+      await starting;
+      await authorizeProject(engine, packagePath);
+
+      const source = projectDocument.sources[0]!;
+      const analysisSha256 = source.analysisPath.match(
+        /\.([a-f0-9]{64})\.analysis\.json$/u,
+      )![1]!;
+      const inspection = engine.inspect({
+        type: "source.character_designs",
+        input: { sourceId: source.id },
+      });
+      await vi.waitFor(() =>
+        expect(findCharacterDesignsInspectRequest(child)).toBeDefined(),
+      );
+      const request = findCharacterDesignsInspectRequest(child)!;
+      const authoritativeCatalog = {
+        schemaVersion: 1 as const,
+        projectId: projectDocument.id,
+        sourceId: source.id,
+        sourceSha256: source.sha256,
+        analysisSha256,
+        agentRunId: "agent_run_fixture",
+        revision: 1,
+        protagonists: [
+          {
+            id: "character_hero",
+            name: "阿青",
+            aliases: [],
+            states: [
+              {
+                id: "character_state_young",
+                label: "少年",
+                triggerDescription: "故事开篇",
+                ageDescription: "十五岁",
+                characterDesignId: "character_design_young",
+              },
+            ],
+          },
+        ],
+        characterDesigns: [
+          {
+            id: "character_design_young",
+            stateId: "character_state_young",
+            identityPrompt: "清瘦少年，束发，青布短衫",
+            localReferences: [],
+            approvalStatus: "approved" as const,
+            userEdited: false,
+          },
+        ],
+        textIdentities: [],
+      };
+      expect(
+        assertValidCharacterDesignCatalog(authoritativeCatalog, {
+          projectId: projectDocument.id,
+          sourceId: source.id,
+          sourceSha256: source.sha256,
+          analysisSha256,
+        }),
+      ).toBe(authoritativeCatalog);
+      child.emit("message", {
+        kind: "response",
+        protocolVersion: productionUtilityProtocolVersion,
+        id: request.id,
+        ok: true,
+        value: {
+          sourceId: source.id,
+          status: "ready",
+          catalog: {
+            ...authoritativeCatalog,
+            ...identityClaim,
+          },
+          problem: null,
+        },
+      });
+
+      if (accepted) {
+        await expect(inspection).resolves.toMatchObject({
+          sourceId: source.id,
+          status: "ready",
+          catalog: authoritativeCatalog,
+        });
+      } else {
+        await expect(inspection).rejects.toMatchObject({
+          code: "engine.response_invalid",
+        });
+      }
+    } finally {
+      await engine.shutdown();
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  },
+);
+
 it("delegates a utility batch resolution to the injected main-process runner", async () => {
   const child = new FakeUtilityProcess();
   mocks.fork.mockReturnValue(child);
@@ -306,6 +637,82 @@ it("delegates a utility batch resolution to the injected main-process runner", a
 
   await engine.shutdown();
 });
+
+it.each(
+  (["installationId", "version", "model", "adapterVersion"] as const).flatMap(
+    (field) => [
+      {
+        field,
+        violation: "oversized",
+        invalidValue: `runtime-boundary-${field}-${"x".repeat(129)}`,
+      },
+      {
+        field,
+        violation: "control-character",
+        invalidValue: `runtime-boundary-${field}\u0000hidden`,
+      },
+      {
+        field,
+        violation: "c1-control-character",
+        invalidValue: `runtime-boundary-${field}\u0085hidden`,
+      },
+    ],
+  ),
+)(
+  "rejects a $violation $field before a runtime identity crosses into the utility process",
+  async ({ field, violation, invalidValue }) => {
+    const child = new FakeUtilityProcess();
+    mocks.fork.mockReturnValue(child);
+    const runner: BatchAgentRunner = {
+      resolve: vi.fn().mockResolvedValue({
+        kind: "codex",
+        installationId: "codex_default",
+        version: "1.0.0",
+        model: "gpt-5",
+        adapterVersion: "script-analysis-v1",
+        executionFingerprint: "a".repeat(64),
+        [field]: invalidValue,
+      }),
+      run: vi.fn(),
+    };
+    const engine = new UtilityProductionEngine(
+      "/app/production-utility.js",
+      runner,
+    );
+    const starting = engine.start();
+    child.emit("message", {
+      kind: "ready",
+      protocolVersion: productionUtilityProtocolVersion,
+    });
+    await starting;
+    await authorizeProject(engine, "/tmp/story.staticcomic");
+
+    child.emit("message", {
+      kind: "batch-agent-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: `batch_resolve_${violation}_${field}`,
+      operation: "resolve",
+      payload: {
+        profileId: "profile_script_editor",
+        projectPath: "/tmp/story.staticcomic",
+        expectedProjectIdentity: fixtureProjectIdentity(
+          "/tmp/story.staticcomic",
+        ),
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(child.posted).toContainEqual({
+      kind: "batch-agent-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: `batch_resolve_${violation}_${field}`,
+      ok: true,
+      value: null,
+    });
+    expect(JSON.stringify(child.posted)).not.toContain(invalidValue);
+    await engine.shutdown();
+  },
+);
 
 it("delegates a structured batch run without transporting runtime secrets", async () => {
   const child = new FakeUtilityProcess();
@@ -941,6 +1348,25 @@ function findSubscribeMessage(child: FakeUtilityProcess):
       "scope" in message &&
       typeof message.scope === "object" &&
       message.scope !== null,
+  );
+}
+
+function findCharacterDesignsInspectRequest(
+  child: FakeUtilityProcess,
+): { id: string } | undefined {
+  return child.posted.find(
+    (message): message is { id: string } =>
+      typeof message === "object" &&
+      message !== null &&
+      "id" in message &&
+      typeof message.id === "string" &&
+      "operation" in message &&
+      message.operation === "inspect" &&
+      "payload" in message &&
+      typeof message.payload === "object" &&
+      message.payload !== null &&
+      "type" in message.payload &&
+      message.payload.type === "source.character_designs",
   );
 }
 
