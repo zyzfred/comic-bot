@@ -102,6 +102,7 @@ flowchart LR
 - A subtitle display-text or frame-boundary edit creates a new immutable Timeline revision and derived SRT, then invalidates render descendants; it never mutates or invalidates the locked narration. Editing spoken text follows the narration invalidation path instead.
 - A BGM selection edit invalidates Beat Map, rough mix, Storyboard Shots that snapped to beats, final Timeline compilation, and render. It never changes the locked Narration Master or P70 base Timeline duration.
 - A Character Design or prompt edit invalidates only affected image jobs, selections, and renders.
+- A user Prompt override is stored with its Storyboard Shot as human-authored input, then merged after every Prompt Writer run. Prompt-configuration invalidation may remove the derived Prompt Manifest but never the override. A visual-semantic edit must update an existing positive override in the same save; otherwise the save is rejected without changing authority.
 - A Candidate Image selection edit invalidates only affected render nodes.
 - A Primary Aspect Ratio is immutable. A different ratio requires a new Project.
 
@@ -119,9 +120,13 @@ flowchart LR
 - The safe review projection exposes the bound Narration Master SHA-256 as a lineage identity, but never its Project-relative audio path. Renderer drafts use that hash only to prevent a draft from an old Master being applied to a regenerated Timeline.
 - Storyboard Shots cover the visual range without gaps once the Storyboard stage is complete.
 - Every completed Storyboard Shot has exactly one motion.
+- Storyboard and Prompt Manifest references publish with their matching DAG success state through one rollback-capable Project mutation. A failed publication never exposes a manifest reference that the DAG did not accept.
+- The desktop Storyboard projection truncates concatenated narration excerpts to 4,096 UTF-16 code units without splitting a surrogate pair; full narration remains authoritative in Timeline.
 - Every renderable Storyboard Shot has at least one available Candidate Image and one selected candidate; selection defaults to the first successful ordinal.
 - A selected candidate must belong to the same Storyboard Shot.
 - Crop rectangles use normalized coordinates from zero to one and remain inside the source image.
+- Each crop is interpreted in source-image space: `(source width / source height) × (crop width / crop height)` must equal the Project Primary Aspect Ratio within an absolute tolerance of `0.000001`.
+- A slow push-in strictly reduces crop area, a slow pull-out strictly increases it, a horizontal pan preserves width, height, and `y` while changing only `x`, and a vertical pan preserves width, height, and `x` while changing only `y`; normalized geometry comparisons use the same `0.000001` tolerance.
 - The four allowed motion values are `slow_push_in`, `slow_pull_out`, `pan_horizontal`, and `pan_vertical`.
 
 ## 5. Schema inventory

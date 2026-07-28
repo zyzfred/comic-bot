@@ -99,6 +99,7 @@ import {
   assertValidCharacterDesignerOutput,
   CHARACTER_DESIGNER_OUTPUT_SCHEMA_ID,
   CharacterDesignContractProblem,
+  characterDesignCatalogStatus,
   characterIdentityInvalidationImpact,
   type CharacterDesignCatalogDocument,
   type CharacterDesignCatalogChange,
@@ -106,6 +107,20 @@ import {
   type CharacterDesignerOutputDocument,
   type CharacterIdentityPromptDependency,
 } from "../shared/character-design-contract";
+import {
+  assertValidPromptManifest,
+  assertValidPromptWriterOutput,
+  assertValidStoryboardDirectorOutput,
+  assertValidStoryboardDocument,
+  storyboardSourceRatiosForPrimaryAspectRatio,
+  StoryboardContractProblem,
+  type PromptManifestDocument,
+  type PromptWriterOutputDocument,
+  type StoryboardDocument,
+  type StoryboardDirectorOutputDocument,
+  type StoryboardImageModel,
+  type StoryboardSourceRatio,
+} from "../shared/storyboard-contract";
 import {
   readLocalReferenceCandidate,
   maximumLocalReferenceBytes,
@@ -124,11 +139,16 @@ import {
   type DagBgmAnalysisInputHashes,
   type DagBgmRoughMixCheckpoint,
   type DagBgmRoughMixInputHashes,
+  type DagPromptCompilationCheckpoint,
+  type DagPromptCompilationInputHashes,
+  type DagStoryboardCheckpoint,
+  type DagStoryboardInputHashes,
   type DagEpisodeTimelineCompilationCheckpoint,
   type DagNarrationAlignmentInputHashes,
   type DagNarrationGenerationInputHashes,
   type DagEpisodeTimelineAuthority,
   type DagEpisodeBgmAuthority,
+  type DagEpisodeStoryboardAuthority,
   type DagStateDocument,
   type DagStateNode,
   type DagStateProblem,
@@ -139,6 +159,12 @@ import {
   serializeProject,
 } from "./project-document";
 import type { ProjectManifest } from "./project-manifest";
+import {
+  promptDagAuthorityIsCurrent,
+  replaceEpisodeBeatMapAuthority,
+  storyboardDagAuthorityIsCurrent,
+  withoutEpisodeStoryboardAuthority,
+} from "./storyboard-authority";
 import {
   EpisodeTimelineStore,
   type EpisodeManifestReference,
@@ -215,6 +241,8 @@ export interface ScriptEditorExecutionProfile {
 }
 
 export type CharacterDesignerExecutionProfile = ScriptEditorExecutionProfile;
+export type StoryboardDirectorExecutionProfile = ScriptEditorExecutionProfile;
+export type PromptWriterExecutionProfile = ScriptEditorExecutionProfile;
 
 export interface StoredSourceAnalysisArtifact {
   relativePath: string;
@@ -229,6 +257,41 @@ export interface StoredCharacterDesignArtifact {
 export interface StoredCharacterDesignerOutputArtifact {
   relativePath: string;
   sha256: string;
+}
+
+export interface StoredStoryboardArtifact<TDocument> {
+  document: TDocument;
+  relativePath: string;
+  sha256: string;
+}
+
+export interface EpisodeStoryboardDagState {
+  storyboard: DagStateNode | null;
+  review: DagStateNode | null;
+  promptCompilation: DagStateNode | null;
+}
+
+export interface PreparedEpisodeStoryboardGeneration {
+  projectId: string;
+  packagePath: string;
+  projectRevision: string;
+  source: StoredSourceProjection;
+  sourceText: string;
+  episode: StoredEpisodeBundle["episode"];
+  timeline: StoredEpisodeBundle["timeline"];
+  timelineSha256: string;
+  beatMap: BgmBeatMapDocument;
+  beatMapSha256: string;
+  characterCatalog: CharacterDesignCatalogDocument;
+  characterDesignsSha256: string;
+  roughMixSha256: string;
+  primaryAspectRatio: PrimaryAspectRatio;
+  allowedSourceRatios: StoryboardSourceRatio[];
+  imageGeneration: ProjectManifest["imageGeneration"];
+  imageGenerationConfigurationSha256: string;
+  storyboard: StoredStoryboardArtifact<StoryboardDocument> | null;
+  promptManifest: StoredStoryboardArtifact<PromptManifestDocument> | null;
+  dag: EpisodeStoryboardDagState;
 }
 
 export interface PreparedCharacterDesignInput {
@@ -425,6 +488,14 @@ export interface SourceStorageAccess {
   relativePath: string;
 }
 
+export type ProjectStorageArtifactPurpose =
+  | "character_catalog"
+  | "character_designer_output"
+  | "storyboard_director_output"
+  | "prompt_writer_output"
+  | "storyboard"
+  | "prompt_manifest";
+
 export interface BgmAudioStorageWorkObservation {
   purpose:
     | "import_source"
@@ -475,12 +546,17 @@ export interface ProjectStoreFileSystemBoundary {
   }): void | Promise<void>;
   beforeProjectStoragePathOperation?(access: {
     operation:
-      "cleanup" | "cleanup_verify" | "copy" | "link" | "rename" | "verify";
+      | "cleanup"
+      | "cleanup_verify"
+      | "copy"
+      | "link"
+      | "read"
+      | "rename"
+      | "verify";
     purpose:
       | "agent_migration"
       | "agent_migration_backup"
-      | "character_catalog"
-      | "character_designer_output";
+      | ProjectStorageArtifactPurpose;
     phase?: "backup" | "create" | "rollback" | "upgrade";
     relativePath: string;
   }): void | Promise<void>;
@@ -491,6 +567,8 @@ export class ProjectStore {
   private readonly dagStateStore: DagStateStore;
   private readonly episodeTimelineStore: EpisodeTimelineStore;
   private manifestWriteQueue: Promise<void> = Promise.resolve();
+  private manifestPublicationInProgress = false;
+  private projectRecoveryRequired = false;
   private characterReferenceImportQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
   private currentProjectRootIdentity: ProjectRootIdentity | null = null;
@@ -621,6 +699,7 @@ export class ProjectStore {
         manifest: value,
         revision: projectRevision(serializeProject(value)),
       };
+      this.projectRecoveryRequired = false;
       this.currentProjectRootIdentity = rootIdentity;
       const runRecovery =
         await this.agentRunStore.recoverInterruptedWithSnapshot(
@@ -649,17 +728,35 @@ export class ProjectStore {
       await this.reconcileEpisodeTimelineAuthorities();
       await this.reconcileEpisodeBgmAuthorities();
       await this.reconcileInterruptedEpisodeBgmRuns();
+      await this.reconcileInterruptedEpisodeStoryboardRuns();
+      await this.reconcileEpisodeStoryboardAuthorities(
+        resolveCharacterDesignerRuntime,
+      );
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       return this.currentProject;
     } catch (error) {
       this.currentProject = null;
       this.currentProjectRootIdentity = null;
+      this.projectRecoveryRequired = false;
       await this.releaseLock(canonicalPackagePath, rootIdentity);
       throw asProjectProblem("project.open_failed", error);
     }
   }
 
   inspect(): OpenProject {
+    if (this.projectRecoveryRequired) {
+      throw new ProductionProblem(
+        "project.recovery_required",
+        "Reopen the Project before continuing.",
+      );
+    }
+    if (this.manifestPublicationInProgress) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project authority is being published.",
+        { retryable: true },
+      );
+    }
     if (this.currentProject === null) {
       throw new ProductionProblem(
         "project.not_open",
@@ -765,6 +862,62 @@ export class ProjectStore {
         profileSha256,
         outputSchemaSha256,
         configurationKey: characterDesignConfigurationKey({
+          profileSha256,
+          outputSchemaSha256,
+        }),
+      };
+    } catch (error) {
+      throw asProjectProblem("agent.output_schema_unavailable", error);
+    }
+  }
+
+  async inspectStoryboardDirectorExecutionProfile(): Promise<StoryboardDirectorExecutionProfile> {
+    return this.inspectEpisodeAgentExecutionProfile(
+      "storyboardDirector",
+      "storyboard_director",
+    );
+  }
+
+  async inspectPromptWriterExecutionProfile(): Promise<PromptWriterExecutionProfile> {
+    return this.inspectEpisodeAgentExecutionProfile(
+      "promptWriter",
+      "prompt_writer",
+    );
+  }
+
+  private async inspectEpisodeAgentExecutionProfile(
+    reference: "storyboardDirector" | "promptWriter",
+    role: "storyboard_director" | "prompt_writer",
+  ): Promise<ScriptEditorExecutionProfile> {
+    const openProject = await this.inspectVerifiedProject();
+    const profiles = await readAgentProfilesDocument(openProject.packagePath);
+    const profileId = openProject.manifest.agentProfileRefs[reference];
+    const profile = profiles.document.profiles.find(
+      (candidate) => candidate.id === profileId,
+    );
+    if (
+      profile === undefined ||
+      !profile.enabled ||
+      profile.role !== role ||
+      profile.runner.mode !== "batch"
+    ) {
+      throw new ProductionProblem(
+        "agent.profile_unavailable",
+        "The Episode Agent Profile is not available for batch execution.",
+      );
+    }
+    try {
+      const schemaBytes = await readBoundedRegularFileBytes(
+        join(openProject.packagePath, profile.outputSchemaPath),
+        maximumAgentOutputSchemaBytes,
+      );
+      const profileSha256 = sha256(JSON.stringify(profile));
+      const outputSchemaSha256 = sha256(schemaBytes);
+      return {
+        profile,
+        profileSha256,
+        outputSchemaSha256,
+        configurationKey: sha256Canonical({
           profileSha256,
           outputSchemaSha256,
         }),
@@ -1932,6 +2085,17 @@ export class ProjectStore {
           "The Project changed before Character Designs could be saved.",
         );
       }
+      const currentSource = findSourceReference(
+        currentProject.manifest,
+        source.id,
+      );
+      const authorityChanged =
+        currentSource.characterDesignsSha256 !== catalogSha256;
+      const affectedEpisodeIds = authorityChanged
+        ? currentProject.manifest.episodes
+            .filter((episode) => episode.sourceId === source.id)
+            .map(({ id }) => id)
+        : [];
       const manifest: ProjectManifest = {
         ...currentProject.manifest,
         updatedAt: new Date().toISOString(),
@@ -1944,9 +2108,26 @@ export class ProjectStore {
               }
             : candidate,
         ),
+        episodes: currentProject.manifest.episodes.map((candidate) => {
+          if (!authorityChanged || candidate.sourceId !== source.id) {
+            return candidate;
+          }
+          return withoutEpisodeStoryboardAuthority(candidate);
+        }),
       };
       assertProjectDocument(manifest);
-      await this.replaceManifest(manifest, openProject.revision);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        () =>
+          affectedEpisodeIds.length === 0
+            ? Promise.resolve()
+            : this.dagStateStore.invalidateEpisodeStoryboards(
+                openProject.packagePath,
+                openProject.manifest.id,
+                affectedEpisodeIds,
+              ),
+      );
       return { relativePath, sha256: catalogSha256 };
     } catch (error) {
       throw asProjectProblem("character_designs.save_failed", error);
@@ -2184,6 +2365,982 @@ export class ProjectStore {
     return {
       catalog: next,
       invalidation,
+    };
+  }
+
+  async prepareEpisodeStoryboardGeneration(
+    episodeId: string,
+    expectedProjectRevision: string,
+    expectedTimelineRevision: number,
+  ): Promise<PreparedEpisodeStoryboardGeneration> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before Storyboard generation could start.",
+      );
+    }
+    const reference = findEpisodeReference(openProject.manifest, episodeId);
+    if (reference.timelineRevision !== expectedTimelineRevision) {
+      throw new ProductionProblem(
+        "storyboard.timeline_changed",
+        "The Timeline changed before Storyboard generation could start.",
+      );
+    }
+    const [bundle, loadedSource, characterCatalog] = await Promise.all([
+      this.readEpisodeTimelineBundle(episodeId),
+      this.loadSourceScript(reference.sourceId),
+      this.readCharacterDesignCatalog(reference.sourceId),
+    ]);
+    if (
+      characterCatalog === null ||
+      characterDesignCatalogStatus(characterCatalog) !== "ready" ||
+      reference.bgm === undefined ||
+      reference.bgm.roughMix === undefined
+    ) {
+      throw new ProductionProblem(
+        "storyboard.inputs_required",
+        "Complete Character Designs and the Episode rough mix before generating Storyboard Shots.",
+      );
+    }
+    const beatMap = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (beatMap === null) {
+      throw new ProductionProblem(
+        "storyboard.inputs_required",
+        "Complete the Beat Map before generating Storyboard Shots.",
+      );
+    }
+    await verifyEpisodeBgmRoughMixAuthority(
+      openProject.packagePath,
+      reference.bgm.roughMix,
+      this.fileSystemBoundary,
+    );
+    const dagState = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const roughMixNode = dagState.nodes.find(
+      (node) =>
+        node.type === "bgm.rough_mix" &&
+        node.scope.episodeId === reference.id,
+    );
+    if (
+      roughMixNode?.status !== "succeeded" ||
+      !roughMixNode.outputs.some(
+        ({ name, sha256: outputSha256 }) =>
+          name === "rough_mix" &&
+          outputSha256 === reference.bgm!.roughMix!.sha256,
+      )
+    ) {
+      throw new ProductionProblem(
+        "storyboard.rough_mix_required",
+        "Complete the current Episode rough mix before generating Storyboard Shots.",
+      );
+    }
+    const [storyboard, promptManifest, dag] = await Promise.all([
+      this.readEpisodeStoryboard(episodeId),
+      this.readEpisodePromptManifest(episodeId),
+      this.inspectEpisodeStoryboardDagState(episodeId),
+    ]);
+    const current = await this.inspectVerifiedProject();
+    if (
+      current.revision !== expectedProjectRevision ||
+      findEpisodeReference(current.manifest, episodeId).timelineRevision !==
+        expectedTimelineRevision
+    ) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed while Storyboard inputs were prepared.",
+      );
+    }
+    const imageGeneration = structuredClone(openProject.manifest.imageGeneration);
+    const allowedSourceRatios = storyboardSourceRatiosForPrimaryAspectRatio(
+      openProject.manifest.primaryAspectRatio,
+      openProject.manifest.imageGeneration.allowedSourceRatios,
+    );
+    if (allowedSourceRatios.length === 0) {
+      throw new ProductionProblem(
+        "storyboard.inputs_required",
+        "Configure at least one source ratio matching the Project aspect ratio.",
+      );
+    }
+    const characterDesignsSha256 = referenceSourceCharacterDesignsSha256(
+      openProject.manifest,
+      reference.sourceId,
+    );
+    const imageGenerationConfigurationSha256 =
+      episodeImageGenerationConfigurationSha256(imageGeneration);
+    const activeStoryboard =
+      storyboard !== null &&
+      storyboard.document.timelineSha256 === reference.timelineSha256 &&
+      storyboard.document.beatMapSha256 === reference.bgm.beatMapSha256 &&
+      storyboard.document.characterDesignsSha256 ===
+        characterDesignsSha256 &&
+      storyboard.document.primaryAspectRatio ===
+        openProject.manifest.primaryAspectRatio &&
+      JSON.stringify(storyboard.document.allowedSourceRatios) ===
+        JSON.stringify(allowedSourceRatios)
+        ? storyboard
+        : null;
+    const activePromptManifest =
+      promptManifest !== null &&
+      activeStoryboard !== null &&
+      promptManifest.document.storyboardSha256 === activeStoryboard.sha256 &&
+      promptManifest.document.characterDesignsSha256 ===
+        characterDesignsSha256 &&
+      promptManifest.document.imageGenerationConfigurationSha256 ===
+        imageGenerationConfigurationSha256
+        ? promptManifest
+        : null;
+    const prepared: PreparedEpisodeStoryboardGeneration = {
+      projectId: openProject.manifest.id,
+      packagePath: openProject.packagePath,
+      projectRevision: openProject.revision,
+      source: loadedSource.source,
+      sourceText: loadedSource.sourceText,
+      episode: bundle.episode,
+      timeline: bundle.timeline,
+      timelineSha256: reference.timelineSha256,
+      beatMap,
+      beatMapSha256: reference.bgm.beatMapSha256,
+      characterCatalog,
+      characterDesignsSha256,
+      roughMixSha256: reference.bgm.roughMix.sha256,
+      primaryAspectRatio: openProject.manifest.primaryAspectRatio,
+      allowedSourceRatios,
+      imageGeneration,
+      imageGenerationConfigurationSha256,
+      storyboard: activeStoryboard,
+      promptManifest: activePromptManifest,
+      dag,
+    };
+    if (prepared.storyboard !== null) {
+      assertValidStoryboardDocument(
+        prepared.storyboard.document,
+        storyboardValidationExpectations(
+          prepared,
+          prepared.storyboard.document.agentRunId,
+        ),
+      );
+    }
+    if (prepared.promptManifest !== null) {
+      if (prepared.storyboard === null) {
+        throw new ProductionProblem(
+          "prompt_manifest.invalid",
+          "The Prompt Manifest has no active Storyboard authority.",
+        );
+      }
+      assertValidPromptManifest(prepared.promptManifest.document, {
+        projectId: prepared.projectId,
+        sourceId: prepared.source.id,
+        episodeId: prepared.episode.id,
+        storyboardSha256: prepared.storyboard.sha256,
+        characterDesignsSha256: prepared.characterDesignsSha256,
+        imageGenerationConfigurationSha256:
+          prepared.promptManifest.document
+            .imageGenerationConfigurationSha256,
+        storyboard: prepared.storyboard.document,
+        characterCatalog: prepared.characterCatalog,
+        defaultImageModel: prepared.imageGeneration.model,
+        quality: "2k",
+      });
+    }
+    return prepared;
+  }
+
+  async readEpisodeStoryboard(
+    episodeId: string,
+  ): Promise<StoredStoryboardArtifact<StoryboardDocument> | null> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const reference = episode.storyboard;
+    if (reference === undefined) {
+      return null;
+    }
+    try {
+      assertEpisodeStoryboardArtifactPath(
+        episode.id,
+        reference.relativePath,
+        reference.sha256,
+        "storyboard",
+      );
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        reference.relativePath,
+        maximumStoryboardDocumentBytes,
+        reference.sha256,
+        "storyboard",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) {
+        throw new ProductionProblem(
+          "storyboard.invalid",
+          "The Storyboard no longer matches its checksum.",
+        );
+      }
+      const document = assertValidStoryboardDocument(JSON.parse(serialized));
+      if (
+        document.projectId !== openProject.manifest.id ||
+        document.sourceId !== episode.sourceId ||
+        document.episodeId !== episode.id ||
+        document.timelineSha256 !== reference.timelineSha256 ||
+        document.beatMapSha256 !== reference.beatMapSha256 ||
+        document.characterDesignsSha256 !==
+          reference.characterDesignsSha256 ||
+        document.revision !== reference.revision ||
+        document.approvalStatus !== reference.approvalStatus
+      ) {
+        throw new ProductionProblem(
+          "storyboard.invalid",
+          "The Storyboard does not match its Episode authority.",
+        );
+      }
+      await this.inspectVerifiedProject();
+      return { document, relativePath: reference.relativePath, sha256: reference.sha256 };
+    } catch (error) {
+      throw asProjectProblem("storyboard.invalid", error);
+    }
+  }
+
+  async readEpisodePromptManifest(
+    episodeId: string,
+  ): Promise<StoredStoryboardArtifact<PromptManifestDocument> | null> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const reference = episode.promptManifest;
+    if (reference === undefined) {
+      return null;
+    }
+    try {
+      assertEpisodeStoryboardArtifactPath(
+        episode.id,
+        reference.relativePath,
+        reference.sha256,
+        "prompt-manifest",
+      );
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        reference.relativePath,
+        maximumPromptManifestBytes,
+        reference.sha256,
+        "prompt_manifest",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) {
+        throw new ProductionProblem(
+          "prompt_manifest.invalid",
+          "The Prompt Manifest no longer matches its checksum.",
+        );
+      }
+      const document = assertValidPromptManifest(JSON.parse(serialized));
+      if (
+        document.projectId !== openProject.manifest.id ||
+        document.sourceId !== episode.sourceId ||
+        document.episodeId !== episode.id ||
+        document.storyboardSha256 !== reference.storyboardSha256 ||
+        document.characterDesignsSha256 !==
+          reference.characterDesignsSha256 ||
+        document.imageGenerationConfigurationSha256 !==
+          reference.imageGenerationConfigurationSha256 ||
+        document.revision !== reference.revision
+      ) {
+        throw new ProductionProblem(
+          "prompt_manifest.invalid",
+          "The Prompt Manifest does not match its Episode authority.",
+        );
+      }
+      await this.inspectVerifiedProject();
+      return { document, relativePath: reference.relativePath, sha256: reference.sha256 };
+    } catch (error) {
+      throw asProjectProblem("prompt_manifest.invalid", error);
+    }
+  }
+
+  async persistStoryboardDirectorOutput(
+    output: StoryboardDirectorOutputDocument,
+    expectedAgentRunId: string,
+  ): Promise<{ relativePath: string; sha256: string }> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, output.episodeId);
+    const prepared = await this.prepareEpisodeStoryboardGeneration(
+      episode.id,
+      openProject.revision,
+      episode.timelineRevision,
+    );
+    const validated = assertValidStoryboardDirectorOutput(
+      output,
+      storyboardValidationExpectations(prepared, expectedAgentRunId),
+    );
+    const serialized = serializeBoundedEpisodeAgentDocument(
+      validated,
+      maximumStoryboardDirectorOutputBytes,
+      "storyboard_director.resource_limit",
+    );
+    const outputSha256 = sha256(serialized);
+    const relativePath =
+      `agents/outputs/${outputSha256}.storyboard-director-output.json`;
+    try {
+      await assertAgentOutputStorageDirectories(openProject.packagePath);
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        relativePath,
+        serialized,
+        maximumStoryboardDirectorOutputBytes,
+        "storyboard_director_output",
+        this.fileSystemBoundary,
+      );
+      await this.inspectVerifiedProject();
+      return { relativePath, sha256: outputSha256 };
+    } catch (error) {
+      throw asProjectProblem("storyboard.save_failed", error);
+    }
+  }
+
+  async readStoryboardDirectorOutput(
+    relativePath: string,
+    expectedSha256: string,
+  ): Promise<StoryboardDirectorOutputDocument | null> {
+    const match = /^agents\/outputs\/([a-f0-9]{64})\.storyboard-director-output\.json$/u.exec(relativePath);
+    if (match?.[1] !== expectedSha256) {
+      return null;
+    }
+    const openProject = await this.inspectVerifiedProject();
+    try {
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        relativePath,
+        maximumStoryboardDirectorOutputBytes,
+        expectedSha256,
+        "storyboard_director_output",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) return null;
+      const value = JSON.parse(serialized) as StoryboardDirectorOutputDocument;
+      const episode = findEpisodeReference(openProject.manifest, value.episodeId);
+      const prepared = await this.prepareEpisodeStoryboardGeneration(
+        episode.id,
+        openProject.revision,
+        episode.timelineRevision,
+      );
+      return assertValidStoryboardDirectorOutput(
+        value,
+        storyboardValidationExpectations(prepared, value.agentRunId),
+      );
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof StoryboardContractProblem) {
+        return null;
+      }
+      throw asProjectProblem("storyboard.invalid", error);
+    }
+  }
+
+  async persistEpisodeStoryboard(
+    document: StoryboardDocument,
+    expectedProjectRevision: string,
+    expectedTimelineRevision: number,
+    inputHashes: DagStoryboardInputHashes,
+  ): Promise<StoredStoryboardArtifact<StoryboardDocument>> {
+    const prepared = await this.prepareEpisodeStoryboardGeneration(
+      document.episodeId,
+      expectedProjectRevision,
+      expectedTimelineRevision,
+    );
+    const validated = assertValidStoryboardDocument(
+      document,
+      storyboardValidationExpectations(prepared, document.agentRunId),
+    );
+    const serialized = serializeBoundedEpisodeAgentDocument(
+      validated,
+      maximumStoryboardDocumentBytes,
+      "storyboard.resource_limit",
+    );
+    const artifact = await this.persistEpisodeStoryboardJson(
+      document.episodeId,
+      "storyboard",
+      serialized,
+      maximumStoryboardDocumentBytes,
+    );
+    try {
+      const current = await this.inspectVerifiedProject();
+      if (current.revision !== expectedProjectRevision) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Project changed before the Storyboard could be saved.",
+        );
+      }
+      const manifest: ProjectManifest = {
+        ...current.manifest,
+        updatedAt: new Date().toISOString(),
+        episodes: current.manifest.episodes.map((candidate) => {
+          if (candidate.id !== document.episodeId) return candidate;
+          const { promptManifest: _stalePrompt, ...withoutPrompt } = candidate;
+          return {
+            ...withoutPrompt,
+            storyboard: {
+              relativePath: artifact.relativePath,
+              sha256: artifact.sha256,
+              revision: validated.revision,
+              timelineSha256: validated.timelineSha256,
+              beatMapSha256: validated.beatMapSha256,
+              characterDesignsSha256: validated.characterDesignsSha256,
+              approvalStatus: validated.approvalStatus,
+            },
+          };
+        }),
+      };
+      assertProjectDocument(manifest);
+      const stored = { document: validated, ...artifact };
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        expectedProjectRevision,
+        () =>
+          this.markEpisodeStoryboardSucceeded(
+            document.episodeId,
+            inputHashes,
+            stored,
+          ),
+      );
+      return stored;
+    } catch (error) {
+      throw asProjectProblem("storyboard.save_failed", error);
+    }
+  }
+
+  async persistPromptWriterOutput(
+    output: PromptWriterOutputDocument,
+    expectedAgentRunId: string,
+  ): Promise<{ relativePath: string; sha256: string }> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, output.episodeId);
+    const prepared = await this.prepareEpisodeStoryboardGeneration(
+      episode.id,
+      openProject.revision,
+      episode.timelineRevision,
+    );
+    if (prepared.storyboard === null) {
+      throw new ProductionProblem(
+        "prompt_manifest.storyboard_required",
+        "Save the current Storyboard before compiling prompts.",
+      );
+    }
+    const validated = assertValidPromptWriterOutput(output, {
+      projectId: prepared.projectId,
+      sourceId: prepared.source.id,
+      episodeId: prepared.episode.id,
+      storyboardSha256: prepared.storyboard.sha256,
+      characterDesignsSha256: prepared.characterDesignsSha256,
+      imageGenerationConfigurationSha256:
+        prepared.imageGenerationConfigurationSha256,
+      agentRunId: expectedAgentRunId,
+      storyboard: prepared.storyboard.document,
+    });
+    const serialized = serializeBoundedEpisodeAgentDocument(
+      validated,
+      maximumPromptWriterOutputBytes,
+      "prompt_writer.resource_limit",
+    );
+    const outputSha256 = sha256(serialized);
+    const relativePath =
+      `agents/outputs/${outputSha256}.prompt-writer-output.json`;
+    try {
+      await assertAgentOutputStorageDirectories(openProject.packagePath);
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        relativePath,
+        serialized,
+        maximumPromptWriterOutputBytes,
+        "prompt_writer_output",
+        this.fileSystemBoundary,
+      );
+      await this.inspectVerifiedProject();
+      return { relativePath, sha256: outputSha256 };
+    } catch (error) {
+      throw asProjectProblem("prompt_manifest.save_failed", error);
+    }
+  }
+
+  async readPromptWriterOutput(
+    relativePath: string,
+    expectedSha256: string,
+  ): Promise<PromptWriterOutputDocument | null> {
+    const match = /^agents\/outputs\/([a-f0-9]{64})\.prompt-writer-output\.json$/u.exec(relativePath);
+    if (match?.[1] !== expectedSha256) return null;
+    const openProject = await this.inspectVerifiedProject();
+    try {
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        relativePath,
+        maximumPromptWriterOutputBytes,
+        expectedSha256,
+        "prompt_writer_output",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) return null;
+      const value = JSON.parse(serialized) as PromptWriterOutputDocument;
+      const episode = findEpisodeReference(openProject.manifest, value.episodeId);
+      const prepared = await this.prepareEpisodeStoryboardGeneration(
+        episode.id,
+        openProject.revision,
+        episode.timelineRevision,
+      );
+      if (prepared.storyboard === null) return null;
+      return assertValidPromptWriterOutput(value, {
+        projectId: prepared.projectId,
+        sourceId: prepared.source.id,
+        episodeId: prepared.episode.id,
+        storyboardSha256: prepared.storyboard.sha256,
+        characterDesignsSha256: prepared.characterDesignsSha256,
+        imageGenerationConfigurationSha256:
+          prepared.imageGenerationConfigurationSha256,
+        agentRunId: value.agentRunId,
+        storyboard: prepared.storyboard.document,
+      });
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof StoryboardContractProblem) return null;
+      throw asProjectProblem("prompt_manifest.invalid", error);
+    }
+  }
+
+  async persistEpisodePromptManifest(
+    document: PromptManifestDocument,
+    expectedProjectRevision: string,
+    expectedStoryboardRevision: number,
+    inputHashes: DagPromptCompilationInputHashes,
+  ): Promise<StoredStoryboardArtifact<PromptManifestDocument>> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, document.episodeId);
+    const prepared = await this.prepareEpisodeStoryboardGeneration(
+      episode.id,
+      expectedProjectRevision,
+      episode.timelineRevision,
+    );
+    if (
+      prepared.storyboard === null ||
+      prepared.storyboard.document.revision !== expectedStoryboardRevision
+    ) {
+      throw new ProductionProblem(
+        "storyboard.revision_stale",
+        "The Storyboard changed before the Prompt Manifest could be saved.",
+      );
+    }
+    const validated = assertValidPromptManifest(document, {
+      projectId: prepared.projectId,
+      sourceId: prepared.source.id,
+      episodeId: prepared.episode.id,
+      storyboardSha256: prepared.storyboard.sha256,
+      characterDesignsSha256: prepared.characterDesignsSha256,
+      imageGenerationConfigurationSha256:
+        prepared.imageGenerationConfigurationSha256,
+      storyboard: prepared.storyboard.document,
+      characterCatalog: prepared.characterCatalog,
+      defaultImageModel: prepared.imageGeneration.model,
+      quality: "2k",
+    });
+    const serialized = serializeBoundedEpisodeAgentDocument(
+      validated,
+      maximumPromptManifestBytes,
+      "prompt_manifest.resource_limit",
+    );
+    const artifact = await this.persistEpisodeStoryboardJson(
+      document.episodeId,
+      "prompt-manifest",
+      serialized,
+      maximumPromptManifestBytes,
+    );
+    try {
+      const current = await this.inspectVerifiedProject();
+      if (current.revision !== expectedProjectRevision) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Project changed before the Prompt Manifest could be saved.",
+        );
+      }
+      const manifest: ProjectManifest = {
+        ...current.manifest,
+        updatedAt: new Date().toISOString(),
+        episodes: current.manifest.episodes.map((candidate) =>
+          candidate.id === document.episodeId
+            ? {
+                ...candidate,
+                promptManifest: {
+                  relativePath: artifact.relativePath,
+                  sha256: artifact.sha256,
+                  revision: validated.revision,
+                  storyboardSha256: validated.storyboardSha256,
+                  characterDesignsSha256: validated.characterDesignsSha256,
+                  imageGenerationConfigurationSha256:
+                    validated.imageGenerationConfigurationSha256,
+                },
+              }
+            : candidate,
+        ),
+      };
+      assertProjectDocument(manifest);
+      const stored = { document: validated, ...artifact };
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        expectedProjectRevision,
+        () =>
+          this.markEpisodePromptCompilationSucceeded(
+            document.episodeId,
+            inputHashes,
+            stored,
+          ),
+      );
+      return stored;
+    } catch (error) {
+      throw asProjectProblem("prompt_manifest.save_failed", error);
+    }
+  }
+
+  private async persistEpisodeStoryboardJson(
+    episodeId: string,
+    kind: "storyboard" | "prompt-manifest",
+    serialized: string,
+    maximumBytes: number,
+  ): Promise<{ relativePath: string; sha256: string }> {
+    const openProject = await this.inspectVerifiedProject();
+    findEpisodeReference(openProject.manifest, episodeId);
+    const episodeDirectory = join(openProject.packagePath, "episodes", episodeId);
+    await assertRealDirectory(episodeDirectory);
+    await createOrVerifyRealDirectory(join(episodeDirectory, "storyboard"));
+    const artifactSha256 = sha256(serialized);
+    const base = `episodes/${episodeId}/storyboard/${kind}.${artifactSha256}`;
+    const standardPath = `${base}.json`;
+    try {
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        standardPath,
+        serialized,
+        maximumBytes,
+        kind === "storyboard" ? "storyboard" : "prompt_manifest",
+        this.fileSystemBoundary,
+      );
+      return { relativePath: standardPath, sha256: artifactSha256 };
+    } catch (error) {
+      if (!(await isRetainedDamagedRegularFile(join(openProject.packagePath, standardPath), maximumBytes, artifactSha256))) {
+        throw error;
+      }
+      const recoveryPath = `${base}.recovery-${randomUUID()}.json`;
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        recoveryPath,
+        serialized,
+        maximumBytes,
+        kind === "storyboard" ? "storyboard" : "prompt_manifest",
+        this.fileSystemBoundary,
+      );
+      return { relativePath: recoveryPath, sha256: artifactSha256 };
+    }
+  }
+
+  async restoreEpisodeStoryboardAuthority(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    storyboard: StoredStoryboardArtifact<StoryboardDocument>;
+    promptManifest: StoredStoryboardArtifact<PromptManifestDocument> | null;
+    dagAuthority: DagEpisodeStoryboardAuthority;
+    expectedCurrentAuthority: {
+      storyboardSha256: string;
+      promptManifestSha256: string | null;
+    };
+  }): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before the previous Storyboard could be restored.",
+      );
+    }
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      input.episodeId,
+    );
+    if (
+      episode.storyboard?.sha256 !==
+        input.expectedCurrentAuthority.storyboardSha256 ||
+      (episode.promptManifest?.sha256 ?? null) !==
+        input.expectedCurrentAuthority.promptManifestSha256
+    ) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Storyboard changed before the previous authority could be restored.",
+      );
+    }
+    assertEpisodeStoryboardArtifactPath(
+      episode.id,
+      input.storyboard.relativePath,
+      input.storyboard.sha256,
+      "storyboard",
+    );
+    if (input.promptManifest !== null) {
+      assertEpisodeStoryboardArtifactPath(
+        episode.id,
+        input.promptManifest.relativePath,
+        input.promptManifest.sha256,
+        "prompt-manifest",
+      );
+    }
+    let storyboard: StoryboardDocument;
+    let promptManifest: PromptManifestDocument | null;
+    try {
+      const [serializedStoryboard, serializedPromptManifest] =
+        await Promise.all([
+          readProjectStorageContentAddressedUtf8(
+            openProject.packagePath,
+            input.storyboard.relativePath,
+            maximumStoryboardDocumentBytes,
+            input.storyboard.sha256,
+            "storyboard",
+            this.fileSystemBoundary,
+          ),
+          input.promptManifest === null
+            ? Promise.resolve(null)
+            : readProjectStorageContentAddressedUtf8(
+                openProject.packagePath,
+                input.promptManifest.relativePath,
+                maximumPromptManifestBytes,
+                input.promptManifest.sha256,
+                "prompt_manifest",
+                this.fileSystemBoundary,
+              ),
+        ]);
+      if (
+        serializedStoryboard === null ||
+        (input.promptManifest !== null && serializedPromptManifest === null)
+      ) {
+        throw new ProductionProblem(
+          "storyboard.retry_restore_failed",
+          "The previous Storyboard files no longer match their checksums.",
+        );
+      }
+      storyboard = assertValidStoryboardDocument(
+        JSON.parse(serializedStoryboard),
+      );
+      promptManifest =
+        input.promptManifest === null
+          ? null
+          : assertValidPromptManifest(JSON.parse(serializedPromptManifest!));
+    } catch (error) {
+      if (error instanceof ProductionProblem) throw error;
+      throw asProjectProblem("storyboard.retry_restore_failed", error);
+    }
+    if (
+      storyboard.projectId !== openProject.manifest.id ||
+      storyboard.sourceId !== episode.sourceId ||
+      storyboard.episodeId !== episode.id ||
+      storyboard.timelineSha256 !== episode.timelineSha256 ||
+      input.dagAuthority.storyboard.output.sha256 !==
+        input.storyboard.sha256 ||
+      (input.promptManifest === null
+        ? promptManifest !== null ||
+          input.dagAuthority.promptManifest !== null
+        : promptManifest === null ||
+          promptManifest.projectId !== openProject.manifest.id ||
+          promptManifest.sourceId !== episode.sourceId ||
+          promptManifest.episodeId !== episode.id ||
+          promptManifest.storyboardSha256 !== input.storyboard.sha256 ||
+          input.dagAuthority.promptManifest?.output.sha256 !==
+            input.promptManifest.sha256)
+    ) {
+      throw new ProductionProblem(
+        "storyboard.retry_restore_failed",
+        "The previous Storyboard authority no longer matches this Episode.",
+      );
+    }
+    const manifest: ProjectManifest = {
+      ...openProject.manifest,
+      updatedAt: new Date().toISOString(),
+      episodes: openProject.manifest.episodes.map((candidate) => {
+        if (candidate.id !== episode.id) return candidate;
+        const {
+          promptManifest: discardedPromptManifest,
+          ...candidateWithoutPromptManifest
+        } = candidate;
+        void discardedPromptManifest;
+        return {
+          ...candidateWithoutPromptManifest,
+          storyboard: {
+            relativePath: input.storyboard.relativePath,
+            sha256: input.storyboard.sha256,
+            revision: storyboard.revision,
+            timelineSha256: storyboard.timelineSha256,
+            beatMapSha256: storyboard.beatMapSha256,
+            characterDesignsSha256: storyboard.characterDesignsSha256,
+            approvalStatus: storyboard.approvalStatus,
+          },
+          ...(input.promptManifest === null || promptManifest === null
+            ? {}
+            : {
+                promptManifest: {
+                  relativePath: input.promptManifest.relativePath,
+                  sha256: input.promptManifest.sha256,
+                  revision: promptManifest.revision,
+                  storyboardSha256: promptManifest.storyboardSha256,
+                  characterDesignsSha256:
+                    promptManifest.characterDesignsSha256,
+                  imageGenerationConfigurationSha256:
+                    promptManifest.imageGenerationConfigurationSha256,
+                },
+              }),
+        };
+      }),
+    };
+    assertProjectDocument(manifest);
+    try {
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        input.expectedProjectRevision,
+        () =>
+          this.dagStateStore.reconcileEpisodeStoryboardAuthority(
+            openProject.packagePath,
+            openProject.manifest.id,
+            episode.sourceId,
+            episode.id,
+            input.dagAuthority,
+          ),
+      );
+    } catch (error) {
+      if (error instanceof ProductionProblem) throw error;
+      throw asProjectProblem("storyboard.retry_restore_failed", error);
+    }
+  }
+
+  async markEpisodeStoryboardRunning(
+    episodeId: string,
+    inputHashes: DagStoryboardInputHashes,
+    checkpoint: DagStoryboardCheckpoint,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    return this.dagStateStore.markEpisodeStoryboardRunning(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      inputHashes,
+      checkpoint,
+    );
+  }
+
+  async markEpisodeStoryboardSucceeded(
+    episodeId: string,
+    inputHashes: DagStoryboardInputHashes,
+    artifact: StoredStoryboardArtifact<StoryboardDocument>,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    return this.dagStateStore.markEpisodeStoryboardSucceeded(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      inputHashes,
+      {
+        name: "storyboard_shots",
+        artifactId: `artifact_storyboard_${episode.id}`,
+        sha256: artifact.sha256,
+      },
+      artifact.document.approvalStatus,
+    );
+  }
+
+  async markEpisodeStoryboardFailed(
+    episodeId: string,
+    inputHashes: DagStoryboardInputHashes,
+    problem: AgentRunProblem,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    return this.dagStateStore.markEpisodeStoryboardFailed(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      inputHashes,
+      episodeAgentDagProblem(problem, "storyboard.failed"),
+    );
+  }
+
+  async markEpisodePromptCompilationRunning(
+    episodeId: string,
+    inputHashes: DagPromptCompilationInputHashes,
+    checkpoint: DagPromptCompilationCheckpoint,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    return this.dagStateStore.markEpisodePromptCompilationRunning(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      inputHashes,
+      checkpoint,
+    );
+  }
+
+  async markEpisodePromptCompilationSucceeded(
+    episodeId: string,
+    inputHashes: DagPromptCompilationInputHashes,
+    artifact: StoredStoryboardArtifact<PromptManifestDocument>,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    return this.dagStateStore.markEpisodePromptCompilationSucceeded(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      inputHashes,
+      {
+        name: "prompt_manifest",
+        artifactId: `artifact_prompt_manifest_${episode.id}`,
+        sha256: artifact.sha256,
+      },
+    );
+  }
+
+  async markEpisodePromptCompilationFailed(
+    episodeId: string,
+    inputHashes: DagPromptCompilationInputHashes,
+    problem: AgentRunProblem,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    return this.dagStateStore.markEpisodePromptCompilationFailed(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      inputHashes,
+      episodeAgentDagProblem(problem, "prompts.failed"),
+    );
+  }
+
+  async inspectEpisodeStoryboardDagState(
+    episodeId: string,
+  ): Promise<EpisodeStoryboardDagState> {
+    const openProject = await this.inspectVerifiedProject();
+    findEpisodeReference(openProject.manifest, episodeId);
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const findNode = (type: string): DagStateNode | null =>
+      state.nodes.find(
+        (node) =>
+          node.type === type && node.scope.episodeId === episodeId,
+      ) ?? null;
+    return {
+      storyboard: findNode("storyboard.generate"),
+      review: findNode("storyboard.review"),
+      promptCompilation: findNode("prompts.compile"),
     };
   }
 
@@ -2947,14 +4104,15 @@ export class ProjectStore {
       const manifest: ProjectManifest = {
         ...openProject.manifest,
         updatedAt: new Date().toISOString(),
-        episodes: openProject.manifest.episodes.map((candidate) =>
-          candidate.id === reference.id
-            ? {
-                ...candidate,
-                bgm: { beatMapPath, beatMapSha256 },
-              }
-            : candidate,
-        ),
+        episodes: openProject.manifest.episodes.map((candidate) => {
+          if (candidate.id !== reference.id) {
+            return candidate;
+          }
+          return replaceEpisodeBeatMapAuthority(candidate, {
+            beatMapPath,
+            beatMapSha256,
+          });
+        }),
       };
       assertProjectDocument(manifest);
       await this.replaceManifestWithDerivedState(
@@ -3568,11 +4726,15 @@ export class ProjectStore {
     const manifest: ProjectManifest = {
       ...openProject.manifest,
       updatedAt: new Date().toISOString(),
-      episodes: openProject.manifest.episodes.map((candidate) =>
-        candidate.id === reference.id
-          ? { ...candidate, bgm: { beatMapPath, beatMapSha256 } }
-          : candidate,
-      ),
+      episodes: openProject.manifest.episodes.map((candidate) => {
+        if (candidate.id !== reference.id) {
+          return candidate;
+        }
+        return replaceEpisodeBeatMapAuthority(candidate, {
+          beatMapPath,
+          beatMapSha256,
+        });
+      }),
     };
     assertProjectDocument(manifest);
     await this.replaceManifestWithDerivedState(
@@ -3861,6 +5023,188 @@ export class ProjectStore {
         continue;
       }
       await this.dagStateStore.reconcileEpisodeBgmAuthority(
+        openProject.packagePath,
+        openProject.manifest.id,
+        reference.sourceId,
+        reference.id,
+        authority,
+      );
+    }
+  }
+
+  private async reconcileInterruptedEpisodeStoryboardRuns(): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    for (const node of state.nodes) {
+      if (
+        node.status !== "running" ||
+        node.scope.episodeId === undefined
+      ) {
+        continue;
+      }
+      if (node.type === "storyboard.generate") {
+        await this.markEpisodeStoryboardFailed(
+          node.scope.episodeId,
+          node.inputHashes as DagStoryboardInputHashes,
+          {
+            code: "agent.run_interrupted",
+            messageKey: "storyboard.failed",
+            retryable: true,
+          },
+        );
+      } else if (node.type === "prompts.compile") {
+        await this.markEpisodePromptCompilationFailed(
+          node.scope.episodeId,
+          node.inputHashes as DagPromptCompilationInputHashes,
+          {
+            code: "agent.run_interrupted",
+            messageKey: "prompts.failed",
+            retryable: true,
+          },
+        );
+      }
+    }
+  }
+
+  private async reconcileEpisodeStoryboardAuthorities(
+    resolveRuntime?: CharacterDesignerRuntimeResolver,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const needsStoryboardConfiguration = openProject.manifest.episodes.some(
+      ({ storyboard }) => storyboard !== undefined,
+    );
+    const needsPromptConfiguration = openProject.manifest.episodes.some(
+      ({ promptManifest }) => promptManifest !== undefined,
+    );
+    const projectIdentity = await this.inspectRuntimeIdentity();
+    const resolveConfiguration = async (
+      profileId: string,
+      inspectProfile: () => Promise<ScriptEditorExecutionProfile>,
+    ): Promise<{
+      profileSha256: string;
+      outputSchemaSha256: string;
+      runtimeExecutionFingerprint: string;
+    } | null> => {
+      if (resolveRuntime === undefined) return null;
+      try {
+        const before = await inspectProfile();
+        const runtime = await resolveRuntime({
+          profileId,
+          projectPath: openProject.packagePath,
+          expectedProjectIdentity: projectIdentity,
+        });
+        const after = await inspectProfile();
+        if (
+          before.profileSha256 !== after.profileSha256 ||
+          before.outputSchemaSha256 !== after.outputSchemaSha256 ||
+          !/^[a-f0-9]{64}$/u.test(runtime.executionFingerprint)
+        ) {
+          return null;
+        }
+        return {
+          profileSha256: after.profileSha256,
+          outputSchemaSha256: after.outputSchemaSha256,
+          runtimeExecutionFingerprint: runtime.executionFingerprint,
+        };
+      } catch {
+        return null;
+      }
+    };
+    const storyboardConfiguration = needsStoryboardConfiguration
+      ? await resolveConfiguration(
+          openProject.manifest.agentProfileRefs.storyboardDirector,
+          () => this.inspectStoryboardDirectorExecutionProfile(),
+        )
+      : null;
+    const promptConfiguration = needsPromptConfiguration
+      ? await resolveConfiguration(
+          openProject.manifest.agentProfileRefs.promptWriter,
+          () => this.inspectPromptWriterExecutionProfile(),
+        )
+      : null;
+    for (const reference of openProject.manifest.episodes) {
+      let authority: DagEpisodeStoryboardAuthority | null = null;
+      try {
+        const prepared = await this.prepareEpisodeStoryboardGeneration(
+          reference.id,
+          openProject.revision,
+          reference.timelineRevision,
+        );
+        const storyboardNode = prepared.dag.storyboard;
+        if (
+          prepared.storyboard !== null &&
+          storyboardNode !== null &&
+          storyboardConfiguration !== null &&
+          storyboardDagAuthorityIsCurrent(
+            storyboardNode,
+            {
+              timelineSha256: prepared.timelineSha256,
+              beatMapSha256: prepared.beatMapSha256,
+              characterDesignsSha256: prepared.characterDesignsSha256,
+              primaryAspectRatioSha256: sha256Canonical(
+                prepared.primaryAspectRatio,
+              ),
+              allowedSourceRatiosSha256: sha256Canonical(
+                prepared.allowedSourceRatios,
+              ),
+            },
+            {
+              ...storyboardConfiguration,
+              contractSha256: sha256("storyboard/v1"),
+            },
+          )
+        ) {
+          const storyboardInputHashes =
+            storyboardNode.inputHashes as DagStoryboardInputHashes;
+          const promptNode = prepared.dag.promptCompilation;
+          const promptAuthority =
+            prepared.promptManifest !== null &&
+            promptNode !== null &&
+            promptConfiguration !== null &&
+            promptDagAuthorityIsCurrent(
+              promptNode,
+              {
+                storyboardSha256: prepared.storyboard.sha256,
+                characterDesignsSha256: prepared.characterDesignsSha256,
+                imageGenerationConfigurationSha256:
+                  prepared.imageGenerationConfigurationSha256,
+              },
+              {
+                ...promptConfiguration,
+                contractSha256: sha256("prompt-manifest/v1"),
+              },
+            )
+              ? {
+                  inputHashes:
+                    promptNode.inputHashes as DagPromptCompilationInputHashes,
+                  output: {
+                    name: "prompt_manifest",
+                    artifactId: `artifact_prompt_manifest_${reference.id}`,
+                    sha256: prepared.promptManifest.sha256,
+                  },
+                }
+              : null;
+          authority = {
+            storyboard: {
+              inputHashes: storyboardInputHashes,
+              roughMixSha256: prepared.roughMixSha256,
+              approvalStatus: prepared.storyboard.document.approvalStatus,
+              output: {
+                name: "storyboard_shots",
+                artifactId: `artifact_storyboard_${reference.id}`,
+                sha256: prepared.storyboard.sha256,
+              },
+            },
+            promptManifest: promptAuthority,
+          };
+        }
+      } catch {
+        authority = null;
+      }
+      await this.dagStateStore.reconcileEpisodeStoryboardAuthority(
         openProject.packagePath,
         openProject.manifest.id,
         reference.sourceId,
@@ -5036,6 +6380,61 @@ export class ProjectStore {
     return source.analysisConfigurationKey ?? null;
   }
 
+  async updateProjectImageModel(
+    model: StoryboardImageModel,
+    expectedProjectRevision: string,
+  ): Promise<void> {
+    if (
+      model !== "jimeng-4.0" &&
+      model !== "jimeng-4.1" &&
+      model !== "jimeng-4.5" &&
+      model !== "jimeng-4.6"
+    ) {
+      throw new ProductionProblem(
+        "storyboard.image_model_invalid",
+        "The selected Project image model is not supported.",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before its image model could be saved.",
+      );
+    }
+    if (openProject.manifest.imageGeneration.model === model) return;
+
+    const manifest: ProjectManifest = {
+      ...openProject.manifest,
+      updatedAt: new Date().toISOString(),
+      imageGeneration: {
+        ...openProject.manifest.imageGeneration,
+        model,
+      },
+      episodes: openProject.manifest.episodes.map((episode) => {
+        const { promptManifest: _stalePromptManifest, ...withoutPrompt } =
+          episode;
+        return withoutPrompt;
+      }),
+    };
+    assertProjectDocument(manifest);
+    try {
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        expectedProjectRevision,
+        () =>
+          this.dagStateStore.invalidateEpisodePromptCompilations(
+            openProject.packagePath,
+            openProject.manifest.id,
+            openProject.manifest.episodes.map(({ id }) => id),
+          ),
+      );
+    } catch (error) {
+      if (error instanceof ProductionProblem) throw error;
+      throw asProjectProblem("storyboard.image_model_save_failed", error);
+    }
+  }
+
   async updateAgentProfile(
     profile: AgentProfile,
     expectedRevision: string,
@@ -5121,6 +6520,22 @@ export class ProjectStore {
           packagePath,
           openProject.manifest.id,
           openProject.manifest.sources.map(({ id }) => id),
+        );
+      }
+      if (
+        profile.id === openProject.manifest.agentProfileRefs.storyboardDirector
+      ) {
+        await this.dagStateStore.invalidateEpisodeStoryboards(
+          packagePath,
+          openProject.manifest.id,
+          openProject.manifest.episodes.map(({ id }) => id),
+        );
+      }
+      if (profile.id === openProject.manifest.agentProfileRefs.promptWriter) {
+        await this.dagStateStore.invalidateEpisodePromptCompilations(
+          packagePath,
+          openProject.manifest.id,
+          openProject.manifest.episodes.map(({ id }) => id),
         );
       }
       await this.inspectVerifiedProject();
@@ -5334,6 +6749,7 @@ export class ProjectStore {
     const rootIdentity = this.currentProjectRootIdentity;
     this.currentProject = null;
     this.currentProjectRootIdentity = null;
+    this.projectRecoveryRequired = false;
     await this.releaseLock(packagePath, rootIdentity);
   }
 
@@ -5596,26 +7012,82 @@ export class ProjectStore {
         "The Project changed before its derived state could be saved.",
       );
     }
-    const committedRevision = await this.replaceManifestNow(
+    const serializedManifest = serializeProject(manifest);
+    const committedProject: OpenProject = {
+      packagePath: previousProject.packagePath,
       manifest,
-      expectedRevision,
-    );
+      revision: projectRevision(serializedManifest),
+    };
+    const previousDagRevision = (
+      await this.dagStateStore.inspect(
+        previousProject.packagePath,
+        previousProject.manifest.id,
+      )
+    ).revision;
+    let manifestWasCommitted = false;
+    this.manifestPublicationInProgress = true;
     try {
-      await updateDerivedState();
-    } catch (error) {
       try {
-        await this.replaceManifestNow(
-          previousProject.manifest,
-          committedRevision,
+        await atomicWriteFile(
+          join(previousProject.packagePath, "project.json"),
+          serializedManifest,
+          undefined,
+          () => {
+            manifestWasCommitted = true;
+          },
         );
-      } catch (rollbackError) {
-        throw new ProductionProblem(
-          "project.recovery_required",
-          "The Project must be reopened to finish recovering a partial update.",
-          { cause: new AggregateError([error, rollbackError]) },
-        );
+        await updateDerivedState();
+        this.currentProject = committedProject;
+      } catch (error) {
+        if (!manifestWasCommitted) {
+          throw error;
+        }
+        let dagStateChanged = true;
+        let dagInspectionError: unknown;
+        try {
+          dagStateChanged =
+            (
+              await this.dagStateStore.inspect(
+                previousProject.packagePath,
+                previousProject.manifest.id,
+              )
+            ).revision !== previousDagRevision;
+        } catch (inspectionError) {
+          dagInspectionError = inspectionError;
+        }
+        if (dagStateChanged) {
+          this.currentProject = committedProject;
+          this.projectRecoveryRequired = true;
+          throw new ProductionProblem(
+            "project.recovery_required",
+            "Reopen the Project to verify a partially durable authority update.",
+            {
+              cause:
+                dagInspectionError === undefined
+                  ? error
+                  : new AggregateError([error, dagInspectionError]),
+            },
+          );
+        }
+        try {
+          await atomicWriteFile(
+            join(previousProject.packagePath, "project.json"),
+            serializeProject(previousProject.manifest),
+          );
+          this.currentProject = previousProject;
+        } catch (rollbackError) {
+          this.currentProject = committedProject;
+          this.projectRecoveryRequired = true;
+          throw new ProductionProblem(
+            "project.recovery_required",
+            "The Project must be reopened to finish recovering a partial update.",
+            { cause: new AggregateError([error, rollbackError]) },
+          );
+        }
+        throw error;
       }
-      throw error;
+    } finally {
+      this.manifestPublicationInProgress = false;
     }
   }
 
@@ -5634,8 +7106,14 @@ export class ProjectStore {
   }
 
   private async inspectVerifiedProject(): Promise<OpenProject> {
-    const openProject = this.inspect();
-    if (this.currentProjectRootIdentity === null) {
+    if (this.projectRecoveryRequired) {
+      throw new ProductionProblem(
+        "project.recovery_required",
+        "Reopen the Project before continuing.",
+      );
+    }
+    const openProject = this.currentProject;
+    if (openProject === null || this.currentProjectRootIdentity === null) {
       throw new ProductionProblem(
         "project.not_open",
         "No Project is currently open.",
@@ -8570,6 +10048,10 @@ const maximumSourceScriptBytes = 4 * 1024 * 1024;
 const maximumAnalysisBytes = 8 * 1024 * 1024;
 const maximumCharacterDesignerOutputBytes = 16 * 1024 * 1024;
 const maximumCharacterDesignCatalogBytes = 16 * 1024 * 1024;
+const maximumStoryboardDirectorOutputBytes = 32 * 1024 * 1024;
+const maximumStoryboardDocumentBytes = 32 * 1024 * 1024;
+const maximumPromptWriterOutputBytes = 32 * 1024 * 1024;
+const maximumPromptManifestBytes = 32 * 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
 const maximumNarrationOverrideCharacters = 2_000_000;
 const maximumNarrationAudioBytes = 64 * 1024 * 1024;
@@ -8599,6 +10081,41 @@ async function readContentAddressedUtf8(
     return null;
   }
   return fatalUtf8Decoder.decode(bytes);
+}
+
+export async function readProjectStorageContentAddressedUtf8(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  expectedSha256: string,
+  purpose: ProjectStorageArtifactPurpose,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<string | null> {
+  const path = join(packagePath, relativePath);
+  const identities = await captureProjectStorageDirectoryIdentities(
+    packagePath,
+    path,
+  );
+  await assertStorageDirectoryIdentities(identities);
+  await boundary.beforeProjectStoragePathOperation?.({
+    operation: "read",
+    purpose,
+    relativePath,
+  });
+  await assertStorageDirectoryIdentities(identities);
+  let serialized: string | null;
+  try {
+    serialized = await readContentAddressedUtf8(
+      path,
+      maximumBytes,
+      expectedSha256,
+    );
+  } catch (error) {
+    await assertStorageDirectoryIdentities(identities);
+    throw error;
+  }
+  await assertStorageDirectoryIdentities(identities);
+  return serialized;
 }
 
 interface SourceStorageDirectoryIdentity extends ProjectRootIdentity {
@@ -8750,7 +10267,7 @@ async function createOrVerifyProjectStorageFile(
   relativePath: string,
   contents: string | Buffer,
   maximumBytes: number,
-  purpose: "character_catalog" | "character_designer_output",
+  purpose: ProjectStorageArtifactPurpose,
   boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
 ): Promise<CreatedFileIdentity> {
   const path = join(packagePath, relativePath);
@@ -9100,6 +10617,143 @@ function compareAscii(left: string, right: string): number {
 
 function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function sha256Canonical(value: unknown): string {
+  return sha256(JSON.stringify(sortCanonicalValue(value)));
+}
+
+function sortCanonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortCanonicalValue);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => compareAscii(left, right))
+        .map(([key, child]) => [key, sortCanonicalValue(child)]),
+    );
+  }
+  return value;
+}
+
+function episodeImageGenerationConfigurationSha256(
+  imageGeneration: ProjectManifest["imageGeneration"],
+): string {
+  return sha256Canonical({
+    model: imageGeneration.model,
+    quality: imageGeneration.quality,
+    allowedSourceRatios: imageGeneration.allowedSourceRatios,
+  });
+}
+
+function referenceSourceCharacterDesignsSha256(
+  manifest: ProjectManifest,
+  sourceId: string,
+): string {
+  const source = findSourceReference(manifest, sourceId);
+  if (source.characterDesignsSha256 === undefined) {
+    throw new ProductionProblem(
+      "storyboard.inputs_required",
+      "Complete Character Designs before generating Storyboard Shots.",
+    );
+  }
+  return source.characterDesignsSha256;
+}
+
+function storyboardValidationExpectations(
+  prepared: PreparedEpisodeStoryboardGeneration,
+  agentRunId: string,
+) {
+  return {
+    projectId: prepared.projectId,
+    sourceId: prepared.source.id,
+    episodeId: prepared.episode.id,
+    timelineSha256: prepared.timelineSha256,
+    beatMapSha256: prepared.beatMapSha256,
+    characterDesignsSha256: prepared.characterDesignsSha256,
+    agentRunId,
+    durationFrames: prepared.timeline.durationFrames,
+    primaryAspectRatio: prepared.primaryAspectRatio,
+    allowedSourceRatios: prepared.allowedSourceRatios,
+    narrationSegmentIds: prepared.timeline.narrationSegments.map(({ id }) => id),
+    characterStateIds: prepared.characterCatalog.protagonists.flatMap(
+      ({ states }) => states.map(({ id }) => id),
+    ),
+    textIdentityIds: prepared.characterCatalog.textIdentities.map(({ id }) => id),
+  };
+}
+
+function serializeBoundedEpisodeAgentDocument(
+  document: unknown,
+  maximumBytes: number,
+  resourceLimitCode: string,
+): string {
+  const serialized = `${JSON.stringify(document, null, 2)}\n`;
+  if (Buffer.byteLength(serialized, "utf8") > maximumBytes) {
+    throw new ProductionProblem(
+      resourceLimitCode,
+      "The Episode Agent artifact exceeds the supported file size.",
+    );
+  }
+  return serialized;
+}
+
+function assertEpisodeStoryboardArtifactPath(
+  episodeId: string,
+  relativePath: string,
+  expectedSha256: string,
+  kind: "storyboard" | "prompt-manifest",
+): void {
+  const standard =
+    `episodes/${episodeId}/storyboard/${kind}.${expectedSha256}`;
+  if (relativePath === `${standard}.json`) {
+    return;
+  }
+  const recoveryPrefix = `${standard}.recovery-`;
+  if (
+    relativePath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
+      relativePath.slice(recoveryPrefix.length),
+    )
+  ) {
+    return;
+  }
+  throw new ProductionProblem(
+    kind === "storyboard" ? "storyboard.invalid" : "prompt_manifest.invalid",
+    "The Episode Agent artifact reference is invalid.",
+  );
+}
+
+async function isRetainedDamagedRegularFile(
+  path: string,
+  maximumBytes: number,
+  expectedSha256: string,
+): Promise<boolean> {
+  const metadata = await lstatIfPresent(path);
+  if (metadata === null || metadata.isSymbolicLink() || !metadata.isFile()) {
+    return false;
+  }
+  try {
+    const bytes = await readBoundedRegularFileBytes(path, maximumBytes, {
+      requireSingleLink: true,
+    });
+    return sha256(bytes) !== expectedSha256;
+  } catch (error) {
+    return error instanceof BoundedRegularFileProblem;
+  }
+}
+
+function episodeAgentDagProblem(
+  problem: AgentRunProblem,
+  messageKey: "storyboard.failed" | "prompts.failed",
+): DagStateProblem {
+  return {
+    code: problem.code,
+    messageKey,
+    severity: "error",
+    retryable: problem.retryable,
+  };
 }
 
 function scriptAnalysisConfigurationKey(input: {
@@ -9768,6 +11422,7 @@ async function atomicWriteFile(
   path: string,
   contents: string | Buffer,
   validateTemporaryFile?: (temporaryPath: string) => Promise<void>,
+  onCommitted?: () => void,
 ): Promise<void> {
   const directory = dirname(path);
   const temporaryPath = join(
@@ -9788,6 +11443,7 @@ async function atomicWriteFile(
     handle = null;
     await validateTemporaryFile?.(temporaryPath);
     await rename(temporaryPath, path);
+    onCommitted?.();
     await syncDirectory(directory);
   } catch (error) {
     await handle?.close();

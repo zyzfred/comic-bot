@@ -117,6 +117,7 @@ nodes:
     role: qa
     title: Package and run the real-provider acceptance journey
     blocked_by: [D100]
+    release_blockers: ["13A"]
 parallel_frontiers:
   - after: D20
     may_run_together: [D30, D40]

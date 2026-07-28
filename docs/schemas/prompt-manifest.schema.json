@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/prompt-manifest.schema.json",
+  "title": "Active Prompt Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "sourceId",
+    "episodeId",
+    "storyboardSha256",
+    "characterDesignsSha256",
+    "imageGenerationConfigurationSha256",
+    "agentRunId",
+    "revision",
+    "prompts"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "projectId": { "$ref": "#/$defs/projectId" },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "episodeId": { "$ref": "#/$defs/episodeId" },
+    "storyboardSha256": { "$ref": "#/$defs/sha256" },
+    "characterDesignsSha256": { "$ref": "#/$defs/sha256" },
+    "imageGenerationConfigurationSha256": { "$ref": "#/$defs/sha256" },
+    "agentRunId": { "$ref": "#/$defs/agentRunId" },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "prompts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/prompt" }
+    }
+  },
+  "$defs": {
+    "projectId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^project_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "sourceId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "episodeId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^episode_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "promptId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^prompt_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "shotId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^shot_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "agentRunId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^agent_run_[A-Za-z0-9_-]{1,150}$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "promptText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "negativePrompt": {
+      "type": "string",
+      "maxLength": 8192,
+      "pattern": "^(?:|\\S(?:[\\s\\S]*\\S)?)$"
+    },
+    "idList": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    "characterStateIds": {
+      "type": "array",
+      "maxItems": 192,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^character_state_[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    "textIdentityIds": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^identity_[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "shotId",
+        "prompt",
+        "negativePrompt",
+        "characterStateIds",
+        "textIdentityIds",
+        "characterDesignIds",
+        "localReferenceIds",
+        "sourceRatio",
+        "imageModel",
+        "quality",
+        "userEdited"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/promptId" },
+        "shotId": { "$ref": "#/$defs/shotId" },
+        "prompt": { "$ref": "#/$defs/promptText" },
+        "negativePrompt": { "$ref": "#/$defs/negativePrompt" },
+        "characterStateIds": { "$ref": "#/$defs/characterStateIds" },
+        "textIdentityIds": { "$ref": "#/$defs/textIdentityIds" },
+        "characterDesignIds": { "$ref": "#/$defs/idList" },
+        "localReferenceIds": { "$ref": "#/$defs/idList" },
+        "sourceRatio": { "enum": ["9:16", "16:9", "21:9", "3:4", "4:3"] },
+        "imageModel": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"] },
+        "quality": { "const": "2k" },
+        "userEdited": { "type": "boolean" }
+      }
+    }
+  }
+}

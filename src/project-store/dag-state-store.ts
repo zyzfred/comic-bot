@@ -136,6 +136,54 @@ export interface DagEpisodeBgmAuthority {
   };
 }
 
+export interface DagStoryboardInputHashes extends Record<string, string> {
+  timeline_sha256: string;
+  beat_map_sha256: string;
+  character_designs_sha256: string;
+  primary_aspect_ratio_sha256: string;
+  allowed_source_ratios_sha256: string;
+  agent_profile_sha256: string;
+  output_schema_sha256: string;
+  runtime_execution_fingerprint: string;
+  contract_version: string;
+}
+
+export interface DagStoryboardCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  roughMixSha256: string;
+}
+
+export interface DagPromptCompilationInputHashes
+  extends Record<string, string> {
+  storyboard_sha256: string;
+  character_designs_sha256: string;
+  image_generation_configuration_sha256: string;
+  agent_profile_sha256: string;
+  output_schema_sha256: string;
+  runtime_execution_fingerprint: string;
+  contract_version: string;
+}
+
+export interface DagPromptCompilationCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  baselinePromptManifestSha256: string | null;
+}
+
+export interface DagEpisodeStoryboardAuthority {
+  storyboard: {
+    inputHashes: DagStoryboardInputHashes;
+    roughMixSha256: string;
+    approvalStatus: "unapproved" | "approved";
+    output: DagArtifactOutput;
+  };
+  promptManifest: null | {
+    inputHashes: DagPromptCompilationInputHashes;
+    output: DagArtifactOutput;
+  };
+}
+
 export interface DagFinalizedEpisode {
   episodeId: string;
   output: DagArtifactOutput;
@@ -322,6 +370,26 @@ const bgmRoughMixInputKeys = [
   "mix_plan_sha256",
   "narration_master_sha256",
   "timeline_sha256",
+] as const;
+const storyboardInputKeys = [
+  "agent_profile_sha256",
+  "allowed_source_ratios_sha256",
+  "beat_map_sha256",
+  "character_designs_sha256",
+  "contract_version",
+  "output_schema_sha256",
+  "primary_aspect_ratio_sha256",
+  "runtime_execution_fingerprint",
+  "timeline_sha256",
+] as const;
+const promptCompilationInputKeys = [
+  "agent_profile_sha256",
+  "character_designs_sha256",
+  "contract_version",
+  "image_generation_configuration_sha256",
+  "output_schema_sha256",
+  "runtime_execution_fingerprint",
+  "storyboard_sha256",
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
@@ -2750,6 +2818,744 @@ export class DagStateStore {
     });
   }
 
+  async markEpisodeStoryboardRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagStoryboardInputHashes,
+    checkpoint: DagStoryboardCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertStoryboardInputHashes(inputHashes);
+    assertStoryboardCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertStoryboardUpstreamAuthority(
+          document,
+          sourceId,
+          episodeId,
+          inputHashes,
+          checkpoint.roughMixSha256,
+        );
+        const storyboardId = storyboardGenerationNodeId(episodeId);
+        const reviewId = storyboardReviewNodeId(episodeId);
+        const promptId = promptCompilationNodeId(episodeId);
+        const storyboard =
+          document.nodes.find(({ id }) => id === storyboardId) ??
+          storyboardGenerationNode(projectId, sourceId, episodeId);
+        if (
+          storyboard.status === "running" &&
+          equalJson(storyboard.inputHashes, inputHashes) &&
+          equalJson(storyboard.checkpoint, checkpoint)
+        ) {
+          return document;
+        }
+        const retriesCurrentInput = equalJson(
+          storyboard.inputHashes,
+          inputHashes,
+        );
+        if (
+          ![
+            "ready",
+            "succeeded",
+            "failed",
+            "stale",
+            "cancelled",
+            "waiting_for_user",
+          ].includes(storyboard.status) ||
+          (retriesCurrentInput && storyboard.attempts >= storyboard.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const desiredStoryboard: DagStateNode = {
+          ...withoutDerivedExecutionState(storyboard),
+          status: "running",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical(inputHashes),
+          outputs: [],
+          attempts: retriesCurrentInput ? storyboard.attempts + 1 : 1,
+          startedAt,
+          checkpoint: structuredClone(checkpoint),
+        };
+        const desiredReview = resetReconciledNode(
+          document.nodes.find(({ id }) => id === reviewId) ??
+            storyboardReviewNode(projectId, sourceId, episodeId),
+          "pending",
+        );
+        const desiredPrompt = resetReconciledNode(
+          document.nodes.find(({ id }) => id === promptId) ??
+            promptCompilationNode(projectId, sourceId, episodeId),
+          "pending",
+        );
+        const desiredById = new Map<string, DagStateNode>([
+          [storyboardId, desiredStoryboard],
+          [reviewId, desiredReview],
+          [promptId, desiredPrompt],
+        ]);
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => !desiredById.has(nodeId),
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeStoryboardSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagStoryboardInputHashes,
+    output: DagArtifactOutput,
+    approvalStatus: "unapproved" | "approved",
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertStoryboardInputHashes(inputHashes);
+    assertArtifactOutput(output);
+    if (
+      output.name !== "storyboard_shots" ||
+      !["unapproved", "approved"].includes(approvalStatus)
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const storyboardId = storyboardGenerationNodeId(episodeId);
+        const reviewId = storyboardReviewNodeId(episodeId);
+        const promptId = promptCompilationNodeId(episodeId);
+        const storyboard = document.nodes.find(
+          ({ id }) => id === storyboardId,
+        );
+        if (
+          storyboard === undefined ||
+          !["running", "succeeded"].includes(storyboard.status) ||
+          !equalJson(storyboard.inputHashes, inputHashes) ||
+          storyboard.startedAt === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), storyboard.startedAt);
+        const desiredStoryboard: DagStateNode = {
+          ...withoutDerivedExecutionState(storyboard),
+          status: "succeeded",
+          inputHashes: { ...inputHashes },
+          cacheKey: storyboard.cacheKey ?? hashCanonical(inputHashes),
+          outputs: [{ ...output }],
+          attempts: Math.max(1, storyboard.attempts),
+          startedAt: storyboard.startedAt,
+          finishedAt: storyboard.finishedAt ?? finishedAt,
+        };
+        const reviewBase =
+          document.nodes.find(({ id }) => id === reviewId) ??
+          storyboardReviewNode(projectId, sourceId, episodeId);
+        const reviewInputHashes = { storyboard_sha256: output.sha256 };
+        const desiredReview: DagStateNode =
+          approvalStatus === "approved"
+            ? reconcileSucceededNode(
+                reviewBase,
+                reviewInputHashes,
+                [
+                  {
+                    name: "approved_storyboard",
+                    artifactId: output.artifactId,
+                    sha256: output.sha256,
+                  },
+                ],
+                finishedAt,
+                false,
+              )
+            : {
+                ...withoutDerivedExecutionState(reviewBase),
+                status: "waiting_for_user",
+                inputHashes: reviewInputHashes,
+                cacheKey: hashCanonical(reviewInputHashes),
+                outputs: [],
+                attempts: Math.max(1, reviewBase.attempts),
+                startedAt: reviewBase.startedAt ?? finishedAt,
+              };
+        const promptBase =
+          document.nodes.find(({ id }) => id === promptId) ??
+          promptCompilationNode(projectId, sourceId, episodeId);
+        const desiredPrompt = resetReconciledNode(
+          promptBase,
+          approvalStatus === "approved" ? "ready" : "pending",
+        );
+        const desiredById = new Map<string, DagStateNode>([
+          [storyboardId, desiredStoryboard],
+          [reviewId, desiredReview],
+          [promptId, desiredPrompt],
+        ]);
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+        );
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => nodeId !== reviewId && nodeId !== promptId,
+        );
+        if (approvalStatus === "unapproved") {
+          pendingInteractions.push(
+            storyboardApprovalInteraction(reviewId, finishedAt),
+          );
+        }
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeStoryboardFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagStoryboardInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertStoryboardInputHashes(inputHashes);
+    assertStoryboardProblem(problem, "storyboard.failed");
+    return this.markEpisodeAgentNodeFailed(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      storyboardGenerationNodeId(episodeId),
+      inputHashes,
+      problem,
+    );
+  }
+
+  async markEpisodePromptCompilationRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagPromptCompilationInputHashes,
+    checkpoint: DagPromptCompilationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertPromptCompilationInputHashes(inputHashes);
+    assertPromptCompilationCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const characters = characterDesignNode(document, sourceId);
+        const review = document.nodes.find(
+          ({ id }) => id === storyboardReviewNodeId(episodeId),
+        );
+        if (
+          characters.status !== "succeeded" ||
+          !characters.outputs.some(
+            ({ name, sha256 }) =>
+              name === "character_designs" &&
+              sha256 === inputHashes.character_designs_sha256,
+          ) ||
+          review?.status !== "succeeded" ||
+          !review.outputs.some(
+            ({ name, sha256 }) =>
+              name === "approved_storyboard" &&
+              sha256 === inputHashes.storyboard_sha256,
+          )
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const promptId = promptCompilationNodeId(episodeId);
+        const prompt =
+          document.nodes.find(({ id }) => id === promptId) ??
+          promptCompilationNode(projectId, sourceId, episodeId);
+        if (
+          prompt.status === "running" &&
+          equalJson(prompt.inputHashes, inputHashes) &&
+          equalJson(prompt.checkpoint, checkpoint)
+        ) {
+          return document;
+        }
+        const retriesCurrentInput = equalJson(prompt.inputHashes, inputHashes);
+        if (
+          ![
+            "pending",
+            "ready",
+            "succeeded",
+            "failed",
+            "stale",
+            "cancelled",
+          ].includes(prompt.status) ||
+          (retriesCurrentInput && prompt.attempts >= prompt.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(prompt),
+          status: "running",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical(inputHashes),
+          outputs: [],
+          attempts: retriesCurrentInput ? prompt.attempts + 1 : 1,
+          startedAt,
+          checkpoint: structuredClone(checkpoint),
+        };
+        const desiredById = new Map([[promptId, desired]]);
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== promptId,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodePromptCompilationSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagPromptCompilationInputHashes,
+    output: DagArtifactOutput,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertPromptCompilationInputHashes(inputHashes);
+    assertArtifactOutput(output);
+    if (output.name !== "prompt_manifest") {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const promptId = promptCompilationNodeId(episodeId);
+        const prompt = document.nodes.find(({ id }) => id === promptId);
+        if (
+          prompt === undefined ||
+          !["running", "succeeded"].includes(prompt.status) ||
+          !equalJson(prompt.inputHashes, inputHashes) ||
+          prompt.startedAt === undefined ||
+          (prompt.status === "succeeded" &&
+            !equalJson(prompt.outputs, [output]))
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (prompt.status === "succeeded") {
+          return document;
+        }
+        const promptStartedAt = prompt.startedAt;
+        const finishedAt = terminalTimestamp(this.now(), promptStartedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === promptId
+            ? {
+                ...withoutDerivedExecutionState(node),
+                status: "succeeded",
+                inputHashes: { ...inputHashes },
+                cacheKey: prompt.cacheKey ?? hashCanonical(inputHashes),
+                outputs: [{ ...output }],
+                attempts: Math.max(1, prompt.attempts),
+                startedAt: promptStartedAt,
+                finishedAt,
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodePromptCompilationFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagPromptCompilationInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertPromptCompilationInputHashes(inputHashes);
+    assertStoryboardProblem(problem, "prompts.failed");
+    return this.markEpisodeAgentNodeFailed(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      promptCompilationNodeId(episodeId),
+      inputHashes,
+      problem,
+    );
+  }
+
+  async reconcileEpisodeStoryboardAuthority(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    authority: DagEpisodeStoryboardAuthority | null,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    if (authority !== null) {
+      assertEpisodeStoryboardAuthority(authority);
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const storyboardId = storyboardGenerationNodeId(episodeId);
+        const reviewId = storyboardReviewNodeId(episodeId);
+        const promptId = promptCompilationNodeId(episodeId);
+        const storyboardBase =
+          document.nodes.find(({ id }) => id === storyboardId) ??
+          storyboardGenerationNode(projectId, sourceId, episodeId);
+        const reviewBase =
+          document.nodes.find(({ id }) => id === reviewId) ??
+          storyboardReviewNode(projectId, sourceId, episodeId);
+        const promptBase =
+          document.nodes.find(({ id }) => id === promptId) ??
+          promptCompilationNode(projectId, sourceId, episodeId);
+        const hasStoryboardLifecycle = document.nodes.some(
+          ({ id }) =>
+            id === storyboardId || id === reviewId || id === promptId,
+        );
+        const hasStoryboardDependencies = [
+          charactersNodeId(sourceId),
+          timelineCompilationNodeId(episodeId),
+          bgmRoughMixNodeId(episodeId),
+        ].every((dependencyId) =>
+          document.nodes.some(({ id }) => id === dependencyId),
+        );
+        if (
+          authority === null &&
+          !hasStoryboardLifecycle &&
+          !hasStoryboardDependencies
+        ) {
+          return document;
+        }
+        const upstreamReady = storyboardUpstreamIsSucceeded(
+          document,
+          sourceId,
+          episodeId,
+        );
+        if (authority !== null) {
+          assertStoryboardUpstreamAuthority(
+            document,
+            sourceId,
+            episodeId,
+            authority.storyboard.inputHashes,
+            authority.storyboard.roughMixSha256,
+          );
+        }
+        const finishedAt = this.now();
+        let desiredStoryboard: DagStateNode;
+        let desiredReview: DagStateNode;
+        let desiredPrompt: DagStateNode;
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => nodeId !== reviewId && nodeId !== promptId,
+        );
+        if (authority === null) {
+          const preserveExecution =
+            upstreamReady &&
+            ["running", "failed"].includes(storyboardBase.status);
+          desiredStoryboard = preserveExecution
+            ? storyboardBase
+            : resetReconciledNode(
+                storyboardBase,
+                upstreamReady ? "ready" : "pending",
+              );
+          desiredReview = resetReconciledNode(reviewBase, "pending");
+          desiredPrompt = resetReconciledNode(promptBase, "pending");
+        } else {
+          desiredStoryboard = reconcileSucceededNode(
+            storyboardBase,
+            authority.storyboard.inputHashes,
+            [authority.storyboard.output],
+            finishedAt,
+            false,
+          );
+          const reviewInputHashes = {
+            storyboard_sha256: authority.storyboard.output.sha256,
+          };
+          if (authority.storyboard.approvalStatus === "approved") {
+            desiredReview = reconcileSucceededNode(
+              reviewBase,
+              reviewInputHashes,
+              [
+                {
+                  name: "approved_storyboard",
+                  artifactId: authority.storyboard.output.artifactId,
+                  sha256: authority.storyboard.output.sha256,
+                },
+              ],
+              finishedAt,
+              false,
+            );
+          } else {
+            desiredReview = {
+              ...withoutDerivedExecutionState(reviewBase),
+              status: "waiting_for_user",
+              inputHashes: reviewInputHashes,
+              cacheKey: hashCanonical(reviewInputHashes),
+              outputs: [],
+              attempts: Math.max(1, reviewBase.attempts),
+              startedAt: reviewBase.startedAt ?? finishedAt,
+            };
+            pendingInteractions.push(
+              storyboardApprovalInteraction(reviewId, finishedAt),
+            );
+          }
+          desiredPrompt =
+            authority.promptManifest === null
+              ? resetReconciledNode(
+                  promptBase,
+                  authority.storyboard.approvalStatus === "approved"
+                    ? "ready"
+                    : "pending",
+                )
+              : reconcileSucceededNode(
+                  promptBase,
+                  authority.promptManifest.inputHashes,
+                  [authority.promptManifest.output],
+                  finishedAt,
+                  false,
+                );
+        }
+        const desiredById = new Map<string, DagStateNode>([
+          [storyboardId, desiredStoryboard],
+          [reviewId, desiredReview],
+          [promptId, desiredPrompt],
+        ]);
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async invalidateEpisodeStoryboards(
+    packagePath: string,
+    projectId: string,
+    episodeIds: readonly string[],
+  ): Promise<DagStateDocument> {
+    return this.invalidateEpisodeStoryboardNodes(
+      packagePath,
+      projectId,
+      episodeIds,
+      new Set(["storyboard.generate", "storyboard.review", "prompts.compile"]),
+    );
+  }
+
+  async invalidateEpisodePromptCompilations(
+    packagePath: string,
+    projectId: string,
+    episodeIds: readonly string[],
+  ): Promise<DagStateDocument> {
+    return this.invalidateEpisodeStoryboardNodes(
+      packagePath,
+      projectId,
+      episodeIds,
+      new Set(["prompts.compile"]),
+    );
+  }
+
+  private async invalidateEpisodeStoryboardNodes(
+    packagePath: string,
+    projectId: string,
+    episodeIds: readonly string[],
+    nodeTypes: ReadonlySet<string>,
+  ): Promise<DagStateDocument> {
+    const uniqueEpisodeIds = new Set(episodeIds);
+    uniqueEpisodeIds.forEach(assertEpisodeId);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        let changed = false;
+        const affectedIds = new Set<string>();
+        for (const node of document.nodes) {
+          if (
+            node.scope.episodeId !== undefined &&
+            uniqueEpisodeIds.has(node.scope.episodeId) &&
+            nodeTypes.has(node.type)
+          ) {
+            for (const affected of transitiveDependants(document.nodes, node.id)) {
+              affectedIds.add(affected);
+            }
+          }
+        }
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (!affectedIds.has(node.id)) return node;
+          changed = true;
+          return staleReconciledNode(node);
+        });
+        if (!changed) return document;
+        const updatedAt = this.now();
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => !affectedIds.has(nodeId),
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  private async markEpisodeAgentNodeFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    nodeId: string,
+    inputHashes: Readonly<Record<string, string>>,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const execution = document.nodes.find(({ id }) => id === nodeId);
+        if (
+          execution?.status === "failed" &&
+          equalJson(execution.inputHashes, inputHashes) &&
+          equalJson(execution.problem, problem)
+        ) {
+          return document;
+        }
+        if (
+          execution === undefined ||
+          execution.status !== "running" ||
+          execution.startedAt === undefined ||
+          !equalJson(execution.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), execution.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === nodeId
+            ? {
+                ...node,
+                status: "failed",
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async markEpisodeBgmAnalysisWaitingForTools(
     packagePath: string,
     projectId: string,
@@ -3666,6 +4472,63 @@ function assertNodeExecutionState(node: DagStateNode): void {
     ) {
       throw new DagStateStoreProblem("dag_state.invalid");
     }
+  } else if (
+    node.type === "storyboard.generate" &&
+    ["running", "failed", "succeeded"].includes(node.status)
+  ) {
+    assertStoryboardInputHashes(
+      node.inputHashes as DagStoryboardInputHashes,
+    );
+    if (node.status === "running" || node.status === "failed") {
+      assertStoryboardCheckpoint(node.checkpoint);
+    }
+    if (node.status === "failed") {
+      assertStoryboardProblem(node.problem!, "storyboard.failed");
+    }
+    if (
+      node.status === "succeeded" &&
+      (node.outputs.length !== 1 ||
+        node.outputs[0]!.name !== "storyboard_shots")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  } else if (node.type === "storyboard.review") {
+    if (
+      ["waiting_for_user", "succeeded"].includes(node.status) &&
+      (Object.keys(node.inputHashes).length !== 1 ||
+        !/^([a-f0-9]{64})$/u.test(
+          node.inputHashes.storyboard_sha256 ?? "",
+        ))
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    if (
+      node.status === "succeeded" &&
+      (node.outputs.length !== 1 ||
+        node.outputs[0]!.name !== "approved_storyboard")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  } else if (
+    node.type === "prompts.compile" &&
+    ["running", "failed", "succeeded"].includes(node.status)
+  ) {
+    assertPromptCompilationInputHashes(
+      node.inputHashes as DagPromptCompilationInputHashes,
+    );
+    if (node.status === "running" || node.status === "failed") {
+      assertPromptCompilationCheckpoint(node.checkpoint);
+    }
+    if (node.status === "failed") {
+      assertStoryboardProblem(node.problem!, "prompts.failed");
+    }
+    if (
+      node.status === "succeeded" &&
+      (node.outputs.length !== 1 ||
+        node.outputs[0]!.name !== "prompt_manifest")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -3784,6 +4647,46 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
         node.dependencies[0] !== bgmAnalysisNodeId(episodeId) ||
         node.executor !== "local" ||
         node.resourceClass !== "audio"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "storyboard.generate") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.id !== storyboardGenerationNodeId(episodeId) ||
+        !equalJson(node.dependencies, [
+          charactersNodeId(sourceId),
+          timelineCompilationNodeId(episodeId),
+          bgmRoughMixNodeId(episodeId),
+        ]) ||
+        node.executor !== "agent" ||
+        node.resourceClass !== "agent"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "storyboard.review") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.id !== storyboardReviewNodeId(episodeId) ||
+        !equalJson(node.dependencies, [storyboardGenerationNodeId(episodeId)]) ||
+        node.executor !== "human" ||
+        node.resourceClass !== "human"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "prompts.compile") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.id !== promptCompilationNodeId(episodeId) ||
+        !equalJson(node.dependencies, [storyboardReviewNodeId(episodeId)]) ||
+        node.executor !== "agent" ||
+        node.resourceClass !== "agent"
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
@@ -4062,6 +4965,221 @@ function assertBgmRoughMixCheckpoint(
         !/^[a-f0-9]{64}$/u.test(value.baselineRoughMixSha256)))
   ) {
     throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertStoryboardInputHashes(value: DagStoryboardInputHashes): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== storyboardInputKeys.length ||
+    keys.some((key, index) => key !== storyboardInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertStoryboardCheckpoint(
+  value: unknown,
+): asserts value is DagStoryboardCheckpoint {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.keys(value).sort(compareCodeUnits).join(",") !==
+      "baselineProjectRevision,roughMixSha256,schemaVersion" ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("baselineProjectRevision" in value) ||
+    typeof value.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineProjectRevision) ||
+    !("roughMixSha256" in value) ||
+    typeof value.roughMixSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.roughMixSha256)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertPromptCompilationInputHashes(
+  value: DagPromptCompilationInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== promptCompilationInputKeys.length ||
+    keys.some((key, index) => key !== promptCompilationInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertPromptCompilationCheckpoint(
+  value: unknown,
+): asserts value is DagPromptCompilationCheckpoint {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.keys(value).sort(compareCodeUnits).join(",") !==
+      "baselineProjectRevision,baselinePromptManifestSha256,schemaVersion" ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("baselineProjectRevision" in value) ||
+    typeof value.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineProjectRevision) ||
+    !("baselinePromptManifestSha256" in value) ||
+    (value.baselinePromptManifestSha256 !== null &&
+      (typeof value.baselinePromptManifestSha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(value.baselinePromptManifestSha256)))
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertStoryboardProblem(
+  problem: DagStateProblem,
+  messageKey: "storyboard.failed" | "prompts.failed",
+): void {
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    typeof problem.code !== "string" ||
+    !/^[a-z][a-z0-9_.-]{0,127}$/u.test(problem.code) ||
+    problem.messageKey !== messageKey ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean" ||
+    problem.detailsRedacted !== undefined
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertStoryboardUpstreamAuthority(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+  inputHashes: DagStoryboardInputHashes,
+  roughMixSha256: string,
+): void {
+  const characters = characterDesignNode(document, sourceId);
+  const timeline = timelineCompilationNodeFor(document, sourceId, episodeId);
+  const beatMap = document.nodes.find(
+    ({ id }) => id === bgmAnalysisNodeId(episodeId),
+  );
+  const roughMix = document.nodes.find(
+    ({ id }) => id === bgmRoughMixNodeId(episodeId),
+  );
+  if (
+    characters.status !== "succeeded" ||
+    !characters.outputs.some(
+      ({ name, sha256 }) =>
+        name === "character_designs" &&
+        sha256 === inputHashes.character_designs_sha256,
+    ) ||
+    timeline.status !== "succeeded" ||
+    !timeline.outputs.some(
+      ({ name, sha256 }) =>
+        name === "base_timeline" && sha256 === inputHashes.timeline_sha256,
+    ) ||
+    beatMap?.status !== "succeeded" ||
+    !beatMap.outputs.some(
+      ({ name, sha256 }) =>
+        name === "beat_map" && sha256 === inputHashes.beat_map_sha256,
+    ) ||
+    roughMix?.status !== "succeeded" ||
+    !roughMix.outputs.some(
+      ({ name, sha256 }) => name === "rough_mix" && sha256 === roughMixSha256,
+    )
+  ) {
+    throw new DagStateStoreProblem("dag_state.conflict");
+  }
+}
+
+function storyboardUpstreamIsSucceeded(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+): boolean {
+  const characters = document.nodes.find(
+    ({ id }) => id === charactersNodeId(sourceId),
+  );
+  const timeline = document.nodes.find(
+    ({ id }) => id === timelineCompilationNodeId(episodeId),
+  );
+  const beatMap = document.nodes.find(
+    ({ id }) => id === bgmAnalysisNodeId(episodeId),
+  );
+  const roughMix = document.nodes.find(
+    ({ id }) => id === bgmRoughMixNodeId(episodeId),
+  );
+  return (
+    characters?.status === "succeeded" &&
+    characters.outputs.some(({ name }) => name === "character_designs") &&
+    timeline?.status === "succeeded" &&
+    timeline.outputs.some(({ name }) => name === "base_timeline") &&
+    beatMap?.status === "succeeded" &&
+    beatMap.outputs.some(({ name }) => name === "beat_map") &&
+    roughMix?.status === "succeeded" &&
+    roughMix.outputs.some(({ name }) => name === "rough_mix")
+  );
+}
+
+function assertEpisodeStoryboardAuthority(
+  authority: DagEpisodeStoryboardAuthority,
+): void {
+  if (
+    authority === null ||
+    typeof authority !== "object" ||
+    Array.isArray(authority) ||
+    Object.getPrototypeOf(authority) !== Object.prototype ||
+    Object.keys(authority).sort(compareCodeUnits).join(",") !==
+      "promptManifest,storyboard" ||
+    authority.storyboard === null ||
+    typeof authority.storyboard !== "object" ||
+    Array.isArray(authority.storyboard) ||
+    Object.keys(authority.storyboard).sort(compareCodeUnits).join(",") !==
+      "approvalStatus,inputHashes,output,roughMixSha256"
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertStoryboardInputHashes(authority.storyboard.inputHashes);
+  assertSha256(authority.storyboard.roughMixSha256);
+  assertArtifactOutput(authority.storyboard.output);
+  if (
+    authority.storyboard.output.name !== "storyboard_shots" ||
+    !["unapproved", "approved"].includes(
+      authority.storyboard.approvalStatus,
+    )
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  if (authority.promptManifest !== null) {
+    if (
+      typeof authority.promptManifest !== "object" ||
+      Array.isArray(authority.promptManifest) ||
+      Object.keys(authority.promptManifest)
+        .sort(compareCodeUnits)
+        .join(",") !== "inputHashes,output"
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    assertPromptCompilationInputHashes(authority.promptManifest.inputHashes);
+    assertArtifactOutput(authority.promptManifest.output);
+    if (
+      authority.storyboard.approvalStatus !== "approved" ||
+      authority.promptManifest.output.name !== "prompt_manifest" ||
+      authority.promptManifest.inputHashes.storyboard_sha256 !==
+        authority.storyboard.output.sha256 ||
+      authority.promptManifest.inputHashes.character_designs_sha256 !==
+        authority.storyboard.inputHashes.character_designs_sha256
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
   }
 }
 
@@ -4594,6 +5712,57 @@ function transitiveDependants(
   return affected;
 }
 
+function replaceAndStaleTransitiveNodes(
+  nodes: readonly DagStateNode[],
+  desiredById: ReadonlyMap<string, DagStateNode>,
+): DagStateNode[] {
+  const affectedNodeIds = new Set<string>();
+  for (const nodeId of desiredById.keys()) {
+    for (const affected of transitiveDependants(nodes, nodeId)) {
+      if (!desiredById.has(affected)) {
+        affectedNodeIds.add(affected);
+      }
+    }
+  }
+  const found = new Set<string>();
+  const next = nodes.map((node): DagStateNode => {
+    const desired = desiredById.get(node.id);
+    if (desired !== undefined) {
+      found.add(node.id);
+      return desired;
+    }
+    return affectedNodeIds.has(node.id) ? staleReconciledNode(node) : node;
+  });
+  for (const [nodeId, desired] of desiredById) {
+    if (!found.has(nodeId)) {
+      next.push(desired);
+    }
+  }
+  return next;
+}
+
+function storyboardApprovalInteraction(
+  nodeId: string,
+  createdAt: string,
+): DagPendingInteraction {
+  const episodeId = nodeId.slice("node_storyboard_review_".length);
+  return {
+    id: `interaction_storyboard_approval_${episodeId}`,
+    nodeId,
+    kind: "approval",
+    titleKey: "storyboard.approval.title",
+    messageKey: "storyboard.approval.message",
+    createdAt,
+    actions: [
+      {
+        id: "approve",
+        labelKey: "storyboard.approval.approve",
+        role: "default",
+      },
+    ],
+  };
+}
+
 function nextRevision(revision: number): number {
   if (!Number.isSafeInteger(revision) || revision >= Number.MAX_SAFE_INTEGER) {
     throw new DagStateStoreProblem("dag_state.resource_limit");
@@ -4679,6 +5848,18 @@ function bgmAnalysisNodeId(episodeId: string): string {
 
 function bgmRoughMixNodeId(episodeId: string): string {
   return `node_bgm_rough_mix_${episodeId}`;
+}
+
+function storyboardGenerationNodeId(episodeId: string): string {
+  return `node_storyboard_generate_${episodeId}`;
+}
+
+function storyboardReviewNodeId(episodeId: string): string {
+  return `node_storyboard_review_${episodeId}`;
+}
+
+function promptCompilationNodeId(episodeId: string): string {
+  return `node_prompts_compile_${episodeId}`;
 }
 
 function narrationAlignmentNode(
@@ -4783,6 +5964,73 @@ function bgmRoughMixNode(
     status: "pending",
     executor: "local",
     resourceClass: "audio",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function storyboardGenerationNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  return {
+    id: storyboardGenerationNodeId(episodeId),
+    type: "storyboard.generate",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [
+      charactersNodeId(sourceId),
+      timelineCompilationNodeId(episodeId),
+      bgmRoughMixNodeId(episodeId),
+    ],
+    status: "ready",
+    executor: "agent",
+    resourceClass: "agent",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function storyboardReviewNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  return {
+    id: storyboardReviewNodeId(episodeId),
+    type: "storyboard.review",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [storyboardGenerationNodeId(episodeId)],
+    status: "pending",
+    executor: "human",
+    resourceClass: "human",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 1,
+  };
+}
+
+function promptCompilationNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  return {
+    id: promptCompilationNodeId(episodeId),
+    type: "prompts.compile",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [storyboardReviewNodeId(episodeId)],
+    status: "pending",
+    executor: "agent",
+    resourceClass: "agent",
     inputHashes: {},
     outputs: [],
     attempts: 0,

@@ -2,7 +2,7 @@
 
 **Category:** enhancement
 **Status:** ready-for-agent
-**Blocked by:** 12 — Resume interrupted work and export a complete Delivery Bundle
+**Blocked by:** 13A — Freeze Project format v2 and add compatibility migration
 
 **What to build:** Package an unsigned local macOS app and complete the release journey with configured MiniMax and CLI credentials plus one manually logged-in JiMeng Chrome profile.
 
@@ -13,4 +13,5 @@
 - [ ] A playable 2K/30-fps MP4 and complete Delivery Bundle are produced.
 - [ ] Product-facing labels, settings, statuses, empty states, notifications, warnings, and recovery actions are Simplified Chinese in the approved Apple-like voice.
 - [ ] Every release blocker becomes a durable local bug ticket with reproduction steps.
+- [ ] Project format v2 migration and future-version read-only compatibility from Ticket 13A pass before packaging.
 - [ ] The final handoff references the spec, DAG, commits, verification commands, outputs, and any remaining external limitation.

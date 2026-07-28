@@ -49,6 +49,7 @@ import type { CharacterDesignInvalidationAdapter } from "../characters/character
 import { EpisodeTimelineCoordinator } from "./episode-timeline-coordinator";
 import { BgmCoordinator } from "./bgm-coordinator";
 import type { BgmAdapter } from "../bgm/bgm-adapter";
+import { StoryboardCoordinator } from "../storyboard/storyboard-coordinator";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -69,6 +70,7 @@ class LocalProductionEngine implements ProductionEngine {
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
   private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
   private readonly bgmCoordinator: BgmCoordinator;
+  private readonly storyboardCoordinator: StoryboardCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
@@ -103,6 +105,12 @@ class LocalProductionEngine implements ProductionEngine {
       projectStore,
       bgmAdapter,
       (type, sourceId) => this.emit(type, sourceId),
+    );
+    this.storyboardCoordinator = new StoryboardCoordinator(
+      projectStore,
+      agentRunner,
+      (type, episodeId, sourceId, phase) =>
+        this.emitEpisode(type, episodeId, sourceId, phase),
     );
   }
 
@@ -165,6 +173,12 @@ class LocalProductionEngine implements ProductionEngine {
           }
         }
         break;
+      case "project.image_generation.model.update":
+        await this.projectStore.updateProjectImageModel(
+          command.input.model,
+          command.input.expectedProjectRevision,
+        );
+        break;
       case "agent.profile.update":
         await this.projectStore.updateAgentProfile(
           command.input.profile,
@@ -193,6 +207,15 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "episode.bgm.plan.save":
         await this.bgmCoordinator.savePlan(command.input);
+        break;
+      case "episode.storyboard.shot.save":
+        await this.storyboardCoordinator.saveShot(command.input);
+        break;
+      case "episode.storyboard.shot.retry":
+        await this.storyboardCoordinator.retryShot(command.input);
+        break;
+      case "episode.storyboard.approve":
+        await this.storyboardCoordinator.approve(command.input);
         break;
       case "source.import":
         {
@@ -254,7 +277,16 @@ class LocalProductionEngine implements ProductionEngine {
         }
         break;
       case "production.run":
-        if (command.input.target.kind === "character_designs") {
+        if ("expectedTimelineRevision" in command.input) {
+          await this.storyboardCoordinator.run({
+            episodeId: command.input.target.episodeId,
+            expectedProjectRevision: command.input.expectedProjectRevision,
+            expectedTimelineRevision: command.input.expectedTimelineRevision,
+            ...(command.input.approvalMode === undefined
+              ? {}
+              : { approvalMode: command.input.approvalMode }),
+          });
+        } else if (command.input.target.kind === "character_designs") {
           await this.characterDesignCoordinator.run({
             sourceId: command.input.target.sourceId,
             expectedSourceSha256: command.input.expectedSourceSha256,
@@ -352,6 +384,10 @@ class LocalProductionEngine implements ProductionEngine {
         return this.bgmCoordinator.inspectAudio(
           query.input.episodeId,
           query.input.target,
+        ) as Promise<QueryResult<Q>>;
+      case "episode.storyboard":
+        return this.storyboardCoordinator.inspect(
+          query.input.episodeId,
         ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<
@@ -868,6 +904,23 @@ class LocalProductionEngine implements ProductionEngine {
       projectId,
       occurredAt: new Date().toISOString(),
       ...(sourceId === undefined ? {} : { sourceId }),
+      ...(phase === undefined ? {} : { phase }),
+    });
+  }
+
+  private emitEpisode(
+    type: string,
+    episodeId: string,
+    sourceId: string,
+    phase?: ProductionEvent["phase"],
+  ): void {
+    const projectId = this.projectStore.inspect().manifest.id;
+    this.eventLog.emit({
+      type,
+      projectId,
+      episodeId,
+      sourceId,
+      occurredAt: new Date().toISOString(),
       ...(phase === undefined ? {} : { phase }),
     });
   }

@@ -32,6 +32,11 @@ import type {
   EpisodeBgmWorkspaceSnapshot,
 } from "../shared/bgm-contract";
 import type { BgmBeatMapDocument } from "../shared/bgm-contract";
+import type {
+  EpisodeStoryboardSnapshot,
+  StoryboardImageModel,
+  StoryboardShotPatch,
+} from "../shared/storyboard-api";
 
 export type {
   AgentProfilesSnapshot,
@@ -50,6 +55,23 @@ export type {
   SourceAnalysisSnapshot,
   SourceScriptProjection
 } from "../shared/script-analysis-contract";
+
+export type ProductionRunInput =
+  | {
+      target: {
+        kind: "script_analysis" | "character_designs" | "episode_timelines";
+        sourceId: string;
+      };
+      expectedProjectRevision?: string;
+      expectedSourceSha256: string;
+      confirmLockedMasterInvalidation?: boolean;
+    }
+  | {
+      target: { kind: "storyboard"; episodeId: string };
+      expectedProjectRevision: string;
+      expectedTimelineRevision: number;
+      approvalMode?: "automatic" | "manual";
+    };
 
 export type ProductionCommand =
   | {
@@ -72,6 +94,14 @@ export type ProductionCommand =
   | {
       type: "project.close";
       commandId: string;
+    }
+  | {
+      type: "project.image_generation.model.update";
+      commandId: string;
+      input: {
+        expectedProjectRevision: string;
+        model: StoryboardImageModel;
+      };
     }
   | {
       type: "agent.profile.update";
@@ -202,17 +232,39 @@ export type ProductionCommand =
       };
     }
   | {
-      type: "production.run";
+      type: "episode.storyboard.shot.save";
       commandId: string;
       input: {
-        target: {
-          kind: "script_analysis" | "character_designs" | "episode_timelines";
-          sourceId: string;
-        };
-        expectedProjectRevision?: string;
-        expectedSourceSha256: string;
-        confirmLockedMasterInvalidation?: boolean;
+        episodeId: string;
+        shotId: string;
+        expectedProjectRevision: string;
+        expectedStoryboardRevision: number;
+        patch: StoryboardShotPatch;
       };
+    }
+  | {
+      type: "episode.storyboard.shot.retry";
+      commandId: string;
+      input: {
+        episodeId: string;
+        shotId: string;
+        expectedProjectRevision: string;
+        expectedStoryboardRevision: number;
+      };
+    }
+  | {
+      type: "episode.storyboard.approve";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+        expectedStoryboardRevision: number;
+      };
+    }
+  | {
+      type: "production.run";
+      commandId: string;
+      input: ProductionRunInput;
     };
 
 export type ProductionQuery =
@@ -259,6 +311,10 @@ export type ProductionQuery =
           | { kind: "track"; artifactId: string }
           | { kind: "rough_mix" };
       };
+    }
+  | {
+      type: "episode.storyboard";
+      input: { episodeId: string };
     };
 
 export interface NarrationPreviewAudio {
@@ -345,6 +401,8 @@ export type QueryResult<Q extends ProductionQuery> =
                             ? EpisodeTimelineReviewSnapshot
                             : Q["type"] extends "episode.bgm"
                               ? EpisodeBgmWorkspaceSnapshot
+                              : Q["type"] extends "episode.storyboard"
+                                ? EpisodeStoryboardSnapshot
                               : Q["type"] extends "episode.bgm.audio"
                                 ? EpisodeBgmAudioReference
                       : never;
@@ -355,6 +413,7 @@ export interface ProductionEvent {
   projectId: string;
   occurredAt: string;
   sourceId?: string;
+  episodeId?: string;
   phase?: "preparing" | "cache_check" | "agent" | "validating" | "saving";
 }
 

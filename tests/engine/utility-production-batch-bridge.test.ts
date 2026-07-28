@@ -24,6 +24,10 @@ import type {
 import { UtilityProductionEngine } from "../../src/engine/utility-production-engine";
 import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
 import { assertValidCharacterDesignCatalog } from "../../src/shared/character-design-contract";
+import {
+  assertValidStoryboardDocument,
+  createStoryboardDocument,
+} from "../../src/shared/storyboard-contract";
 
 it("uses utility protocol v11 for cancellable Episode BGM RPC", () => {
   expect(productionUtilityProtocolVersion).toBe(11);
@@ -871,6 +875,48 @@ it("delegates a structured batch run without transporting runtime secrets", asyn
   await engine.shutdown();
 });
 
+it("delegates a validated Prompt Writer context across the Utility batch bridge", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn(),
+    run: vi.fn().mockResolvedValue({
+      structuredOutput: { schemaVersion: 1, prompts: [] },
+    }),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/tmp/story.staticcomic");
+  const payload = promptWriterBatchPayload();
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_prompt_writer_1",
+    operation: "run",
+    payload,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.run).toHaveBeenCalledWith(payload);
+  expect(child.posted).toContainEqual({
+    kind: "batch-agent-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_prompt_writer_1",
+    ok: true,
+    value: { structuredOutput: { schemaVersion: 1, prompts: [] } },
+  });
+  await engine.shutdown();
+});
+
 it("drops a late batch completion after main-process shutdown", async () => {
   const child = new FakeUtilityProcess();
   mocks.fork.mockReturnValue(child);
@@ -1407,6 +1453,156 @@ function findSubscribeMessage(child: FakeUtilityProcess):
       typeof message.scope === "object" &&
       message.scope !== null,
   );
+}
+
+function promptWriterBatchPayload() {
+  const source = {
+    id: "source_storyboard_contract",
+    relativePath: "sources/source_storyboard_contract.txt",
+    originalFilename: "story.txt",
+    sha256: "a".repeat(64),
+    importedAt: "2026-07-28T00:00:00.000Z",
+    analysisStatus: "ready" as const,
+  };
+  const characterDesigns = {
+    schemaVersion: 1 as const,
+    projectId: "project_storyboard_contract",
+    sourceId: source.id,
+    sourceSha256: source.sha256,
+    analysisSha256: "b".repeat(64),
+    agentRunId: "agent_run_character_storyboard_contract",
+    revision: 1,
+    protagonists: [
+      {
+        id: "character_hero",
+        name: "韩渊",
+        aliases: [],
+        states: [
+          {
+            id: "character_state_young",
+            label: "少年",
+            triggerDescription: "故事开篇",
+            clothingDescription: "青布短衫",
+            characterDesignId: "character_design_young",
+          },
+        ],
+      },
+    ],
+    characterDesigns: [
+      {
+        id: "character_design_young",
+        stateId: "character_state_young",
+        identityPrompt: "束发少年，青布短衫",
+        localReferences: [],
+        approvalStatus: "approved" as const,
+        userEdited: false,
+      },
+    ],
+    textIdentities: [
+      {
+        id: "identity_cliff",
+        kind: "setting" as const,
+        name: "碎骨崖",
+        aliases: [],
+        description: "陡峭的灰黑色山崖",
+        approvalStatus: "approved" as const,
+        userEdited: false,
+      },
+      {
+        id: "identity_rope",
+        kind: "prop" as const,
+        name: "磨损的绳索",
+        aliases: [],
+        description: "粗糙且严重磨损的麻绳",
+        approvalStatus: "approved" as const,
+        userEdited: false,
+      },
+    ],
+  };
+  const allowedSourceRatios = ["9:16", "3:4", "4:3"] as const;
+  assertValidCharacterDesignCatalog(characterDesigns, {
+    projectId: characterDesigns.projectId,
+    sourceId: source.id,
+    sourceSha256: source.sha256,
+    analysisSha256: characterDesigns.analysisSha256,
+  });
+  const storyboard = createStoryboardDocument(
+    {
+      schemaVersion: 1,
+      projectId: characterDesigns.projectId,
+      sourceId: source.id,
+      episodeId: "episode_storyboard_contract",
+      timelineSha256: "1".repeat(64),
+      beatMapSha256: "2".repeat(64),
+      characterDesignsSha256: "3".repeat(64),
+      agentRunId: "agent_run_storyboard_contract",
+      fps: 30,
+      durationFrames: 300,
+      primaryAspectRatio: "9:16",
+      allowedSourceRatios: [...allowedSourceRatios],
+      shots: [
+        {
+          id: "shot_001",
+          startFrame: 0,
+          endFrame: 300,
+          narrationSegmentIds: ["narration_segment_001"],
+          narrativeBeat: "少年攀上碎骨崖",
+          visualDescription: "低机位看少年沿着绳索攀爬。",
+          scene: "暮色中的碎骨崖",
+          characters: ["韩渊"],
+          action: "双手扣住岩缝向上攀爬",
+          expression: "坚定",
+          composition: "低机位中景",
+          lighting: "暮色侧逆光",
+          props: ["磨损的绳索"],
+          characterStateIds: ["character_state_young"],
+          textIdentityIds: ["identity_cliff", "identity_rope"],
+          sourceRatio: "3:4",
+          motion: {
+            type: "slow_push_in",
+            startCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
+            endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+            easing: "ease_in_out",
+          },
+        },
+      ],
+    },
+    { approvalStatus: "approved" },
+  );
+  assertValidStoryboardDocument(storyboard);
+  return {
+    runId: "agent_run_prompt_writer_1",
+    expectedOutputSchemaSha256: "c".repeat(64),
+    expectedRuntimeIdentity: {
+      kind: "codex" as const,
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "gpt-5",
+      adapterVersion: "storyboard-v1",
+      executionFingerprint: "d".repeat(64),
+    },
+    profileId: "agent_profile_prompt_writer",
+    projectPath: "/tmp/story.staticcomic",
+    expectedProjectIdentity: fixtureProjectIdentity(
+      "/tmp/story.staticcomic",
+    ),
+    source,
+    sourceText: "少年攀上碎骨崖。",
+    structure: { narrationText: "少年攀上碎骨崖。", sections: [] },
+    taskContext: {
+      kind: "prompt_compilation" as const,
+      storyboardSha256: "4".repeat(64),
+      storyboard,
+      characterDesignsSha256: "3".repeat(64),
+      characterDesigns,
+      imageGenerationConfigurationSha256: "5".repeat(64),
+      imageGeneration: {
+        model: "jimeng-4.5" as const,
+        quality: "2k" as const,
+        allowedSourceRatios: [...allowedSourceRatios],
+      },
+    },
+  };
 }
 
 function findCharacterDesignsInspectRequest(

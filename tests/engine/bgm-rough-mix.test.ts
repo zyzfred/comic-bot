@@ -414,6 +414,150 @@ test("beat alignment and a narration-led rough mix never change narration frames
   expect(reopenedReview.narrationSegments).toEqual(before.narrationSegments);
 });
 
+test("P80 analysis atomically drops Storyboard authority when it publishes a changed Beat Map", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-bgm-storyboard-invalidation-"),
+  );
+  temporaryRoots.push(rootPath);
+  const firstBgmPath = join(rootPath, "旧节拍.wav");
+  const secondBgmPath = join(rootPath, "新节拍.wav");
+  await writeFile(firstBgmPath, deterministicWaveFixture(300, 31));
+  await writeFile(secondBgmPath, deterministicWaveFixture(240, 47));
+  const analyses = [
+    bgmTrackAnalysisFixture(300, 112, -18),
+    bgmTrackAnalysisFixture(240, 96, -20),
+  ];
+  const bgmAdapter: BgmAdapter = {
+    analysisVersion: "fixture-storyboard-invalidation-v1",
+    async analyze() {
+      return analyses.shift()!;
+    },
+    async renderRoughMix() {
+      throw new Error("not used");
+    },
+  };
+  const { engine, packagePath, index, episodeId, before } =
+    await createCompiledEpisodeFixture(rootPath, bgmAdapter);
+  await engine.execute({
+    type: "episode.bgm.import",
+    commandId: "command_import_bgm_before_storyboard_authority",
+    input: {
+      episodeId,
+      sourcePath: firstBgmPath,
+      expectedProjectRevision: index.projectRevision,
+      expectedTimelineRevision: before.timelineRevision,
+    },
+  });
+  await engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_storyboard_authority_fixture",
+  });
+
+  const manifestPath = join(packagePath, "project.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+    id: string;
+    sources: Array<{
+      id: string;
+      sha256: string;
+      characterDesignsPath?: string;
+      characterDesignsSha256?: string;
+    }>;
+    episodes: Array<{
+      id: string;
+      sourceId: string;
+      timelineSha256: string;
+      bgm?: { beatMapPath: string; beatMapSha256: string };
+      storyboard?: unknown;
+      promptManifest?: unknown;
+    }>;
+  } & Record<string, unknown>;
+  const episode = manifest.episodes.find(({ id }) => id === episodeId)!;
+  const source = manifest.sources.find(({ id }) => id === episode.sourceId)!;
+  const characterDesignsSha256 = "c".repeat(64);
+  const storyboardSha256 = "d".repeat(64);
+  const promptManifestSha256 = "e".repeat(64);
+  source.characterDesignsPath =
+    `characters/${source.id}.${source.sha256}.` +
+    `${characterDesignsSha256}.character-designs.json`;
+  source.characterDesignsSha256 = characterDesignsSha256;
+  episode.storyboard = {
+    relativePath:
+      `episodes/${episodeId}/storyboard/storyboard.` +
+      `${storyboardSha256}.json`,
+    sha256: storyboardSha256,
+    revision: 1,
+    timelineSha256: episode.timelineSha256,
+    beatMapSha256: episode.bgm!.beatMapSha256,
+    characterDesignsSha256,
+    approvalStatus: "approved",
+  };
+  episode.promptManifest = {
+    relativePath:
+      `episodes/${episodeId}/storyboard/prompt-manifest.` +
+      `${promptManifestSha256}.json`,
+    sha256: promptManifestSha256,
+    revision: 1,
+    storyboardSha256,
+    characterDesignsSha256,
+    imageGenerationConfigurationSha256: "f".repeat(64),
+  };
+  await writeFile(manifestPath, canonicalJson(manifest));
+
+  const reopened = trackEngine(createProductionEngine({ bgmAdapter }));
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_with_storyboard_authority_fixture",
+    input: { packagePath },
+  });
+  const selected = await reopened.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+  await expect(
+    reopened.execute({
+      type: "episode.bgm.import",
+      commandId: "command_import_bgm_that_changes_storyboard_beat_map",
+      input: {
+        episodeId,
+        sourcePath: secondBgmPath,
+        expectedProjectRevision: selected.projectRevision,
+        expectedTimelineRevision: selected.timelineRevision,
+      },
+    }),
+  ).resolves.toMatchObject({ status: "accepted" });
+
+  const updatedManifest = JSON.parse(
+    await readFile(manifestPath, "utf8"),
+  ) as typeof manifest;
+  const updatedEpisode = updatedManifest.episodes.find(
+    ({ id }) => id === episodeId,
+  )!;
+  expect(updatedEpisode).not.toHaveProperty("storyboard");
+  expect(updatedEpisode).not.toHaveProperty("promptManifest");
+  const dag = await new DagStateStore().inspect(packagePath, manifest.id);
+  expect(
+    dag.nodes
+      .filter(
+        ({ scope, type }) =>
+          scope.episodeId === episodeId &&
+          [
+            "storyboard.generate",
+            "storyboard.review",
+            "prompts.compile",
+          ].includes(type),
+      )
+      .map(({ type, status, outputs }) => ({
+        type,
+        status,
+        outputs: outputs.length,
+      })),
+  ).toEqual([
+    { type: "storyboard.generate", status: "stale", outputs: 0 },
+    { type: "storyboard.review", status: "stale", outputs: 0 },
+    { type: "prompts.compile", status: "stale", outputs: 0 },
+  ]);
+});
+
 test("P80 imports a legal BGM with bounded streaming storage work", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-stream-import-"));
   temporaryRoots.push(rootPath);

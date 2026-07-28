@@ -244,7 +244,44 @@
         "sourceStartFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
         "sourceEndFrame": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "timelineRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-        "bgm": { "$ref": "#/$defs/episodeBgmRef" }
+        "bgm": { "$ref": "#/$defs/episodeBgmRef" },
+        "storyboard": { "$ref": "#/$defs/episodeStoryboardRef" },
+        "promptManifest": { "$ref": "#/$defs/episodePromptManifestRef" }
+      }
+    },
+    "episodeStoryboardRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativePath", "sha256", "revision", "timelineSha256", "beatMapSha256", "characterDesignsSha256", "approvalStatus"],
+      "properties": {
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/storyboard/storyboard\\.[a-f0-9]{64}(?:\\.recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\\.json$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "timelineSha256": { "$ref": "#/$defs/sha256" },
+        "beatMapSha256": { "$ref": "#/$defs/sha256" },
+        "characterDesignsSha256": { "$ref": "#/$defs/sha256" },
+        "approvalStatus": { "enum": ["unapproved", "approved"] }
+      }
+    },
+    "episodePromptManifestRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativePath", "sha256", "revision", "storyboardSha256", "characterDesignsSha256", "imageGenerationConfigurationSha256"],
+      "properties": {
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/storyboard/prompt-manifest\\.[a-f0-9]{64}(?:\\.recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\\.json$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "storyboardSha256": { "$ref": "#/$defs/sha256" },
+        "characterDesignsSha256": { "$ref": "#/$defs/sha256" },
+        "imageGenerationConfigurationSha256": { "$ref": "#/$defs/sha256" }
       }
     },
     "episodeBgmRef": {

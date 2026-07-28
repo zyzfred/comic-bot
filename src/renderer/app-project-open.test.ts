@@ -5,9 +5,12 @@ import {
   chooseProjectToOpen,
   episodeReviewProblemForRhythm,
   projectOpenTransition,
+  reloadAgentAffectedWorkspaces,
   reloadRhythmWorkspace,
   requestRhythmDraftDiscard,
   requestRhythmIdentityChange,
+  requestStoryboardDraftDiscard,
+  requestStoryboardShotChange,
 } from "./app";
 
 const currentProject: ProjectSnapshot = {
@@ -157,6 +160,68 @@ test("离开节奏工作区统一先确认并丢弃未保存计划", () => {
   expect(events).toEqual(["discard", "continue"]);
 });
 
+test("离开分镜工作区统一先确认并丢弃未保存镜头", () => {
+  const events: string[] = [];
+  const confirmDiscard = vi.fn().mockReturnValue(false);
+  const discardDraft = vi.fn(() => events.push("discard"));
+  const continueAction = vi.fn(() => events.push("continue"));
+
+  expect(
+    requestStoryboardDraftDiscard({
+      draftDirty: true,
+      confirmDiscard,
+      discardDraft,
+      continueAction,
+    }),
+  ).toBe(false);
+  expect(confirmDiscard).toHaveBeenCalledWith(
+    "当前镜头修改尚未保存。要放弃修改并继续吗？",
+  );
+  expect(events).toEqual([]);
+
+  confirmDiscard.mockReturnValue(true);
+  expect(
+    requestStoryboardDraftDiscard({
+      draftDirty: true,
+      confirmDiscard,
+      discardDraft,
+      continueAction,
+    }),
+  ).toBe(true);
+  expect(events).toEqual(["discard", "continue"]);
+});
+
+test("切换镜头时取消会保留草稿，确认后先放弃再切换", () => {
+  const events: string[] = [];
+  const confirmDiscard = vi.fn().mockReturnValue(false);
+  const discardDraft = vi.fn(() => events.push("discard"));
+  const selectShot = vi.fn((shotId: string) => events.push(`select:${shotId}`));
+  const request = {
+    draftDirty: true,
+    currentShotId: "shot_first",
+    nextShotId: "shot_second",
+    confirmDiscard,
+    discardDraft,
+    selectShot,
+  };
+
+  expect(requestStoryboardShotChange(request)).toBe(false);
+  expect(confirmDiscard).toHaveBeenCalledWith(
+    "当前镜头修改尚未保存。要放弃修改并继续吗？",
+  );
+  expect(events).toEqual([]);
+
+  confirmDiscard.mockReturnValue(true);
+  expect(requestStoryboardShotChange(request)).toBe(true);
+  expect(events).toEqual(["discard", "select:shot_second"]);
+
+  confirmDiscard.mockClear();
+  expect(
+    requestStoryboardShotChange({ ...request, nextShotId: "shot_first" }),
+  ).toBe(false);
+  expect(confirmDiscard).not.toHaveBeenCalled();
+});
+
 test("分集审阅读取失败由节奏页重新载入分集权威", async () => {
   const episodeProblemCode = episodeReviewProblemForRhythm(
     "episode_timeline.review_failed",
@@ -173,4 +238,23 @@ test("分集审阅读取失败由节奏页重新载入分集权威", async () =>
   });
   expect(reloadEpisode).toHaveBeenCalledOnce();
   expect(reloadRhythm).not.toHaveBeenCalled();
+});
+
+test("Agent 配置更新后重读所有可能受影响的工作区", async () => {
+  const reloadSources = vi.fn().mockResolvedValue(undefined);
+  const reloadCharacters = vi.fn().mockResolvedValue(undefined);
+  const reloadEpisodes = vi.fn().mockResolvedValue(undefined);
+  const reloadStoryboard = vi.fn().mockResolvedValue(undefined);
+
+  await reloadAgentAffectedWorkspaces({
+    reloadSources,
+    reloadCharacters,
+    reloadEpisodes,
+    reloadStoryboard,
+  });
+
+  expect(reloadSources).toHaveBeenCalledOnce();
+  expect(reloadCharacters).toHaveBeenCalledOnce();
+  expect(reloadEpisodes).toHaveBeenCalledOnce();
+  expect(reloadStoryboard).toHaveBeenCalledOnce();
 });

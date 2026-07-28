@@ -2,7 +2,11 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 import agentProfileSchema from "../../docs/schemas/agent-profile.schema.json";
 import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
+import promptManifestSchema from "../../docs/schemas/prompt-manifest.schema.json";
+import promptWriterOutputSchema from "../../docs/schemas/prompt-writer-output.schema.json";
 import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
+import storyboardDirectorOutputSchema from "../../docs/schemas/storyboard-director-output.schema.json";
+import storyboardSchema from "../../docs/schemas/storyboard.schema.json";
 import timelineSchema from "../../docs/schemas/timeline.schema.json";
 
 export type AgentRole =
@@ -136,6 +140,22 @@ export const defaultAgentSchemaFiles: readonly DefaultProjectFile[] = [
     contents: `${JSON.stringify(characterDesignerOutputSchema, null, 2)}\n`,
   },
   {
+    relativePath: "agents/schemas/storyboard-director-output.schema.json",
+    contents: `${JSON.stringify(storyboardDirectorOutputSchema, null, 2)}\n`,
+  },
+  {
+    relativePath: "agents/schemas/storyboard.schema.json",
+    contents: `${JSON.stringify(storyboardSchema, null, 2)}\n`,
+  },
+  {
+    relativePath: "agents/schemas/prompt-writer-output.schema.json",
+    contents: `${JSON.stringify(promptWriterOutputSchema, null, 2)}\n`,
+  },
+  {
+    relativePath: "agents/schemas/prompt-manifest.schema.json",
+    contents: `${JSON.stringify(promptManifestSchema, null, 2)}\n`,
+  },
+  {
     relativePath: "agents/schemas/timeline.schema.json",
     contents: `${JSON.stringify(timelineSchema, null, 2)}\n`,
   },
@@ -192,12 +212,30 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
   projectSkill(
     "staticcomic-storyboard",
     "文字分镜",
-    "基于 Timeline、旁白与角色设计生成完整覆盖时间范围的 Storyboard Shots。",
+    [
+      "基于 Timeline、Beat Map 与角色设计生成完整覆盖时间范围的 Storyboard Shots。",
+      "",
+      "必须遵守以下不变量：",
+      "- Shots 必须按帧升序连续、无重叠、无空隙地覆盖 [0, durationFrames)。",
+      "- 不得修改锁定旁白、Timeline 或 Beat Map；每个 Shot 只能引用输入中存在的旁白段、主角状态和 Text Identity。",
+      "- 每个 Shot 必须明确场景、人物、动作、表情、构图、光线、道具和视觉描述。",
+      "- sourceRatio 必须来自 allowedSourceRatios；imageModelOverride 只能使用 Schema 允许的即梦模型。",
+      "- 每个 Shot 必须且只能选择一种允许的运动，并提供画布内合法的起止裁切框。",
+      "- 3–5 秒只是常规节奏目标，不得为了达成目标时长破坏故事完整性或覆盖边界。",
+    ].join("\n"),
   ),
   projectSkill(
     "staticcomic-jimeng-prompt",
     "即梦提示词",
-    "为每个 Storyboard Shot 整理场景、人物、动作、构图、光线、道具和负向约束。",
+    [
+      "为每个已批准 Storyboard Shot 整理即梦提示词与负向约束。",
+      "",
+      "必须遵守以下不变量：",
+      "- 按 Storyboard 顺序为每个 Shot 恰好输出一个 Prompt，不得遗漏、合并或新增 Shot。",
+      "- characterStateIds 与 textIdentityIds 必须与对应 Shot 完全一致，不得发明身份引用。",
+      "- 正向提示词必须覆盖场景、人物、动作、表情、构图、光线和道具；负向提示词不得写入密钥、路径或供应商会话数据。",
+      "- 不得选择图片模型、比例、画质或本地参考图；这些字段由确定性编译阶段从项目配置与角色目录派生。",
+    ].join("\n"),
   ),
   projectSkill(
     "staticcomic-timeline-review",
@@ -236,8 +274,8 @@ export function createDefaultAgentProfiles(
         "storyboard_director",
         "staticcomic-storyboard",
         requiredSkillHash(skills, "staticcomic-storyboard"),
-        "按 Timeline 的帧范围生成 Storyboard Shots，严格按输出 Schema 返回。",
-        "agents/schemas/timeline.schema.json",
+        "按 Timeline 与 Beat Map 的帧范围生成完整 Storyboard Shots，复用角色身份引用并严格按输出 Schema 返回。",
+        "agents/schemas/storyboard-director-output.schema.json",
       ),
       defaultProfile(
         "agent_profile_prompt_writer",
@@ -245,8 +283,8 @@ export function createDefaultAgentProfiles(
         "prompt_writer",
         "staticcomic-jimeng-prompt",
         requiredSkillHash(skills, "staticcomic-jimeng-prompt"),
-        "为 Storyboard Shots 补全即梦提示词与负向约束，严格按输出 Schema 返回。",
-        "agents/schemas/timeline.schema.json",
+        "为每个已批准 Storyboard Shot 恰好生成一组即梦提示词与负向约束，严格按输出 Schema 返回。",
+        "agents/schemas/prompt-writer-output.schema.json",
       ),
       defaultProfile(
         "agent_profile_timeline_reviewer",

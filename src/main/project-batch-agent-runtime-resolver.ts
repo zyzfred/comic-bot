@@ -28,6 +28,8 @@ const adapterVersion = "staticcomic-batch/v2";
 const supportedProductionBatchRoles: ReadonlySet<AgentRole> = new Set<AgentRole>([
   "script_editor",
   "character_designer",
+  "storyboard_director",
+  "prompt_writer",
 ]);
 
 export interface ProjectBatchAgentRuntimeResolverOptions {

@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/storyboard.schema.json",
+  "title": "Active Storyboard",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "sourceId",
+    "episodeId",
+    "timelineSha256",
+    "beatMapSha256",
+    "characterDesignsSha256",
+    "agentRunId",
+    "revision",
+    "approvalStatus",
+    "fps",
+    "durationFrames",
+    "primaryAspectRatio",
+    "allowedSourceRatios",
+    "shots"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "projectId": { "$ref": "#/$defs/projectId" },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "episodeId": { "$ref": "#/$defs/episodeId" },
+    "timelineSha256": { "$ref": "#/$defs/sha256" },
+    "beatMapSha256": { "$ref": "#/$defs/sha256" },
+    "characterDesignsSha256": { "$ref": "#/$defs/sha256" },
+    "agentRunId": { "$ref": "#/$defs/agentRunId" },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "approvalStatus": { "enum": ["unapproved", "approved"] },
+    "fps": { "const": 30 },
+    "durationFrames": { "$ref": "#/$defs/positiveFrame" },
+    "primaryAspectRatio": { "$ref": "#/$defs/primaryAspectRatio" },
+    "allowedSourceRatios": { "$ref": "#/$defs/allowedSourceRatios" },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/shot" }
+    }
+  },
+  "$defs": {
+    "projectId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^project_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "sourceId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "episodeId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^episode_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "shotId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^shot_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "agentRunId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^agent_run_[A-Za-z0-9_-]{1,150}$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "frame": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positiveFrame": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "nonEmptyText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "primaryAspectRatio": { "enum": ["9:16", "16:9"] },
+    "sourceRatio": { "enum": ["9:16", "16:9", "21:9", "3:4", "4:3"] },
+    "allowedSourceRatios": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/sourceRatio" }
+    },
+    "narrationSegmentIds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^narration_segment_[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    "characterStateIds": {
+      "type": "array",
+      "maxItems": 192,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^character_state_[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    "textIdentityIds": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^identity_[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    "descriptiveList": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/shortText" }
+    },
+    "normalizedRect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "motion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "startCrop", "endCrop", "easing"],
+      "properties": {
+        "type": {
+          "enum": [
+            "slow_push_in",
+            "slow_pull_out",
+            "pan_horizontal",
+            "pan_vertical"
+          ]
+        },
+        "startCrop": { "$ref": "#/$defs/normalizedRect" },
+        "endCrop": { "$ref": "#/$defs/normalizedRect" },
+        "easing": { "enum": ["linear", "ease_in_out"] }
+      }
+    },
+    "promptOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "negativePrompt": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^[^\\u0000]*$"
+        }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "startFrame",
+        "endFrame",
+        "narrationSegmentIds",
+        "narrativeBeat",
+        "visualDescription",
+        "scene",
+        "characters",
+        "action",
+        "expression",
+        "composition",
+        "lighting",
+        "props",
+        "characterStateIds",
+        "textIdentityIds",
+        "sourceRatio",
+        "motion",
+        "userEdited"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/shotId" },
+        "startFrame": { "$ref": "#/$defs/frame" },
+        "endFrame": { "$ref": "#/$defs/positiveFrame" },
+        "narrationSegmentIds": { "$ref": "#/$defs/narrationSegmentIds" },
+        "narrativeBeat": { "$ref": "#/$defs/nonEmptyText" },
+        "visualDescription": { "$ref": "#/$defs/nonEmptyText" },
+        "scene": { "$ref": "#/$defs/nonEmptyText" },
+        "characters": { "$ref": "#/$defs/descriptiveList" },
+        "action": { "$ref": "#/$defs/nonEmptyText" },
+        "expression": { "$ref": "#/$defs/nonEmptyText" },
+        "composition": { "$ref": "#/$defs/nonEmptyText" },
+        "lighting": { "$ref": "#/$defs/nonEmptyText" },
+        "props": { "$ref": "#/$defs/descriptiveList" },
+        "characterStateIds": { "$ref": "#/$defs/characterStateIds" },
+        "textIdentityIds": { "$ref": "#/$defs/textIdentityIds" },
+        "sourceRatio": { "$ref": "#/$defs/sourceRatio" },
+        "imageModelOverride": {
+          "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"]
+        },
+        "motion": { "$ref": "#/$defs/motion" },
+        "promptOverride": { "$ref": "#/$defs/promptOverride" },
+        "userEdited": { "type": "boolean" }
+      }
+    }
+  }
+}

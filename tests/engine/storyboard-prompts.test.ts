@@ -1,0 +1,2422 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, test, vi } from "vitest";
+
+import type {
+  BatchAgentResolveRequest,
+  BatchAgentRunRequest,
+  BatchAgentRunner,
+} from "../../src/agents/batch-agent-runner";
+import type { BgmAdapter } from "../../src/bgm/bgm-adapter";
+import { createProductionEngine } from "../../src/engine/create-production-engine";
+import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
+import { ProjectStore } from "../../src/project-store/project-store";
+import { assertValidEpisodeStoryboardSnapshot } from "../../src/shared/storyboard-api";
+
+const temporaryRoots: string[] = [];
+const engines: Array<ReturnType<typeof createProductionEngine>> = [];
+
+afterEach(async () => {
+  await Promise.allSettled(
+    engines.splice(0).map((engine) =>
+      engine.execute({
+        type: "project.close",
+        commandId: "command_close_storyboard_fixture",
+      }),
+    ),
+  );
+  await Promise.all(
+    temporaryRoots
+      .splice(0)
+      .map((path) => rm(path, { recursive: true, force: true })),
+  );
+});
+
+test("generated storyboard shots cover the visual Timeline without gaps and own one allowed motion", async () => {
+  const fixture = await createStoryboardFixture();
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_storyboard_prompts",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  expect(storyboard).toMatchObject({
+    status: "ready",
+    durationFrames: 300,
+    approvalStatus: "approved",
+  });
+  expect(storyboard.shots).toHaveLength(3);
+  expect(
+    storyboard.shots.map(({ startFrame, endFrame }) => endFrame - startFrame),
+  ).toEqual([90, 150, 60]);
+  expect(storyboard.shots[0]!.startFrame).toBe(0);
+  for (let index = 1; index < storyboard.shots.length; index += 1) {
+    expect(storyboard.shots[index - 1]!.endFrame).toBe(
+      storyboard.shots[index]!.startFrame,
+    );
+  }
+  expect(storyboard.shots.at(-1)!.endFrame).toBe(storyboard.durationFrames);
+
+  const allowedMotions = new Set([
+    "slow_push_in",
+    "slow_pull_out",
+    "pan_horizontal",
+    "pan_vertical",
+  ]);
+  for (const shot of storyboard.shots) {
+    expect(shot.motion).toEqual(expect.objectContaining({ type: expect.any(String) }));
+    expect(allowedMotions.has(shot.motion.type)).toBe(true);
+    expect(shot.characterStateIds).toEqual([
+      "character_state_storyboard_hero",
+    ]);
+    expect(shot.textIdentityIds).toEqual(["identity_storyboard_gate"]);
+    expect(storyboard.allowedSourceRatios).toContain(shot.sourceRatio);
+    expect(shot.promptStatus).toBe("ready");
+  }
+  expect(storyboard.shots.map(({ imageModel }) => imageModel)).toEqual([
+    "jimeng-4.6",
+    "jimeng-4.5",
+    "jimeng-4.6",
+  ]);
+});
+
+test("Storyboard projection bounds a long narration excerpt before it crosses Desktop IPC", async () => {
+  const narrationSentences = Array.from({ length: 5 }, () =>
+    "山".repeat(1_000),
+  );
+  const spokenText = narrationSentences.join("");
+  const fixture = await createStoryboardFixture({
+    spokenText,
+    narrationSentences,
+    useAllNarrationSegments: true,
+  });
+  await generateStoryboard(fixture);
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard.shots[0]!.narrationExcerpt).toBe(spokenText.slice(0, 4_096));
+  expect(() =>
+    assertValidEpisodeStoryboardSnapshot(storyboard, fixture.episodeId),
+  ).not.toThrow();
+});
+
+test("unchanged Timeline, Beat Map, Character, Profile, and runtime inputs reuse both Agent results", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const first = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_reuse_storyboard_prompts",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: first.projectRevision,
+      expectedTimelineRevision: first.timelineRevision,
+    },
+  });
+  const reused = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
+  expect(reused.projectRevision).toBe(first.projectRevision);
+  expect(reused.storyboardRevision).toBe(first.storyboardRevision);
+  expect(reused.promptManifestRevision).toBe(first.promptManifestRevision);
+  expect(reused.shots).toEqual(first.shots);
+});
+
+test("changing the Project JiMeng model invalidates only prompt compilation and preserves per-Shot overrides", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const generated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_user_prompt_before_project_jimeng_model",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: generated.projectRevision,
+      expectedStoryboardRevision: generated.storyboardRevision!,
+      patch: {
+        prompt: "用户锁定的第一镜提示词，切换模型后仍必须保留",
+        negativePrompt: "用户锁定的反向提示词",
+      },
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "project.image_generation.model.update",
+    commandId: "command_update_project_jimeng_model",
+    input: {
+      expectedProjectRevision: before.projectRevision,
+      model: "jimeng-4.1",
+    },
+  });
+
+  const stale = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stale).toMatchObject({
+    status: "stale",
+    projectImageModel: "jimeng-4.1",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: null,
+  });
+  expect(stale.projectRevision).not.toBe(before.projectRevision);
+  expect(stale.shots.map(({ imageModel }) => imageModel)).toEqual([
+    "jimeng-4.1",
+    "jimeng-4.5",
+    "jimeng-4.1",
+  ]);
+  expect(
+    stale.shots.every(({ promptStatus }) => promptStatus === "missing"),
+  ).toBe(true);
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_recompile_prompts_for_project_jimeng_model",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: stale.projectRevision,
+      expectedTimelineRevision: stale.timelineRevision,
+    },
+  });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+  const regenerated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated).toMatchObject({
+    status: "ready",
+    projectImageModel: "jimeng-4.1",
+  });
+  expect(regenerated.shots[0]).toMatchObject({
+    prompt: "用户锁定的第一镜提示词，切换模型后仍必须保留",
+    negativePrompt: "用户锁定的反向提示词",
+    userEdited: true,
+  });
+  expect(() =>
+    assertValidEpisodeStoryboardSnapshot(regenerated, fixture.episodeId),
+  ).not.toThrow();
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_project_jimeng_model",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_project_jimeng_model",
+    input: { packagePath: fixture.packagePath },
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toEqual(regenerated);
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).rejects.toMatchObject({ code: "project.not_open" });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+});
+
+test("a failed Prompt Writer recompilation never exposes the stale Prompt Manifest as editable", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const ready = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const profiles = await fixture.engine.inspect({ type: "agent.profiles" });
+  const promptWriter = profiles.profiles.find(
+    ({ id }) => id === "agent_profile_prompt_writer",
+  );
+  if (promptWriter === undefined) {
+    throw new Error("Expected the default Prompt Writer Agent Profile.");
+  }
+
+  await fixture.engine.execute({
+    type: "agent.profile.update",
+    commandId: "command_invalidate_prompt_writer_before_failed_recompile",
+    input: {
+      expectedRevision: profiles.revision,
+      profile: {
+        ...promptWriter,
+        label: "提示词生成（新配置）",
+      },
+    },
+  });
+  const stale = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stale).toMatchObject({
+    status: "stale",
+    storyboardRevision: ready.storyboardRevision,
+    promptManifestRevision: ready.promptManifestRevision,
+  });
+
+  fixture.agentRunner.failPromptCompilationRunAt = 2;
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_invalidated_prompt_writer_recompile",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: stale.projectRevision,
+        expectedTimelineRevision: stale.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed", retryable: true });
+
+  const failed = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed).toMatchObject({
+    status: "failed",
+    storyboardRevision: ready.storyboardRevision,
+    promptManifestRevision: ready.promptManifestRevision,
+  });
+  expect(
+    failed.shots.every(
+      (shot) =>
+        shot.promptStatus === "failed" &&
+        !("prompt" in shot) &&
+        !("negativePrompt" in shot),
+    ),
+  ).toBe(true);
+});
+
+test("Storyboard snapshots expose only source ratios compatible with the Project Primary Aspect Ratio", async () => {
+  const fixture = await createStoryboardFixture();
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_storyboard_before_ratio_projection",
+  });
+  const manifestPath = join(fixture.packagePath, "project.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+    imageGeneration: { allowedSourceRatios: string[] };
+  };
+  manifest.imageGeneration.allowedSourceRatios = ["9:16", "16:9", "4:3"];
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+  const reopened = createProductionEngine({ agentRunner: fixture.agentRunner });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_storyboard_for_ratio_projection",
+    input: { packagePath: fixture.packagePath },
+  });
+
+  const snapshot = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(snapshot.allowedSourceRatios).toEqual(["9:16", "4:3"]);
+});
+
+test("Storyboard inspection rejects a snapshot assembled across a Project revision change", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const originalReadPrompt =
+    projectStore.readEpisodePromptManifest.bind(projectStore);
+  let releaseRead!: () => void;
+  const readReleased = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  let announceRead!: () => void;
+  const readCaptured = new Promise<void>((resolve) => {
+    announceRead = resolve;
+  });
+  vi.spyOn(projectStore, "readEpisodePromptManifest").mockImplementationOnce(
+    async (episodeId) => {
+      const captured = await originalReadPrompt(episodeId);
+      announceRead();
+      await readReleased;
+      return captured;
+    },
+  );
+
+  const mixedSnapshot = fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const mixedSnapshotAssertion = expect(mixedSnapshot).rejects.toMatchObject({
+    code: "project.revision_stale",
+    retryable: true,
+  });
+  await readCaptured;
+  await fixture.engine.execute({
+    type: "project.image_generation.model.update",
+    commandId: "command_update_model_during_storyboard_inspection",
+    input: {
+      expectedProjectRevision: before.projectRevision,
+      model: "jimeng-4.1",
+    },
+  });
+  releaseRead();
+  await mixedSnapshotAssertion;
+
+  const current = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(current).toMatchObject({
+    projectImageModel: "jimeng-4.1",
+    promptManifestRevision: null,
+  });
+});
+
+test("manual Storyboard approval pauses before Prompt Writer and resumes from the approved revision", async () => {
+  const fixture = await createStoryboardFixture();
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_storyboard_for_review",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      approvalMode: "manual",
+    },
+  });
+  const waiting = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waiting).toMatchObject({
+    status: "waiting_approval",
+    approvalStatus: "unapproved",
+    storyboardRevision: 1,
+    promptManifestRevision: null,
+  });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(0);
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_edit_storyboard_before_approval",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: waiting.projectRevision,
+      expectedStoryboardRevision: waiting.storyboardRevision!,
+      patch: { visualDescription: "审批前确认的首镜画面" },
+    },
+  });
+  const edited = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(edited).toMatchObject({
+    status: "waiting_approval",
+    approvalStatus: "unapproved",
+    storyboardRevision: 2,
+    promptManifestRevision: null,
+  });
+  expect(edited.shots[0]).toMatchObject({
+    visualDescription: "审批前确认的首镜画面",
+    userEdited: true,
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.approve",
+    commandId: "command_approve_storyboard_review",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: edited.projectRevision,
+      expectedStoryboardRevision: edited.storyboardRevision!,
+    },
+  });
+  const approved = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(approved).toMatchObject({
+    status: "ready",
+    approvalStatus: "approved",
+    storyboardRevision: 3,
+    promptManifestRevision: 1,
+  });
+  expect(approved.shots[0]).toMatchObject({
+    visualDescription: "审批前确认的首镜画面",
+    userEdited: true,
+  });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
+});
+
+test("a failed Storyboard DAG publication never exposes the unpublished first Storyboard", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockRejectedValueOnce(
+    new Error("fixture first Storyboard DAG publication failed"),
+  );
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_first_storyboard_dag_publication",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+        approvalMode: "manual",
+      },
+    }),
+  ).rejects.toBeInstanceOf(Error);
+
+  const failed = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed).toMatchObject({
+    status: "failed",
+    approvalStatus: null,
+    storyboardRevision: null,
+    promptManifestRevision: null,
+    shots: [],
+  });
+});
+
+test("a Storyboard publication is not observable until its matching DAG success state is durable", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  const originalMarkSucceeded =
+    projectStore.markEpisodeStoryboardSucceeded.bind(projectStore);
+  let announcePublication!: () => void;
+  const publicationStarted = new Promise<void>((resolve) => {
+    announcePublication = resolve;
+  });
+  let releasePublication!: () => void;
+  const publicationReleased = new Promise<void>((resolve) => {
+    releasePublication = resolve;
+  });
+  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockImplementationOnce(
+    async (...arguments_) => {
+      announcePublication();
+      await publicationReleased;
+      return originalMarkSucceeded(...arguments_);
+    },
+  );
+
+  const generation = fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_observe_atomic_storyboard_publication",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      approvalMode: "manual",
+    },
+  });
+  await publicationStarted;
+
+  expect(() => projectStore.inspect()).toThrowError(
+    expect.objectContaining({
+      code: "project.revision_stale",
+      retryable: true,
+    }),
+  );
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).rejects.toMatchObject({
+    code: "project.revision_stale",
+    retryable: true,
+  });
+
+  releasePublication();
+  await generation;
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "waiting_approval",
+    storyboardRevision: 1,
+  });
+});
+
+test("a post-commit Storyboard DAG durability error requires reopen instead of rolling back only the manifest", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  const originalMarkSucceeded =
+    projectStore.markEpisodeStoryboardSucceeded.bind(projectStore);
+  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockImplementationOnce(
+    async (...arguments_) => {
+      await originalMarkSucceeded(...arguments_);
+      throw new Error("fixture DAG directory sync failed after rename");
+    },
+  );
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_after_storyboard_dag_commit",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+        approvalMode: "manual",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "project.recovery_required" });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).rejects.toMatchObject({ code: "project.recovery_required" });
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_after_storyboard_dag_durability_error",
+  });
+  const reopened = createProductionEngine({ agentRunner: fixture.agentRunner });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_after_storyboard_dag_durability_error",
+    input: { packagePath: fixture.packagePath },
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "waiting_approval",
+    storyboardRevision: 1,
+  });
+});
+
+test("a failed approval DAG publication restores the unapproved Storyboard", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_storyboard_before_failed_approval",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      approvalMode: "manual",
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockRejectedValueOnce(
+    new Error("fixture approval DAG publication failed"),
+  );
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.approve",
+      commandId: "command_fail_storyboard_approval_dag_publication",
+      input: {
+        episodeId: fixture.episodeId,
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).rejects.toBeInstanceOf(Error);
+
+  const restored = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(restored).toMatchObject({
+    status: "waiting_approval",
+    approvalStatus: "unapproved",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: null,
+  });
+  expect(restored.shots).toEqual(before.shots);
+});
+
+test("a failed Prompt DAG publication never exposes the unpublished Prompt Manifest", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  vi.spyOn(
+    projectStore,
+    "markEpisodePromptCompilationSucceeded",
+  ).mockRejectedValueOnce(new Error("fixture Prompt DAG publication failed"));
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_first_prompt_dag_publication",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      },
+    }),
+  ).rejects.toBeInstanceOf(Error);
+
+  const failed = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed).toMatchObject({
+    status: "failed",
+    approvalStatus: "approved",
+    storyboardRevision: 1,
+    promptManifestRevision: null,
+  });
+  expect(failed.shots).toHaveLength(3);
+  expect(failed.shots.every((shot) => shot.prompt === undefined)).toBe(true);
+});
+
+test("an unapproved Shot save restores its Storyboard authority when the DAG publication fails", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_storyboard_for_failed_unapproved_save",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      approvalMode: "manual",
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockRejectedValueOnce(
+    new Error("fixture Storyboard DAG publication failed"),
+  );
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.save",
+      commandId: "command_fail_unapproved_storyboard_dag_publication",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_001",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+        patch: { visualDescription: "这次审批前保存必须回滚。" },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.save_failed" });
+
+  const restored = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(restored).toMatchObject({
+    status: "waiting_approval",
+    approvalStatus: "unapproved",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: null,
+  });
+  expect(restored.shots).toEqual(before.shots);
+});
+
+test("saving one shot preserves Timeline boundaries and recompiles only its local prompt authority", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_storyboard_shot",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+      patch: {
+        visualDescription: "少年在云海前停步。",
+        prompt: "仙侠写实漫画，少年停在古朴山门前，云海翻涌",
+        negativePrompt: "文字，水印",
+        imageModelOverride: null,
+        motion: {
+          type: "slow_pull_out",
+          startCrop: { x: 0.05, y: 0.05, width: 0.9, height: 0.9 },
+          endCrop: { x: 0, y: 0, width: 1, height: 1 },
+          easing: "ease_in_out",
+        },
+      },
+    },
+  });
+
+  const saved = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(saved).toMatchObject({
+    status: "ready",
+    storyboardRevision: before.storyboardRevision! + 1,
+    promptManifestRevision: before.promptManifestRevision! + 1,
+  });
+  expect(
+    saved.shots.map(({ startFrame, endFrame }) => [startFrame, endFrame]),
+  ).toEqual(
+    before.shots.map(({ startFrame, endFrame }) => [startFrame, endFrame]),
+  );
+  expect(saved.shots[0]).toEqual(before.shots[0]);
+  expect(saved.shots[2]).toEqual(before.shots[2]);
+  expect(saved.shots[1]).toMatchObject({
+    id: "shot_002",
+    visualDescription: "少年在云海前停步。",
+    prompt: "仙侠写实漫画，少年停在古朴山门前，云海翻涌",
+    negativePrompt: "文字，水印",
+    imageModel: "jimeng-4.6",
+    userEdited: true,
+    motion: { type: "slow_pull_out" },
+  });
+  expect(saved.shots[1]).not.toHaveProperty("imageModelOverride");
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_reuse_user_edited_storyboard_shot",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: saved.projectRevision,
+      expectedTimelineRevision: saved.timelineRevision,
+    },
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toEqual(saved);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
+});
+
+test("saving a semantic Shot edit without a matching prompt edit invalidates the stale Prompt Manifest", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_invalidate_stale_prompt_after_action_edit",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+      patch: {
+        action: "少年突然奔跑穿过山门",
+        prompt: before.shots[1]!.prompt!,
+        negativePrompt: before.shots[1]!.negativePrompt!,
+      },
+    },
+  });
+
+  const saved = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(saved).toMatchObject({
+    storyboardRevision: before.storyboardRevision! + 1,
+    promptManifestRevision: null,
+  });
+  expect(saved.shots[1]).toMatchObject({
+    action: "少年突然奔跑穿过山门",
+    promptStatus: "missing",
+    userEdited: true,
+  });
+  expect(saved.shots[1]).not.toHaveProperty("prompt");
+});
+
+test("a semantic Shot edit cannot silently discard a saved user Prompt override", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const generated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_prompt_override_before_semantic_edit",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: generated.projectRevision,
+      expectedStoryboardRevision: generated.storyboardRevision!,
+      patch: {
+        prompt: "用户唯一的第二镜提示词",
+        negativePrompt: "用户唯一的第二镜反向提示词",
+      },
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.save",
+      commandId: "command_reject_semantic_edit_with_stale_prompt_override",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+        patch: {
+          action: "少年快速奔跑穿过山门",
+          prompt: before.shots[1]!.prompt!,
+          negativePrompt: before.shots[1]!.negativePrompt!,
+        },
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "storyboard.prompt_update_required",
+    retryable: true,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toEqual(before);
+});
+
+test("a negative Prompt override survives semantic invalidation and Prompt regeneration", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_action_with_negative_prompt_override",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+      patch: {
+        action: "少年拔剑冲过山门",
+        negativePrompt: "用户保留的反向约束",
+      },
+    },
+  });
+  const stale = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stale.promptManifestRevision).toBeNull();
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_regenerate_prompt_with_negative_override",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: stale.projectRevision,
+      expectedTimelineRevision: stale.timelineRevision,
+    },
+  });
+  const regenerated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated.shots[1]).toMatchObject({
+    action: "少年拔剑冲过山门",
+    negativePrompt: "用户保留的反向约束",
+    userEdited: true,
+  });
+  expect(regenerated.shots[1]!.prompt).toContain("第 2 次提示词");
+});
+
+test("a Prompt Manifest persistence failure during Shot save restores the complete previous authorities", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  await generateStoryboard(fixture);
+  const generated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_prompt_before_failed_shot_save",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: generated.projectRevision,
+      expectedStoryboardRevision: generated.storyboardRevision!,
+      patch: { prompt: "用户锁定的第一镜提示词，不得被失败保存覆盖" },
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const manifestBefore = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      storyboard?: { relativePath: string; sha256: string; revision: number };
+      promptManifest?: {
+        relativePath: string;
+        sha256: string;
+        revision: number;
+      };
+    }>;
+  };
+  const refsBefore = structuredClone(
+    manifestBefore.episodes.find(({ id }) => id === fixture.episodeId)!,
+  );
+  vi.spyOn(projectStore, "persistEpisodePromptManifest").mockRejectedValueOnce(
+    new Error("fixture prompt manifest persistence failed"),
+  );
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.save",
+      commandId: "command_fail_prompt_manifest_during_shot_save",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+        patch: {
+          visualDescription: "这次保存必须整体回滚。",
+          prompt: "这次新的第二镜提示词也必须整体回滚",
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed", retryable: true });
+
+  const restored = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(restored).toMatchObject({
+    status: "ready",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: before.promptManifestRevision,
+  });
+  expect(restored.shots).toEqual(before.shots);
+  expect(restored.shots[0]!.prompt).toBe(
+    "用户锁定的第一镜提示词，不得被失败保存覆盖",
+  );
+  const manifestAfter = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as typeof manifestBefore;
+  expect(
+    manifestAfter.episodes.find(({ id }) => id === fixture.episodeId),
+  ).toMatchObject(refsBefore);
+});
+
+test("a delayed failed Shot save never rolls back a newer successful authority", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const originalPersistPromptManifest =
+    projectStore.persistEpisodePromptManifest.bind(projectStore);
+  let unblockFirstPersistence!: () => void;
+  const firstPersistenceBlocked = new Promise<void>((resolve) => {
+    unblockFirstPersistence = resolve;
+  });
+  let announceFirstPersistence!: () => void;
+  const firstPersistenceEntered = new Promise<void>((resolve) => {
+    announceFirstPersistence = resolve;
+  });
+  let persistenceCount = 0;
+  vi.spyOn(projectStore, "persistEpisodePromptManifest").mockImplementation(
+    async (document, projectRevision, storyboardRevision, inputHashes) => {
+      persistenceCount += 1;
+      if (persistenceCount === 1) {
+        announceFirstPersistence();
+        await firstPersistenceBlocked;
+        throw new Error("fixture delayed Prompt persistence failed");
+      }
+      return originalPersistPromptManifest(
+        document,
+        projectRevision,
+        storyboardRevision,
+        inputHashes,
+      );
+    },
+  );
+
+  const delayedSave = fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_delay_failed_storyboard_shot_save",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+      patch: {
+        visualDescription: "延迟失败的保存不得回滚新版本。",
+        prompt: "延迟失败的新提示词",
+      },
+    },
+  });
+  await firstPersistenceEntered;
+  const delayedPublished = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_newer_storyboard_while_old_save_waits",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_003",
+      expectedProjectRevision: delayedPublished.projectRevision,
+      expectedStoryboardRevision: delayedPublished.storyboardRevision!,
+      patch: { visualDescription: "稍后成功的新版本必须保留。" },
+    },
+  });
+  const newerStoryboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_compile_newer_prompt_while_old_save_waits",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: newerStoryboard.projectRevision,
+      expectedTimelineRevision: newerStoryboard.timelineRevision,
+    },
+  });
+  const newerReady = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(newerReady.shots[2]!.visualDescription).toBe(
+    "稍后成功的新版本必须保留。",
+  );
+
+  unblockFirstPersistence();
+  await expect(delayedSave).rejects.toMatchObject({
+    code: "project.recovery_required",
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toEqual(newerReady);
+});
+
+test("saving only a motion type cannot persist crops with the opposite zoom direction", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const originalMotion = before.shots[0]!.motion;
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.save",
+      commandId: "command_reject_incoherent_storyboard_motion_type",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: before.shots[0]!.id,
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+        patch: {
+          motion: {
+            ...originalMotion,
+            type: "slow_pull_out",
+          },
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.semantic_invalid" });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toEqual(before);
+});
+
+test("editing one Shot time atomically moves its two shared boundaries", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_storyboard_shot_time",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+      patch: { startFrame: 120, endFrame: 210 },
+    },
+  });
+
+  const saved = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(
+    saved.shots.map(({ startFrame, endFrame }) => [startFrame, endFrame]),
+  ).toEqual([
+    [0, 120],
+    [120, 210],
+    [210, 300],
+  ]);
+  expect(saved).toMatchObject({
+    status: "ready",
+    storyboardRevision: before.storyboardRevision! + 1,
+    promptManifestRevision: before.promptManifestRevision! + 1,
+  });
+  expect(saved.shots[1]).toMatchObject({ id: "shot_002", userEdited: true });
+  expect(saved.shots.map(({ prompt }) => prompt)).toEqual(
+    before.shots.map(({ prompt }) => prompt),
+  );
+});
+
+test("editing one Shot time rejects a boundary that would empty its neighbor", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.save",
+      commandId: "command_reject_empty_neighbor_storyboard_time",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+        patch: { startFrame: 0 },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.patch_invalid" });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toEqual(before);
+});
+
+test("retrying one shot keeps every other shot stable while auditing fresh Agent runs", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.retry",
+    commandId: "command_retry_storyboard_shot",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+    },
+  });
+
+  const retried = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(retried).toMatchObject({
+    status: "ready",
+    storyboardRevision: before.storyboardRevision! + 1,
+    promptManifestRevision: before.promptManifestRevision! + 1,
+  });
+  expect(retried.shots[0]).toEqual(before.shots[0]);
+  expect(retried.shots[2]).toEqual(before.shots[2]);
+  expect(retried.shots[1]).toMatchObject({
+    id: "shot_002",
+    visualDescription: "shot_002 第 2 次生成的画面描述",
+    prompt: "仙侠写实漫画，shot_002，第 2 次提示词，人物面部清晰",
+    userEdited: false,
+  });
+  expect(
+    retried.shots.map(({ startFrame, endFrame }) => [startFrame, endFrame]),
+  ).toEqual(
+    before.shots.map(({ startFrame, endFrame }) => [startFrame, endFrame]),
+  );
+  expect(fixture.agentRunner.storyboardRunCount).toBe(2);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+});
+
+test("retrying one shot accepts a fresh Agent Shot id for the locked frame range", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  fixture.agentRunner.replaceRetriedShotId = true;
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.retry",
+    commandId: "command_retry_storyboard_shot_with_fresh_id",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+    },
+  });
+
+  const retried = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(retried.shots[0]).toEqual(before.shots[0]);
+  expect(retried.shots[2]).toEqual(before.shots[2]);
+  expect(retried.shots[1]).toMatchObject({
+    id: "shot_002",
+    visualDescription: "shot_retry_candidate_002 第 2 次生成的画面描述",
+    prompt: "仙侠写实漫画，shot_002，第 2 次提示词，人物面部清晰",
+  });
+  expect(fixture.agentRunner.storyboardTaskContexts.at(-1)).toMatchObject({
+    retryTarget: {
+      shotId: "shot_002",
+      startFrame: 90,
+      endFrame: 240,
+    },
+  });
+});
+
+test("retrying one shot rejects the old id when its Agent result leaves the locked frame range", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  fixture.agentRunner.misalignRetriedShotWithOriginalId = true;
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_reject_misaligned_retry_with_original_id",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.retry_invalid" });
+  const failed = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed.status).toBe("failed");
+  expect(failed.shots).toEqual(before.shots);
+});
+
+test("a failed Shot retry preserves the last authority and exposes a retryable Storyboard problem", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  fixture.agentRunner.failStoryboardRunAt = 2;
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_fail_storyboard_shot_retry",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.failed", retryable: true });
+  const failed = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  expect(failed).toMatchObject({
+    status: "failed",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: before.promptManifestRevision,
+    problem: {
+      code: "storyboard.failed",
+      messageKey: "storyboard.failed",
+      retryable: true,
+    },
+  });
+  expect(failed.shots).toEqual(before.shots);
+});
+
+test("a Prompt Writer failure during Shot retry restores the complete previous authorities", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const generated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_save_prompt_before_failed_retry",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: generated.projectRevision,
+      expectedStoryboardRevision: generated.storyboardRevision!,
+      patch: { prompt: "用户锁定的第一镜提示词，不得被失败重试覆盖" },
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  fixture.agentRunner.failPromptCompilationRunAt = 2;
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_fail_prompt_writer_during_shot_retry",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed", retryable: true });
+
+  const restored = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(restored).toMatchObject({
+    status: "ready",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: before.promptManifestRevision,
+  });
+  expect(restored.shots).toEqual(before.shots);
+  expect(restored.shots[0]!.prompt).toBe(
+    "用户锁定的第一镜提示词，不得被失败重试覆盖",
+  );
+});
+
+test("a repeated Prompt failure during Shot retry restores a Storyboard that never had a Prompt Manifest", async () => {
+  const fixture = await createStoryboardFixture();
+  fixture.agentRunner.failPromptCompilationRunAt = 1;
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_initial_prompt_before_shot_retry",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed", retryable: true });
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(before).toMatchObject({
+    status: "failed",
+    approvalStatus: "approved",
+    storyboardRevision: 1,
+    promptManifestRevision: null,
+  });
+  fixture.agentRunner.failPromptCompilationRunAt = 2;
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_fail_prompt_again_during_shot_retry",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed", retryable: true });
+
+  const restored = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(restored).toMatchObject({
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: null,
+  });
+  expect(
+    restored.shots.map(({ promptStatus: _promptStatus, ...shot }) => shot),
+  ).toEqual(
+    before.shots.map(({ promptStatus: _promptStatus, ...shot }) => shot),
+  );
+  expect(
+    restored.shots.every(({ promptStatus }) => promptStatus === "missing"),
+  ).toBe(true);
+});
+
+test("Shot retry never republishes a previous Prompt CAS that changed during the Agent run", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const projectBefore = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      promptManifest?: { relativePath: string };
+    }>;
+  };
+  const previousPromptPath = projectBefore.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!.promptManifest!.relativePath;
+  fixture.agentRunner.failPromptCompilationRunAt = 2;
+  fixture.agentRunner.beforeFailedPromptCompilation = () =>
+    writeFile(
+      join(fixture.packagePath, previousPromptPath),
+      '{"changed":"outside-authority"}\n',
+      "utf8",
+    );
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_reject_changed_prompt_cas_restore",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "project.recovery_required" });
+
+  const projectAfter = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      storyboard?: { revision: number };
+      promptManifest?: { relativePath: string };
+    }>;
+  };
+  const episodeAfter = projectAfter.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!;
+  expect(episodeAfter.storyboard?.revision).toBe(
+    before.storyboardRevision! + 1,
+  );
+  expect(episodeAfter.promptManifest).toBeUndefined();
+});
+
+test("reopening the project restores the active Storyboard and Prompt Manifest without rerunning Agents", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_storyboard_before_reopen",
+  });
+
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_storyboard_project",
+    input: { packagePath: fixture.packagePath },
+  });
+  const restored = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  expect(restored).toEqual(before);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
+});
+
+test("a changed local Agent runtime reopens the old Storyboard as stale and regenerates both authorities", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_storyboard_before_runtime_change",
+  });
+  fixture.agentRunner.storyboardExecutionFingerprint = "9".repeat(64);
+  fixture.agentRunner.promptExecutionFingerprint = "a".repeat(64);
+
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_storyboard_with_changed_runtime",
+    input: { packagePath: fixture.packagePath },
+  });
+  const stale = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stale).toMatchObject({
+    status: "stale",
+    storyboardRevision: before.storyboardRevision,
+    promptManifestRevision: before.promptManifestRevision,
+  });
+  expect(stale.shots).toEqual(before.shots);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
+
+  await reopened.execute({
+    type: "production.run",
+    commandId: "command_regenerate_storyboard_for_changed_runtime",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: stale.projectRevision,
+      expectedTimelineRevision: stale.timelineRevision,
+    },
+  });
+  const regenerated = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated.status).toBe("ready");
+  expect(fixture.agentRunner.storyboardRunCount).toBe(2);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+});
+
+test("a changed Beat Map deterministically invalidates and regenerates Storyboard and Prompt inputs", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const ready = await fixture.engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.bgm.plan.save",
+    commandId: "command_change_storyboard_beat_map",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: ready.projectRevision,
+      expectedTimelineRevision: ready.timelineRevision,
+      plan: {
+        snapToleranceFrames: ready.snapToleranceFrames,
+        ducking: ready.ducking,
+        clips: ready.clips.map((clip) => ({ ...clip, gainDb: -17 })),
+      },
+    },
+  });
+  const staleRhythm = await fixture.engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(staleRhythm.roughMix).toBeNull();
+  await fixture.engine.execute({
+    type: "episode.bgm.rough_mix.generate",
+    commandId: "command_regenerate_storyboard_rough_mix",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: staleRhythm.projectRevision,
+      expectedTimelineRevision: staleRhythm.timelineRevision,
+      snapToleranceFrames: staleRhythm.snapToleranceFrames,
+    },
+  });
+  const refreshedRhythm = await fixture.engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_regenerate_storyboard_after_beat_map_change",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: refreshedRhythm.projectRevision,
+      expectedTimelineRevision: refreshedRhythm.timelineRevision,
+    },
+  });
+
+  const regenerated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated.status).toBe("ready");
+  expect(fixture.agentRunner.storyboardRunCount).toBe(2);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+});
+
+test("a changed Character identity deterministically invalidates downstream Storyboard prompts", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const catalog = await fixture.engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: fixture.sourceId },
+  });
+  const project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_change_storyboard_character_identity",
+    input: {
+      sourceId: fixture.sourceId,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: catalog.catalog!.revision,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_storyboard_hero",
+        identityPrompt: "少年，朴素青布短衫，高束发，眼神坚定",
+      },
+    },
+  });
+  const changedCatalog = await fixture.engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: fixture.sourceId },
+  });
+  const afterIdentityEdit = await fixture.engine.inspect({
+    type: "project.snapshot",
+  });
+  const timelineBeforeApproval = await fixture.engine.inspect({
+    type: "episode.timeline_review",
+    input: { episodeId: fixture.episodeId },
+  });
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_reject_unapproved_storyboard_identity",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: afterIdentityEdit.revision,
+        expectedTimelineRevision: timelineBeforeApproval.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.inputs_required" });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_reapprove_storyboard_character_identity",
+    input: {
+      sourceId: fixture.sourceId,
+      expectedProjectRevision: afterIdentityEdit.revision,
+      expectedCatalogRevision: changedCatalog.catalog!.revision,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_storyboard_hero",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  const changedProject = await fixture.engine.inspect({
+    type: "project.snapshot",
+  });
+  const timeline = await fixture.engine.inspect({
+    type: "episode.timeline_review",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_regenerate_storyboard_after_character_change",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: changedProject.revision,
+      expectedTimelineRevision: timeline.timelineRevision,
+    },
+  });
+
+  const regenerated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated.status).toBe("ready");
+  expect(fixture.agentRunner.storyboardRunCount).toBe(2);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+});
+
+async function createStoryboardFixture(
+  options: {
+    projectStore?: ProjectStore;
+    spokenText?: string;
+    narrationSentences?: string[];
+    useAllNarrationSegments?: boolean;
+  } = {},
+) {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-storyboard-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "分镜提示词.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  const bgmPath = join(rootPath, "节拍.wav");
+  const spokenText =
+    options.spokenText ?? "少年踏入山门，抬头看见云海翻涌。";
+  await writeFile(sourcePath, `【正文】：\n${spokenText}`, "utf8");
+  await writeFile(bgmPath, deterministicWaveFixture(300));
+
+  const narrationSentences = options.narrationSentences ?? [spokenText];
+  const agentRunner = new StoryboardFixtureAgentRunner(
+    spokenText,
+    options.useAllNarrationSegments ?? false,
+  );
+  const bgmAdapter: BgmAdapter = {
+    analysisVersion: "storyboard-fixture-analysis-v1",
+    async analyze() {
+      return {
+        durationFrames: 300,
+        sampleRateHz: 8_000,
+        channels: 1,
+        bpm: 120,
+        integratedLoudnessLufs: -18,
+        waveform: [0.1, 0.6, 1, 0.4],
+        beats: [
+          { frame: 0, strength: 1, kind: "downbeat" },
+          { frame: 90, strength: 0.8, kind: "beat" },
+          { frame: 240, strength: 0.9, kind: "beat" },
+        ],
+        sections: [
+          { startFrame: 0, endFrame: 300, energy: 0.6, label: "推进" },
+        ],
+      };
+    },
+    async renderRoughMix(input) {
+      const audioBytes = deterministicWaveFixture(
+        input.durationFrames,
+        48_000,
+        2,
+      );
+      await writeFile(input.outputPath, audioBytes, { mode: 0o600 });
+      return {
+        audioFile: {
+          path: input.outputPath,
+          sha256: createHash("sha256").update(audioBytes).digest("hex"),
+          byteLength: audioBytes.byteLength,
+        },
+        mediaType: "audio/wav",
+        sampleRateHz: 48_000,
+        channels: 2,
+        durationFrames: input.durationFrames,
+        integratedLoudnessLufs: -16,
+      };
+    },
+  };
+  const engine = createProductionEngine({
+    ...(options.projectStore === undefined
+      ? {}
+      : { projectStore: options.projectStore }),
+    agentRunner,
+    narrationAdapter: new FakeAsyncNarrationAdapter([
+      {
+        taskId: "task_storyboard_fixture",
+        fileId: "file_storyboard_fixture",
+        processingQueries: 0,
+        artifact: {
+          audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+          mediaType: "audio/mpeg",
+          durationMilliseconds: 10_000,
+          sampleRateHz: 32_000,
+          channels: 1,
+          sentenceTimings: narrationSentences.map((text, index) => ({
+            id: `sentence_storyboard_fixture_${index + 1}`,
+            text,
+            startMilliseconds:
+              (10_000 * index) / narrationSentences.length,
+            endMilliseconds:
+              (10_000 * (index + 1)) / narrationSentences.length,
+          })),
+        },
+      },
+    ]),
+    narrationPollIntervalMs: 1,
+    bgmAdapter,
+  });
+  engines.push(engine);
+
+  await engine.execute({
+    type: "project.create",
+    commandId: "command_create_storyboard_fixture",
+    input: {
+      packagePath,
+      title: "分镜提示词",
+      primaryAspectRatio: "9:16",
+    },
+  });
+  const created = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "source.import",
+    commandId: "command_import_storyboard_source",
+    input: { sourcePath, expectedProjectRevision: created.revision },
+  });
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_analyze_storyboard_source",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_design_storyboard_characters",
+    input: {
+      target: { kind: "character_designs", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  const generatedCharacters = await engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: source.id },
+  });
+  const afterCharacters = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_storyboard_character",
+    input: {
+      sourceId: source.id,
+      expectedProjectRevision: afterCharacters.revision,
+      expectedCatalogRevision: generatedCharacters.catalog!.revision,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_storyboard_hero",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  const approvedCharacter = await engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: source.id },
+  });
+  const afterCharacterApproval = await engine.inspect({
+    type: "project.snapshot",
+  });
+  await engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_storyboard_setting",
+    input: {
+      sourceId: source.id,
+      expectedProjectRevision: afterCharacterApproval.revision,
+      expectedCatalogRevision: approvedCharacter.catalog!.revision,
+      change: {
+        type: "text_identity.set",
+        textIdentityId: "identity_storyboard_gate",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_storyboard_narration",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 300,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  const narration = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  await engine.execute({
+    type: "narration.lock",
+    commandId: "command_lock_storyboard_narration",
+    input: {
+      sourceId: source.id,
+      expectedGenerationId: narration.generationId!,
+    },
+  });
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_compile_storyboard_timeline",
+    input: {
+      target: { kind: "episode_timelines", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  const index = await engine.inspect({ type: "project.episode_index" });
+  const episodeId = index.sources[0]!.episodes[0]!.id;
+  const timeline = await engine.inspect({
+    type: "episode.timeline_review",
+    input: { episodeId },
+  });
+  await engine.execute({
+    type: "episode.bgm.import",
+    commandId: "command_import_storyboard_bgm",
+    input: {
+      episodeId,
+      sourcePath: bgmPath,
+      expectedProjectRevision: index.projectRevision,
+      expectedTimelineRevision: timeline.timelineRevision,
+    },
+  });
+  const imported = await engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+  await engine.execute({
+    type: "episode.bgm.plan.save",
+    commandId: "command_save_storyboard_bgm_plan",
+    input: {
+      episodeId,
+      expectedProjectRevision: imported.projectRevision,
+      expectedTimelineRevision: imported.timelineRevision,
+      plan: {
+        snapToleranceFrames: 6,
+        ducking: {
+          enabled: true,
+          targetGainDb: -20,
+          attackFrames: 4,
+          releaseFrames: 12,
+        },
+        clips: [
+          {
+            id: "bgm_clip_storyboard",
+            artifactId: imported.tracks[0]!.artifactId,
+            timelineStartFrame: 0,
+            timelineEndFrame: 300,
+            sourceStartFrame: 0,
+            sourceEndFrame: 300,
+            gainDb: -12,
+            loop: false,
+            fadeInFrames: 6,
+            fadeOutFrames: 12,
+          },
+        ],
+      },
+    },
+  });
+  const planned = await engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+  await engine.execute({
+    type: "episode.bgm.rough_mix.generate",
+    commandId: "command_mix_storyboard_bgm",
+    input: {
+      episodeId,
+      expectedProjectRevision: planned.projectRevision,
+      expectedTimelineRevision: planned.timelineRevision,
+      snapToleranceFrames: planned.snapToleranceFrames,
+    },
+  });
+  const rhythm = await engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+  return { engine, episodeId, rhythm, agentRunner, packagePath, sourceId: source.id };
+}
+
+class StoryboardFixtureAgentRunner implements BatchAgentRunner {
+  storyboardRunCount = 0;
+  promptCompilationRunCount = 0;
+  failStoryboardRunAt: number | null = null;
+  failPromptCompilationRunAt: number | null = null;
+  beforeFailedPromptCompilation: (() => Promise<void>) | null = null;
+  replaceRetriedShotId = false;
+  misalignRetriedShotWithOriginalId = false;
+  storyboardTaskContexts: Array<Record<string, any>> = [];
+  storyboardExecutionFingerprint = "8".repeat(64);
+  promptExecutionFingerprint = "8".repeat(64);
+
+  constructor(
+    private readonly sentence: string,
+    private readonly useAllNarrationSegments = false,
+  ) {}
+
+  async resolve(request: BatchAgentResolveRequest) {
+    const executionFingerprint =
+      request.profileId === "agent_profile_storyboard_director"
+        ? this.storyboardExecutionFingerprint
+        : request.profileId === "agent_profile_prompt_writer"
+          ? this.promptExecutionFingerprint
+          : "8".repeat(64);
+    return {
+      kind: "codex" as const,
+      installationId: "cli_installation_codex_storyboard_fixture",
+      version: "1.0.0",
+      model: "gpt-fixture",
+      adapterVersion: "storyboard-fixture-v1",
+      executionFingerprint,
+      executablePath: "/fixture/codex",
+    };
+  }
+
+  async run(request: BatchAgentRunRequest) {
+    const context = request.taskContext as unknown as Record<string, any> | undefined;
+    if (context?.kind === "character_design") {
+      const startCharacter = request.sourceText.indexOf(this.sentence);
+      const evidence = [
+        {
+          startCharacter,
+          endCharacter: startCharacter + this.sentence.length,
+        },
+      ];
+      return {
+        structuredOutput: {
+          schemaVersion: 1,
+          sourceId: request.source.id,
+          sourceSha256: request.source.sha256,
+          analysisSha256: context.analysisSha256,
+          agentRunId: request.runId,
+          protagonists: [
+            {
+              id: "character_storyboard_hero",
+              name: "少年",
+              aliases: [],
+              evidence,
+              states: [
+                {
+                  id: "character_state_storyboard_hero",
+                  label: "少年时期",
+                  triggerDescription: "少年进入山门",
+                  clothingDescription: "朴素青布短衫",
+                  evidence,
+                  characterDesign: {
+                    id: "character_design_storyboard_hero",
+                    identityPrompt: "少年，朴素青布短衫，束发",
+                    negativePrompt: "现代服装",
+                  },
+                },
+              ],
+            },
+          ],
+          textIdentities: [
+            {
+              id: "identity_storyboard_gate",
+              kind: "setting",
+              name: "山门",
+              aliases: [],
+              description: "云海之间的古朴石质山门",
+              negativeDescription: "现代建筑",
+              evidence,
+            },
+          ],
+        },
+      };
+    }
+    if (context?.kind === "storyboard") {
+      this.storyboardRunCount += 1;
+      this.storyboardTaskContexts.push(structuredClone(context));
+      if (this.storyboardRunCount === this.failStoryboardRunAt) {
+        throw new Error("fixture storyboard retry failed");
+      }
+      const timeline = context.timeline as {
+        episodeId: string;
+        narrationSegments: Array<{ id: string }>;
+      };
+      const narrationSegmentIds = this.useAllNarrationSegments
+        ? timeline.narrationSegments.map(({ id }) => id)
+        : [timeline.narrationSegments[0]!.id];
+      return {
+        structuredOutput: {
+          schemaVersion: 1,
+          projectId: context.timeline.projectId,
+          sourceId: context.timeline.sourceId,
+          episodeId: timeline.episodeId,
+          timelineSha256: context.timelineSha256,
+          beatMapSha256: context.beatMapSha256,
+          characterDesignsSha256: context.characterDesignsSha256,
+          agentRunId: request.runId,
+          fps: 30,
+          durationFrames: context.timeline.durationFrames,
+          primaryAspectRatio: context.timeline.primaryAspectRatio,
+          allowedSourceRatios: context.allowedSourceRatios,
+          shots: [
+            storyboardShot("shot_001", 0, 90, narrationSegmentIds, "slow_push_in", this.storyboardRunCount),
+            storyboardShot(
+              this.replaceRetriedShotId && this.storyboardRunCount > 1
+                ? "shot_retry_candidate_002"
+                : "shot_002",
+              90,
+              this.misalignRetriedShotWithOriginalId &&
+                this.storyboardRunCount > 1
+                ? 210
+                : 240,
+              narrationSegmentIds,
+              "pan_horizontal",
+              this.storyboardRunCount,
+            ),
+            storyboardShot(
+              "shot_003",
+              this.misalignRetriedShotWithOriginalId &&
+                this.storyboardRunCount > 1
+                ? 210
+                : 240,
+              300,
+              narrationSegmentIds,
+              "slow_pull_out",
+              this.storyboardRunCount,
+            ),
+          ],
+        },
+      };
+    }
+    if (context?.kind === "prompt_compilation") {
+      this.promptCompilationRunCount += 1;
+      if (
+        this.promptCompilationRunCount === this.failPromptCompilationRunAt
+      ) {
+        await this.beforeFailedPromptCompilation?.();
+        throw new Error("fixture prompt retry failed");
+      }
+      return {
+        structuredOutput: {
+          schemaVersion: 1,
+          projectId: context.storyboard.projectId,
+          sourceId: context.storyboard.sourceId,
+          episodeId: context.storyboard.episodeId,
+          storyboardSha256: context.storyboardSha256,
+          characterDesignsSha256: context.characterDesignsSha256,
+          imageGenerationConfigurationSha256:
+            context.imageGenerationConfigurationSha256,
+          agentRunId: request.runId,
+          prompts: context.storyboard.shots.map((shot: {
+            id: string;
+            characterStateIds: string[];
+            textIdentityIds: string[];
+          }) => ({
+            id: `prompt_${shot.id.slice("shot_".length)}`,
+            shotId: shot.id,
+            prompt: `仙侠写实漫画，${shot.id}，第 ${this.promptCompilationRunCount} 次提示词，人物面部清晰`,
+            negativePrompt: "文字，水印，模糊",
+            characterStateIds: shot.characterStateIds,
+            textIdentityIds: shot.textIdentityIds,
+          })),
+        },
+      };
+    }
+
+    const startCharacter = request.sourceText.indexOf(this.sentence);
+    const sourceSpan = {
+      startCharacter,
+      endCharacter: startCharacter + this.sentence.length,
+    };
+    return {
+      structuredOutput: {
+        schemaVersion: 2,
+        sourceId: request.source.id,
+        sourceSha256: request.source.sha256,
+        agentRunId: request.runId,
+        sections: request.structure.sections,
+        narrationText: request.structure.narrationText,
+        narrationUnits: [
+          {
+            id: "narration_unit_storyboard",
+            text: this.sentence,
+            kind: "sentence",
+            sourceSpan,
+          },
+        ],
+        storyBeats: [
+          {
+            id: "story_beat_storyboard",
+            summary: this.sentence,
+            kind: "ending_hook",
+            sourceSpan,
+            importance: 0.8,
+          },
+        ],
+        boundaryCandidates: [
+          {
+            id: "boundary_storyboard",
+            afterNarrationUnitId: "narration_unit_storyboard",
+            storyCompleteness: 0.9,
+            reason: "叙事节点已完整",
+            endsWithHook: true,
+          },
+        ],
+        protagonistCandidates: [],
+      },
+    };
+  }
+}
+
+async function generateStoryboard(
+  fixture: Awaited<ReturnType<typeof createStoryboardFixture>>,
+): Promise<void> {
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_storyboard_for_cache",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+}
+
+function storyboardShot(
+  id: string,
+  startFrame: number,
+  endFrame: number,
+  narrationSegmentIds: string[],
+  motionType:
+    | "slow_push_in"
+    | "slow_pull_out"
+    | "pan_horizontal"
+    | "pan_vertical",
+  generation: number,
+) {
+  const fullCrop = { x: 0, y: 0, width: 1, height: 1 };
+  const closeCrop = { x: 0.05, y: 0.05, width: 0.9, height: 0.9 };
+  const motionCrops = {
+    slow_push_in: { startCrop: fullCrop, endCrop: closeCrop },
+    slow_pull_out: { startCrop: closeCrop, endCrop: fullCrop },
+    pan_horizontal: {
+      startCrop: { x: 0, y: 0.05, width: 0.9, height: 0.9 },
+      endCrop: { x: 0.1, y: 0.05, width: 0.9, height: 0.9 },
+    },
+    pan_vertical: {
+      startCrop: { x: 0.05, y: 0, width: 0.9, height: 0.9 },
+      endCrop: { x: 0.05, y: 0.1, width: 0.9, height: 0.9 },
+    },
+  } as const;
+  return {
+    id,
+    startFrame,
+    endFrame,
+    narrationSegmentIds: [...narrationSegmentIds],
+    narrativeBeat: "少年进入山门",
+    visualDescription: `${id} 第 ${generation} 次生成的画面描述`,
+    scene: "云海中的山门",
+    characters: ["少年"],
+    action: "少年抬头看向翻涌云海",
+    expression: "沉静而坚定",
+    composition: "主体居中，保留纵向裁切空间",
+    lighting: "清晨柔光",
+    props: [],
+    characterStateIds: ["character_state_storyboard_hero"],
+    textIdentityIds: ["identity_storyboard_gate"],
+    sourceRatio: "9:16",
+    ...(id === "shot_002" ? { imageModelOverride: "jimeng-4.5" } : {}),
+    motion: {
+      type: motionType,
+      ...motionCrops[motionType],
+      easing: "ease_in_out",
+    },
+  };
+}
+
+function deterministicWaveFixture(
+  durationFrames: number,
+  sampleRateHz = 8_000,
+  channels = 1,
+): Uint8Array {
+  const bytesPerSample = 2;
+  const sampleCount = (durationFrames * sampleRateHz) / 30;
+  const dataBytes = sampleCount * channels * bytesPerSample;
+  const bytes = Buffer.alloc(44 + dataBytes);
+  bytes.write("RIFF", 0, "ascii");
+  bytes.writeUInt32LE(36 + dataBytes, 4);
+  bytes.write("WAVE", 8, "ascii");
+  bytes.write("fmt ", 12, "ascii");
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(channels, 22);
+  bytes.writeUInt32LE(sampleRateHz, 24);
+  bytes.writeUInt32LE(sampleRateHz * channels * bytesPerSample, 28);
+  bytes.writeUInt16LE(channels * bytesPerSample, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36, "ascii");
+  bytes.writeUInt32LE(dataBytes, 40);
+  return bytes;
+}

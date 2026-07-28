@@ -63,6 +63,12 @@ test("a user creates a portable Project and reopens it after an application rest
       ).toBeVisible();
 
       const stageShortcuts = ["剧本", "声音", "节拍", "分镜", "生图", "成片"];
+      const stageHeadings = {
+        节拍: "音乐与节拍",
+        分镜: "设计分镜",
+        生图: "生图",
+        成片: "成片"
+      } as const;
       for (const [index, stageName] of stageShortcuts.entries()) {
         await page.keyboard.press(`Meta+${index + 1}`);
         if (stageName === "剧本") {
@@ -76,7 +82,7 @@ test("a user creates a portable Project and reopens it after an application rest
         } else {
           await expect(
             page.getByRole("heading", {
-              name: stageName === "节拍" ? "音乐与节拍" : stageName,
+              name: stageHeadings[stageName as keyof typeof stageHeadings],
               exact: true
             })
           ).toBeVisible();

@@ -38,6 +38,7 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
 
   const sourceIds = new Set<string>();
   const sourcePaths = new Set<string>();
+  const sourceCharacterDesignsSha256 = new Map<string, string | undefined>();
   for (const source of manifest.sources) {
     if (
       sourceIds.has(source.id) ||
@@ -49,6 +50,10 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
     }
     sourceIds.add(source.id);
     sourcePaths.add(source.relativePath);
+    sourceCharacterDesignsSha256.set(
+      source.id,
+      source.characterDesignsSha256,
+    );
 
     if (source.analysisPath === undefined) {
       if (
@@ -154,6 +159,10 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
         (!hasValidEpisodeBgmRoughMixPath(episode) ||
           episode.bgm.roughMix.durationFrames !==
             episode.actualDurationFrames)) ||
+      !hasValidEpisodeStoryboardReferences(
+        episode,
+        sourceCharacterDesignsSha256.get(episode.sourceId),
+      ) ||
       !hasValidEpisodeSrtPath(episode) ||
       episode.sourceEndFrame <= episode.sourceStartFrame ||
       episode.actualDurationFrames !==
@@ -168,6 +177,65 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
     episodeOrdinalKeys.add(ordinalKey);
   }
   return true;
+}
+
+function hasValidEpisodeStoryboardReferences(
+  episode: ProjectManifest["episodes"][number],
+  characterDesignsSha256: string | undefined,
+): boolean {
+  const storyboard = episode.storyboard;
+  const promptManifest = episode.promptManifest;
+  if (storyboard === undefined) {
+    return promptManifest === undefined;
+  }
+  if (
+    characterDesignsSha256 === undefined ||
+    storyboard.timelineSha256 !== episode.timelineSha256 ||
+    storyboard.beatMapSha256 !== episode.bgm?.beatMapSha256 ||
+    storyboard.characterDesignsSha256 !== characterDesignsSha256 ||
+    !hasValidEpisodeStoryboardArtifactPath(
+      episode.id,
+      "storyboard",
+      storyboard.sha256,
+      storyboard.relativePath,
+    )
+  ) {
+    return false;
+  }
+  if (promptManifest === undefined) {
+    return true;
+  }
+  return (
+    storyboard.approvalStatus === "approved" &&
+    promptManifest.storyboardSha256 === storyboard.sha256 &&
+    promptManifest.characterDesignsSha256 === characterDesignsSha256 &&
+    hasValidEpisodeStoryboardArtifactPath(
+      episode.id,
+      "prompt-manifest",
+      promptManifest.sha256,
+      promptManifest.relativePath,
+    )
+  );
+}
+
+function hasValidEpisodeStoryboardArtifactPath(
+  episodeId: string,
+  kind: "storyboard" | "prompt-manifest",
+  artifactSha256: string,
+  relativePath: string,
+): boolean {
+  const standard =
+    `episodes/${episodeId}/storyboard/${kind}.${artifactSha256}`;
+  if (relativePath === `${standard}.json`) {
+    return true;
+  }
+  const recoveryPrefix = `${standard}.recovery-`;
+  return (
+    relativePath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
+      relativePath.slice(recoveryPrefix.length),
+    )
+  );
 }
 
 function hasValidEpisodeBgmRoughMixPath(

@@ -138,13 +138,15 @@ describe("portable Agent Profiles", () => {
         id: "agent_profile_storyboard_director",
         installationId: "cli_installation_codex_default",
         modelStrategy: "provider_default",
-        outputSchemaPath: "agents/schemas/timeline.schema.json",
+        outputSchemaPath:
+          "agents/schemas/storyboard-director-output.schema.json",
       },
       {
         id: "agent_profile_prompt_writer",
         installationId: "cli_installation_codex_default",
         modelStrategy: "provider_default",
-        outputSchemaPath: "agents/schemas/timeline.schema.json",
+        outputSchemaPath:
+          "agents/schemas/prompt-writer-output.schema.json",
       },
       {
         id: "agent_profile_timeline_reviewer",

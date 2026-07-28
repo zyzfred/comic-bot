@@ -15,8 +15,11 @@ import { afterEach, expect, test } from "vitest";
 import {
   DagStateStore,
   type DagCharacterDesignInputHashes,
+  type DagEpisodeStoryboardAuthority,
   type DagNarrationAlignmentInputHashes,
+  type DagPromptCompilationInputHashes,
   type DagStateDocument,
+  type DagStoryboardInputHashes,
 } from "../../src/project-store/dag-state-store";
 import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
 
@@ -2620,6 +2623,416 @@ test("Character Design artifact refresh preserves attempts and profile invalidat
   });
 });
 
+test("P100, optional P105 approval, and P110 persist one episode-scoped storyboard lineage", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_dag";
+  const sourceId = "source_storyboard_dag";
+  const episodeId = "episode_storyboard_dag";
+  const store = new DagStateStore({
+    now: (() => {
+      let minute = 0;
+      return () =>
+        `2026-07-29T01:${String(minute++).padStart(2, "0")}:00.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  const storyboardInputHashes: DagStoryboardInputHashes = {
+    timeline_sha256: "7".repeat(64),
+    beat_map_sha256: "8".repeat(64),
+    character_designs_sha256: "6".repeat(64),
+    primary_aspect_ratio_sha256: "a".repeat(64),
+    allowed_source_ratios_sha256: "b".repeat(64),
+    agent_profile_sha256: "c".repeat(64),
+    output_schema_sha256: "d".repeat(64),
+    runtime_execution_fingerprint: "e".repeat(64),
+    contract_version: "f".repeat(64),
+  };
+  const running = await store.markEpisodeStoryboardRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardInputHashes,
+    {
+      schemaVersion: 1,
+      baselineProjectRevision: "1".repeat(64),
+      roughMixSha256: "9".repeat(64),
+    },
+  );
+
+  expect(
+    running.nodes.find(({ type }) => type === "storyboard.generate"),
+  ).toMatchObject({
+    status: "running",
+    dependencies: [
+      `node_characters_extract_${sourceId}`,
+      `node_timeline_compile_base_${episodeId}`,
+      `node_bgm_rough_mix_${episodeId}`,
+    ],
+    inputHashes: storyboardInputHashes,
+    checkpoint: { roughMixSha256: "9".repeat(64) },
+  });
+
+  const storyboardOutput = {
+    name: "storyboard_shots",
+    artifactId: `artifact_storyboard_${episodeId}`,
+    sha256: "2".repeat(64),
+  };
+  const storyboardSucceeded = await store.markEpisodeStoryboardSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardInputHashes,
+    storyboardOutput,
+    "approved",
+  );
+  expect(
+    storyboardSucceeded.nodes.find(({ type }) => type === "storyboard.review"),
+  ).toMatchObject({
+    status: "succeeded",
+    dependencies: [`node_storyboard_generate_${episodeId}`],
+    outputs: [{ name: "approved_storyboard", sha256: "2".repeat(64) }],
+  });
+
+  const promptInputHashes: DagPromptCompilationInputHashes = {
+    storyboard_sha256: "2".repeat(64),
+    character_designs_sha256: "6".repeat(64),
+    image_generation_configuration_sha256: "3".repeat(64),
+    agent_profile_sha256: "4".repeat(64),
+    output_schema_sha256: "5".repeat(64),
+    runtime_execution_fingerprint: "a".repeat(64),
+    contract_version: "b".repeat(64),
+  };
+  await store.markEpisodePromptCompilationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    promptInputHashes,
+    {
+      schemaVersion: 1,
+      baselineProjectRevision: "c".repeat(64),
+      baselinePromptManifestSha256: null,
+    },
+  );
+  const succeeded = await store.markEpisodePromptCompilationSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    promptInputHashes,
+    {
+      name: "prompt_manifest",
+      artifactId: `artifact_prompt_manifest_${episodeId}`,
+      sha256: "d".repeat(64),
+    },
+  );
+
+  expect(
+    succeeded.nodes.find(({ type }) => type === "prompts.compile"),
+  ).toMatchObject({
+    status: "succeeded",
+    dependencies: [`node_storyboard_review_${episodeId}`],
+    inputHashes: promptInputHashes,
+    outputs: [{ name: "prompt_manifest", sha256: "d".repeat(64) }],
+  });
+  await expect(store.inspect(packagePath, projectId)).resolves.toEqual(
+    succeeded,
+  );
+});
+
+test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate changes", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_cache";
+  const sourceId = "source_storyboard_cache";
+  const episodeId = "episode_storyboard_cache";
+  const store = new DagStateStore({
+    now: (() => {
+      let minute = 0;
+      return () =>
+        `2026-07-29T02:${String(minute++).padStart(2, "0")}:00.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  const inputHashes: DagStoryboardInputHashes = {
+    timeline_sha256: "7".repeat(64),
+    beat_map_sha256: "8".repeat(64),
+    character_designs_sha256: "6".repeat(64),
+    primary_aspect_ratio_sha256: "a".repeat(64),
+    allowed_source_ratios_sha256: "b".repeat(64),
+    agent_profile_sha256: "c".repeat(64),
+    output_schema_sha256: "d".repeat(64),
+    runtime_execution_fingerprint: "e".repeat(64),
+    contract_version: "f".repeat(64),
+  };
+  const first = await store.markEpisodeStoryboardRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    {
+      schemaVersion: 1,
+      baselineProjectRevision: "1".repeat(64),
+      roughMixSha256: "9".repeat(64),
+    },
+  );
+  const firstCacheKey = first.nodes.find(
+    ({ type }) => type === "storyboard.generate",
+  )!.cacheKey;
+  const failed = await store.markEpisodeStoryboardFailed(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    {
+      code: "agent.batch_failed",
+      messageKey: "storyboard.failed",
+      severity: "error",
+      retryable: true,
+    },
+  );
+  expect(
+    failed.nodes.find(({ type }) => type === "storyboard.generate"),
+  ).toMatchObject({ status: "failed", attempts: 1 });
+
+  await store.reconcileEpisodeBgmAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    {
+      analysis: {
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          track_set_sha256: "d".repeat(64),
+          analysis_version_sha256: "e".repeat(64),
+        },
+        mixPlanSha256: "f".repeat(64),
+        output: {
+          name: "beat_map",
+          artifactId: `artifact_beat_map_${episodeId}`,
+          sha256: "8".repeat(64),
+        },
+      },
+      roughMix: {
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          beat_map_sha256: "8".repeat(64),
+          mix_plan_sha256: "f".repeat(64),
+        },
+        output: {
+          name: "rough_mix",
+          artifactId: `artifact_rough_mix_${episodeId}`,
+          sha256: "0".repeat(64),
+        },
+      },
+    },
+  );
+  const retried = await store.markEpisodeStoryboardRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    {
+      schemaVersion: 1,
+      baselineProjectRevision: "2".repeat(64),
+      roughMixSha256: "0".repeat(64),
+    },
+  );
+  const retriedNode = retried.nodes.find(
+    ({ type }) => type === "storyboard.generate",
+  )!;
+
+  expect(retriedNode.cacheKey).toBe(firstCacheKey);
+  expect(retriedNode.attempts).toBe(1);
+  expect(retriedNode.checkpoint).toMatchObject({
+    roughMixSha256: "0".repeat(64),
+  });
+});
+
+test("reconcile restores active Storyboard and Prompt Manifest authority idempotently", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_reconcile";
+  const sourceId = "source_storyboard_reconcile";
+  const episodeId = "episode_storyboard_reconcile";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T03:00:00.000Z",
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  const inputHashes: DagStoryboardInputHashes = {
+    timeline_sha256: "7".repeat(64),
+    beat_map_sha256: "8".repeat(64),
+    character_designs_sha256: "6".repeat(64),
+    primary_aspect_ratio_sha256: "a".repeat(64),
+    allowed_source_ratios_sha256: "b".repeat(64),
+    agent_profile_sha256: "c".repeat(64),
+    output_schema_sha256: "d".repeat(64),
+    runtime_execution_fingerprint: "e".repeat(64),
+    contract_version: "f".repeat(64),
+  };
+  const promptInputHashes: DagPromptCompilationInputHashes = {
+    storyboard_sha256: "2".repeat(64),
+    character_designs_sha256: "6".repeat(64),
+    image_generation_configuration_sha256: "3".repeat(64),
+    agent_profile_sha256: "4".repeat(64),
+    output_schema_sha256: "5".repeat(64),
+    runtime_execution_fingerprint: "a".repeat(64),
+    contract_version: "b".repeat(64),
+  };
+  const authority = {
+    storyboard: {
+      inputHashes,
+      roughMixSha256: "9".repeat(64),
+      approvalStatus: "approved" as const,
+      output: {
+        name: "storyboard_shots",
+        artifactId: `artifact_storyboard_${episodeId}`,
+        sha256: "2".repeat(64),
+      },
+    },
+    promptManifest: {
+      inputHashes: promptInputHashes,
+      output: {
+        name: "prompt_manifest",
+        artifactId: `artifact_prompt_manifest_${episodeId}`,
+        sha256: "d".repeat(64),
+      },
+    },
+  };
+  const reconciled = await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    authority,
+  );
+  expect(
+    reconciled.nodes
+      .filter(({ scope }) => scope.episodeId === episodeId)
+      .slice(-3)
+      .map(({ type, status }) => ({ type, status })),
+  ).toEqual([
+    { type: "storyboard.generate", status: "succeeded" },
+    { type: "storyboard.review", status: "succeeded" },
+    { type: "prompts.compile", status: "succeeded" },
+  ]);
+  const statePath = join(packagePath, "dag/state.json");
+  const bytesBeforeRepeat = await readFile(statePath);
+
+  await expect(
+    store.reconcileEpisodeStoryboardAuthority(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      authority,
+    ),
+  ).resolves.toEqual(reconciled);
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
+});
+
+test("missing Storyboard authority leaves a legacy Source-only DAG unchanged", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_legacy_source_only";
+  const sourceId = "source_legacy_source_only";
+  const episodeId = "episode_legacy_source_only";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T03:30:00.000Z",
+  });
+  await store.create(packagePath, projectId);
+  const sourceOnly = await store.registerSource(
+    packagePath,
+    projectId,
+    sourceId,
+    "1".repeat(64),
+  );
+  const statePath = join(packagePath, "dag/state.json");
+  const bytesBeforeReconcile = await readFile(statePath);
+
+  await expect(
+    store.reconcileEpisodeStoryboardAuthority(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      null,
+    ),
+  ).resolves.toEqual(sourceOnly);
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeReconcile);
+});
+
+test("missing reopen authority resets P100 while explicit upstream invalidation stales P100/P105/P110", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_authority_loss";
+  const sourceId = "source_storyboard_authority_loss";
+  const episodeId = "episode_storyboard_authority_loss";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T04:00:00.000Z",
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  const authority = storyboardAuthority(episodeId);
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    authority,
+  );
+
+  const unavailable = await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    null,
+  );
+  expect(storyboardNodeProjection(unavailable, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "ready", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "pending", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "pending", inputs: 0, outputs: 0 },
+  ]);
+
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    authority,
+  );
+  const invalidated = await store.invalidateEpisodeStoryboards(
+    packagePath,
+    projectId,
+    [episodeId],
+  );
+  expect(storyboardNodeProjection(invalidated, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "stale", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "stale", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "stale", inputs: 0, outputs: 0 },
+  ]);
+});
+
 async function createProjectPackage(): Promise<string> {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-dag-state-"));
   temporaryRoots.push(rootPath);
@@ -2654,6 +3067,245 @@ function characterDesignInputHashes(
     runtime_execution_fingerprint: "7".repeat(64),
     contract_version: "8".repeat(64),
   };
+}
+
+function storyboardReadyDag(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateDocument {
+  const finishedAt = "2026-07-29T00:00:00.000Z";
+  return {
+    schemaVersion: 1,
+    graphVersion: "static-comic-production-v1",
+    projectId,
+    revision: 1,
+    updatedAt: finishedAt,
+    pendingInteractions: [],
+    nodes: [
+      {
+        id: `node_script_analyze_${sourceId}`,
+        type: "script.analyze",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [],
+        status: "ready",
+        executor: "agent",
+        resourceClass: "agent",
+        inputHashes: { source_sha256: "1".repeat(64) },
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 10_000,
+      },
+      {
+        id: `node_characters_extract_${sourceId}`,
+        type: "characters.extract",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [`node_script_analyze_${sourceId}`],
+        status: "succeeded",
+        executor: "agent",
+        resourceClass: "agent",
+        inputHashes: characterDesignInputHashes("1".repeat(64), "2".repeat(64)),
+        outputs: [{
+          name: "character_designs",
+          artifactId: `artifact_character_designs_${sourceId}`,
+          sha256: "6".repeat(64),
+        }],
+        attempts: 1,
+        maxAttempts: 3,
+        finishedAt,
+      },
+      {
+        id: `node_narration_synthesize_${sourceId}`,
+        type: "narration.synthesize",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [`node_script_analyze_${sourceId}`],
+        status: "ready",
+        executor: "external",
+        resourceClass: "tts",
+        inputHashes: {},
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 3,
+      },
+      {
+        id: `node_narration_lock_${sourceId}`,
+        type: "narration.lock",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [`node_narration_synthesize_${sourceId}`],
+        status: "ready",
+        executor: "human",
+        resourceClass: "human",
+        inputHashes: {},
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 1,
+      },
+      {
+        id: `node_narration_align_${sourceId}`,
+        type: "narration.align",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [`node_narration_lock_${sourceId}`],
+        status: "ready",
+        executor: "local",
+        resourceClass: "audio",
+        inputHashes: {},
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 3,
+      },
+      {
+        id: `node_episodes_finalize_${sourceId}`,
+        type: "episodes.finalize",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [
+          `node_script_analyze_${sourceId}`,
+          `node_narration_align_${sourceId}`,
+        ],
+        status: "ready",
+        executor: "local",
+        resourceClass: "project_writer",
+        inputHashes: {},
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 3,
+      },
+      {
+        id: `node_timeline_compile_base_${episodeId}`,
+        type: "timeline.compile_base",
+        version: 1,
+        scope: { projectId, sourceId, episodeId },
+        dependencies: [`node_episodes_finalize_${sourceId}`],
+        status: "succeeded",
+        executor: "local",
+        resourceClass: "project_writer",
+        inputHashes: {
+          episode_sha256: "3".repeat(64),
+          narration_alignment_sha256: "4".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          primary_aspect_ratio_sha256: "a".repeat(64),
+          timeline_contract_sha256: "b".repeat(64),
+        },
+        outputs: [
+          { name: "base_timeline", artifactId: `artifact_timeline_${episodeId}`, sha256: "7".repeat(64) },
+          { name: "srt", artifactId: `artifact_srt_${episodeId}`, sha256: "c".repeat(64) },
+        ],
+        attempts: 1,
+        maxAttempts: 3,
+        finishedAt,
+      },
+      {
+        id: `node_bgm_select_and_analyze_${episodeId}`,
+        type: "bgm.select_and_analyze",
+        version: 1,
+        scope: { projectId, sourceId, episodeId },
+        dependencies: [`node_timeline_compile_base_${episodeId}`],
+        status: "succeeded",
+        executor: "local",
+        resourceClass: "audio",
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          track_set_sha256: "d".repeat(64),
+          analysis_version_sha256: "e".repeat(64),
+        },
+        outputs: [{ name: "beat_map", artifactId: `artifact_beat_map_${episodeId}`, sha256: "8".repeat(64) }],
+        attempts: 1,
+        maxAttempts: 3,
+        finishedAt,
+      },
+      {
+        id: `node_bgm_rough_mix_${episodeId}`,
+        type: "bgm.rough_mix",
+        version: 1,
+        scope: { projectId, sourceId, episodeId },
+        dependencies: [`node_bgm_select_and_analyze_${episodeId}`],
+        status: "succeeded",
+        executor: "local",
+        resourceClass: "audio",
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          beat_map_sha256: "8".repeat(64),
+          mix_plan_sha256: "f".repeat(64),
+        },
+        outputs: [{ name: "rough_mix", artifactId: `artifact_rough_mix_${episodeId}`, sha256: "9".repeat(64) }],
+        attempts: 1,
+        maxAttempts: 3,
+        finishedAt,
+      },
+    ],
+  };
+}
+
+function storyboardAuthority(
+  episodeId: string,
+): DagEpisodeStoryboardAuthority {
+  return {
+    storyboard: {
+      inputHashes: {
+        timeline_sha256: "7".repeat(64),
+        beat_map_sha256: "8".repeat(64),
+        character_designs_sha256: "6".repeat(64),
+        primary_aspect_ratio_sha256: "a".repeat(64),
+        allowed_source_ratios_sha256: "b".repeat(64),
+        agent_profile_sha256: "c".repeat(64),
+        output_schema_sha256: "d".repeat(64),
+        runtime_execution_fingerprint: "e".repeat(64),
+        contract_version: "f".repeat(64),
+      },
+      roughMixSha256: "9".repeat(64),
+      approvalStatus: "approved",
+      output: {
+        name: "storyboard_shots",
+        artifactId: `artifact_storyboard_${episodeId}`,
+        sha256: "2".repeat(64),
+      },
+    },
+    promptManifest: {
+      inputHashes: {
+        storyboard_sha256: "2".repeat(64),
+        character_designs_sha256: "6".repeat(64),
+        image_generation_configuration_sha256: "3".repeat(64),
+        agent_profile_sha256: "4".repeat(64),
+        output_schema_sha256: "5".repeat(64),
+        runtime_execution_fingerprint: "a".repeat(64),
+        contract_version: "b".repeat(64),
+      },
+      output: {
+        name: "prompt_manifest",
+        artifactId: `artifact_prompt_manifest_${episodeId}`,
+        sha256: "d".repeat(64),
+      },
+    },
+  };
+}
+
+function storyboardNodeProjection(
+  document: DagStateDocument,
+  episodeId: string,
+) {
+  return document.nodes
+    .filter(
+      ({ scope, type }) =>
+        scope.episodeId === episodeId &&
+        [
+          "storyboard.generate",
+          "storyboard.review",
+          "prompts.compile",
+        ].includes(type),
+    )
+    .map(({ type, status, inputHashes, outputs }) => ({
+      type,
+      status,
+      inputs: Object.keys(inputHashes).length,
+      outputs: outputs.length,
+    }));
 }
 
 async function createLockedNarrationDag(): Promise<{

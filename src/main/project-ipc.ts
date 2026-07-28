@@ -16,6 +16,7 @@ import type {
   ChangeCharacterDesignsRequest,
   CharacterDesignDesktopMutationResult,
   CharacterDesignsRequest,
+  ApproveEpisodeStoryboardRequest,
   CharacterReferenceImage,
   CharacterReferenceImageRequest,
   DesktopProblem,
@@ -24,11 +25,14 @@ import type {
   EpisodeBgmAudioRequest,
   EpisodeBgmRequest,
   EpisodeBgmWorkspaceSnapshot,
+  EpisodeStoryboardRequest,
+  EpisodeStoryboardSnapshot,
   EpisodeTimelineReviewRequest,
   ImportSourceScriptRequest,
   ImportEpisodeBgmRequest,
   GenerateNarrationRequest,
   GenerateEpisodeBgmRoughMixRequest,
+  GenerateEpisodeStoryboardRequest,
   InvalidateNarrationMasterRequest,
   LockNarrationRequest,
   NarrationDraftAudio,
@@ -38,8 +42,10 @@ import type {
   ReplaceSourceScriptRequest,
   ReleaseNarrationAudioRequest,
   ReleaseEpisodeBgmAudioRequest,
+  RetryEpisodeStoryboardShotRequest,
   SaveSourceNarrationRequest,
   SaveEpisodeBgmPlanRequest,
+  SaveEpisodeStoryboardShotRequest,
   RunSourceAnalysisRequest,
   RunSourceAnalysisResult,
   RunCharacterDesignsRequest,
@@ -47,7 +53,8 @@ import type {
   SavePronunciationLexiconRequest,
   SourceAnalysisRequest,
   SourceNarrationRequest,
-  ImportCharacterReferenceRequest
+  ImportCharacterReferenceRequest,
+  UpdateProjectImageModelRequest
 } from "../shared/desktop-api";
 import type {
   BgmBeatMapDocument,
@@ -66,6 +73,10 @@ import type {
   CharacterIdentityInvalidationImpact
 } from "../shared/character-design-contract";
 import { desktopChannels } from "../shared/desktop-api";
+import {
+  assertValidEpisodeStoryboardSnapshot,
+  isStoryboardShotPatch,
+} from "../shared/storyboard-api";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
@@ -613,6 +624,187 @@ export function registerProjectIpc(
       }
       options.narrationMediaGrants?.release(request.playbackUrl);
       return { ok: true, value: null };
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeStoryboard,
+    async (
+      event,
+      request: EpisodeStoryboardRequest,
+    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeStoryboardRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectEpisodeStoryboard(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "storyboard.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeStoryboardGenerate,
+    async (
+      event,
+      request: GenerateEpisodeStoryboardRequest,
+    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isGenerateEpisodeStoryboardRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "production.run",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: { kind: "storyboard", episodeId: request.episodeId },
+            expectedProjectRevision: request.expectedProjectRevision,
+            expectedTimelineRevision: request.expectedTimelineRevision,
+            ...(request.approvalMode === undefined
+              ? {}
+              : { approvalMode: request.approvalMode }),
+          },
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeStoryboard(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "storyboard.generate_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeStoryboardShotSave,
+    async (
+      event,
+      request: SaveEpisodeStoryboardShotRequest,
+    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isSaveEpisodeStoryboardShotRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.storyboard.shot.save",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeStoryboard(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "storyboard.shot_save_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeStoryboardProjectModelUpdate,
+    async (
+      event,
+      request: UpdateProjectImageModelRequest,
+    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isUpdateProjectImageModelRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const episodeIndex = await inspectProjectEpisodeIndex(engine);
+        if (
+          !episodeIndex.sources.some((source) =>
+            source.episodes.some(({ id }) => id === request.episodeId),
+          )
+        ) {
+          throw new ProductionProblem(
+            "episode.not_found",
+            "The Episode could not be found.",
+          );
+        }
+        await engine.execute({
+          type: "project.image_generation.model.update",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            expectedProjectRevision: request.expectedProjectRevision,
+            model: request.model,
+          },
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeStoryboard(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "storyboard.image_model_save_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeStoryboardShotRetry,
+    async (
+      event,
+      request: RetryEpisodeStoryboardShotRequest,
+    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRetryEpisodeStoryboardShotRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.storyboard.shot.retry",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeStoryboard(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "storyboard.shot_retry_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeStoryboardApprove,
+    async (
+      event,
+      request: ApproveEpisodeStoryboardRequest,
+    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isApproveEpisodeStoryboardRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.storyboard.approve",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeStoryboard(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "storyboard.approve_failed");
+      }
     },
   );
 
@@ -1281,6 +1473,125 @@ function isEpisodeBgmRequest(value: unknown): value is EpisodeBgmRequest {
     hasExactObjectKeys(value, ["episodeId"]) &&
     typeof value.episodeId === "string" &&
     episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isEpisodeStoryboardRequest(
+  value: unknown,
+): value is EpisodeStoryboardRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isGenerateEpisodeStoryboardRequest(
+  value: unknown,
+): value is GenerateEpisodeStoryboardRequest {
+  return (
+    (hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+    ]) ||
+      hasExactObjectKeys(value, [
+        "approvalMode",
+        "episodeId",
+        "expectedProjectRevision",
+        "expectedTimelineRevision",
+      ])) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedTimelineRevision) &&
+    (value.expectedTimelineRevision as number) >= 1 &&
+    (!Object.hasOwn(value, "approvalMode") ||
+      value.approvalMode === "automatic" ||
+      value.approvalMode === "manual")
+  );
+}
+
+function isSaveEpisodeStoryboardShotRequest(
+  value: unknown,
+): value is SaveEpisodeStoryboardShotRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedStoryboardRevision",
+      "patch",
+      "shotId",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.shotId === "string" &&
+    storyboardShotIdPattern.test(value.shotId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedStoryboardRevision) &&
+    (value.expectedStoryboardRevision as number) >= 1 &&
+    isStoryboardShotPatch(value.patch)
+  );
+}
+
+function isUpdateProjectImageModelRequest(
+  value: unknown,
+): value is UpdateProjectImageModelRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "model",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    (value.model === "jimeng-4.0" ||
+      value.model === "jimeng-4.1" ||
+      value.model === "jimeng-4.5" ||
+      value.model === "jimeng-4.6")
+  );
+}
+
+function isRetryEpisodeStoryboardShotRequest(
+  value: unknown,
+): value is RetryEpisodeStoryboardShotRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedStoryboardRevision",
+      "shotId",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.shotId === "string" &&
+    storyboardShotIdPattern.test(value.shotId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedStoryboardRevision) &&
+    (value.expectedStoryboardRevision as number) >= 1
+  );
+}
+
+function isApproveEpisodeStoryboardRequest(
+  value: unknown,
+): value is ApproveEpisodeStoryboardRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedStoryboardRevision",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedStoryboardRevision) &&
+    (value.expectedStoryboardRevision as number) >= 1
   );
 }
 
@@ -2257,6 +2568,17 @@ async function inspectEpisodeTimelineReview(
   return episodeTimelineReviewProjection(value, request.episodeId);
 }
 
+async function inspectEpisodeStoryboard(
+  engine: ProductionEngine,
+  request: EpisodeStoryboardRequest,
+): Promise<EpisodeStoryboardSnapshot> {
+  const value = await engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: request.episodeId },
+  });
+  return assertValidEpisodeStoryboardSnapshot(value, request.episodeId);
+}
+
 function projectEpisodeIndexProjection(
   value: unknown,
 ): ProjectEpisodeIndexSnapshot {
@@ -2708,6 +3030,7 @@ function desktopProblem(
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;
 const episodeIdPattern = /^episode_[A-Za-z0-9_-]{1,152}$/u;
+const storyboardShotIdPattern = /^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/u;
 const bgmClipIdPattern = /^bgm_clip_[A-Za-z0-9_-]{1,151}$/u;
 const bgmWorkspaceTrackIdPattern = /^bgm_track_(?:0[1-9]|[12][0-9]|3[0-2])$/u;
 const subtitleIdPattern = /^subtitle_[A-Za-z0-9_-]{1,153}$/u;

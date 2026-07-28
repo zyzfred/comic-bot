@@ -187,31 +187,41 @@ test("the production batch runner resolves the default Character Designer Profil
   await projectStore.close();
 });
 
-test("the production batch runner rejects a batch Profile outside the supported roles", async () => {
+test("the production batch runner resolves the default Storyboard production Profiles", async () => {
   const rootPath = await mkdtemp(
-    join(tmpdir(), "static-comic-unsupported-role-"),
+    join(tmpdir(), "static-comic-storyboard-roles-"),
   );
   temporaryRoots.push(rootPath);
   const projectStore = new ProjectStore();
   const openProject = await projectStore.create({
-    packagePath: join(rootPath, "unsupported-role.staticcomic"),
-    title: "未开放角色",
+    packagePath: join(rootPath, "storyboard-roles.staticcomic"),
+    title: "分镜角色",
     primaryAspectRatio: "9:16",
   });
   const runner = new LocalBatchAgentRunner(
     productionResolver(rootPath, process.execPath),
   );
 
-  await expect(
-    runner.resolve({
-      profileId: "agent_profile_storyboard_director",
-      projectPath: openProject.packagePath,
-      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
-    }),
-  ).rejects.toMatchObject({
-    code: "agent.batch_configuration_invalid",
-    retryable: false,
-  });
+  const expectedProjectIdentity = await readProjectIdentity(
+    openProject.packagePath,
+  );
+
+  for (const profileId of [
+    "agent_profile_storyboard_director",
+    "agent_profile_prompt_writer",
+  ]) {
+    await expect(
+      runner.resolve({
+        profileId,
+        projectPath: openProject.packagePath,
+        expectedProjectIdentity,
+      }),
+    ).resolves.toMatchObject({
+      kind: "codex",
+      installationId: "cli_installation_codex_default",
+      model: "provider_default",
+    });
+  }
 
   await projectStore.close();
 });

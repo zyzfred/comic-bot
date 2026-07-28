@@ -42,6 +42,11 @@ import type {
   SaveEpisodeSubtitleInput,
 } from "./episode-timeline-api";
 import type { BgmMediaType, BgmTrackAnalysis } from "./bgm-contract";
+import type {
+  EpisodeStoryboardSnapshot,
+  StoryboardImageModel,
+  StoryboardShotPatch,
+} from "./storyboard-api";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 export type {
@@ -49,6 +54,10 @@ export type {
   ProjectEpisodeIndexSnapshot,
   SaveEpisodeSubtitleInput,
 } from "./episode-timeline-api";
+export type {
+  EpisodeStoryboardSnapshot,
+  StoryboardShotPatch,
+} from "./storyboard-api";
 
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
@@ -67,6 +76,13 @@ export const desktopChannels = {
   episodeBgmRoughMixGenerate: "episode.bgm.rough-mix-generate",
   episodeBgmAudio: "episode.bgm.audio",
   episodeBgmAudioRelease: "episode.bgm.audio-release",
+  episodeStoryboard: "episode.storyboard",
+  episodeStoryboardGenerate: "episode.storyboard.generate",
+  episodeStoryboardProjectModelUpdate:
+    "episode.storyboard.project-model-update",
+  episodeStoryboardShotSave: "episode.storyboard.shot-save",
+  episodeStoryboardShotRetry: "episode.storyboard.shot-retry",
+  episodeStoryboardApprove: "episode.storyboard.approve",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -219,6 +235,44 @@ export interface EpisodeBgmAudio {
 
 export interface ReleaseEpisodeBgmAudioRequest {
   playbackUrl: string;
+}
+
+export interface EpisodeStoryboardRequest {
+  episodeId: string;
+}
+
+export interface GenerateEpisodeStoryboardRequest
+  extends EpisodeStoryboardRequest {
+  expectedProjectRevision: string;
+  expectedTimelineRevision: number;
+  approvalMode?: "automatic" | "manual";
+}
+
+export interface SaveEpisodeStoryboardShotRequest
+  extends EpisodeStoryboardRequest {
+  shotId: string;
+  expectedProjectRevision: string;
+  expectedStoryboardRevision: number;
+  patch: StoryboardShotPatch;
+}
+
+export interface UpdateProjectImageModelRequest
+  extends EpisodeStoryboardRequest {
+  expectedProjectRevision: string;
+  model: StoryboardImageModel;
+}
+
+export interface RetryEpisodeStoryboardShotRequest
+  extends EpisodeStoryboardRequest {
+  shotId: string;
+  expectedProjectRevision: string;
+  expectedStoryboardRevision: number;
+}
+
+export interface ApproveEpisodeStoryboardRequest
+  extends EpisodeStoryboardRequest {
+  expectedProjectRevision: string;
+  expectedStoryboardRevision: number;
 }
 
 export interface RunEpisodeTimelinesRequest {
@@ -393,6 +447,24 @@ export interface StaticComicDesktopApi {
   releaseEpisodeBgmAudio(
     request: ReleaseEpisodeBgmAudioRequest
   ): Promise<DesktopResult<null>>;
+  getEpisodeStoryboard(
+    request: EpisodeStoryboardRequest
+  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
+  generateEpisodeStoryboard(
+    request: GenerateEpisodeStoryboardRequest
+  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
+  updateProjectImageModel(
+    request: UpdateProjectImageModelRequest
+  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
+  saveEpisodeStoryboardShot(
+    request: SaveEpisodeStoryboardShotRequest
+  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
+  retryEpisodeStoryboardShot(
+    request: RetryEpisodeStoryboardShotRequest
+  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
+  approveEpisodeStoryboard(
+    request: ApproveEpisodeStoryboardRequest
+  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;

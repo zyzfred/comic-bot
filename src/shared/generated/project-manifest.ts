@@ -106,6 +106,8 @@ export interface EpisodeRef {
   sourceEndFrame: number;
   timelineRevision: number;
   bgm?: EpisodeBgmRef;
+  storyboard?: EpisodeStoryboardRef;
+  promptManifest?: EpisodePromptManifestRef;
 }
 export interface EpisodeBgmRef {
   beatMapPath: string;
@@ -119,4 +121,21 @@ export interface EpisodeBgmRef {
     channels: 2;
     integratedLoudnessLufs: number;
   };
+}
+export interface EpisodeStoryboardRef {
+  relativePath: string;
+  sha256: Sha256;
+  revision: number;
+  timelineSha256: Sha256;
+  beatMapSha256: Sha256;
+  characterDesignsSha256: Sha256;
+  approvalStatus: "unapproved" | "approved";
+}
+export interface EpisodePromptManifestRef {
+  relativePath: string;
+  sha256: Sha256;
+  revision: number;
+  storyboardSha256: Sha256;
+  characterDesignsSha256: Sha256;
+  imageGenerationConfigurationSha256: Sha256;
 }
