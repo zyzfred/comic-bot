@@ -50,6 +50,143 @@ test.each(["package", "sources", "analysis"] as const)(
   },
 );
 
+test("opening many analyzed Sources without narration work never reads their analysis bodies", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-reconcile-analysis-budget-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "恢复读取预算.staticcomic");
+  const writingStore = new ProjectStore();
+  await writingStore.create({
+    packagePath,
+    title: "恢复读取预算",
+    primaryAspectRatio: "9:16",
+  });
+  const configuration =
+    await writingStore.inspectScriptEditorExecutionProfile();
+  for (let index = 0; index < 16; index += 1) {
+    const sourcePath = join(rootPath, `source-${index + 1}.txt`);
+    await writeFile(sourcePath, `第 ${index + 1} 个来源。\n`, "utf8");
+    const source = await writingStore.importSourceScript({
+      sourcePath,
+      expectedProjectRevision: writingStore.inspect().revision,
+    });
+    const artifact = await writingStore.persistSourceAnalysis(
+      source.id,
+      source.sha256,
+      configuration.configurationKey,
+      createHash("sha256").update(source.id).digest("hex"),
+      { sourceSha256: source.sha256, marker: `analysis-${index + 1}` },
+    );
+    await writingStore.markSourceAnalysisSucceeded(
+      source.id,
+      {
+        source_sha256: source.sha256,
+        agent_profile_sha256: "1".repeat(64),
+        output_schema_sha256: "2".repeat(64),
+        runtime_execution_fingerprint: "3".repeat(64),
+        contract_version: "4".repeat(64),
+      },
+      artifact,
+    );
+  }
+  await writingStore.close();
+  const analysisReads: string[] = [];
+  const reopeningStore = new ProjectStore({
+    beforeSourceStorageAccess: ({ access, relativePath }) => {
+      if (
+        access === "read" &&
+        relativePath.startsWith("sources/analysis/")
+      ) {
+        analysisReads.push(relativePath);
+      }
+    },
+  });
+
+  try {
+    await reopeningStore.open(packagePath);
+    expect(analysisReads).toEqual([]);
+  } finally {
+    await reopeningStore.close();
+  }
+});
+
+test("opening with a narration override repairs provenance without reading the analysis body", async () => {
+  const fixture = await createSourceFixture({ withAnalysis: true });
+  const narrationText = "人工确认后的旁白正文。";
+  await fixture.store.saveSourceNarration({
+    sourceId: fixture.source.id,
+    narrationText,
+    expectedProjectRevision: fixture.store.inspect().revision,
+    expectedSourceSha256: fixture.source.sha256,
+  });
+  const manifest = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    sources: Array<{
+      analysisPath: string;
+      narrationOverrideSha256: string;
+    }>;
+  };
+  const source = manifest.sources[0]!;
+  const analysisSha256 = createHash("sha256")
+    .update(await readFile(join(fixture.packagePath, source.analysisPath)))
+    .digest("hex");
+  await fixture.store.close();
+
+  const dagPath = join(fixture.packagePath, "dag/state.json");
+  const dag = JSON.parse(await readFile(dagPath, "utf8")) as {
+    nodes: Array<{
+      type: string;
+      status: string;
+      inputHashes: Record<string, string>;
+    }>;
+  };
+  const narration = dag.nodes.find(
+    ({ type }) => type === "narration.synthesize",
+  )!;
+  narration.status = "ready";
+  narration.inputHashes = { analysis: analysisSha256 };
+  await writeFile(dagPath, `${JSON.stringify(dag, null, 2)}\n`, "utf8");
+
+  const analysisReads: string[] = [];
+  const reopeningStore = new ProjectStore({
+    beforeSourceStorageAccess: ({ access, relativePath }) => {
+      if (
+        access === "read" &&
+        relativePath.startsWith("sources/analysis/")
+      ) {
+        analysisReads.push(relativePath);
+      }
+    },
+  });
+  try {
+    await reopeningStore.open(fixture.packagePath);
+    expect(analysisReads).toEqual([]);
+    const repairedDag = JSON.parse(await readFile(dagPath, "utf8")) as {
+      nodes: Array<{
+        type: string;
+        status: string;
+        inputHashes: Record<string, string>;
+      }>;
+    };
+    expect(
+      repairedDag.nodes.find(
+        ({ type }) => type === "narration.synthesize",
+      ),
+    ).toMatchObject({
+      status: "stale",
+      inputHashes: {
+        source_sha256: fixture.source.sha256,
+        analysis_sha256: analysisSha256,
+        narration_text_sha256: source.narrationOverrideSha256,
+      },
+    });
+  } finally {
+    await reopeningStore.close();
+  }
+});
+
 test("analysis artifacts are immutable and addressed by their cache key", async () => {
   const fixture = await createSourceFixture();
   const firstCacheKey = "b".repeat(64);
@@ -571,6 +708,35 @@ test("a valid-looking analysis whose bytes no longer match its path is rejected"
   await fixture.store.close();
 });
 
+test("analysis content addressing hashes raw bytes before UTF-8 decoding", async () => {
+  const fixture = await createSourceFixture();
+  const configuration = await fixture.store.inspectScriptEditorExecutionProfile();
+  await fixture.store.persistSourceAnalysis(
+    fixture.source.id,
+    fixture.source.sha256,
+    configuration.configurationKey,
+    "f".repeat(64),
+    { sourceSha256: fixture.source.sha256, marker: "\uFFFD" },
+  );
+  const analysisPath = await manifestAnalysisPath(fixture.packagePath);
+  const artifactPath = join(fixture.packagePath, analysisPath);
+  const validBytes = await readFile(artifactPath);
+  const replacementBytes = Buffer.from("\uFFFD", "utf8");
+  const replacementOffset = validBytes.indexOf(replacementBytes);
+  expect(replacementOffset).toBeGreaterThanOrEqual(0);
+  const invalidBytes = Buffer.concat([
+    validBytes.subarray(0, replacementOffset),
+    Buffer.from([0xff]),
+    validBytes.subarray(replacementOffset + replacementBytes.byteLength),
+  ]);
+  await writeFile(artifactPath, invalidBytes);
+
+  await expect(
+    fixture.store.readSourceAnalysis(fixture.source.id),
+  ).resolves.toBeNull();
+  await fixture.store.close();
+});
+
 test("analysis persistence revalidates the immutable Source bytes before commit", async () => {
   const fixture = await createSourceFixture();
   try {
@@ -652,6 +818,91 @@ test.each([
     }
   },
 );
+
+test("an analysis-directory swap after validation never returns artifact data", async () => {
+  const fixture = await createSourceFixture({ withAnalysis: true });
+  await fixture.store.close();
+  let armed = false;
+  const swap: { restore: (() => Promise<void>) | null } = { restore: null };
+  const guarded = new ProjectStore({
+    beforeSourceStorageAccess: async ({ access, relativePath }) => {
+      if (
+        armed &&
+        access === "read" &&
+        relativePath.startsWith("sources/analysis/")
+      ) {
+        armed = false;
+        swap.restore = await replaceDirectoryWithSymlink(
+          fixture.rootPath,
+          fixture.packagePath,
+          "analysis",
+        );
+      }
+    },
+  });
+  await guarded.open(fixture.packagePath);
+  armed = true;
+
+  try {
+    await expect(
+      guarded.readSourceAnalysis(fixture.source.id),
+    ).rejects.toMatchObject({ code: "agent.project_symlink_forbidden" });
+  } finally {
+    if (swap.restore !== null) {
+      await swap.restore();
+    }
+    await guarded.close();
+  }
+});
+
+test("a narration-directory swap after validation never commits its artifact", async () => {
+  const fixture = await createSourceFixture({ withAnalysis: true });
+  await fixture.store.close();
+  let armed = false;
+  const swap: { restore: (() => Promise<void>) | null } = { restore: null };
+  const guarded = new ProjectStore({
+    beforeSourceStorageAccess: async ({ access, relativePath }) => {
+      if (
+        armed &&
+        access === "write" &&
+        relativePath.startsWith("sources/narration/")
+      ) {
+        armed = false;
+        swap.restore = await replaceDirectoryWithSymlink(
+          fixture.rootPath,
+          fixture.packagePath,
+          "narration",
+        );
+      }
+    },
+  });
+  await guarded.open(fixture.packagePath);
+  const manifestPath = join(fixture.packagePath, "project.json");
+  const dagPath = join(fixture.packagePath, "dag/state.json");
+  const [manifestBefore, dagBefore] = await Promise.all([
+    readFile(manifestPath),
+    readFile(dagPath),
+  ]);
+  armed = true;
+
+  try {
+    await expect(
+      guarded.saveSourceNarration({
+        sourceId: fixture.source.id,
+        narrationText: "不得跨越父目录身份边界。",
+        expectedProjectRevision: guarded.inspect().revision,
+        expectedSourceSha256: fixture.source.sha256,
+      }),
+    ).rejects.toMatchObject({ code: "agent.project_symlink_forbidden" });
+    await expect(readFile(manifestPath)).resolves.toEqual(manifestBefore);
+    await expect(readFile(dagPath)).resolves.toEqual(dagBefore);
+  } finally {
+    if (swap.restore !== null) {
+      await swap.restore();
+    }
+    await guarded.close();
+  }
+});
 
 async function createSourceFixture(
   options: { withAnalysis?: boolean } = {},

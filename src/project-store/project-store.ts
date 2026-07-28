@@ -43,7 +43,25 @@ import type {
   ProductionStageState,
   ProductionStageStates,
 } from "../shared/production-contract";
+import {
+  assertNarrationMasterDocument,
+  type NarrationMasterDocument,
+  type NarrationPronunciationEntry,
+  type NarrationTimingSegment,
+} from "../shared/narration-contract";
+import {
+  assertPronunciationLexiconDocument,
+  serializePronunciationLexiconDocument,
+  type PronunciationLexiconSnapshot,
+} from "../shared/pronunciation-lexicon-contract";
+import {
+  assertNarrationGenerationCheckpoint,
+  type NarrationDraftReviewProjection,
+  type NarrationGenerationCheckpoint,
+} from "../shared/narration-production-contract";
+import type { NarrationDownloadedArtifact } from "../narration/narration-adapter";
 import { assertValidScriptAnalysis } from "../shared/script-analysis-contract";
+import type { ScriptAnalysisDocument } from "../shared/script-analysis-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import type {
   AgentRunDocument,
@@ -52,6 +70,7 @@ import type {
 import { AgentRunStore, type AgentRunTerminalOutcome } from "./agent-run-store";
 import {
   DagStateStore,
+  type DagNarrationGenerationInputHashes,
   type DagStateDocument,
   type DagStateNode,
   type DagStateProblem,
@@ -93,6 +112,7 @@ interface ReplaceSourceScriptInput {
   sourceId: string;
   sourcePath: string;
   expectedSourceSha256: string;
+  confirmLockedMasterInvalidation?: boolean;
 }
 
 interface SaveSourceNarrationInput {
@@ -100,6 +120,12 @@ interface SaveSourceNarrationInput {
   narrationText: string;
   expectedProjectRevision: string;
   expectedSourceSha256: string;
+  confirmLockedMasterInvalidation?: boolean;
+}
+
+export interface InvalidateLockedNarrationMasterInput {
+  sourceId: string;
+  expectedProjectRevision: string;
 }
 
 export interface StoredSourceProjection {
@@ -142,13 +168,62 @@ export interface SourceAnalysisDagState {
   problem: AgentRunProblem | null;
 }
 
+export interface PreparedNarrationInput {
+  projectId: string;
+  sourceId: string;
+  sourceSha256: string;
+  analysisSha256: string;
+  spokenText: string;
+  spokenTextSha256: string;
+  model: string;
+  defaultVoice: { id: string; gender: "male" | "female" };
+}
+
+export interface StoredNarrationState {
+  synthesis: DagStateNode;
+  lock: DagStateNode | null;
+  checkpoint: NarrationGenerationCheckpoint | null;
+  master: NarrationMasterDocument | null;
+}
+
+export interface ResumableNarrationTask {
+  sourceId: string;
+  checkpoint: NarrationGenerationCheckpoint | null;
+}
+
+export interface NarrationDraftAudio {
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  audioBytes: Uint8Array;
+}
+
+export interface SavePronunciationLexiconInput {
+  expectedProjectRevision: string;
+  entries: readonly NarrationPronunciationEntry[];
+}
+
+export interface SourceStorageAccess {
+  access: "read" | "write";
+  relativePath: string;
+}
+
+export interface ProjectStoreFileSystemBoundary {
+  beforeSourceStorageAccess?(
+    access: Readonly<SourceStorageAccess>,
+  ): void | Promise<void>;
+}
+
 export class ProjectStore {
   private readonly agentRunStore = new AgentRunStore();
   private readonly dagStateStore = new DagStateStore();
+  private manifestWriteQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
   private currentProjectRootIdentity: ProjectRootIdentity | null = null;
   private lockHandle: FileHandle | null = null;
   private lockIdentity: ProjectRootIdentity | null = null;
+
+  constructor(
+    private readonly fileSystemBoundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+  ) {}
 
   async create(input: CreateProjectInput): Promise<OpenProject> {
     this.assertNoProjectOpen();
@@ -219,7 +294,12 @@ export class ProjectStore {
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       await assertSourceStorageDirectories(canonicalPackagePath);
       await ensureDefaultAgentProfiles(canonicalPackagePath);
-      await reconcileDagState(this.dagStateStore, canonicalPackagePath, value);
+      await reconcileDagState(
+        this.dagStateStore,
+        canonicalPackagePath,
+        value,
+        this.fileSystemBoundary,
+      );
       await reconcileScriptAnalysisConfiguration(
         this.dagStateStore,
         canonicalPackagePath,
@@ -246,6 +326,7 @@ export class ProjectStore {
         this.dagStateStore,
         canonicalPackagePath,
         this.inspect().manifest,
+        this.fileSystemBoundary,
       );
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       return this.currentProject;
@@ -374,7 +455,10 @@ export class ProjectStore {
         sourceBytes,
         maximumSourceScriptBytes,
       );
-      await this.replaceManifestWithDerivedState(manifest, async () =>
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        async () =>
         this.dagStateStore.registerSource(
           openProject.packagePath,
           openProject.manifest.id,
@@ -425,13 +509,24 @@ export class ProjectStore {
       }
       return sourceProjection(sourceReference);
     }
+    if (
+      sourceReference.narrationMasterPath !== undefined &&
+      input.confirmLockedMasterInvalidation !== true
+    ) {
+      throw new ProductionProblem(
+        "narration.confirmation_required",
+        "Replacing this Source Script will invalidate its locked Narration Master.",
+      );
+    }
     const {
       narrationOverridePath: _previousNarrationOverridePath,
       narrationOverrideSha256: _previousNarrationOverrideSha256,
-      ...sourceWithoutNarrationOverride
+      narrationMasterPath: _previousNarrationMasterPath,
+      narrationMasterSha256: _previousNarrationMasterSha256,
+      ...sourceWithoutNarrationState
     } = sourceReference;
     const updatedSource = {
-      ...sourceWithoutNarrationOverride,
+      ...sourceWithoutNarrationState,
       relativePath,
       originalFilename,
       sha256: sourceSha256,
@@ -458,7 +553,10 @@ export class ProjectStore {
         sourceBytes,
         maximumSourceScriptBytes,
       );
-      await this.replaceManifestWithDerivedState(manifest, async () =>
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        async () =>
         this.dagStateStore.invalidateSource(
           openProject.packagePath,
           openProject.manifest.id,
@@ -503,6 +601,7 @@ export class ProjectStore {
             openProject.packagePath,
             source,
             configurationKey,
+            this.fileSystemBoundary,
           ),
         ),
       ),
@@ -511,6 +610,7 @@ export class ProjectStore {
       this.dagStateStore,
       openProject.packagePath,
       openProject.manifest,
+      this.fileSystemBoundary,
     );
     const sources = baseSources.map((source) => {
       const analysis = scriptAnalysisNode(dagState, source.id);
@@ -626,10 +726,12 @@ export class ProjectStore {
     try {
       await assertSourceStorageDirectories(openProject.packagePath);
       await this.loadSourceScript(sourceId, expectedSourceSha256);
-      await atomicCreateOrVerifyFile(
-        join(openProject.packagePath, analysisPath),
+      await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        analysisPath,
         serialized,
         maximumAnalysisBytes,
+        this.fileSystemBoundary,
       );
       await this.loadSourceScript(sourceId, expectedSourceSha256);
     } catch (error) {
@@ -638,12 +740,43 @@ export class ProjectStore {
     return { relativePath: analysisPath, sha256: analysisSha256 };
   }
 
+  async assertSourceAnalysisCanStart(
+    sourceId: string,
+    expectedSourceSha256: string,
+    confirmLockedMasterInvalidation: boolean,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (source.sha256 !== expectedSourceSha256) {
+      throw new ProductionProblem(
+        "source.changed",
+        "The Source Script changed before its analysis could start.",
+      );
+    }
+    if (source.narrationMasterPath === undefined) {
+      return;
+    }
+    await readNarrationMaster(
+      openProject.packagePath,
+      openProject.manifest.id,
+      source,
+      this.fileSystemBoundary,
+    );
+    if (!confirmLockedMasterInvalidation) {
+      throw new ProductionProblem(
+        "narration.confirmation_required",
+        "Reanalyzing this Source Script will invalidate its locked Narration Master.",
+      );
+    }
+  }
+
   async activateSourceAnalysis(
     sourceId: string,
     expectedSourceSha256: string,
     configurationKey: string,
     cacheKey: string,
     artifact: StoredSourceAnalysisArtifact,
+    confirmLockedMasterInvalidation = false,
   ): Promise<void> {
     const openProject = await this.inspectVerifiedProject();
     const sourceReference = findSourceReference(openProject.manifest, sourceId);
@@ -668,20 +801,58 @@ export class ProjectStore {
 
     try {
       await assertSourceStorageDirectories(openProject.packagePath);
-      const serialized = await readBoundedRegularFileUtf8(
-        join(openProject.packagePath, artifact.relativePath),
+      const serialized = await readSourceStorageContentAddressedUtf8(
+        openProject.packagePath,
+        artifact.relativePath,
         maximumAnalysisBytes,
+        artifact.sha256,
+        this.fileSystemBoundary,
       );
-      if (sha256(serialized) !== artifact.sha256) {
+      if (serialized === null) {
         throw new ProductionProblem(
           "source.analysis_invalid",
           "The staged Source Script analysis no longer matches its checksum.",
         );
       }
       await this.loadSourceScript(sourceId, expectedSourceSha256);
+      const previousAnalysisSha256 =
+        sourceReference.analysisPath === undefined
+          ? null
+          : analysisContentSha256(sourceReference.analysisPath);
+      const analysisContentChanged =
+        previousAnalysisSha256 !== artifact.sha256;
+      const replacesExistingAnalysis =
+        previousAnalysisSha256 !== null && analysisContentChanged;
+      if (
+        analysisContentChanged &&
+        sourceReference.narrationMasterPath !== undefined
+      ) {
+        await readNarrationMaster(
+          openProject.packagePath,
+          openProject.manifest.id,
+          sourceReference,
+          this.fileSystemBoundary,
+        );
+        if (!confirmLockedMasterInvalidation) {
+          throw new ProductionProblem(
+            "narration.confirmation_required",
+            "Activating the new analysis will invalidate its locked Narration Master.",
+          );
+        }
+      }
+      if (
+        sourceReference.analysisPath === artifact.relativePath &&
+        sourceReference.analysisCacheKey === cacheKey &&
+        sourceReference.analysisConfigurationKey === configurationKey
+      ) {
+        return;
+      }
       const updatedAt = new Date().toISOString();
+      const sourceAuthority = analysisContentChanged
+        ? withoutNarrationMasterReference(sourceReference)
+        : sourceReference;
       const updatedSource = {
-        ...sourceReference,
+        ...sourceAuthority,
         analysisPath: artifact.relativePath,
         analysisCacheKey: cacheKey,
         analysisConfigurationKey: configurationKey,
@@ -692,9 +863,29 @@ export class ProjectStore {
         sources: openProject.manifest.sources.map((candidate) =>
           candidate.id === sourceId ? updatedSource : candidate,
         ),
+        episodes: analysisContentChanged
+          ? openProject.manifest.episodes.map((episode) =>
+              episode.sourceId === sourceId
+                ? { ...episode, status: "needs_attention" }
+                : episode,
+            )
+          : openProject.manifest.episodes,
       };
       assertProjectDocument(manifest);
-      await this.replaceManifest(manifest);
+      if (replacesExistingAnalysis) {
+        await this.replaceManifestWithDerivedState(
+          manifest,
+          openProject.revision,
+          () =>
+          this.dagStateStore.invalidateScriptAnalysisDependants(
+            openProject.packagePath,
+            openProject.manifest.id,
+            sourceId,
+          ),
+        );
+      } else {
+        await this.replaceManifest(manifest, openProject.revision);
+      }
     } catch (error) {
       throw asProjectProblem("source.analysis_save_failed", error);
     }
@@ -717,12 +908,15 @@ export class ProjectStore {
     }
     try {
       await assertSourceStorageDirectories(openProject.packagePath);
-      const serialized = await readBoundedRegularFileUtf8(
-        join(openProject.packagePath, artifact.relativePath),
+      const serialized = await readSourceStorageContentAddressedUtf8(
+        openProject.packagePath,
+        artifact.relativePath,
         maximumAnalysisBytes,
+        artifact.sha256,
+        this.fileSystemBoundary,
       );
       await this.inspectVerifiedProject();
-      if (sha256(serialized) !== artifact.sha256) {
+      if (serialized === null) {
         return null;
       }
       return JSON.parse(serialized) as unknown;
@@ -934,14 +1128,14 @@ export class ProjectStore {
       return null;
     }
     try {
-      const serialized = await readBoundedRegularFileUtf8(
-        join(openProject.packagePath, sourceReference.analysisPath),
+      const serialized = await readSourceStorageContentAddressedUtf8(
+        openProject.packagePath,
+        sourceReference.analysisPath,
         maximumAnalysisBytes,
+        analysisContentSha256(sourceReference.analysisPath),
+        this.fileSystemBoundary,
       );
-      if (
-        sha256(serialized) !==
-        analysisContentSha256(sourceReference.analysisPath)
-      ) {
+      if (serialized === null) {
         return null;
       }
       return JSON.parse(serialized) as unknown;
@@ -961,7 +1155,843 @@ export class ProjectStore {
     }
   }
 
-  async saveSourceNarration(input: SaveSourceNarrationInput): Promise<void> {
+  async prepareNarrationInput(
+    sourceId: string,
+    expectedSourceSha256: string,
+  ): Promise<PreparedNarrationInput> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (source.sha256 !== expectedSourceSha256) {
+      throw new ProductionProblem(
+        "source.changed",
+        "The Source Script changed before narration could be prepared.",
+      );
+    }
+    const loaded = await this.loadSourceScript(sourceId, expectedSourceSha256);
+    const storedAnalysis = await this.readSourceAnalysis(sourceId);
+    if (source.analysisPath === undefined || storedAnalysis === null) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "Analyze the current Source Script before generating narration.",
+      );
+    }
+    let analysis;
+    try {
+      analysis = assertValidScriptAnalysis(storedAnalysis, {
+        sourceId,
+        sourceSha256: source.sha256,
+        agentRunId: narrationAnalysisRunId(storedAnalysis),
+        sourceText: loaded.sourceText,
+      });
+    } catch (error) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "The current Script Analysis is not available for narration.",
+        { cause: error },
+      );
+    }
+    const dagState = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const analysisNode = scriptAnalysisNode(dagState, sourceId);
+    const analysisSha256 = analysisContentSha256(source.analysisPath);
+    if (
+      analysisNode.status !== "succeeded" ||
+      analysisNode.outputs.length !== 1 ||
+      analysisNode.outputs[0]!.sha256 !== analysisSha256
+    ) {
+      throw new ProductionProblem(
+        "source.analysis_required",
+        "Complete Script Analysis before generating narration.",
+      );
+    }
+    const override = await this.readSourceNarrationOverride(sourceId);
+    const spokenText = override ?? analysis.narrationText;
+    return {
+      projectId: openProject.manifest.id,
+      sourceId,
+      sourceSha256: source.sha256,
+      analysisSha256,
+      spokenText,
+      spokenTextSha256: sha256(spokenText),
+      model: openProject.manifest.narration.model ?? "speech-2.8-hd",
+      defaultVoice: {
+        id: openProject.manifest.narration.voiceId,
+        gender: openProject.manifest.narration.defaultGender,
+      },
+    };
+  }
+
+  async beginNarrationGeneration(
+    sourceId: string,
+    inputHashes: DagNarrationGenerationInputHashes,
+    checkpoint: NarrationGenerationCheckpoint,
+    confirmLockedMasterInvalidation: boolean,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (
+      source.sha256 !== inputHashes.source_sha256 ||
+      checkpoint.sourceSha256 !== source.sha256
+    ) {
+      throw new ProductionProblem(
+        "source.changed",
+        "The Source Script changed before narration could start.",
+      );
+    }
+    if (
+      source.narrationMasterPath !== undefined &&
+      !confirmLockedMasterInvalidation
+    ) {
+      throw new ProductionProblem(
+        "narration.confirmation_required",
+        "Replacing a locked Narration Master requires confirmation.",
+      );
+    }
+    const begin = () =>
+      this.dagStateStore.markNarrationRunning(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        inputHashes,
+        checkpoint,
+      );
+    if (source.narrationMasterPath === undefined) {
+      await begin();
+      return;
+    }
+    const {
+      narrationMasterPath: _narrationMasterPath,
+      narrationMasterSha256: _narrationMasterSha256,
+      ...sourceWithoutMaster
+    } = source;
+    const updatedAt = new Date().toISOString();
+    const manifest: ProjectManifest = {
+      ...openProject.manifest,
+      updatedAt,
+      sources: openProject.manifest.sources.map((candidate) =>
+        candidate.id === sourceId ? sourceWithoutMaster : candidate,
+      ),
+      episodes: openProject.manifest.episodes.map((episode) =>
+        episode.sourceId === sourceId
+          ? { ...episode, status: "needs_attention" }
+          : episode,
+      ),
+    };
+    assertProjectDocument(manifest);
+    await this.replaceManifestWithDerivedState(
+      manifest,
+      openProject.revision,
+      begin,
+    );
+  }
+
+  async updateNarrationCheckpoint(
+    sourceId: string,
+    checkpoint: NarrationGenerationCheckpoint,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    await this.dagStateStore.updateNarrationCheckpoint(
+      openProject.packagePath,
+      openProject.manifest.id,
+      sourceId,
+      checkpoint,
+    );
+  }
+
+  async markNarrationFailed(
+    sourceId: string,
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    await this.dagStateStore.markNarrationFailed(
+      openProject.packagePath,
+      openProject.manifest.id,
+      sourceId,
+      {
+        code: problem.code,
+        messageKey: "narration.failed",
+        severity: "error",
+        retryable: problem.retryable,
+      },
+    );
+  }
+
+  async markInterruptedNarrationSubmissions(
+    sourceIds: readonly string[],
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    if (sourceIds.length === 0) {
+      return;
+    }
+    const openProject = await this.inspectVerifiedProject();
+    const projectSourceIds = new Set(
+      openProject.manifest.sources.map(({ id }) => id),
+    );
+    if (
+      new Set(sourceIds).size !== sourceIds.length ||
+      sourceIds.some((sourceId) => !projectSourceIds.has(sourceId))
+    ) {
+      throw new ProductionProblem(
+        "source.not_found",
+        "A Source Script could not be found.",
+      );
+    }
+    await this.dagStateStore.markInterruptedNarrationSubmissions(
+      openProject.packagePath,
+      openProject.manifest.id,
+      sourceIds,
+      {
+        code: problem.code,
+        messageKey: "narration.failed",
+        severity: "error",
+        retryable: problem.retryable,
+      },
+    );
+  }
+
+  async markNarrationCancelled(
+    sourceId: string,
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    await this.dagStateStore.markNarrationCancelled(
+      openProject.packagePath,
+      openProject.manifest.id,
+      sourceId,
+      {
+        code: problem.code,
+        messageKey: "narration.cancelled",
+        severity: "error",
+        retryable: problem.retryable,
+      },
+    );
+  }
+
+  async persistNarrationDraft(
+    sourceId: string,
+    inputHashes: DagNarrationGenerationInputHashes,
+    checkpoint: NarrationGenerationCheckpoint,
+    artifact: NarrationDownloadedArtifact,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<NarrationGenerationCheckpoint> {
+    options.signal?.throwIfAborted();
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (
+      source.sha256 !== inputHashes.source_sha256 ||
+      checkpoint.phase !== "downloading" ||
+      artifact.mediaType !== checkpoint.settings.audio.mediaType ||
+      artifact.sampleRateHz !== checkpoint.settings.audio.sampleRateHz ||
+      artifact.channels !== checkpoint.settings.audio.channels
+    ) {
+      throw new ProductionProblem(
+        "narration.artifact_invalid",
+        "The narration output does not match its requested format.",
+      );
+    }
+    const durationFrames = millisecondsToFrames(
+      artifact.durationMilliseconds,
+    );
+    const timings = normalizeNarrationTimings(
+      artifact.sentenceTimings,
+      durationFrames,
+    );
+    const audioBytes = Buffer.from(artifact.audioBytes);
+    if (
+      audioBytes.byteLength === 0 ||
+      audioBytes.byteLength > maximumNarrationAudioBytes
+    ) {
+      throw new ProductionProblem(
+        "narration.artifact_invalid",
+        "The narration audio is outside the supported size.",
+      );
+    }
+    const audioPath =
+      `sources/narration/${checkpoint.generationId}.audio.` +
+      checkpoint.settings.audio.format;
+    const timestampPath =
+      `sources/narration/${checkpoint.generationId}.timestamps.json`;
+    const timestampDocument = {
+      schemaVersion: 1,
+      sourceId,
+      generationId: checkpoint.generationId,
+      fps: 30,
+      durationFrames,
+      segments: timings,
+    } as const;
+    const serializedTimestamps = `${JSON.stringify(timestampDocument, null, 2)}\n`;
+    const audioSha256 = sha256(audioBytes);
+    const timestampSha256 = sha256(serializedTimestamps);
+    const downloaded: NarrationGenerationCheckpoint = {
+      ...checkpoint,
+      phase: "downloaded",
+      draft: {
+        durationFrames,
+        audio: { path: audioPath, sha256: audioSha256 },
+        timestamps: { path: timestampPath, sha256: timestampSha256 },
+      },
+    };
+    assertNarrationGenerationCheckpoint(downloaded);
+    const createdArtifacts: Array<{
+      relativePath: string;
+      identity: CreatedFileIdentity;
+    }> = [];
+    let commitStarted = false;
+    try {
+      await assertRealDirectory(openProject.packagePath);
+      await assertRealDirectory(join(openProject.packagePath, "sources"));
+      await ensureRealDirectory(join(openProject.packagePath, "sources/narration"));
+      await this.inspectVerifiedProject();
+      const audioIdentity = await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        audioPath,
+        audioBytes,
+        maximumNarrationAudioBytes,
+        this.fileSystemBoundary,
+      );
+      createdArtifacts.push({ relativePath: audioPath, identity: audioIdentity });
+      options.signal?.throwIfAborted();
+      const timestampsIdentity = await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        timestampPath,
+        serializedTimestamps,
+        maximumNarrationTimestampsBytes,
+        this.fileSystemBoundary,
+      );
+      createdArtifacts.push({
+        relativePath: timestampPath,
+        identity: timestampsIdentity,
+      });
+      // The following DAG mutation is the atomic commit point. Cancellation
+      // may win before it starts; once it starts, the valid draft completes.
+      options.signal?.throwIfAborted();
+      commitStarted = true;
+      await this.dagStateStore.markNarrationSucceeded(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        inputHashes,
+        downloaded,
+        [
+          {
+            name: "narration_audio",
+            artifactId: narrationArtifactId("audio", checkpoint.generationId),
+            sha256: audioSha256,
+          },
+          {
+            name: "provider_timestamps",
+            artifactId: narrationArtifactId(
+              "timestamps",
+              checkpoint.generationId,
+            ),
+            sha256: timestampSha256,
+          },
+        ],
+      );
+      return downloaded;
+    } catch (error) {
+      if (!commitStarted) {
+        let canRollbackVerifiedExisting = false;
+        if (options.signal?.aborted === true) {
+          try {
+            const state = await this.dagStateStore.inspect(
+              openProject.packagePath,
+              openProject.manifest.id,
+            );
+            const narration = narrationSynthesisNode(state, sourceId);
+            const activeCheckpoint =
+              narration.checkpoint === undefined
+                ? null
+                : assertNarrationGenerationCheckpoint(narration.checkpoint);
+            canRollbackVerifiedExisting =
+              narration.status === "running" &&
+              activeCheckpoint?.generationId === checkpoint.generationId;
+          } catch {
+            // Keep pre-existing files if current uncommitted authority is unclear.
+          }
+        }
+        await Promise.allSettled(
+          createdArtifacts
+            .filter(
+              ({ identity }) =>
+                identity.created || canRollbackVerifiedExisting,
+            )
+            .map(({ relativePath, identity }) =>
+              rollbackCreatedSourceStorageFile(
+                openProject.packagePath,
+                relativePath,
+                identity,
+                this.fileSystemBoundary,
+              ),
+            ),
+        );
+      }
+      throw asProjectProblem("narration.save_failed", error);
+    }
+  }
+
+  async inspectNarrationState(sourceId: string): Promise<StoredNarrationState> {
+    const openProject = await this.inspectVerifiedProject();
+    await assertSourceStorageDirectories(openProject.packagePath);
+    const source = findSourceReference(openProject.manifest, sourceId);
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const synthesis = narrationSynthesisNode(state, sourceId);
+    const lock =
+      state.nodes.find(
+        (node) =>
+          node.type === "narration.lock" && node.scope.sourceId === sourceId,
+      ) ?? null;
+    let checkpoint: NarrationGenerationCheckpoint | null = null;
+    if (synthesis.checkpoint !== undefined) {
+      try {
+        checkpoint = assertNarrationGenerationCheckpoint(
+          synthesis.checkpoint,
+        );
+      } catch (error) {
+        throw new ProductionProblem(
+          "narration.checkpoint_invalid",
+          "The saved narration task checkpoint is invalid.",
+          { cause: error },
+        );
+      }
+    }
+    return {
+      synthesis,
+      lock,
+      checkpoint,
+      master: await readNarrationMaster(
+        openProject.packagePath,
+        openProject.manifest.id,
+        source,
+        this.fileSystemBoundary,
+      ),
+    };
+  }
+
+  async inspectResumableNarrationTasks(): Promise<ResumableNarrationTask[]> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const sourceIds = new Set(openProject.manifest.sources.map(({ id }) => id));
+    const tasks: ResumableNarrationTask[] = [];
+    for (const node of state.nodes) {
+      if (
+        node.type !== "narration.synthesize" ||
+        node.status !== "running" ||
+        node.scope.sourceId === undefined ||
+        !sourceIds.has(node.scope.sourceId)
+      ) {
+        continue;
+      }
+      let checkpoint: NarrationGenerationCheckpoint | null = null;
+      if (node.checkpoint !== undefined) {
+        try {
+          checkpoint = assertNarrationGenerationCheckpoint(node.checkpoint);
+        } catch (error) {
+          throw new ProductionProblem(
+            "narration.checkpoint_invalid",
+            "The narration checkpoint could not be read.",
+            { cause: error },
+          );
+        }
+      }
+      tasks.push({ sourceId: node.scope.sourceId, checkpoint });
+    }
+    return tasks;
+  }
+
+  async inspectPronunciationLexicon(): Promise<PronunciationLexiconSnapshot> {
+    const openProject = await this.inspectVerifiedProject();
+    await assertSourceStorageDirectories(openProject.packagePath);
+    const relativePath =
+      openProject.manifest.narration.pronunciationLexiconPath;
+    if (relativePath === undefined) {
+      return { revision: openProject.revision, entries: [] };
+    }
+    try {
+      const serialized = await readSourceStorageContentAddressedUtf8(
+        openProject.packagePath,
+        relativePath,
+        maximumPronunciationLexiconBytes,
+        pronunciationLexiconSha256(relativePath),
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) {
+        throw new ProductionProblem(
+          "pronunciation_lexicon.invalid",
+          "The pronunciation lexicon no longer matches its checksum.",
+        );
+      }
+      const document = assertPronunciationLexiconDocument(
+        JSON.parse(serialized) as unknown,
+      );
+      return {
+        revision: openProject.revision,
+        entries: document.entries.map((entry) => ({ ...entry })),
+      };
+    } catch (error) {
+      if (
+        error instanceof BoundedRegularFileProblem &&
+        error.reason === "symlink"
+      ) {
+        throw projectSymlinkProblem();
+      }
+      if (
+        error instanceof ProductionProblem &&
+        error.code === "pronunciation_lexicon.invalid"
+      ) {
+        throw error;
+      }
+      throw new ProductionProblem(
+        "pronunciation_lexicon.invalid",
+        "The pronunciation lexicon could not be read.",
+        { cause: error },
+      );
+    }
+  }
+
+  async savePronunciationLexicon(
+    input: SavePronunciationLexiconInput,
+  ): Promise<PronunciationLexiconSnapshot> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed since the pronunciation lexicon was opened.",
+      );
+    }
+    let serialized: string;
+    try {
+      serialized = serializePronunciationLexiconDocument({
+        schemaVersion: 1,
+        entries: input.entries.map((entry) => ({ ...entry })),
+      });
+    } catch (error) {
+      throw new ProductionProblem(
+        "pronunciation_lexicon.invalid",
+        "The pronunciation lexicon does not match the supported contract.",
+        { cause: error },
+      );
+    }
+    if (Buffer.byteLength(serialized, "utf8") > maximumPronunciationLexiconBytes) {
+      throw new ProductionProblem(
+        "pronunciation_lexicon.invalid",
+        "The pronunciation lexicon exceeds the supported file size.",
+      );
+    }
+    const contentSha256 = sha256(serialized);
+    const relativePath =
+      `sources/narration/pronunciation-lexicon.${contentSha256}.json`;
+    try {
+      await assertSourceStorageDirectories(openProject.packagePath);
+      await this.inspectVerifiedProject();
+      await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        relativePath,
+        serialized,
+        maximumPronunciationLexiconBytes,
+        this.fileSystemBoundary,
+      );
+      if (
+        openProject.manifest.narration.pronunciationLexiconPath !== relativePath
+      ) {
+        const manifest: ProjectManifest = {
+          ...openProject.manifest,
+          updatedAt: new Date().toISOString(),
+          narration: {
+            ...openProject.manifest.narration,
+            pronunciationLexiconPath: relativePath,
+          },
+        };
+        assertProjectDocument(manifest);
+        await this.replaceManifest(manifest, openProject.revision);
+      }
+      return this.inspectPronunciationLexicon();
+    } catch (error) {
+      if (error instanceof ProductionProblem) {
+        throw error;
+      }
+      throw new ProductionProblem(
+        "pronunciation_lexicon.save_failed",
+        "The pronunciation lexicon could not be saved.",
+        { cause: error },
+      );
+    }
+  }
+
+  async inspectNarrationDraftReview(
+    sourceId: string,
+    expectedGenerationId: string,
+  ): Promise<NarrationDraftReviewProjection> {
+    const openProject = await this.inspectVerifiedProject();
+    await assertSourceStorageDirectories(openProject.packagePath);
+    const state = await this.inspectNarrationState(sourceId);
+    const verified = await readVerifiedNarrationDraft(
+      openProject.packagePath,
+      sourceId,
+      expectedGenerationId,
+      state,
+      this.fileSystemBoundary,
+    );
+    return {
+      generationId: verified.checkpoint.generationId,
+      durationFrames: verified.timestamps.durationFrames,
+      mediaType: verified.checkpoint.settings.audio.mediaType,
+      timingSegments: verified.timestamps.segments.map((segment) => ({
+        ...segment,
+      })),
+    };
+  }
+
+  async readNarrationDraftAudio(
+    sourceId: string,
+    expectedGenerationId: string,
+  ): Promise<NarrationDraftAudio> {
+    const openProject = await this.inspectVerifiedProject();
+    await assertSourceStorageDirectories(openProject.packagePath);
+    const state = await this.inspectNarrationState(sourceId);
+    const verified = await readVerifiedNarrationDraft(
+      openProject.packagePath,
+      sourceId,
+      expectedGenerationId,
+      state,
+      this.fileSystemBoundary,
+    );
+    return {
+      mediaType: verified.checkpoint.settings.audio.mediaType,
+      audioBytes: Uint8Array.from(verified.audioBytes),
+    };
+  }
+
+  async lockNarration(
+    sourceId: string,
+    expectedGenerationId: string,
+  ): Promise<NarrationMasterDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    const state = await this.inspectNarrationState(sourceId);
+    const checkpoint = state.checkpoint;
+    if (
+      state.synthesis.status !== "succeeded" ||
+      state.lock?.status !== "waiting_for_user" ||
+      checkpoint?.phase !== "downloaded" ||
+      checkpoint.generationId !== expectedGenerationId ||
+      checkpoint.draft === undefined
+    ) {
+      throw new ProductionProblem(
+        "narration.lock_unavailable",
+        "The narration draft is not ready to lock.",
+      );
+    }
+    const activeSpokenTextSha256 =
+      source.narrationOverrideSha256 ??
+      (await activeAnalysisNarrationTextSha256(
+        openProject.packagePath,
+        source,
+        this.fileSystemBoundary,
+      ));
+    if (
+      source.analysisPath === undefined ||
+      activeSpokenTextSha256 === null ||
+      checkpoint.sourceSha256 !== source.sha256 ||
+      checkpoint.analysisSha256 !==
+        analysisContentSha256(source.analysisPath) ||
+      checkpoint.spokenTextSha256 !== activeSpokenTextSha256
+    ) {
+      throw new ProductionProblem(
+        "narration.lock_unavailable",
+        "The narration draft no longer matches the active Source analysis.",
+      );
+    }
+    const { audioBytes, timestamps } = await readVerifiedNarrationDraft(
+      openProject.packagePath,
+      sourceId,
+      expectedGenerationId,
+      state,
+      this.fileSystemBoundary,
+    );
+    const lockedAt = new Date().toISOString();
+    const master = assertNarrationMasterDocument({
+      schemaVersion: 1,
+      id: `narration_master_${randomUUID()}`,
+      projectId: openProject.manifest.id,
+      sourceId,
+      spokenTextSha256: checkpoint.spokenTextSha256,
+      lockedAt,
+      fps: 30,
+      durationFrames: checkpoint.draft.durationFrames,
+      provider: "minimax",
+      model: checkpoint.settings.model,
+      voice: { ...checkpoint.settings.voice },
+      charactersPerMinute: checkpoint.settings.charactersPerMinute,
+      pausesSeconds: { ...checkpoint.settings.pausesSeconds },
+      ...(checkpoint.settings.pronunciationDictionary === undefined
+        ? {}
+        : {
+            pronunciationDictionary:
+              checkpoint.settings.pronunciationDictionary.map((entry) => ({
+                term: entry.term,
+                pronunciation: entry.pronunciation,
+              })),
+          }),
+      audio: {
+        path: checkpoint.draft.audio.path,
+        sha256: checkpoint.draft.audio.sha256,
+        mediaType: checkpoint.settings.audio.mediaType,
+        format: checkpoint.settings.audio.format,
+        sampleRateHz: checkpoint.settings.audio.sampleRateHz,
+        channels: checkpoint.settings.audio.channels,
+      },
+      timestamps: {
+        path: checkpoint.draft.timestamps.path,
+        sha256: checkpoint.draft.timestamps.sha256,
+        format: "normalized_frames_v1",
+        segments: timestamps.segments,
+      },
+    });
+    const serializedMaster = `${JSON.stringify(master, null, 2)}\n`;
+    const masterSha256 = sha256(serializedMaster);
+    const masterPath =
+      `sources/narration/${source.id}.${source.sha256}.` +
+      `${masterSha256}.master.json`;
+    try {
+      await assertSourceStorageDirectories(openProject.packagePath);
+      await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        masterPath,
+        serializedMaster,
+        maximumNarrationMasterBytes,
+        this.fileSystemBoundary,
+      );
+      const updatedSource = {
+        ...source,
+        narrationMasterPath: masterPath,
+        narrationMasterSha256: masterSha256,
+      };
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt: lockedAt,
+        sources: openProject.manifest.sources.map((candidate) =>
+          candidate.id === sourceId ? updatedSource : candidate,
+        ),
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        () =>
+        this.dagStateStore.markNarrationLocked(
+          openProject.packagePath,
+          openProject.manifest.id,
+          sourceId,
+          {
+            name: "narration_master",
+            artifactId: narrationArtifactId(
+              "master",
+              checkpoint.generationId,
+            ),
+            sha256: masterSha256,
+          },
+        ),
+      );
+      return master;
+    } catch (error) {
+      throw asProjectProblem("narration.lock_failed", error);
+    }
+  }
+
+  async invalidateLockedNarrationMaster(
+    input: InvalidateLockedNarrationMasterInput,
+  ): Promise<boolean> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before the Narration Master could be invalidated.",
+      );
+    }
+    const source = findSourceReference(openProject.manifest, input.sourceId);
+    if (
+      source.narrationMasterPath === undefined ||
+      source.narrationMasterSha256 === undefined
+    ) {
+      return false;
+    }
+    try {
+      const narrationOverrideSha256 = source.narrationOverrideSha256;
+      const [master, analysisNarrationTextSha256] = await Promise.all([
+        readNarrationMaster(
+          openProject.packagePath,
+          openProject.manifest.id,
+          source,
+          this.fileSystemBoundary,
+        ),
+        narrationOverrideSha256 === undefined
+          ? activeAnalysisNarrationTextSha256(
+              openProject.packagePath,
+              source,
+              this.fileSystemBoundary,
+            )
+          : Promise.resolve(narrationOverrideSha256),
+      ]);
+      const analysisPath = source.analysisPath;
+      if (
+        master === null ||
+        analysisPath === undefined ||
+        analysisNarrationTextSha256 === null
+      ) {
+        throw new ProductionProblem(
+          "narration.master_invalid",
+          "The locked Narration Master no longer matches its Source authority.",
+        );
+      }
+      const updatedAt = new Date().toISOString();
+      const sourceWithoutMaster = withoutNarrationMasterReference(source);
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt,
+        sources: openProject.manifest.sources.map((candidate) =>
+          candidate.id === source.id ? sourceWithoutMaster : candidate,
+        ),
+        episodes: openProject.manifest.episodes.map((episode) =>
+          episode.sourceId === source.id
+            ? { ...episode, status: "needs_attention" }
+            : episode,
+        ),
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        async () =>
+          this.dagStateStore.invalidateNarration(
+            openProject.packagePath,
+            openProject.manifest.id,
+            source.id,
+            {
+              source_sha256: source.sha256,
+              analysis_sha256: analysisContentSha256(analysisPath),
+              narration_text_sha256: analysisNarrationTextSha256,
+            },
+          ),
+      );
+      return true;
+    } catch (error) {
+      throw asProjectProblem("narration.invalidation_failed", error);
+    }
+  }
+
+  async saveSourceNarration(input: SaveSourceNarrationInput): Promise<boolean> {
     const openProject = await this.inspectVerifiedProject();
     if (openProject.revision !== input.expectedProjectRevision) {
       throw new ProductionProblem(
@@ -1011,12 +2041,33 @@ export class ProjectStore {
     }
 
     const overrideSha256 = sha256(narrationBytes);
+    const lockedMaster = await readNarrationMaster(
+      openProject.packagePath,
+      openProject.manifest.id,
+      sourceReference,
+      this.fileSystemBoundary,
+    );
+    const invalidatesLockedMaster =
+      lockedMaster !== null &&
+      lockedMaster.spokenTextSha256 !== overrideSha256;
+    if (
+      invalidatesLockedMaster &&
+      input.confirmLockedMasterInvalidation !== true
+    ) {
+      throw new ProductionProblem(
+        "narration.confirmation_required",
+        "Changing the spoken text will invalidate its locked Narration Master.",
+      );
+    }
     const overridePath =
       `sources/narration/${sourceReference.id}.${sourceReference.sha256}.` +
       `${overrideSha256}.txt`;
     const updatedAt = new Date().toISOString();
+    const sourceWithoutInvalidatedMaster = invalidatesLockedMaster
+      ? withoutNarrationMasterReference(sourceReference)
+      : sourceReference;
     const updatedSource = {
-      ...sourceReference,
+      ...sourceWithoutInvalidatedMaster,
       narrationOverridePath: overridePath,
       narrationOverrideSha256: overrideSha256,
     };
@@ -1041,18 +2092,23 @@ export class ProjectStore {
         join(openProject.packagePath, "sources/narration"),
       );
       await this.inspectVerifiedProject();
-      await atomicCreateOrVerifyFile(
-        join(openProject.packagePath, overridePath),
+      await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        overridePath,
         narrationBytes,
         maximumNarrationOverrideBytes,
+        this.fileSystemBoundary,
       );
       if (
         sourceReference.narrationOverridePath === overridePath &&
         sourceReference.narrationOverrideSha256 === overrideSha256
       ) {
-        return;
+        return false;
       }
-      await this.replaceManifestWithDerivedState(manifest, async () =>
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        async () =>
         this.dagStateStore.invalidateNarration(
           openProject.packagePath,
           openProject.manifest.id,
@@ -1064,6 +2120,7 @@ export class ProjectStore {
           },
         ),
       );
+      return true;
     } catch (error) {
       throw asProjectProblem("source.narration_save_failed", error);
     }
@@ -1085,9 +2142,11 @@ export class ProjectStore {
         join(openProject.packagePath, "sources/narration"),
       );
       await this.inspectVerifiedProject();
-      const narrationBytes = await readBoundedRegularFileBytes(
-        join(openProject.packagePath, sourceReference.narrationOverridePath),
+      const narrationBytes = await readSourceStorageBytes(
+        openProject.packagePath,
+        sourceReference.narrationOverridePath,
         maximumNarrationOverrideBytes,
+        this.fileSystemBoundary,
       );
       if (sha256(narrationBytes) !== sourceReference.narrationOverrideSha256) {
         throw new ProductionProblem(
@@ -1343,31 +2402,63 @@ export class ProjectStore {
     await this.releaseLock(packagePath, rootIdentity);
   }
 
-  private async replaceManifest(manifest: ProjectManifest): Promise<void> {
-    const openProject = await this.inspectVerifiedProject();
-    const serialized = serializeProject(manifest);
-    await atomicWriteFile(
-      join(openProject.packagePath, "project.json"),
-      serialized,
+  private async replaceManifest(
+    manifest: ProjectManifest,
+    expectedRevision: string,
+  ): Promise<string> {
+    const operation = this.manifestWriteQueue.then(async () => {
+      const openProject = await this.inspectVerifiedProject();
+      if (
+        openProject.revision !== expectedRevision
+      ) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Project changed before its manifest could be saved.",
+        );
+      }
+      const serialized = serializeProject(manifest);
+      await atomicWriteFile(
+        join(openProject.packagePath, "project.json"),
+        serialized,
+      );
+      this.currentProject = {
+        packagePath: openProject.packagePath,
+        manifest,
+        revision: projectRevision(serialized),
+      };
+      return this.currentProject.revision;
+    });
+    this.manifestWriteQueue = operation.then(
+      () => undefined,
+      () => undefined,
     );
-    this.currentProject = {
-      packagePath: openProject.packagePath,
-      manifest,
-      revision: projectRevision(serialized),
-    };
+    return operation;
   }
 
   private async replaceManifestWithDerivedState(
     manifest: ProjectManifest,
+    expectedRevision: string,
     updateDerivedState: () => Promise<unknown>,
   ): Promise<void> {
-    const previousManifest = (await this.inspectVerifiedProject()).manifest;
-    await this.replaceManifest(manifest);
+    const previousProject = await this.inspectVerifiedProject();
+    if (previousProject.revision !== expectedRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before its derived state could be saved.",
+      );
+    }
+    const committedRevision = await this.replaceManifest(
+      manifest,
+      expectedRevision,
+    );
     try {
       await updateDerivedState();
     } catch (error) {
       try {
-        await this.replaceManifest(previousManifest);
+        await this.replaceManifest(
+          previousProject.manifest,
+          committedRevision,
+        );
       } catch (rollbackError) {
         throw new ProductionProblem(
           "project.recovery_required",
@@ -1522,9 +2613,9 @@ function createProjectManifest(
     },
     narration: {
       provider: "minimax",
-      model: "speech-02-hd",
+      model: "speech-2.8-hd",
       defaultGender: "male",
-      voiceId: "fantasy-male-default",
+      voiceId: "Chinese (Mandarin)_Gentleman",
       secretSlotId: "secret_slot_minimax_api_key",
       pausesSeconds: {
         intraSentence: 0.1,
@@ -1558,13 +2649,12 @@ async function reconcileDagState(
   store: DagStateStore,
   packagePath: string,
   manifest: ProjectManifest,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
 ): Promise<DagStateDocument> {
   let state = await store.create(packagePath, manifest.id);
+  let sourceNodes = indexDagSourceNodes(state);
   for (const source of manifest.sources) {
-    const analysis = state.nodes.find(
-      (node) =>
-        node.type === "script.analyze" && node.scope.sourceId === source.id,
-    );
+    const analysis = sourceNodes.analysis.get(source.id);
     if (analysis === undefined) {
       state = await store.registerSource(
         packagePath,
@@ -1572,6 +2662,7 @@ async function reconcileDagState(
         source.id,
         source.sha256,
       );
+      sourceNodes = indexDagSourceNodes(state);
     } else if (analysis.inputHashes.source_sha256 !== source.sha256) {
       state = await store.invalidateSource(
         packagePath,
@@ -1579,34 +2670,51 @@ async function reconcileDagState(
         source.id,
         source.sha256,
       );
+      sourceNodes = indexDagSourceNodes(state);
     }
   }
   for (const source of manifest.sources) {
+    if (source.analysisPath === undefined) {
+      continue;
+    }
+    const analysis = sourceNodes.analysis.get(source.id);
+    const narration = sourceNodes.narration.get(source.id);
+    const analysisSha256 = analysisContentSha256(source.analysisPath);
+    const analysisMatchesManifest =
+      analysis?.status === "succeeded" &&
+      analysis.outputs.length === 1 &&
+      analysis.outputs[0]?.sha256 === analysisSha256;
+    if (!analysisMatchesManifest) {
+      state = await store.invalidateScriptAnalysisDependants(
+        packagePath,
+        manifest.id,
+        source.id,
+      );
+      sourceNodes = indexDagSourceNodes(state);
+      continue;
+    }
     if (
-      source.analysisPath === undefined ||
-      source.narrationOverrideSha256 === undefined
+      narration === undefined ||
+      (source.narrationOverrideSha256 === undefined &&
+        narration.checkpoint === undefined &&
+        narration.outputs.length === 0)
     ) {
       continue;
     }
-    const analysis = state.nodes.find(
-      (node) =>
-        node.type === "script.analyze" && node.scope.sourceId === source.id,
-    );
-    const narration = state.nodes.find(
-      (node) =>
-        node.type === "narration.synthesize" &&
-        node.scope.sourceId === source.id,
-    );
+    const narrationTextSha256 =
+      source.narrationOverrideSha256 ??
+      (await activeAnalysisNarrationTextSha256(
+        packagePath,
+        source,
+        boundary,
+      )) ??
+      sha256(`invalid-active-narration:${source.analysisPath}`);
     const desiredInputHashes = {
       source_sha256: source.sha256,
-      analysis_sha256: analysisContentSha256(source.analysisPath),
-      narration_text_sha256: source.narrationOverrideSha256,
+      analysis_sha256: analysisSha256,
+      narration_text_sha256: narrationTextSha256,
     };
     if (
-      analysis?.status !== "succeeded" ||
-      analysis.outputs.length !== 1 ||
-      analysis.outputs[0]?.sha256 !== desiredInputHashes.analysis_sha256 ||
-      narration === undefined ||
       sameNarrationInputHashes(narration.inputHashes, desiredInputHashes)
     ) {
       continue;
@@ -1617,8 +2725,83 @@ async function reconcileDagState(
       source.id,
       desiredInputHashes,
     );
+    sourceNodes = indexDagSourceNodes(state);
+  }
+  for (const source of manifest.sources) {
+    const lock = sourceNodes.narrationLock.get(source.id);
+    const hasManifestMaster =
+      source.narrationMasterPath !== undefined &&
+      source.narrationMasterSha256 !== undefined;
+    if (!hasManifestMaster && lock?.status !== "succeeded") {
+      continue;
+    }
+    const master = await readNarrationMaster(
+      packagePath,
+      manifest.id,
+      source,
+    );
+    const authority =
+      master === null
+        ? null
+        : {
+            name: "narration_master" as const,
+            artifactId: narrationArtifactId(
+              "master",
+              narrationGenerationIdFromMaster(master),
+            ),
+            sha256: source.narrationMasterSha256!,
+          };
+    if (
+      authority !== null &&
+      lock?.status === "succeeded" &&
+      lock.outputs.length === 1 &&
+      lock.outputs[0]?.name === authority.name &&
+      lock.outputs[0].artifactId === authority.artifactId &&
+      lock.outputs[0].sha256 === authority.sha256
+    ) {
+      continue;
+    }
+    state = await store.reconcileNarrationAuthority(
+      packagePath,
+      manifest.id,
+      source.id,
+      authority,
+    );
+    sourceNodes = indexDagSourceNodes(state);
   }
   return state;
+}
+
+interface DagSourceNodeIndex {
+  analysis: Map<string, DagStateNode>;
+  narration: Map<string, DagStateNode>;
+  narrationLock: Map<string, DagStateNode>;
+}
+
+function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
+  const index: DagSourceNodeIndex = {
+    analysis: new Map(),
+    narration: new Map(),
+    narrationLock: new Map(),
+  };
+  for (const node of state.nodes) {
+    const sourceId = node.scope.sourceId;
+    if (sourceId === undefined) {
+      continue;
+    }
+    const target =
+      node.type === "script.analyze"
+        ? index.analysis
+        : node.type === "narration.synthesize"
+          ? index.narration
+          : node.type === "narration.lock"
+            ? index.narrationLock
+            : null;
+    if (target !== null && !target.has(sourceId)) {
+      target.set(sourceId, node);
+    }
+  }
+  return index;
 }
 
 async function reconcileScriptAnalysisConfiguration(
@@ -1687,11 +2870,45 @@ function sameNarrationInputHashes(
   },
 ): boolean {
   return (
-    Object.keys(actual).length === 3 &&
     actual.source_sha256 === expected.source_sha256 &&
     actual.analysis_sha256 === expected.analysis_sha256 &&
     actual.narration_text_sha256 === expected.narration_text_sha256
   );
+}
+
+async function activeAnalysisNarrationTextSha256(
+  packagePath: string,
+  source: ProjectManifest["sources"][number],
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<string | null> {
+  if (source.analysisPath === undefined) {
+    return null;
+  }
+  try {
+    const serialized = await readSourceStorageContentAddressedUtf8(
+      packagePath,
+      source.analysisPath,
+      maximumAnalysisBytes,
+      analysisContentSha256(source.analysisPath),
+      boundary,
+    );
+    if (serialized === null) {
+      return null;
+    }
+    const value: unknown = JSON.parse(serialized);
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("narrationText" in value) ||
+      typeof value.narrationText !== "string" ||
+      value.narrationText.length === 0
+    ) {
+      return null;
+    }
+    return sha256(value.narrationText);
+  } catch {
+    return null;
+  }
 }
 
 async function reconcileInterruptedScriptAnalysisRuns(
@@ -1815,6 +3032,388 @@ function scriptAnalysisNode(
   return node;
 }
 
+function narrationSynthesisNode(
+  state: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const node = state.nodes.find(
+    (candidate) =>
+      candidate.type === "narration.synthesize" &&
+      candidate.scope.sourceId === sourceId,
+  );
+  if (node === undefined) {
+    throw new Error("The Narration Synthesis DAG node is unavailable.");
+  }
+  return node;
+}
+
+function narrationAnalysisRunId(value: unknown): string {
+  return typeof value === "object" &&
+    value !== null &&
+    "agentRunId" in value &&
+    typeof value.agentRunId === "string"
+    ? value.agentRunId
+    : "agent_run_invalid";
+}
+
+function millisecondsToFrames(milliseconds: number): number {
+  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) {
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration duration is invalid.",
+    );
+  }
+  const frames = Math.round((milliseconds / 1_000) * 30);
+  if (!Number.isSafeInteger(frames) || frames <= 0) {
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration duration is outside the supported range.",
+    );
+  }
+  return frames;
+}
+
+function normalizeNarrationTimings(
+  timings: NarrationDownloadedArtifact["sentenceTimings"],
+  durationFrames: number,
+): NarrationTimingSegment[] {
+  if (!Array.isArray(timings) || timings.length === 0 || timings.length > 50_000) {
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration timestamps are invalid.",
+    );
+  }
+  const normalized: NarrationTimingSegment[] = [];
+  let previousEndFrame = 0;
+  for (const [index, timing] of timings.entries()) {
+    if (
+      typeof timing.text !== "string" ||
+      timing.text.trim().length === 0 ||
+      timing.text.length > 20_000 ||
+      !Number.isSafeInteger(timing.startMilliseconds) ||
+      !Number.isSafeInteger(timing.endMilliseconds) ||
+      timing.startMilliseconds < 0 ||
+      timing.endMilliseconds <= timing.startMilliseconds
+    ) {
+      throw new ProductionProblem(
+        "narration.artifact_invalid",
+        "The narration timestamps are invalid.",
+      );
+    }
+    const observedStart = Math.round((timing.startMilliseconds / 1_000) * 30);
+    const observedEnd = Math.round((timing.endMilliseconds / 1_000) * 30);
+    const startFrame = Math.max(previousEndFrame, observedStart);
+    const endFrame = Math.max(startFrame + 1, observedEnd);
+    if (endFrame > durationFrames) {
+      throw new ProductionProblem(
+        "narration.artifact_invalid",
+        "The narration timestamps exceed the audio duration.",
+      );
+    }
+    normalized.push({
+      id: `narration_timing_${index + 1}`,
+      text: timing.text,
+      startFrame,
+      endFrame,
+    });
+    previousEndFrame = endFrame;
+  }
+  return normalized;
+}
+
+function narrationArtifactId(
+  kind: "audio" | "timestamps" | "master",
+  generationId: string,
+): string {
+  return `artifact_narration_${kind}_${generationId}`;
+}
+
+interface NormalizedNarrationTimestamps {
+  schemaVersion: 1;
+  sourceId: string;
+  generationId: string;
+  fps: 30;
+  durationFrames: number;
+  segments: NarrationTimingSegment[];
+}
+
+async function readNarrationTimestamps(
+  packagePath: string,
+  relativePath: string,
+  expectedSha256: string,
+  sourceId: string,
+  generationId: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<NormalizedNarrationTimestamps> {
+  const serialized = await readSourceStorageContentAddressedUtf8(
+    packagePath,
+    relativePath,
+    maximumNarrationTimestampsBytes,
+    expectedSha256,
+    boundary,
+  );
+  if (serialized === null) {
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration timestamps no longer match their checksum.",
+    );
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(serialized) as unknown;
+  } catch (error) {
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration timestamps are not valid JSON.",
+      { cause: error },
+    );
+  }
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.keys(value).sort().join(",") !==
+      "durationFrames,fps,generationId,schemaVersion,segments,sourceId" ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("sourceId" in value) ||
+    value.sourceId !== sourceId ||
+    !("generationId" in value) ||
+    value.generationId !== generationId ||
+    !("fps" in value) ||
+    value.fps !== 30 ||
+    !("durationFrames" in value) ||
+    !Number.isSafeInteger(value.durationFrames) ||
+    (value.durationFrames as number) <= 0 ||
+    !("segments" in value) ||
+    !Array.isArray(value.segments)
+  ) {
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration timestamps do not match the supported contract.",
+    );
+  }
+  const document = value as unknown as NormalizedNarrationTimestamps;
+  assertNarrationMasterDocument({
+    schemaVersion: 1,
+    id: "narration_master_validation",
+    projectId: "project_validation",
+    sourceId,
+    spokenTextSha256: "0".repeat(64),
+    lockedAt: "2026-01-01T00:00:00.000Z",
+    fps: 30,
+    durationFrames: document.durationFrames,
+    provider: "minimax",
+    model: "validation",
+    voice: { id: "validation", gender: "male" },
+    charactersPerMinute: 300,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    audio: {
+      path: "sources/narration/validation.audio.mp3",
+      sha256: "1".repeat(64),
+      mediaType: "audio/mpeg",
+      format: "mp3",
+      sampleRateHz: 32_000,
+      channels: 1,
+    },
+    timestamps: {
+      path: relativePath,
+      sha256: expectedSha256,
+      format: "normalized_frames_v1",
+      segments: document.segments,
+    },
+  });
+  return document;
+}
+
+interface VerifiedNarrationDraft {
+  checkpoint: NarrationGenerationCheckpoint & {
+    phase: "downloaded";
+    draft: NonNullable<NarrationGenerationCheckpoint["draft"]>;
+  };
+  audioBytes: Buffer;
+  timestamps: NormalizedNarrationTimestamps;
+}
+
+async function readVerifiedNarrationDraft(
+  packagePath: string,
+  sourceId: string,
+  expectedGenerationId: string,
+  state: StoredNarrationState,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<VerifiedNarrationDraft> {
+  const checkpoint = state.checkpoint;
+  if (
+    state.synthesis.status !== "succeeded" ||
+    state.lock?.status !== "waiting_for_user" ||
+    checkpoint?.phase !== "downloaded" ||
+    checkpoint.generationId !== expectedGenerationId ||
+    checkpoint.draft === undefined
+  ) {
+    throw new ProductionProblem(
+      "narration.draft_unavailable",
+      "The requested narration draft is not available for review.",
+    );
+  }
+  try {
+    await assertRealDirectory(packagePath);
+    await assertRealDirectory(join(packagePath, "sources"));
+    await assertRealDirectory(join(packagePath, "sources/narration"));
+    const [audioBytes, timestamps] = await Promise.all([
+      readSourceStorageBytes(
+        packagePath,
+        checkpoint.draft.audio.path,
+        maximumNarrationAudioBytes,
+        boundary,
+      ),
+      readNarrationTimestamps(
+        packagePath,
+        checkpoint.draft.timestamps.path,
+        checkpoint.draft.timestamps.sha256,
+        sourceId,
+        checkpoint.generationId,
+        boundary,
+      ),
+    ]);
+    if (
+      audioBytes.byteLength === 0 ||
+      sha256(audioBytes) !== checkpoint.draft.audio.sha256 ||
+      timestamps.durationFrames !== checkpoint.draft.durationFrames
+    ) {
+      throw new ProductionProblem(
+        "narration.artifact_invalid",
+        "The narration artifacts no longer match the downloaded audio authority.",
+      );
+    }
+    return {
+      checkpoint: checkpoint as VerifiedNarrationDraft["checkpoint"],
+      audioBytes,
+      timestamps,
+    };
+  } catch (error) {
+    if (error instanceof ProductionProblem) {
+      throw error;
+    }
+    if (
+      error instanceof BoundedRegularFileProblem &&
+      error.reason === "symlink"
+    ) {
+      throw projectSymlinkProblem();
+    }
+    throw new ProductionProblem(
+      "narration.artifact_invalid",
+      "The narration draft could not be verified.",
+      { cause: error },
+    );
+  }
+}
+
+async function readNarrationMaster(
+  packagePath: string,
+  projectId: string,
+  source: ProjectManifest["sources"][number],
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<NarrationMasterDocument | null> {
+  if (
+    source.narrationMasterPath === undefined ||
+    source.narrationMasterSha256 === undefined
+  ) {
+    return null;
+  }
+  try {
+    const serialized = await readSourceStorageContentAddressedUtf8(
+      packagePath,
+      source.narrationMasterPath,
+      maximumNarrationMasterBytes,
+      source.narrationMasterSha256,
+      boundary,
+    );
+    if (serialized === null) {
+      throw new ProductionProblem(
+        "narration.master_invalid",
+        "The Narration Master no longer matches its checksum.",
+      );
+    }
+    const master = assertNarrationMasterDocument(JSON.parse(serialized));
+    const generationId = narrationGenerationIdFromMaster(master);
+    if (
+      master.projectId !== projectId ||
+      master.sourceId !== source.id
+    ) {
+      throw new ProductionProblem(
+        "narration.master_invalid",
+        "The Narration Master does not belong to this Source Script.",
+      );
+    }
+    const [audioBytes, timestamps] = await Promise.all([
+      readSourceStorageBytes(
+        packagePath,
+        master.audio.path,
+        maximumNarrationAudioBytes,
+        boundary,
+      ),
+      readNarrationTimestamps(
+        packagePath,
+        master.timestamps.path,
+        master.timestamps.sha256,
+        source.id,
+        generationId,
+        boundary,
+      ),
+    ]);
+    if (
+      audioBytes.byteLength === 0 ||
+      sha256(audioBytes) !== master.audio.sha256 ||
+      timestamps.durationFrames !== master.durationFrames ||
+      JSON.stringify(timestamps.segments) !==
+        JSON.stringify(master.timestamps.segments)
+    ) {
+      throw new ProductionProblem(
+        "narration.master_invalid",
+        "The Narration Master artifacts do not match their authority record.",
+      );
+    }
+    return master;
+  } catch (error) {
+    if (
+      error instanceof ProductionProblem &&
+      error.code === "narration.master_invalid"
+    ) {
+      throw error;
+    }
+    throw new ProductionProblem(
+      "narration.master_invalid",
+      "The Narration Master could not be read.",
+      { cause: error },
+    );
+  }
+}
+
+function narrationGenerationIdFromMaster(
+  master: NarrationMasterDocument,
+): string {
+  const timestampMatch =
+    /^sources\/narration\/(narration_generation_[A-Za-z0-9_-]{1,128})\.timestamps\.json$/u.exec(
+      master.timestamps.path,
+    );
+  const generationId = timestampMatch?.[1];
+  if (
+    generationId === undefined ||
+    master.audio.path !==
+      `sources/narration/${generationId}.audio.${master.audio.format}`
+  ) {
+    throw new ProductionProblem(
+      "narration.master_invalid",
+      "The Narration Master artifact paths are invalid.",
+    );
+  }
+  return generationId;
+}
+
 function dagProblemFromAgentRun(problem: AgentRunProblem): DagStateProblem {
   return {
     code: problem.code,
@@ -1846,14 +3445,17 @@ function productionStageStates(
     }),
   );
   let voice = aggregateStageStates(
-    state.nodes
-      .filter(
+    [...sourceIds].map((sourceId) => {
+      const lock = state.nodes.find(
         (node) =>
-          node.type === "narration.synthesize" &&
-          node.scope.sourceId !== undefined &&
-          sourceIds.has(node.scope.sourceId),
-      )
-      .map(dagNodeStageState),
+          node.type === "narration.lock" && node.scope.sourceId === sourceId,
+      );
+      if (lock !== undefined) {
+        return dagNodeStageState(lock);
+      }
+      const synthesis = narrationSynthesisNode(state, sourceId);
+      return dagNodeStageState(synthesis);
+    }),
   );
   if (script === "stale" || script === "failed") {
     voice = "stale";
@@ -2306,7 +3908,205 @@ const maximumSourceScriptBytes = 4 * 1024 * 1024;
 const maximumAnalysisBytes = 8 * 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
 const maximumNarrationOverrideCharacters = 2_000_000;
+const maximumNarrationAudioBytes = 64 * 1024 * 1024;
+const maximumNarrationTimestampsBytes = 32 * 1024 * 1024;
+const maximumNarrationMasterBytes = 32 * 1024 * 1024;
+const maximumPronunciationLexiconBytes = 256 * 1024;
 const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+async function readContentAddressedUtf8(
+  path: string,
+  maximumBytes: number,
+  expectedSha256: string,
+): Promise<string | null> {
+  const bytes = await readBoundedRegularFileBytes(path, maximumBytes);
+  if (sha256(bytes) !== expectedSha256) {
+    return null;
+  }
+  return fatalUtf8Decoder.decode(bytes);
+}
+
+interface SourceStorageDirectoryIdentity extends ProjectRootIdentity {
+  path: string;
+}
+
+async function readSourceStorageBytes(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<Buffer> {
+  return withStableSourceStorageDirectories(
+    packagePath,
+    { access: "read", relativePath },
+    boundary,
+    () =>
+      readBoundedRegularFileBytes(
+        join(packagePath, relativePath),
+        maximumBytes,
+      ),
+  );
+}
+
+async function readSourceStorageContentAddressedUtf8(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  expectedSha256: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<string | null> {
+  return withStableSourceStorageDirectories(
+    packagePath,
+    { access: "read", relativePath },
+    boundary,
+    () =>
+      readContentAddressedUtf8(
+        join(packagePath, relativePath),
+        maximumBytes,
+        expectedSha256,
+      ),
+  );
+}
+
+async function createOrVerifySourceStorageFile(
+  packagePath: string,
+  relativePath: string,
+  contents: string | Buffer,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<CreatedFileIdentity> {
+  return withStableSourceStorageDirectories(
+    packagePath,
+    { access: "write", relativePath },
+    boundary,
+    () =>
+      atomicCreateOrVerifyFile(
+        join(packagePath, relativePath),
+        contents,
+        maximumBytes,
+      ),
+  );
+}
+
+interface CreatedFileIdentity {
+  created: boolean;
+  device: bigint;
+  inode: bigint;
+}
+
+async function rollbackCreatedSourceStorageFile(
+  packagePath: string,
+  relativePath: string,
+  expected: CreatedFileIdentity,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<void> {
+  await withStableSourceStorageDirectories(
+    packagePath,
+    { access: "write", relativePath },
+    boundary,
+    async () => {
+      const path = join(packagePath, relativePath);
+      const metadata = await lstatBigIntIfPresent(path);
+      if (
+        metadata === null ||
+        metadata.isSymbolicLink() ||
+        !metadata.isFile() ||
+        metadata.nlink !== 1n ||
+        metadata.dev !== expected.device ||
+        metadata.ino !== expected.inode
+      ) {
+        return;
+      }
+      await unlink(path);
+      await syncDirectory(dirname(path));
+    },
+  );
+}
+
+async function withStableSourceStorageDirectories<T>(
+  packagePath: string,
+  access: Readonly<SourceStorageAccess>,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const identities = await captureSourceStorageDirectoryIdentities(
+    packagePath,
+    access.relativePath,
+  );
+  await boundary.beforeSourceStorageAccess?.(access);
+  let result: T;
+  try {
+    result = await operation();
+  } catch (error) {
+    await assertSourceStorageDirectoryIdentities(identities);
+    throw error;
+  }
+  await assertSourceStorageDirectoryIdentities(identities);
+  return result;
+}
+
+async function captureSourceStorageDirectoryIdentities(
+  packagePath: string,
+  relativePath: string,
+): Promise<SourceStorageDirectoryIdentity[]> {
+  const directories = sourceStorageDirectoriesFor(packagePath, relativePath);
+  const identities: SourceStorageDirectoryIdentity[] = [];
+  for (const path of directories) {
+    const metadata = await lstat(path, { bigint: true });
+    if (metadata.isSymbolicLink()) {
+      throw projectSymlinkProblem();
+    }
+    if (!metadata.isDirectory()) {
+      throw projectLayoutProblem();
+    }
+    identities.push({ path, dev: metadata.dev, ino: metadata.ino });
+  }
+  return identities;
+}
+
+async function assertSourceStorageDirectoryIdentities(
+  identities: readonly SourceStorageDirectoryIdentity[],
+): Promise<void> {
+  for (const identity of identities) {
+    const metadata = await lstatBigIntIfPresent(identity.path);
+    if (metadata?.isSymbolicLink()) {
+      throw projectSymlinkProblem();
+    }
+    if (
+      metadata === null ||
+      !metadata.isDirectory() ||
+      metadata.dev !== identity.dev ||
+      metadata.ino !== identity.ino
+    ) {
+      throw projectLayoutProblem();
+    }
+  }
+}
+
+async function lstatBigIntIfPresent(path: string) {
+  try {
+    return await lstat(path, { bigint: true });
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function sourceStorageDirectoriesFor(
+  packagePath: string,
+  relativePath: string,
+): string[] {
+  const sourcesPath = join(packagePath, "sources");
+  if (relativePath.startsWith("sources/analysis/")) {
+    return [packagePath, sourcesPath, join(sourcesPath, "analysis")];
+  }
+  if (relativePath.startsWith("sources/narration/")) {
+    return [packagePath, sourcesPath, join(sourcesPath, "narration")];
+  }
+  throw new Error("The Source storage artifact path is outside its boundary.");
+}
 
 function serializeBoundedAgentProfilesDocument(
   document: AgentProfilesDocument,
@@ -2419,6 +4219,7 @@ async function analysisStatusForSource(
   packagePath: string,
   source: ProjectManifest["sources"][number],
   currentConfigurationKey: string | null,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
 ): Promise<StoredSourceProjection["analysisStatus"]> {
   if (source.analysisPath === undefined) {
     return "ready";
@@ -2430,11 +4231,14 @@ async function analysisStatusForSource(
     return "stale";
   }
   try {
-    const serialized = await readBoundedRegularFileUtf8(
-      join(packagePath, source.analysisPath),
+    const serialized = await readSourceStorageContentAddressedUtf8(
+      packagePath,
+      source.analysisPath,
       maximumAnalysisBytes,
+      analysisContentSha256(source.analysisPath),
+      boundary,
     );
-    if (sha256(serialized) !== analysisContentSha256(source.analysisPath)) {
+    if (serialized === null) {
       return "failed";
     }
     const value: unknown = JSON.parse(serialized);
@@ -2459,6 +4263,20 @@ function analysisContentSha256(analysisPath: string): string {
   return withoutSuffix.slice(withoutSuffix.lastIndexOf(".") + 1);
 }
 
+function pronunciationLexiconSha256(relativePath: string): string {
+  const match =
+    /^sources\/narration\/pronunciation-lexicon\.([a-f0-9]{64})\.json$/u.exec(
+      relativePath,
+    );
+  if (match?.[1] === undefined) {
+    throw new ProductionProblem(
+      "pronunciation_lexicon.invalid",
+      "The pronunciation lexicon path is invalid.",
+    );
+  }
+  return match[1];
+}
+
 function findSourceReference(
   manifest: ProjectManifest,
   sourceId: string,
@@ -2473,6 +4291,17 @@ function findSourceReference(
     );
   }
   return source;
+}
+
+function withoutNarrationMasterReference(
+  source: ProjectManifest["sources"][number],
+): ProjectManifest["sources"][number] {
+  const {
+    narrationMasterPath: _narrationMasterPath,
+    narrationMasterSha256: _narrationMasterSha256,
+    ...sourceWithoutMaster
+  } = source;
+  return sourceWithoutMaster;
 }
 
 function sourceReadProblemCode(error: BoundedRegularFileProblem): string {
@@ -2566,7 +4395,7 @@ async function atomicCreateOrVerifyFile(
   path: string,
   contents: string | Buffer,
   maximumBytes: number,
-): Promise<void> {
+): Promise<CreatedFileIdentity> {
   const directory = dirname(path);
   const temporaryPath = join(
     directory,
@@ -2574,6 +4403,12 @@ async function atomicCreateOrVerifyFile(
   );
   const expectedBytes =
     typeof contents === "string" ? Buffer.from(contents, "utf8") : contents;
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+    throw new RangeError("maximumBytes must be a non-negative safe integer.");
+  }
+  if (expectedBytes.byteLength > maximumBytes) {
+    throw new BoundedRegularFileProblem("too_large");
+  }
   let handle: FileHandle | null = null;
 
   try {
@@ -2584,8 +4419,29 @@ async function atomicCreateOrVerifyFile(
     handle = null;
     try {
       await link(temporaryPath, path);
+      await unlink(temporaryPath);
+      const persistedBytes = await readBoundedRegularFileBytes(
+        path,
+        maximumBytes,
+        { requireSingleLink: true },
+      );
+      if (!persistedBytes.equals(expectedBytes)) {
+        throw new Error("The content-addressed artifact was not persisted exactly.");
+      }
+      const persistedMetadata = await lstat(path, { bigint: true });
+      if (
+        persistedMetadata.isSymbolicLink() ||
+        !persistedMetadata.isFile() ||
+        persistedMetadata.nlink !== 1n
+      ) {
+        throw new Error("The content-addressed artifact path is unsafe.");
+      }
       await syncDirectory(directory);
-      return;
+      return {
+        created: true,
+        device: persistedMetadata.dev,
+        inode: persistedMetadata.ino,
+      };
     } catch (error) {
       if (!isExistingPathError(error)) {
         throw error;
@@ -2612,6 +4468,11 @@ async function atomicCreateOrVerifyFile(
     ) {
       throw new Error("The content-addressed artifact already differs.");
     }
+    return {
+      created: false,
+      device: metadataAfter.dev,
+      inode: metadataAfter.ino,
+    };
   } finally {
     await handle?.close();
     await rm(temporaryPath, { force: true });
@@ -2672,6 +4533,7 @@ async function assertSourceStorageDirectories(
   await assertRealDirectory(packagePath);
   await assertRealDirectory(join(packagePath, "sources"));
   await assertRealDirectory(join(packagePath, "sources/analysis"));
+  await assertRealDirectory(join(packagePath, "sources/narration"));
 }
 
 async function realFileExists(path: string): Promise<boolean> {

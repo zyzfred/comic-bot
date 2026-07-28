@@ -13,6 +13,10 @@ import {
   BoundedRegularFileProblem,
   readBoundedRegularFileBytes,
 } from "../node/bounded-regular-file";
+import {
+  assertNarrationGenerationCheckpoint,
+  type NarrationGenerationCheckpoint,
+} from "../shared/narration-production-contract";
 
 export interface DagArtifactOutput {
   name: string;
@@ -32,6 +36,22 @@ export interface DagNarrationInvalidationInputHashes extends Record<
   source_sha256: string;
   analysis_sha256: string;
   narration_text_sha256: string;
+}
+
+export interface DagNarrationGenerationInputHashes extends Record<
+  string,
+  string
+> {
+  source_sha256: string;
+  analysis_sha256: string;
+  narration_text_sha256: string;
+  narration_configuration_sha256: string;
+}
+
+export interface DagNarrationMasterAuthority {
+  name: "narration_master";
+  artifactId: string;
+  sha256: string;
 }
 
 export interface DagStateProblem {
@@ -144,6 +164,12 @@ const scriptAnalysisCacheInputKeys = [
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
+  "narration_text_sha256",
+  "source_sha256",
+] as const;
+const narrationGenerationInputKeys = [
+  "analysis_sha256",
+  "narration_configuration_sha256",
   "narration_text_sha256",
   "source_sha256",
 ] as const;
@@ -406,6 +432,9 @@ export class DagStateStore {
         const finishedAt = completingRunningAttempt
           ? terminalTimestamp(observedAt, analysis.startedAt!)
           : observedAt;
+        const hasGeneratedNarration = document.nodes.some(
+          ({ id }) => id === narrationLockNodeId(sourceId),
+        );
         const nodes = document.nodes.map((node): DagStateNode => {
           if (node.id === analysis.id) {
             const base = withoutDerivedExecutionState(node);
@@ -427,6 +456,18 @@ export class DagStateStore {
             node.dependencies.includes(analysis.id)
           ) {
             const base = withoutDerivedExecutionState(node);
+            if (
+              node.status === "stale" &&
+              node.type === "narration.synthesize" &&
+              (node.attempts > 0 || hasGeneratedNarration)
+            ) {
+              return {
+                ...base,
+                status: "stale",
+                inputHashes: {},
+                outputs: [],
+              };
+            }
             return {
               ...base,
               status: "ready",
@@ -483,7 +524,7 @@ export class DagStateStore {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
         if (
-          !["ready", "failed", "stale", "cancelled"].includes(
+          !["ready", "succeeded", "failed", "stale", "cancelled"].includes(
             analysis.status,
           ) ||
           analysis.attempts >= analysis.maxAttempts
@@ -584,6 +625,619 @@ export class DagStateStore {
     });
   }
 
+  async markNarrationRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagNarrationGenerationInputHashes,
+    checkpoint: NarrationGenerationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationGenerationInputHashes(inputHashes);
+    assertNarrationCheckpointMatchesInput(checkpoint, inputHashes);
+    if (checkpoint.phase !== "submitting") {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          (node) =>
+            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        );
+        const narration = document.nodes.find(
+          (node) =>
+            node.type === "narration.synthesize" &&
+            node.scope.sourceId === sourceId,
+        );
+        if (
+          analysis === undefined ||
+          narration === undefined ||
+          analysis.status !== "succeeded" ||
+          analysis.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+          analysis.outputs.length !== 1 ||
+          analysis.outputs[0]!.sha256 !== inputHashes.analysis_sha256
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (narration.status === "running") {
+          if (
+            equalJson(narration.inputHashes, inputHashes) &&
+            equalJson(narration.checkpoint, checkpoint)
+          ) {
+            return document;
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          ![
+            "ready",
+            "failed",
+            "stale",
+            "cancelled",
+            "succeeded",
+          ].includes(narration.status) ||
+          narration.attempts >= narration.maxAttempts
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const lockId = narrationLockNodeId(sourceId);
+        const staleDescendants = document.nodes.some(({ id }) => id === lockId)
+          ? transitiveDependants(document.nodes, lockId)
+          : new Set<string>();
+        staleDescendants.delete(lockId);
+        const nodes = document.nodes.map((node): DagStateNode => {
+            if (node.id === narration.id) {
+              const base = withoutDerivedExecutionState(node);
+              return {
+                ...base,
+                status: "running",
+                inputHashes: { ...inputHashes },
+                cacheKey: hashCanonical(inputHashes),
+                outputs: [],
+                attempts: node.attempts + 1,
+                startedAt,
+                checkpoint: structuredClone(checkpoint),
+              };
+            }
+            if (node.id === lockId) {
+              const base = withoutDerivedExecutionState(node);
+              return {
+                ...base,
+                status: "pending",
+                inputHashes: {},
+                outputs: [],
+              };
+            }
+            if (staleDescendants.has(node.id)) {
+              const base = withoutDerivedExecutionState(node);
+              return {
+                ...base,
+                status: "stale",
+                inputHashes: {},
+                outputs: [],
+              };
+            }
+            return node;
+          });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== lockId,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async updateNarrationCheckpoint(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    checkpoint: NarrationGenerationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationGenerationCheckpoint(checkpoint);
+    if (checkpoint.phase === "downloaded") {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        if (
+          narration.status !== "running" ||
+          narration.startedAt === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertNarrationGenerationInputHashes(
+          narration.inputHashes as DagNarrationGenerationInputHashes,
+        );
+        assertNarrationCheckpointMatchesInput(
+          checkpoint,
+          narration.inputHashes as DagNarrationGenerationInputHashes,
+        );
+        const previous = assertNarrationGenerationCheckpoint(
+          narration.checkpoint,
+        );
+        if (previous.generationId !== checkpoint.generationId) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (equalJson(previous, checkpoint)) {
+          return document;
+        }
+        const updatedAt = terminalTimestamp(this.now(), narration.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === narration.id
+            ? { ...node, checkpoint: structuredClone(checkpoint) }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markNarrationSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagNarrationGenerationInputHashes,
+    checkpoint: NarrationGenerationCheckpoint,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationGenerationInputHashes(inputHashes);
+    assertNarrationCheckpointMatchesInput(checkpoint, inputHashes);
+    if (checkpoint.phase !== "downloaded" || outputs.length < 2) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    outputs.forEach(assertArtifactOutput);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        if (
+          narration.status !== "running" ||
+          narration.startedAt === undefined ||
+          !equalJson(narration.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = narration.startedAt;
+        const previous = assertNarrationGenerationCheckpoint(
+          narration.checkpoint,
+        );
+        if (previous.generationId !== checkpoint.generationId) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), startedAt);
+        const lockId = narrationLockNodeId(sourceId);
+        const draftSha = hashCanonical(checkpoint.draft);
+        let foundLock = false;
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === narration.id) {
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              inputHashes: { ...inputHashes },
+              cacheKey: hashCanonical(inputHashes),
+              outputs: outputs.map((output) => ({ ...output })),
+              attempts: node.attempts,
+              startedAt,
+              finishedAt,
+              checkpoint: structuredClone(checkpoint),
+            };
+          }
+          if (node.id === lockId) {
+            foundLock = true;
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "waiting_for_user",
+              inputHashes: { narration_draft_sha256: draftSha },
+              outputs: [],
+            };
+          }
+          return node;
+        });
+        if (!foundLock) {
+          nodes.push({
+            id: lockId,
+            type: "narration.lock",
+            version: 1,
+            scope: { projectId, sourceId },
+            dependencies: [narration.id],
+            status: "waiting_for_user",
+            executor: "human",
+            resourceClass: "human",
+            inputHashes: { narration_draft_sha256: draftSha },
+            outputs: [],
+            attempts: 0,
+            maxAttempts: 10_000,
+          });
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markNarrationFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    return this.markNarrationTerminal(
+      packagePath,
+      projectId,
+      sourceId,
+      "failed",
+      problem,
+    );
+  }
+
+  async markInterruptedNarrationSubmissions(
+    packagePath: string,
+    projectId: string,
+    sourceIds: readonly string[],
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    sourceIds.forEach(assertSourceId);
+    if (new Set(sourceIds).size !== sourceIds.length) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    assertNarrationProblem(problem, "failed");
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const requestedSourceIds = new Set(sourceIds);
+        const narrationSourceIds = new Set(
+          document.nodes
+            .filter(
+              (node) =>
+                node.type === "narration.synthesize" &&
+                node.scope.sourceId !== undefined,
+            )
+            .map((node) => node.scope.sourceId!),
+        );
+        for (const sourceId of requestedSourceIds) {
+          if (!narrationSourceIds.has(sourceId)) {
+            throw new DagStateStoreProblem("dag_state.not_found");
+          }
+        }
+        const now = this.now();
+        let changed = false;
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const sourceId = node.scope.sourceId;
+          if (
+            node.type !== "narration.synthesize" ||
+            sourceId === undefined ||
+            !requestedSourceIds.has(sourceId) ||
+            node.status !== "running" ||
+            node.startedAt === undefined
+          ) {
+            return node;
+          }
+          const checkpoint =
+            node.checkpoint === undefined
+              ? null
+              : assertNarrationGenerationCheckpoint(node.checkpoint);
+          if (checkpoint !== null && checkpoint.phase !== "submitting") {
+            return node;
+          }
+          changed = true;
+          const { checkpoint: _checkpoint, ...nodeWithoutCheckpoint } = node;
+          return {
+            ...nodeWithoutCheckpoint,
+            status: "failed",
+            outputs: [],
+            finishedAt: terminalTimestamp(now, node.startedAt),
+            problem: { ...problem },
+          };
+        });
+        if (!changed) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: now,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markNarrationCancelled(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    return this.markNarrationTerminal(
+      packagePath,
+      projectId,
+      sourceId,
+      "cancelled",
+      problem,
+    );
+  }
+
+  private async markNarrationTerminal(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    status: "failed" | "cancelled",
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationProblem(problem, status);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        if (narration.status === status) {
+          if (equalJson(narration.problem, problem)) {
+            return document;
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          narration.status !== "running" ||
+          narration.startedAt === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), narration.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === narration.id
+            ? {
+                ...node,
+                status,
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markNarrationLocked(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    output: DagArtifactOutput,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertArtifactOutput(output);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        const lock = document.nodes.find(
+          (node) => node.id === narrationLockNodeId(sourceId),
+        );
+        if (
+          narration.status !== "succeeded" ||
+          lock === undefined ||
+          lock.status !== "waiting_for_user"
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== lock.id) {
+            return node;
+          }
+          const base = withoutDerivedExecutionState(node);
+          return {
+            ...base,
+            status: "succeeded",
+            inputHashes: { ...lock.inputHashes },
+            cacheKey: hashCanonical(lock.inputHashes),
+            outputs: [{ ...output }],
+            attempts: node.attempts + 1,
+            startedAt: finishedAt,
+            finishedAt,
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async reconcileNarrationAuthority(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    authority: DagNarrationMasterAuthority | null,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    if (authority !== null) {
+      assertArtifactOutput(authority);
+      if (authority.name !== "narration_master") {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        const lock = document.nodes.find(
+          (node) => node.id === narrationLockNodeId(sourceId),
+        );
+
+        if (authority === null) {
+          if (lock?.status !== "succeeded") {
+            return document;
+          }
+          const affectedNodeIds = transitiveDependants(
+            document.nodes,
+            narration.id,
+          );
+          const nodes = document.nodes.map((node): DagStateNode => {
+            if (!affectedNodeIds.has(node.id)) {
+              return node;
+            }
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "stale",
+              outputs: [],
+            };
+          });
+          const pendingInteractions = document.pendingInteractions.filter(
+            ({ nodeId }) => !affectedNodeIds.has(nodeId),
+          );
+          const next = assertDagStateDocument({
+            ...document,
+            revision: nextRevision(document.revision),
+            updatedAt: this.now(),
+            nodes,
+            pendingInteractions,
+          });
+          await atomicReplaceFile(
+            await stateDocumentPath(packagePath),
+            serializeDagState(next),
+            serializeDagState(document),
+          );
+          return next;
+        }
+
+        if (
+          narration.status !== "succeeded" ||
+          lock === undefined ||
+          !["waiting_for_user", "succeeded"].includes(lock.status)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          lock.status === "succeeded" &&
+          lock.outputs.length === 1 &&
+          equalJson(lock.outputs[0], authority)
+        ) {
+          return document;
+        }
+        const finishedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== lock.id) {
+            return node;
+          }
+          const base = withoutDerivedExecutionState(node);
+          return {
+            ...base,
+            status: "succeeded",
+            cacheKey: hashCanonical(lock.inputHashes),
+            outputs: [{ ...authority }],
+            attempts:
+              lock.status === "waiting_for_user"
+                ? lock.attempts + 1
+                : lock.attempts,
+            startedAt:
+              lock.status === "waiting_for_user"
+                ? finishedAt
+                : lock.startedAt ?? finishedAt,
+            finishedAt,
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== lock.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async invalidateScriptAnalysis(
     packagePath: string,
     projectId: string,
@@ -593,6 +1247,67 @@ export class DagStateStore {
     return this.invalidateScriptAnalyses(packagePath, projectId, [
       { sourceId, sourceHash: currentSourceHash },
     ]);
+  }
+
+  async invalidateScriptAnalysisDependants(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          (node) =>
+            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        );
+        if (analysis === undefined) {
+          throw new DagStateStoreProblem("dag_state.not_found");
+        }
+        const affectedNodeIds = transitiveDependants(
+          document.nodes,
+          analysis.id,
+        );
+        affectedNodeIds.delete(analysis.id);
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (!affectedNodeIds.has(node.id)) {
+            return node;
+          }
+          const base = withoutDerivedExecutionState(node);
+          return {
+            ...base,
+            status: "stale",
+            inputHashes: {},
+            outputs: [],
+          };
+        });
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => !affectedNodeIds.has(nodeId),
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: this.now(),
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
   }
 
   async invalidateScriptAnalyses(
@@ -874,6 +1589,36 @@ function assertNodeExecutionState(node: DagStateNode): void {
   ) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
+  if (node.type === "narration.synthesize") {
+    if (node.status === "running" || node.status === "succeeded") {
+      const checkpoint = validateNarrationCheckpoint(node.checkpoint);
+      try {
+        assertNarrationGenerationInputHashes(
+          node.inputHashes as DagNarrationGenerationInputHashes,
+        );
+        assertNarrationCheckpointMatchesInput(
+          checkpoint,
+          node.inputHashes as DagNarrationGenerationInputHashes,
+        );
+      } catch {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+      if (
+        (node.status === "running" && checkpoint.phase === "downloaded") ||
+        (node.status === "succeeded" && checkpoint.phase !== "downloaded")
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (
+      node.checkpoint !== undefined &&
+      node.status !== "failed" &&
+      node.status !== "cancelled"
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
 }
 
 function assertNodeScopes(nodes: readonly DagStateNode[]): void {
@@ -913,6 +1658,17 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
         node.id !== narrationNodeId(sourceId) ||
         node.dependencies.length !== 1 ||
         node.dependencies[0] !== analysisNodeId(sourceId)
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "narration.lock") {
+      if (
+        sourceId === undefined ||
+        node.id !== narrationLockNodeId(sourceId) ||
+        node.dependencies.length !== 1 ||
+        node.dependencies[0] !== narrationNodeId(sourceId) ||
+        node.executor !== "human" ||
+        node.resourceClass !== "human"
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
@@ -1066,6 +1822,45 @@ function assertNarrationInvalidationInputHashes(
   }
 }
 
+function assertNarrationGenerationInputHashes(
+  value: DagNarrationGenerationInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== narrationGenerationInputKeys.length ||
+    keys.some((key, index) => key !== narrationGenerationInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertNarrationCheckpointMatchesInput(
+  checkpoint: NarrationGenerationCheckpoint,
+  inputHashes: DagNarrationGenerationInputHashes,
+): void {
+  const validated = validateNarrationCheckpoint(checkpoint);
+  if (
+    validated.sourceSha256 !== inputHashes.source_sha256 ||
+    validated.analysisSha256 !== inputHashes.analysis_sha256 ||
+    validated.spokenTextSha256 !== inputHashes.narration_text_sha256 ||
+    validated.configurationSha256 !==
+      inputHashes.narration_configuration_sha256
+  ) {
+    throw new DagStateStoreProblem("dag_state.conflict");
+  }
+}
+
+function validateNarrationCheckpoint(
+  value: unknown,
+): NarrationGenerationCheckpoint {
+  try {
+    return assertNarrationGenerationCheckpoint(value);
+  } catch {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
 function assertScriptAnalysisProblem(problem: DagStateProblem): void {
   const expectedMessageKey =
     problem !== null &&
@@ -1087,6 +1882,33 @@ function assertScriptAnalysisProblem(problem: DagStateProblem): void {
     expectedMessageKey === undefined ||
     typeof problem.messageKey !== "string" ||
     expectedMessageKey !== problem.messageKey ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean"
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertNarrationProblem(
+  problem: DagStateProblem,
+  status: "failed" | "cancelled",
+): void {
+  const expectedMessageKey =
+    status === "cancelled" ? "narration.cancelled" : "narration.failed";
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    !equalJson(Object.keys(problem).sort(compareCodeUnits), [
+      "code",
+      "messageKey",
+      "retryable",
+      "severity",
+    ]) ||
+    typeof problem.code !== "string" ||
+    !/^narration\.[a-z0-9_]{1,96}$/u.test(problem.code) ||
+    problem.messageKey !== expectedMessageKey ||
     problem.severity !== "error" ||
     typeof problem.retryable !== "boolean"
   ) {
@@ -1175,6 +1997,25 @@ function charactersNodeId(sourceId: string): string {
 
 function narrationNodeId(sourceId: string): string {
   return `node_narration_synthesize_${sourceId}`;
+}
+
+function narrationLockNodeId(sourceId: string): string {
+  return `node_narration_lock_${sourceId}`;
+}
+
+function narrationSynthesisNode(
+  document: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const narration = document.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === sourceId,
+  );
+  if (narration === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return narration;
 }
 
 async function withDagStateMutation<T>(

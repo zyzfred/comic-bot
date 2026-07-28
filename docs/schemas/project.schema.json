@@ -71,7 +71,10 @@
             "paragraph": { "type": "number", "minimum": 0, "maximum": 5, "default": 0.1 }
           }
         },
-        "pronunciationLexiconPath": { "type": "string" }
+        "pronunciationLexiconPath": {
+          "type": "string",
+          "pattern": "^sources/narration/pronunciation-lexicon\\.[a-f0-9]{64}\\.json$"
+        }
       }
     },
     "imageGeneration": {
@@ -134,7 +137,9 @@
         "analysisCacheKey": ["analysisPath", "analysisConfigurationKey"],
         "analysisConfigurationKey": ["analysisPath", "analysisCacheKey"],
         "narrationOverridePath": ["narrationOverrideSha256"],
-        "narrationOverrideSha256": ["narrationOverridePath"]
+        "narrationOverrideSha256": ["narrationOverridePath"],
+        "narrationMasterPath": ["narrationMasterSha256"],
+        "narrationMasterSha256": ["narrationMasterPath"]
       },
       "required": ["id", "relativePath", "originalFilename", "sha256", "importedAt"],
       "properties": {
@@ -164,7 +169,13 @@
           "maxLength": 304,
           "pattern": "^sources/narration/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.txt$"
         },
-        "narrationOverrideSha256": { "$ref": "#/$defs/sha256" }
+        "narrationOverrideSha256": { "$ref": "#/$defs/sha256" },
+        "narrationMasterPath": {
+          "type": "string",
+          "maxLength": 320,
+          "pattern": "^sources/narration/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.master\\.json$"
+        },
+        "narrationMasterSha256": { "$ref": "#/$defs/sha256" }
       }
     },
     "episodeRef": {

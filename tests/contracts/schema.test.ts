@@ -45,7 +45,8 @@ const schemaValidNonDefaultProject = {
       interSentence: 0.5,
       paragraph: 1
     },
-    pronunciationLexiconPath: "sources/pronunciation.json"
+    pronunciationLexiconPath:
+      `sources/narration/pronunciation-lexicon.${"8".repeat(64)}.json`
   },
   imageGeneration: {
     provider: "jimeng_chrome",
@@ -70,7 +71,11 @@ const schemaValidNonDefaultProject = {
       narrationOverridePath:
         `sources/narration/source_contract.${"a".repeat(64)}.` +
         `${"e".repeat(64)}.txt`,
-      narrationOverrideSha256: "e".repeat(64)
+      narrationOverrideSha256: "e".repeat(64),
+      narrationMasterPath:
+        `sources/narration/source_contract.${"a".repeat(64)}.` +
+        `${"f".repeat(64)}.master.json`,
+      narrationMasterSha256: "f".repeat(64)
     }
   ],
   episodes: [
@@ -145,6 +150,26 @@ test("every JSON Schema compiles and the published examples validate", async () 
     const value: unknown = JSON.parse(await readFile(example.path, "utf8"));
     expect(validate?.(value), JSON.stringify(validate?.errors)).toBe(true);
   }
+});
+
+test("the pronunciation lexicon Schema accepts its portable document and rejects provider-shaped entries", async () => {
+  const schema = JSON.parse(
+    await readFile("docs/schemas/pronunciation-lexicon.schema.json", "utf8")
+  ) as object;
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  const validate = ajv.compile(schema);
+  const document = {
+    schemaVersion: 1,
+    entries: [{ term: "韩立", pronunciation: "han2 li4" }]
+  };
+
+  expect(validate(document), JSON.stringify(validate.errors)).toBe(true);
+  expect(
+    validate({
+      ...document,
+      entries: [{ term: "韩立", pronunciation: "han2 li4", tone: true }]
+    })
+  ).toBe(false);
 });
 
 test("DAG state accepts every resource class declared by the production DAG", async () => {
@@ -223,6 +248,26 @@ test.each([
   }
 );
 
+test("the Project accepts only the pronunciation lexicon content-addressed location", async () => {
+  const projectSchema = JSON.parse(
+    await readFile("docs/schemas/project.schema.json", "utf8")
+  ) as object;
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  addFormats(ajv);
+  const validate = ajv.compile(projectSchema);
+  const document = structuredClone(schemaValidNonDefaultProject);
+
+  expect(validate(document), JSON.stringify(validate.errors)).toBe(true);
+  expect(() => assertProjectDocument(document)).not.toThrow();
+
+  document.narration.pronunciationLexiconPath = "sources/pronunciation.json";
+
+  expect(validate(document)).toBe(false);
+  expect(() => assertProjectDocument(document)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" })
+  );
+});
+
 test.each([
   [
     "duplicate Source IDs",
@@ -257,6 +302,20 @@ test.each([
       document.sources[0]!.narrationOverridePath =
         `sources/narration/source_contract.${"f".repeat(64)}.` +
         `${document.sources[0]!.narrationOverrideSha256}.txt`;
+    }
+  ],
+  [
+    "an unpaired Narration Master checksum",
+    (document: ProjectManifest) => {
+      delete document.sources[0]!.narrationMasterPath;
+    }
+  ],
+  [
+    "a Narration Master path for a different Source revision",
+    (document: ProjectManifest) => {
+      document.sources[0]!.narrationMasterPath =
+        `sources/narration/source_contract.${"9".repeat(64)}.` +
+        `${document.sources[0]!.narrationMasterSha256}.master.json`;
     }
   ],
   [

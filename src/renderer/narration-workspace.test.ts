@@ -1,0 +1,647 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test, vi } from "vitest";
+
+import {
+  NarrationWorkspace,
+  runWithNarrationMasterGuard,
+  type NarrationWorkspaceProps,
+  type NarrationWorkspaceSettings,
+} from "./narration-workspace";
+import type { SourceNarrationSnapshot } from "../shared/narration-production-contract";
+
+const settings: NarrationWorkspaceSettings = {
+  voiceId: "Chinese (Mandarin)_Gentleman",
+  voiceGender: "male",
+  preferredCharactersPerMinute: 320,
+  pausesSeconds: {
+    intraSentence: 0.1,
+    interSentence: 0.1,
+    paragraph: 0.1,
+  },
+  pronunciationDictionary: [],
+};
+
+const providerSettings: SourceNarrationSnapshot["settings"] = {
+  provider: "minimax",
+  model: "speech-fixture",
+  voice: { id: settings.voiceId, gender: settings.voiceGender },
+  preferredCharactersPerMinute: 320,
+  charactersPerMinute: 320,
+  pausesSeconds: settings.pausesSeconds,
+  audio: {
+    format: "mp3",
+    mediaType: "audio/mpeg",
+    sampleRateHz: 32_000,
+    bitrateBitsPerSecond: 128_000,
+    channels: 1,
+  },
+};
+
+function snapshot(
+  overrides: Partial<SourceNarrationSnapshot> = {},
+): SourceNarrationSnapshot {
+  return {
+    sourceId: "source_fixture",
+    status: "ready",
+    draftReview: null,
+    pronunciationDictionary: [],
+    settings: providerSettings,
+    estimatedDurationSeconds: 334,
+    usedFallback: false,
+    manualPaddingGap: null,
+    master: null,
+    problem: null,
+    preview: { status: "idle" },
+    ...overrides,
+  };
+}
+
+test("an edited pronunciation dictionary can be saved explicitly and will auto-save before synthesis", () => {
+  const markup = renderWorkspace({
+    settings: {
+      ...settings,
+      pronunciationDictionary: [
+        { term: "韩立", pronunciation: "han2 li4" },
+      ],
+    },
+    pronunciationDictionaryDirty: true,
+    onSavePronunciationDictionary: vi.fn(),
+  });
+
+  expect(markup).toContain(
+    "词典保存在项目中，试听和生成前会自动保存。",
+  );
+  expect(markup).toContain(">保存词典<");
+  expect(markup).toMatch(
+    /class="button button-secondary narration-pronunciation-save" type="button">/u,
+  );
+});
+
+function renderWorkspace(
+  overrides: Partial<NarrationWorkspaceProps> = {},
+): string {
+  const noop = vi.fn();
+  return renderToStaticMarkup(
+    createElement(NarrationWorkspace, {
+      snapshot: snapshot(),
+      settings,
+      onChangeSettings: noop,
+      onPreview: noop,
+      onGenerate: noop,
+      onCancel: noop,
+      onRetry: noop,
+      onLock: noop,
+      onConfirmLockedMasterInvalidation: () => true,
+      ...overrides,
+    }),
+  );
+}
+
+test("the narration workspace exposes the default voice, target rate, pauses, preview and generation", () => {
+  const markup = renderWorkspace({
+    sourceOptions: [
+      { id: "source_fixture", label: "第一集.txt" },
+      { id: "source_second", label: "第二集.txt" },
+    ],
+    selectedSourceId: "source_fixture",
+    onSelectSource: vi.fn(),
+  });
+
+  expect(markup).toContain('role="region"');
+  expect(markup).toContain('aria-label="旁白工作区"');
+  expect(markup).toContain('aria-label="源剧本"');
+  expect(markup).toContain("第一集.txt");
+  expect(markup).toContain("第二集.txt");
+  expect(markup).toContain("男声（默认）");
+  expect(markup).toContain("女声");
+  expect(markup).toContain(
+    '<option value="Chinese (Mandarin)_Gentleman" selected="">男声（默认）</option>',
+  );
+  expect(markup).toContain('value="320"');
+  expect(markup.match(/value="0\.1"/gu)).toHaveLength(3);
+  expect(markup).toContain("预计 5 分 34 秒");
+  expect(markup).toContain(">生成试听<");
+  expect(markup).toContain(">生成旁白<");
+});
+
+test("formal audio replaces the estimate with duration derived from its 30 fps authority", () => {
+  const draftMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "ready_to_lock",
+      estimatedDurationSeconds: 334,
+      draftReview: {
+        generationId: "narration_generation_actual_duration",
+        durationFrames: 381,
+        mediaType: "audio/mpeg",
+        timingSegments: [],
+      },
+    }),
+  });
+  expect(draftMarkup).toContain("实际 0 分 12.7 秒");
+  expect(draftMarkup).not.toContain("预计 5 分 34 秒");
+
+  const lockedMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "locked",
+      estimatedDurationSeconds: 334,
+      master: {
+        schemaVersion: 1,
+        id: "narration_master_actual_duration",
+        projectId: "project_fixture",
+        sourceId: "source_fixture",
+        spokenTextSha256: "a".repeat(64),
+        lockedAt: "2026-07-28T00:00:00.000Z",
+        fps: 30,
+        durationFrames: 300,
+        provider: "minimax",
+        model: "speech-fixture",
+        voice: { id: settings.voiceId, gender: settings.voiceGender },
+        charactersPerMinute: 320,
+        pausesSeconds: settings.pausesSeconds,
+        audio: {
+          path: "narration/source_fixture/master.mp3",
+          sha256: "b".repeat(64),
+          mediaType: "audio/mpeg",
+          format: "mp3",
+          sampleRateHz: 32_000,
+          channels: 1,
+        },
+        timestamps: {
+          path: "narration/source_fixture/timestamps.json",
+          sha256: "c".repeat(64),
+          format: "normalized_frames_v1",
+          segments: [],
+        },
+      },
+    }),
+  });
+  expect(lockedMarkup).toContain("实际 0 分 10 秒");
+  expect(lockedMarkup).not.toContain("预计 5 分 34 秒");
+});
+
+test("the fallback rate and Manual Padding Gap remain visible without blocking production", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "ready_to_lock",
+      settings: { ...providerSettings, charactersPerMinute: 300 },
+      usedFallback: true,
+      manualPaddingGap: {
+        durationFrames: 381,
+        durationSeconds: 12.7,
+        blocksProduction: false,
+      },
+    }),
+  });
+
+  expect(markup).toContain("已降至每分钟 300 字");
+  expect(markup).toContain("本次生成：每分钟 300 字");
+  expect(markup).toContain('aria-label="人工补时缺口"');
+  expect(markup).toContain('data-blocks-production="false"');
+  expect(markup).toContain("仍需人工补足 12.7 秒");
+  expect(markup).toContain("可以继续后续制作，并在剪辑时补足。");
+  expect(markup).toContain(">锁定旁白<");
+});
+
+test("a ready draft whose local rate changed needs regeneration instead of offering lock", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({ status: "ready_to_lock" }),
+    settings: { ...settings, preferredCharactersPerMinute: 360 },
+  });
+
+  expect(markup).toContain("设置已更改，需要重新生成");
+  expect(markup).toContain(">生成旁白<");
+  expect(markup).not.toContain(">锁定旁白<");
+});
+
+test("restoring the voice and pauses that produced a ready draft restores lock", () => {
+  const readyDraft = snapshot({ status: "ready_to_lock" });
+  const changedMarkup = renderWorkspace({
+    snapshot: readyDraft,
+    settings: {
+      ...settings,
+      voiceId: "Chinese (Mandarin)_Mature_Woman",
+      voiceGender: "female",
+      pausesSeconds: { ...settings.pausesSeconds, paragraph: 0.8 },
+    },
+  });
+
+  expect(changedMarkup).toContain("设置已更改，需要重新生成");
+  expect(changedMarkup).not.toContain(">锁定旁白<");
+
+  const restoredMarkup = renderWorkspace({
+    snapshot: readyDraft,
+    settings,
+  });
+  expect(restoredMarkup).not.toContain("设置已更改，需要重新生成");
+  expect(restoredMarkup).toContain(">锁定旁白<");
+});
+
+test("adding or removing a pronunciation entry makes a ready draft stale until the generated dictionary is restored", () => {
+  const generatedDictionary = [
+    { term: "韩立", pronunciation: "han2 li4" },
+  ];
+  const readyDraft = snapshot({
+    status: "ready_to_lock",
+    settings: {
+      ...providerSettings,
+      pronunciationDictionary: generatedDictionary,
+    },
+  });
+
+  const addedMarkup = renderWorkspace({
+    snapshot: readyDraft,
+    settings: {
+      ...settings,
+      pronunciationDictionary: [
+        ...generatedDictionary,
+        { term: "掌天瓶", pronunciation: "zhang3 tian1 ping2" },
+      ],
+    },
+  });
+  expect(addedMarkup).toContain("发音词典");
+  expect(addedMarkup).toContain('value="韩立"');
+  expect(addedMarkup).toContain('value="han2 li4"');
+  expect(addedMarkup).toContain('maxLength="100"');
+  expect(addedMarkup).toContain('maxLength="200"');
+  expect(addedMarkup).toContain(">添加词条<");
+  expect(addedMarkup).toContain(">删除<");
+  expect(addedMarkup).toContain("设置已更改，需要重新生成");
+  expect(addedMarkup).not.toContain(">锁定旁白<");
+
+  const removedMarkup = renderWorkspace({
+    snapshot: readyDraft,
+    settings: { ...settings, pronunciationDictionary: [] },
+  });
+  expect(removedMarkup).toContain("设置已更改，需要重新生成");
+  expect(removedMarkup).not.toContain(">锁定旁白<");
+
+  const restoredMarkup = renderWorkspace({
+    snapshot: readyDraft,
+    settings: { ...settings, pronunciationDictionary: generatedDictionary },
+  });
+  expect(restoredMarkup).not.toContain("设置已更改，需要重新生成");
+  expect(restoredMarkup).toContain(">锁定旁白<");
+});
+
+test("the pronunciation dictionary stops adding entries at the 200-entry boundary", () => {
+  const pronunciationDictionary = Array.from({ length: 200 }, (_, index) => ({
+    term: `词语${index}`,
+    pronunciation: `du2 yin1 ${index}`,
+  }));
+  const markup = renderWorkspace({
+    settings: { ...settings, pronunciationDictionary },
+  });
+
+  expect(markup).toContain("200 条");
+  expect(markup).toContain("已达到 200 条上限。");
+  expect(markup).toMatch(
+    /<button class="button button-secondary narration-pronunciation-add" type="button" disabled="">添加词条<\/button>/u,
+  );
+});
+
+test("a locked master renders real sentence timing as a visual track and an accessible list", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "locked",
+      master: {
+        schemaVersion: 1,
+        id: "narration_master_fixture",
+        projectId: "project_fixture",
+        sourceId: "source_fixture",
+        spokenTextSha256: "a".repeat(64),
+        lockedAt: "2026-07-28T00:00:00.000Z",
+        fps: 30,
+        durationFrames: 300,
+        provider: "minimax",
+        model: "speech-fixture",
+        voice: { id: settings.voiceId, gender: settings.voiceGender },
+        charactersPerMinute: 320,
+        pausesSeconds: settings.pausesSeconds,
+        audio: {
+          path: "narration/source_fixture/master.mp3",
+          sha256: "b".repeat(64),
+          mediaType: "audio/mpeg",
+          format: "mp3",
+          sampleRateHz: 32_000,
+          channels: 1,
+        },
+        timestamps: {
+          path: "narration/source_fixture/timestamps.json",
+          sha256: "c".repeat(64),
+          format: "normalized_frames_v1",
+          segments: [
+            {
+              id: "narration_timing_first",
+              text: "天地初开。",
+              startFrame: 0,
+              endFrame: 90,
+            },
+            {
+              id: "narration_timing_second",
+              text: "少年醒来。",
+              startFrame: 120,
+              endFrame: 300,
+            },
+          ],
+        },
+      },
+    }),
+  });
+
+  expect(markup).toContain('aria-label="句段时间"');
+  expect(markup).toContain("天地初开。");
+  expect(markup).toContain("0:00.0 至 0:03.0");
+  expect(markup).toContain("少年醒来。");
+  expect(markup).toContain("0:04.0 至 0:10.0");
+  expect(markup).toContain("left:40%;width:60%");
+});
+
+test("a generated formal draft renders its decoded amplitude envelope on the sentence timing axis", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "ready_to_lock",
+      draftReview: {
+        generationId: "narration_generation_review_fixture",
+        durationFrames: 300,
+        mediaType: "audio/mpeg",
+        timingSegments: [
+          {
+            id: "narration_timing_review_first",
+            text: "先听完整旁白。",
+            startFrame: 0,
+            endFrame: 120,
+          },
+          {
+            id: "narration_timing_review_second",
+            text: "确认后再锁定。",
+            startFrame: 150,
+            endFrame: 300,
+          },
+        ],
+      },
+    }),
+    draftAudioUrl:
+      "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    draftAudioEnvelope: [0, 0.25, 1, 0.5],
+  });
+
+  expect(markup).toContain('aria-label="正式旁白审听"');
+  expect(markup).toContain(
+    'src="static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+  );
+  expect(markup).toContain('class="narration-waveform"');
+  expect(markup).toContain('role="img"');
+  expect(markup).toContain('aria-label="正式旁白波形"');
+  expect(markup).toContain('data-amplitude="0.25"');
+  expect(markup).toContain('data-amplitude="1"');
+  expect(markup).toContain('class="narration-waveform-segments"');
+  expect(markup).toContain("left:0%;width:40%");
+  expect(markup).toContain("left:50%;width:50%");
+  expect(markup).toContain('aria-label="句段时间"');
+  expect(markup).toContain("先听完整旁白。");
+  expect(markup).toContain("0:00.0 至 0:04.0");
+  expect(markup).toContain("确认后再锁定。");
+  expect(markup).toContain(">锁定旁白<");
+  expect(markup).not.toContain("锁定旁白后显示句段时间");
+});
+
+test("a running generation exposes calm progress and one cancellation action", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({ status: "processing" }),
+  });
+
+  expect(markup).toContain('aria-busy="true"');
+  expect(markup).toContain("正在生成旁白…");
+  expect(markup).toContain(">取消<");
+  expect(markup).not.toContain(">锁定旁白<");
+  expect(markup).not.toContain(">生成旁白<");
+});
+
+test("preview progress, playback and failure each have an accessible status", () => {
+  const runningMarkup = renderWorkspace({
+    snapshot: snapshot({ preview: { status: "generating" } }),
+  });
+  expect(runningMarkup).toContain('role="progressbar"');
+  expect(runningMarkup).toContain('aria-label="旁白试听进度"');
+  expect(runningMarkup).toContain("正在生成试听…");
+  expect(runningMarkup).toContain(">取消<");
+  expect(runningMarkup).not.toContain(">生成旁白<");
+
+  const readyMarkup = renderWorkspace({
+    snapshot: snapshot({
+      preview: {
+        status: "ready",
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 9_000,
+      },
+    }),
+    previewUrl: "blob:narration-preview-fixture",
+  });
+  expect(readyMarkup).toContain("试听已生成");
+  expect(readyMarkup).toContain('aria-label="旁白试听"');
+  expect(readyMarkup).toContain('src="blob:narration-preview-fixture"');
+
+  const failedMarkup = renderWorkspace({
+    snapshot: snapshot({
+      preview: {
+        status: "failed",
+        problem: { code: "preview.private_failure", retryable: true },
+      },
+    }),
+  });
+  expect(failedMarkup).toContain("试听未生成");
+  expect(failedMarkup).toContain(
+    "请检查声音设置或网络连接，然后再试一次。",
+  );
+  expect(failedMarkup).not.toContain("preview.private_failure");
+
+  const timedOutMarkup = renderWorkspace({
+    snapshot: snapshot({
+      preview: {
+        status: "failed",
+        problem: { code: "narration.preview_timed_out", retryable: true },
+      },
+    }),
+  });
+  expect(timedOutMarkup).toContain("试听生成超时");
+  expect(timedOutMarkup).toContain(
+    "MiniMax 未在预期时间内返回。请再试一次。",
+  );
+  expect(timedOutMarkup).toContain(">再试一次<");
+  expect(timedOutMarkup).not.toContain("narration.preview_timed_out");
+});
+
+test("a failed generation offers retry copy without exposing its raw problem code", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code: "provider.private_failure", retryable: true },
+    }),
+  });
+
+  expect(markup).toContain('role="alert"');
+  expect(markup).toContain("旁白生成未完成");
+  expect(markup).toContain(">再试一次<");
+  expect(markup).not.toContain("provider.private_failure");
+});
+
+test("stable credential and output problems use specific Chinese recovery copy", () => {
+  const credentialMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code: "narration.credentials_rejected", retryable: false },
+    }),
+    onOpenSettings: vi.fn(),
+  });
+  expect(credentialMarkup).toContain("无法使用 MiniMax");
+  expect(credentialMarkup).toContain("请检查 MiniMax API 密钥，然后再试一次。");
+  expect(credentialMarkup).toContain(">打开设置<");
+  expect(credentialMarkup).not.toContain(">再试一次<");
+  expect(credentialMarkup).not.toContain("narration.credentials_rejected");
+
+  const outputMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code: "narration.artifact_invalid", retryable: false },
+    }),
+  });
+  expect(outputMarkup).toContain("旁白文件无法使用");
+  expect(outputMarkup).toContain("MiniMax 返回的文件不完整。");
+  expect(outputMarkup).not.toContain(">再试一次<");
+  expect(outputMarkup).not.toContain("narration.artifact_invalid");
+});
+
+test("a recoverable lock problem reloads the snapshot instead of exposing an internal code", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({ status: "ready_to_lock" }),
+    problemCode: "narration.lock_failed",
+  });
+
+  expect(markup).toContain("无法锁定旁白");
+  expect(markup).toContain("生成结果仍保留。请重新载入后再试一次。");
+  expect(markup).toContain(">重新载入<");
+  expect(markup).not.toContain("narration.lock_failed");
+});
+
+test("a settings invalidation failure says the locked authority was preserved", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "locked",
+      master: {
+        schemaVersion: 1,
+        id: "narration_master_fixture",
+        projectId: "project_fixture",
+        sourceId: "source_fixture",
+        spokenTextSha256: "a".repeat(64),
+        lockedAt: "2026-07-28T00:00:00.000Z",
+        fps: 30,
+        durationFrames: 300,
+        provider: "minimax",
+        model: "speech-fixture",
+        voice: { id: settings.voiceId, gender: settings.voiceGender },
+        charactersPerMinute: 320,
+        pausesSeconds: settings.pausesSeconds,
+        audio: {
+          path: "narration/source_fixture/master.mp3",
+          sha256: "b".repeat(64),
+          mediaType: "audio/mpeg",
+          format: "mp3",
+          sampleRateHz: 32_000,
+          channels: 1,
+        },
+        timestamps: {
+          path: "narration/source_fixture/timestamps.json",
+          sha256: "c".repeat(64),
+          format: "normalized_frames_v1",
+          segments: [],
+        },
+      },
+    }),
+    problemCode: "narration.invalidation_failed",
+  });
+
+  expect(markup).toContain("无法修改旁白设置");
+  expect(markup).toContain("当前旁白母版仍保留。请重新载入后再试一次。");
+  expect(markup).toContain("重新载入");
+  expect(markup).not.toContain("narration.invalidation_failed");
+});
+
+test("an unsynced Project revision blocks narration commands while keeping reload available", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({ status: "stale", master: null }),
+    problemCode: "narration.project_reload_required",
+    recoveryOnly: true,
+  });
+
+  expect(markup).toContain("项目状态需要重新载入");
+  expect(markup).toContain(
+    "旁白设置已更新，但项目版本尚未同步。重新载入后可继续操作。",
+  );
+  expect(markup).toMatch(
+    /<select[^>]*disabled=""[^>]*>[\s\S]*Chinese \(Mandarin\)_Gentleman/u,
+  );
+  expect(markup).toMatch(
+    /<button class="button button-secondary" type="button" disabled="">生成试听<\/button>/u,
+  );
+  expect(markup).toMatch(
+    /<button class="button button-primary" type="button" disabled="">生成旁白<\/button>/u,
+  );
+  expect(markup).toContain(
+    '<button class="button button-secondary problem-action" type="button">重新载入</button>',
+  );
+});
+
+test("a query failure remains visible even before a narration snapshot is available", () => {
+  const markup = renderWorkspace({
+    snapshot: null,
+    problemCode: "source.narration_failed",
+  });
+
+  expect(markup).toContain('role="alert"');
+  expect(markup).toContain("无法读取旁白状态");
+  expect(markup).toContain("已有内容不会更改。请重新载入。");
+  expect(markup).toContain(">重新载入<");
+  expect(markup).not.toContain("source.narration_failed");
+});
+
+test("locked-master changes run only after the parent confirmation callback approves invalidation", async () => {
+  const action = vi.fn();
+  const rejectInvalidation = vi.fn().mockResolvedValue(false);
+
+  await expect(
+    runWithNarrationMasterGuard(
+      true,
+      "generate",
+      rejectInvalidation,
+      action,
+    ),
+  ).resolves.toBe(false);
+  expect(rejectInvalidation).toHaveBeenCalledWith("generate");
+  expect(action).not.toHaveBeenCalled();
+
+  const confirmInvalidation = vi.fn().mockResolvedValue(true);
+  await expect(
+    runWithNarrationMasterGuard(
+      true,
+      "settings",
+      confirmInvalidation,
+      action,
+    ),
+  ).resolves.toBe(true);
+  expect(confirmInvalidation).toHaveBeenCalledWith("settings");
+  expect(action).toHaveBeenLastCalledWith({
+    confirmLockedMasterInvalidation: true,
+  });
+
+  await runWithNarrationMasterGuard(
+    false,
+    "retry",
+    confirmInvalidation,
+    action,
+  );
+  expect(confirmInvalidation).toHaveBeenCalledTimes(1);
+  expect(action).toHaveBeenLastCalledWith({
+    confirmLockedMasterInvalidation: false,
+  });
+});

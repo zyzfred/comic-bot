@@ -20,6 +20,34 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.chooseAndReplaceSourceScript, request),
   saveSourceNarration: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceNarrationSave, request),
+  getSourceNarration: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarration, request),
+  getNarrationPreviewAudio: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationPreviewAudio, request),
+  getNarrationDraftAudio: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationDraftAudio, request),
+  releaseNarrationAudio: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationAudioRelease, request),
+  getPronunciationLexicon: () =>
+    ipcRenderer.invoke(desktopChannels.projectPronunciationLexicon),
+  savePronunciationLexicon: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.projectPronunciationLexiconSave,
+      request
+    ),
+  previewNarration: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationPreview, request),
+  generateNarration: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationGenerate, request),
+  cancelNarration: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationCancel, request),
+  lockNarration: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationLock, request),
+  invalidateNarrationMaster: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.sourceNarrationMasterInvalidate,
+      request
+    ),
   getProjectSources: () => ipcRenderer.invoke(desktopChannels.projectSources),
   getSourceAnalysis: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceAnalysis, request),

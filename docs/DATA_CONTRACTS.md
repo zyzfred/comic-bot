@@ -24,7 +24,10 @@ ProjectName.staticcomic/
 │   ├── analysis/
 │   │   └── source_<id>.<cache-key>.<content-sha256>.analysis.json
 │   └── narration/
-│       └── source_<id>.<source-sha256>.<override-sha256>.txt
+│       ├── source_<id>.<source-sha256>.<override-sha256>.txt
+│       ├── narration_generation_<id>.audio.mp3
+│       ├── narration_generation_<id>.timestamps.json
+│       └── source_<id>.<source-sha256>.<master-sha256>.master.json
 ├── characters/
 │   ├── designs.json
 │   └── references/
@@ -113,6 +116,7 @@ flowchart LR
 
 - `project.schema.json` — Project configuration and manifest.
 - `script-analysis.schema.json` — Agent extraction from one Source Script.
+- `narration-master.schema.json` — explicitly locked source-level narration authority.
 - `character-designs.schema.json` — protagonists, protagonist states, and Text Identities.
 - `timeline.schema.json` — authoritative edit.
 - `beat-map.schema.json` — local BGM analysis.
@@ -147,7 +151,18 @@ flowchart LR
 - Imported Source revisions, analysis results, and user narration overrides are immutable, content-addressed artifacts. `project.json` atomically changes the active reference; failed writes leave the previous reference and bytes intact. Replacing a Source removes the active override reference without deleting old artifact bytes.
 - Kimi satisfies the Adapter contract in tests only. The product runtime resolver rejects Kimi batch execution until a stage-only operating-system sandbox, isolated Kimi home, and global MCP isolation are available.
 
-## 8. Migration
+## 8. Narration production and authority
+
+- Narration generation is source-scoped. A provider task checkpoint contains only source/analysis/text/configuration hashes, the provider task/file IDs, normalized settings, and content-addressed draft references. Normalized settings preserve both the user's `preferredCharactersPerMinute` and the effective `charactersPerMinute`, so a 300 CPM fallback never erases a custom preference. API keys, task tokens, provider URLs, raw responses, and exception text are forbidden.
+- `narration.synthesize` remains `running` while the MiniMax task is submitting, polling, or downloading. All formal narration lifecycles share the production DAG's single abortable `tts` slot. Closing the application aborts local network work but preserves a resumable polling/downloading checkpoint. Restart projects resumable tasks in one DAG scan; submitting checkpoints without a saved provider task ID are removed and marked retryably failed together in one atomic mutation instead of risking duplicate billing or per-Source rewrite amplification.
+- Provider success is not production authority. Downloaded audio and normalized sentence timings create an immutable draft; `narration.lock` then waits for explicit user approval. Only its succeeded Narration Master reference in `project.json` is authoritative.
+- A formal MiniMax download and its total decoded bundle are each limited to 64 MiB. Provider bytes are streamed to single-instance, app-profile staging, decoded in a worker, then passed Main → Utility as a SHA-256/size/media descriptor. Utility verifies the no-follow single-link file before Project persistence and always releases the staging token, including cancellation or a late response; Main applies a ten-minute abnormal-lifecycle lease. Draft and locked-Master playback use a revocable opaque media capability with Range support and credential-free CORS; Desktop IPC never returns formal audio bytes or Project paths. Renderer does not decode a formal track into full PCM and presents the bounded timing ruler unless a future trusted worker supplies an at-most-192-point derived envelope.
+- The Narration Master stores the actual audio checksum, frame-rounded duration at 30 fps, model, voice, measured CPM target, pause settings, media properties, timestamp checksum, and normalized non-overlapping frame segments.
+- A preferred 320 Chinese characters per minute that predicts less than five minutes falls back to 300 before submission. Actual downloaded duration always wins; any remaining difference to 9,000 frames is a non-blocking Manual Padding Gap.
+- A preview projection carries the exact normalized voice, preferred/effective rate, pauses, and pronunciation dictionary that produced it. Renderer state presents preview audio only while those settings still match, so a Project refresh cannot relabel stale audio with newly edited settings.
+- Changing effective spoken text, the Source Script, voice, pauses, or rate after lock requires explicit confirmation. For settings, confirmation immediately runs a revision-bound domain command before the new Renderer settings are accepted. The command atomically removes the active master reference, marks related Episodes `needs_attention`, and stales transitive DAG dependants; failure rolls the manifest back and retains both the previous settings and authority. Immutable historical bytes remain available for audit.
+
+## 9. Migration
 
 The Project Store owns migrations. Opening a newer unsupported schema is read-only and shows a clear upgrade requirement. Opening an older supported schema creates a backup of the affected document, migrates into a temporary file, validates the new version, and then atomically replaces it. Provider Adapters never migrate domain documents.
 

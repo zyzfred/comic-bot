@@ -214,7 +214,8 @@ Primary copy examples:
 
 ### Narration stage
 
-- waveform and sentence timing;
+- audio playback and sentence timing ruler;
+- a true waveform remains deferred until a trusted worker can produce a fixed, at-most-192-point envelope without decoding a full formal track in the Renderer;
 - voice, speed, and three pause settings;
 - preview controls;
 - duration compliance indicator;

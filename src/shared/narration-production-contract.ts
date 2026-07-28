@@ -1,0 +1,419 @@
+import type {
+  NarrationPausesSeconds,
+  NarrationPronunciationEntry,
+  NarrationTimingSegment,
+} from "./narration-contract";
+import { isNarrationPronunciationDictionary } from "./narration-contract";
+import type { NarrationMasterDocument } from "./narration-contract";
+import type { ManualPaddingGap } from "./narration-policy";
+
+export interface NarrationProductionSettings {
+  provider: "minimax";
+  model: string;
+  voice: {
+    id: string;
+    gender: "male" | "female";
+  };
+  preferredCharactersPerMinute: number;
+  charactersPerMinute: number;
+  pausesSeconds: NarrationPausesSeconds;
+  pronunciationDictionary?: readonly NarrationPronunciationEntry[];
+  audio: {
+    format: "mp3" | "wav" | "flac";
+    mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+    sampleRateHz: number;
+    bitrateBitsPerSecond: number;
+    channels: 1 | 2;
+  };
+}
+
+export interface NarrationDraftReference {
+  durationFrames: number;
+  audio: {
+    path: string;
+    sha256: string;
+  };
+  timestamps: {
+    path: string;
+    sha256: string;
+  };
+}
+
+export interface NarrationDraftReviewProjection {
+  generationId: string;
+  durationFrames: number;
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  timingSegments: NarrationTimingSegment[];
+}
+
+export interface NarrationGenerationCheckpoint {
+  schemaVersion: 1;
+  generationId: string;
+  phase: "submitting" | "polling" | "downloading" | "downloaded";
+  sourceSha256: string;
+  analysisSha256: string;
+  spokenTextSha256: string;
+  configurationSha256: string;
+  providerTaskId?: string;
+  providerFileId?: string;
+  settings: NarrationProductionSettings;
+  draft?: NarrationDraftReference;
+}
+
+export type SourceNarrationStatus =
+  | "not_ready"
+  | "ready"
+  | "submitting"
+  | "processing"
+  | "downloading"
+  | "ready_to_lock"
+  | "locked"
+  | "failed"
+  | "cancelled"
+  | "stale";
+
+export interface SourceNarrationSnapshot {
+  sourceId: string;
+  status: SourceNarrationStatus;
+  generationId?: string;
+  draftReview: NarrationDraftReviewProjection | null;
+  pronunciationDictionary: NarrationPronunciationEntry[];
+  settings: NarrationProductionSettings;
+  estimatedDurationSeconds: number;
+  usedFallback: boolean;
+  manualPaddingGap: ManualPaddingGap | null;
+  master: NarrationMasterDocument | null;
+  problem: { code: string; retryable: boolean } | null;
+  preview: {
+    status: "idle" | "generating" | "ready" | "failed";
+    settings?: NarrationProductionSettings;
+    mediaType?: string;
+    durationMilliseconds?: number;
+    problem?: { code: string; retryable: boolean };
+  };
+}
+
+export class NarrationCheckpointProblem extends Error {
+  constructor(readonly code = "narration.checkpoint_invalid") {
+    super(code);
+    this.name = "NarrationCheckpointProblem";
+  }
+}
+
+export class NarrationDraftReviewProblem extends Error {
+  constructor(readonly code = "narration.draft_review_invalid") {
+    super(code);
+    this.name = "NarrationDraftReviewProblem";
+  }
+}
+
+const baseCheckpointKeys = [
+  "analysisSha256",
+  "configurationSha256",
+  "generationId",
+  "phase",
+  "schemaVersion",
+  "settings",
+  "sourceSha256",
+  "spokenTextSha256",
+] as const;
+
+export function assertNarrationGenerationCheckpoint(
+  value: unknown,
+): NarrationGenerationCheckpoint {
+  if (!isRecord(value)) {
+    throw invalidCheckpoint();
+  }
+  const optionalKeys = ["draft", "providerFileId", "providerTaskId"];
+  if (
+    !hasExactKeys(value, [...baseCheckpointKeys, ...optionalKeys], true) ||
+    value.schemaVersion !== 1 ||
+    !isGenerationId(value.generationId) ||
+    !isPhase(value.phase) ||
+    !isSha256(value.sourceSha256) ||
+    !isSha256(value.analysisSha256) ||
+    !isSha256(value.spokenTextSha256) ||
+    !isSha256(value.configurationSha256) ||
+    !isNarrationProductionSettings(value.settings) ||
+    (value.providerTaskId !== undefined &&
+      !isProviderIdentifier(value.providerTaskId)) ||
+    (value.providerFileId !== undefined &&
+      !isProviderIdentifier(value.providerFileId)) ||
+    (value.draft !== undefined &&
+      !isDraftReference(value.draft, value.generationId, value.settings.audio.format))
+  ) {
+    throw invalidCheckpoint();
+  }
+
+  if (
+    (value.phase === "submitting" &&
+      (value.providerTaskId !== undefined ||
+        value.providerFileId !== undefined ||
+        value.draft !== undefined)) ||
+    (value.phase === "polling" &&
+      (value.providerTaskId === undefined || value.draft !== undefined)) ||
+    (value.phase === "downloading" &&
+      (value.providerTaskId === undefined ||
+        value.providerFileId === undefined ||
+        value.draft !== undefined)) ||
+    (value.phase === "downloaded" &&
+      (value.providerTaskId === undefined ||
+        value.providerFileId === undefined ||
+        value.draft === undefined))
+  ) {
+    throw invalidCheckpoint();
+  }
+
+  return value as unknown as NarrationGenerationCheckpoint;
+}
+
+export function assertNarrationDraftReviewProjection(
+  value: unknown,
+): NarrationDraftReviewProjection {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "durationFrames",
+      "generationId",
+      "mediaType",
+      "timingSegments",
+    ]) ||
+    !isGenerationId(value.generationId) ||
+    !Number.isSafeInteger(value.durationFrames) ||
+    (value.durationFrames as number) <= 0 ||
+    !["audio/mpeg", "audio/wav", "audio/flac"].includes(
+      value.mediaType as NarrationDraftReviewProjection["mediaType"],
+    ) ||
+    !Array.isArray(value.timingSegments) ||
+    !value.timingSegments.every(isNarrationTimingSegment)
+  ) {
+    throw new NarrationDraftReviewProblem();
+  }
+
+  const projection = value as unknown as NarrationDraftReviewProjection;
+  if (!hasValidDraftReviewTiming(projection)) {
+    throw new NarrationDraftReviewProblem();
+  }
+
+  return projection;
+}
+
+function hasValidDraftReviewTiming(
+  projection: NarrationDraftReviewProjection,
+): boolean {
+  if (
+    projection.timingSegments.length < 1 ||
+    projection.timingSegments.length > 50_000
+  ) {
+    return false;
+  }
+
+  let previousEndFrame = 0;
+  const timingIds = new Set<string>();
+  for (const segment of projection.timingSegments) {
+    if (
+      timingIds.has(segment.id) ||
+      segment.startFrame < previousEndFrame ||
+      segment.endFrame <= segment.startFrame ||
+      segment.endFrame > projection.durationFrames
+    ) {
+      return false;
+    }
+    timingIds.add(segment.id);
+    previousEndFrame = segment.endFrame;
+  }
+  return true;
+}
+
+function isNarrationTimingSegment(
+  value: unknown,
+): value is NarrationTimingSegment {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["endFrame", "id", "startFrame", "text"]) &&
+    typeof value.id === "string" &&
+    /^narration_timing_[A-Za-z0-9_-]{1,128}$/u.test(value.id) &&
+    typeof value.text === "string" &&
+    value.text.length > 0 &&
+    value.text.length <= 20_000 &&
+    Number.isSafeInteger(value.startFrame) &&
+    (value.startFrame as number) >= 0 &&
+    Number.isSafeInteger(value.endFrame) &&
+    (value.endFrame as number) >= 1
+  );
+}
+
+function isNarrationProductionSettings(
+  value: unknown,
+): value is NarrationProductionSettings {
+  const baseKeys = [
+    "audio",
+    "charactersPerMinute",
+    "model",
+    "pausesSeconds",
+    "preferredCharactersPerMinute",
+    "provider",
+    "voice",
+  ];
+  if (
+    !isRecord(value) ||
+    (!hasExactKeys(value, baseKeys) &&
+      !hasExactKeys(value, [...baseKeys, "pronunciationDictionary"])) ||
+    value.provider !== "minimax" ||
+    !isPortableText(value.model, 128) ||
+    !Number.isSafeInteger(value.preferredCharactersPerMinute) ||
+    (value.preferredCharactersPerMinute as number) < 300 ||
+    (value.preferredCharactersPerMinute as number) > 500 ||
+    !Number.isSafeInteger(value.charactersPerMinute) ||
+    (value.charactersPerMinute as number) < 300 ||
+    (value.charactersPerMinute as number) > 500 ||
+    !isRecord(value.voice) ||
+    !hasExactKeys(value.voice, ["gender", "id"]) ||
+    !isPortableText(value.voice.id, 128) ||
+    (value.voice.gender !== "male" && value.voice.gender !== "female") ||
+    !isPauses(value.pausesSeconds) ||
+    (value.pronunciationDictionary !== undefined &&
+      !isNarrationPronunciationDictionary(value.pronunciationDictionary)) ||
+    !isAudioSettings(value.audio)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isPauses(value: unknown): value is NarrationPausesSeconds {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["interSentence", "intraSentence", "paragraph"]) &&
+    isFiniteRange(value.intraSentence, 0, 3) &&
+    isFiniteRange(value.interSentence, 0, 3) &&
+    isFiniteRange(value.paragraph, 0, 5)
+  );
+}
+
+function isAudioSettings(
+  value: unknown,
+): value is NarrationProductionSettings["audio"] {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "bitrateBitsPerSecond",
+      "channels",
+      "format",
+      "mediaType",
+      "sampleRateHz",
+    ]) ||
+    !Number.isSafeInteger(value.sampleRateHz) ||
+    (value.sampleRateHz as number) < 8_000 ||
+    (value.sampleRateHz as number) > 192_000 ||
+    !Number.isSafeInteger(value.bitrateBitsPerSecond) ||
+    (value.bitrateBitsPerSecond as number) <= 0 ||
+    (value.channels !== 1 && value.channels !== 2)
+  ) {
+    return false;
+  }
+  return (
+    (value.format === "mp3" && value.mediaType === "audio/mpeg") ||
+    (value.format === "wav" && value.mediaType === "audio/wav") ||
+    (value.format === "flac" && value.mediaType === "audio/flac")
+  );
+}
+
+function isDraftReference(
+  value: unknown,
+  generationId: unknown,
+  format: NarrationProductionSettings["audio"]["format"],
+): value is NarrationDraftReference {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["audio", "durationFrames", "timestamps"]) ||
+    !Number.isSafeInteger(value.durationFrames) ||
+    (value.durationFrames as number) <= 0 ||
+    !isArtifactReference(value.audio) ||
+    !isArtifactReference(value.timestamps) ||
+    typeof generationId !== "string"
+  ) {
+    return false;
+  }
+  return (
+    value.audio.path ===
+      `sources/narration/${generationId}.audio.${format}` &&
+    value.timestamps.path ===
+      `sources/narration/${generationId}.timestamps.json`
+  );
+}
+
+function isArtifactReference(
+  value: unknown,
+): value is { path: string; sha256: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["path", "sha256"]) &&
+    typeof value.path === "string" &&
+    isSha256(value.sha256)
+  );
+}
+
+function isPhase(
+  value: unknown,
+): value is NarrationGenerationCheckpoint["phase"] {
+  return ["submitting", "polling", "downloading", "downloaded"].includes(
+    value as NarrationGenerationCheckpoint["phase"],
+  );
+}
+
+function isGenerationId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^narration_generation_[A-Za-z0-9_-]{1,128}$/u.test(value)
+  );
+}
+
+function isProviderIdentifier(value: unknown): value is string {
+  return isPortableText(value, 256);
+}
+
+function isPortableText(value: unknown, maximumLength: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximumLength &&
+    value === value.trim() &&
+    !/[\u0000-\u001f\u007f]/u.test(value)
+  );
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function isFiniteRange(value: unknown, minimum: number, maximum: number): boolean {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= minimum &&
+    value <= maximum
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  optional = false,
+): boolean {
+  const allowed = new Set(keys);
+  if (Object.keys(value).some((key) => !allowed.has(key))) {
+    return false;
+  }
+  return optional
+    ? baseCheckpointKeys.every((key) => Object.hasOwn(value, key))
+    : keys.every((key) => Object.hasOwn(value, key));
+}
+
+function invalidCheckpoint(): NarrationCheckpointProblem {
+  return new NarrationCheckpointProblem();
+}

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 
@@ -40,6 +46,16 @@ import {
   type ProblemContext,
   type ProblemCopy,
 } from "./problem-copy";
+import {
+  NarrationWorkspace,
+  type NarrationMasterInvalidationIntent,
+} from "./narration-workspace";
+import {
+  canReuseNarrationInvalidationConfirmation,
+  currentNarrationProjectRevision,
+  runDesktopCommandWithNarrationConfirmation,
+  useNarrationWorkspace,
+} from "./narration-workspace-controller";
 
 const stages = [
   "stage.script",
@@ -1621,6 +1637,157 @@ function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
   );
 }
 
+export interface NarrationInvalidationDialogProps {
+  intent: NarrationMasterInvalidationIntent;
+  onDecision: (confirmed: boolean) => void;
+}
+
+export function NarrationInvalidationDialog({
+  intent,
+  onDecision,
+}: NarrationInvalidationDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const isScriptAnalysis = intent === "script_analysis";
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog !== null && !dialog.open) {
+      dialog.showModal();
+    }
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="project-dialog narration-invalidation-dialog"
+      data-intent={intent}
+      aria-labelledby="narration-invalidation-title"
+      aria-describedby="narration-invalidation-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        onDecision(false);
+      }}
+    >
+      <div className="project-form">
+        <header className="dialog-heading">
+          <span className="dialog-index" aria-hidden="true">
+            ↻
+          </span>
+          <div>
+            <h2 id="narration-invalidation-title">
+              {text("voice.confirmation.title")}
+            </h2>
+            <p id="narration-invalidation-description">
+              {text(
+                isScriptAnalysis
+                  ? "voice.confirmation.scriptAnalysis.body"
+                  : "voice.confirmation.body",
+              )}
+            </p>
+          </div>
+        </header>
+        <footer className="dialog-actions">
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={() => onDecision(false)}
+          >
+            {text("voice.confirmation.keep")}
+          </button>
+          <button
+            className="button button-primary"
+            type="button"
+            autoFocus
+            onClick={() => onDecision(true)}
+          >
+            {text(
+              isScriptAnalysis
+                ? "voice.confirmation.scriptAnalysis.continue"
+                : "voice.confirmation.continue",
+            )}
+          </button>
+        </footer>
+      </div>
+    </dialog>
+  );
+}
+
+interface NarrationInvalidationConfirmationController {
+  pendingIntent: NarrationMasterInvalidationIntent | null;
+  confirm(
+    intent: NarrationMasterInvalidationIntent,
+  ): boolean | Promise<boolean>;
+  decide(confirmed: boolean): void;
+  consume(): void;
+}
+
+function useNarrationInvalidationConfirmation(): NarrationInvalidationConfirmationController {
+  const [pendingIntent, setPendingIntent] =
+    useState<NarrationMasterInvalidationIntent | null>(null);
+  const resolverRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const pendingIntentRef = useRef<NarrationMasterInvalidationIntent | null>(
+    null,
+  );
+  const confirmedIntentRef =
+    useRef<NarrationMasterInvalidationIntent | null>(null);
+
+  const decide = useCallback((confirmed: boolean): void => {
+    const resolve = resolverRef.current;
+    const resolvedIntent = pendingIntentRef.current;
+    resolverRef.current = null;
+    pendingIntentRef.current = null;
+    setPendingIntent(null);
+    if (confirmed && resolvedIntent !== null) {
+      confirmedIntentRef.current = resolvedIntent;
+    }
+    resolve?.(confirmed);
+  }, []);
+
+  const confirm = useCallback(
+    (intent: NarrationMasterInvalidationIntent): boolean | Promise<boolean> => {
+      if (
+        confirmedIntentRef.current !== null &&
+        canReuseNarrationInvalidationConfirmation(
+          confirmedIntentRef.current,
+          intent,
+        )
+      ) {
+        return true;
+      }
+      confirmedIntentRef.current = null;
+      if (resolverRef.current !== null) {
+        return false;
+      }
+      return new Promise<boolean>((resolve) => {
+        resolverRef.current = resolve;
+        pendingIntentRef.current = intent;
+        setPendingIntent(intent);
+      });
+    },
+    [],
+  );
+
+  const consume = useCallback((): void => {
+    confirmedIntentRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      resolverRef.current?.(false);
+      resolverRef.current = null;
+      pendingIntentRef.current = null;
+      confirmedIntentRef.current = null;
+    };
+  }, []);
+
+  return {
+    pendingIntent,
+    confirm,
+    decide,
+    consume,
+  };
+}
+
 interface ProjectWorkspaceProps {
   snapshot: ProjectSnapshot;
   engineProblemCode: string | null;
@@ -1629,6 +1796,7 @@ interface ProjectWorkspaceProps {
 }
 
 interface ScriptWorkspaceController {
+  projectRevision: string;
   sources: readonly SourceScriptProjection[];
   selectedSource: SourceScriptProjection | null;
   selectedSourceId: string | null;
@@ -1647,7 +1815,8 @@ interface ScriptWorkspaceController {
   stageState: StageState;
   stageStates?: ProductionStageStates;
   importSource(): Promise<void>;
-  reloadSources(): Promise<void>;
+  refreshProjectSources(): Promise<ProjectSourcesSnapshot | null>;
+  reloadSources(): Promise<ProjectSourcesSnapshot | null>;
   replaceSource(): Promise<void>;
   selectSource(sourceId: string): void;
   analyzeSource(): Promise<void>;
@@ -1655,8 +1824,23 @@ interface ScriptWorkspaceController {
   changeNarration(value: string): void;
 }
 
+export async function runProjectSourcesRefresh(
+  purpose: "user_reload" | "narration_revision_sync",
+  scriptOperationActive: boolean,
+  refresh: () => Promise<ProjectSourcesSnapshot | null>,
+): Promise<ProjectSourcesSnapshot | null> {
+  if (purpose === "user_reload" && scriptOperationActive) {
+    return null;
+  }
+  return refresh();
+}
+
 function useScriptWorkspace(
   projectRevision: string,
+  confirmLockedMasterInvalidation: (
+    intent: NarrationMasterInvalidationIntent,
+  ) => boolean | Promise<boolean>,
+  consumeLockedMasterConfirmation: () => void,
 ): ScriptWorkspaceController {
   const [sourcesSnapshot, setSourcesSnapshot] =
     useState<ProjectSourcesSnapshot | null>(null);
@@ -1825,14 +2009,23 @@ function useScriptWorkspace(
     }
   };
 
-  const reloadSources = async (): Promise<void> => {
-    if (importing || replacing || saving || running) {
-      return;
+  const reloadSources = async (): Promise<ProjectSourcesSnapshot | null> => {
+    const scriptOperationActive = importing || replacing || saving || running;
+    if (scriptOperationActive) {
+      return runProjectSourcesRefresh(
+        "user_reload",
+        scriptOperationActive,
+        () => refreshSources(),
+      );
     }
     setLoading(true);
     setProblemCode(null);
     try {
-      await refreshSources();
+      return await runProjectSourcesRefresh(
+        "user_reload",
+        scriptOperationActive,
+        () => refreshSources(),
+      );
     } finally {
       setLoading(false);
     }
@@ -1886,12 +2079,27 @@ function useScriptWorkspace(
     setProblemCode(null);
     setResultDisposition(null);
     try {
-      const result = await window.staticComic.chooseAndReplaceSourceScript({
-        sourceId: selectedSource.id,
-        expectedSourceSha256: selectedSource.sha256,
-      });
+      const outcome = await runDesktopCommandWithNarrationConfirmation(
+        (confirmLockedMasterInvalidation) =>
+          window.staticComic.chooseAndReplaceSourceScript({
+            sourceId: selectedSource.id,
+            expectedSourceSha256: selectedSource.sha256,
+            ...(confirmLockedMasterInvalidation
+              ? { confirmLockedMasterInvalidation: true }
+              : {}),
+          }),
+        false,
+        "replace_source",
+        confirmLockedMasterInvalidation,
+      );
+      if (outcome.usedConfirmation) {
+        consumeLockedMasterConfirmation();
+      }
+      const result = outcome.result;
       if (!result.ok) {
-        setProblemCode(result.problem.code);
+        if (result.problem.code !== "narration.confirmation_required") {
+          setProblemCode(result.problem.code);
+        }
         return;
       }
       if (result.value !== null) {
@@ -1924,6 +2132,7 @@ function useScriptWorkspace(
         }
       }
     } catch {
+      consumeLockedMasterConfirmation();
       setProblemCode("source.replace_failed");
     } finally {
       setReplacing(false);
@@ -1984,11 +2193,43 @@ function useScriptWorkspace(
           },
     );
     try {
-      const result = await window.staticComic.runSourceAnalysis({
-        sourceId: selectedSource.id,
-        expectedSourceSha256: selectedSource.sha256,
-      });
+      const outcome = await runDesktopCommandWithNarrationConfirmation(
+        (confirmLockedMasterInvalidation) =>
+          window.staticComic.runSourceAnalysis({
+            sourceId: selectedSource.id,
+            expectedSourceSha256: selectedSource.sha256,
+            ...(confirmLockedMasterInvalidation
+              ? { confirmLockedMasterInvalidation: true }
+              : {}),
+          }),
+        false,
+        "script_analysis",
+        confirmLockedMasterInvalidation,
+      );
+      if (outcome.usedConfirmation) {
+        consumeLockedMasterConfirmation();
+      }
+      const result = outcome.result;
       if (!result.ok) {
+        if (result.problem.code === "narration.confirmation_required") {
+          setAnalysis(previousAnalysis);
+          setSourcesSnapshot((current) =>
+            current === null
+              ? current
+              : {
+                  ...current,
+                  sources: current.sources.map((source) =>
+                    source.id === selectedSource.id
+                      ? {
+                          ...source,
+                          analysisStatus: selectedSource.analysisStatus,
+                        }
+                      : source,
+                  ),
+                },
+          );
+          return;
+        }
         setProblemCode(result.problem.code);
         setAnalysis(previousAnalysis ?? failedAnalysis);
         markSourceAnalysisFailed();
@@ -2031,6 +2272,7 @@ function useScriptWorkspace(
       }
       await refreshSources(false);
     } catch {
+      consumeLockedMasterConfirmation();
       setProblemCode("source.analysis_failed");
       setAnalysis(previousAnalysis ?? failedAnalysis);
       markSourceAnalysisFailed();
@@ -2061,18 +2303,33 @@ function useScriptWorkspace(
     setSavedNarrationSourceId(null);
     setProblemCode(null);
     try {
-      const result = await window.staticComic.saveSourceNarration({
-        sourceId,
-        narrationText,
-        expectedProjectRevision: sourcesSnapshot.revision,
-        expectedSourceSha256: selectedSource.sha256,
-      });
+      const outcome = await runDesktopCommandWithNarrationConfirmation(
+        (confirmLockedMasterInvalidation) =>
+          window.staticComic.saveSourceNarration({
+            sourceId,
+            narrationText,
+            expectedProjectRevision: sourcesSnapshot.revision,
+            expectedSourceSha256: selectedSource.sha256,
+            ...(confirmLockedMasterInvalidation
+              ? { confirmLockedMasterInvalidation: true }
+              : {}),
+          }),
+        false,
+        "spoken_text",
+        confirmLockedMasterInvalidation,
+      );
+      if (outcome.usedConfirmation) {
+        consumeLockedMasterConfirmation();
+      }
+      const result = outcome.result;
       if (!result.ok) {
-        setProblemCode(
-          result.problem.code.startsWith("source.narration")
-            ? result.problem.code
-            : "source.narration_save_failed",
-        );
+        if (result.problem.code !== "narration.confirmation_required") {
+          setProblemCode(
+            result.problem.code.startsWith("source.narration")
+              ? result.problem.code
+              : "source.narration_save_failed",
+          );
+        }
         return;
       }
       setSourcesSnapshot(result.value);
@@ -2090,6 +2347,7 @@ function useScriptWorkspace(
       );
       setSavedNarrationSourceId(sourceId);
     } catch {
+      consumeLockedMasterConfirmation();
       setProblemCode("source.narration_save_failed");
     } finally {
       setSaving(false);
@@ -2124,6 +2382,10 @@ function useScriptWorkspace(
   });
 
   return {
+    projectRevision: currentNarrationProjectRevision(
+      projectRevision,
+      sourcesSnapshot?.revision ?? null,
+    ),
     sources,
     selectedSource,
     selectedSourceId,
@@ -2146,6 +2408,12 @@ function useScriptWorkspace(
       ? {}
       : { stageStates: sourcesSnapshot.stageStates }),
     importSource,
+    refreshProjectSources: () =>
+      runProjectSourcesRefresh(
+        "narration_revision_sync",
+        importing || replacing || saving || running,
+        () => refreshSources(),
+      ),
     reloadSources,
     replaceSource,
     selectSource: (sourceId) => {
@@ -2223,7 +2491,20 @@ function ProjectWorkspace({
   const [inspectorWidth, setInspectorWidth] = useState<number>(
     inspectorWidths.initial,
   );
-  const scriptWorkspace = useScriptWorkspace(snapshot.revision);
+  const narrationInvalidation = useNarrationInvalidationConfirmation();
+  const scriptWorkspace = useScriptWorkspace(
+    snapshot.revision,
+    narrationInvalidation.confirm,
+    narrationInvalidation.consume,
+  );
+  const narrationWorkspace = useNarrationWorkspace({
+    projectId: snapshot.project.id,
+    projectRevision: scriptWorkspace.projectRevision,
+    selectedSource: scriptWorkspace.selectedSource,
+    confirmLockedMasterInvalidation: narrationInvalidation.confirm,
+    consumeLockedMasterConfirmation: narrationInvalidation.consume,
+    onProjectStateChanged: scriptWorkspace.refreshProjectSources,
+  });
   const ratioLabel =
     snapshot.project.primaryAspectRatio === "9:16"
       ? text("project.ratio.vertical")
@@ -2258,6 +2539,10 @@ function ProjectWorkspace({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  useEffect(() => {
+    narrationInvalidation.consume();
+  }, [narrationInvalidation.consume, scriptWorkspace.selectedSourceId]);
 
   return (
     <div
@@ -2360,6 +2645,60 @@ function ProjectWorkspace({
               onSaveNarration={() => void scriptWorkspace.saveNarration()}
               onOpenSettings={() => setWorkspaceView("settings")}
               onChangeNarration={scriptWorkspace.changeNarration}
+            />
+          ) : selectedStage === "stage.voice" ? (
+            <NarrationWorkspace
+              snapshot={narrationWorkspace.snapshot}
+              settings={narrationWorkspace.settings}
+              sourceOptions={scriptWorkspace.sources.map((source) => ({
+                id: source.id,
+                label: source.originalFilename,
+              }))}
+              selectedSourceId={scriptWorkspace.selectedSourceId}
+              previewUrl={narrationWorkspace.previewUrl}
+              draftAudioUrl={narrationWorkspace.draftAudioUrl}
+              draftAudioEnvelope={narrationWorkspace.draftAudioEnvelope}
+              pronunciationDictionaryDirty={
+                narrationWorkspace.pronunciationDictionaryDirty
+              }
+              savingPronunciationDictionary={
+                narrationWorkspace.savingPronunciationDictionary
+              }
+              problemCode={narrationWorkspace.problemCode}
+              recoveryOnly={narrationWorkspace.revisionSyncRequired}
+              disabled={
+                narrationWorkspace.loading ||
+                scriptWorkspace.selectedSource === null
+              }
+              onSelectSource={scriptWorkspace.selectSource}
+              onOpenSettings={() => setWorkspaceView("settings")}
+              onSavePronunciationDictionary={() =>
+                void narrationWorkspace.savePronunciationDictionary()
+              }
+              onChangeSettings={(
+                settings,
+                { confirmLockedMasterInvalidation },
+              ) =>
+                narrationWorkspace.changeSettings(
+                  settings,
+                  confirmLockedMasterInvalidation,
+                )
+              }
+              onPreview={() => void narrationWorkspace.preview()}
+              onReload={() => void narrationWorkspace.reload()}
+              onGenerate={({ confirmLockedMasterInvalidation }) =>
+                void narrationWorkspace.generate(
+                  confirmLockedMasterInvalidation,
+                )
+              }
+              onCancel={() => void narrationWorkspace.cancel()}
+              onRetry={({ confirmLockedMasterInvalidation }) =>
+                void narrationWorkspace.retry(confirmLockedMasterInvalidation)
+              }
+              onLock={() => void narrationWorkspace.lock()}
+              onConfirmLockedMasterInvalidation={
+                narrationInvalidation.confirm
+              }
             />
           ) : (
             <section
@@ -2476,6 +2815,12 @@ function ProjectWorkspace({
           )}
         </aside>
       </main>
+      {narrationInvalidation.pendingIntent === null ? null : (
+        <NarrationInvalidationDialog
+          intent={narrationInvalidation.pendingIntent}
+          onDecision={narrationInvalidation.decide}
+        />
+      )}
     </div>
   );
 }

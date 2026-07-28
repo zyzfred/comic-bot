@@ -27,6 +27,15 @@ export function assertProjectDocument(value: unknown): asserts value is ProjectM
 }
 
 function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
+  if (
+    manifest.narration.pronunciationLexiconPath !== undefined &&
+    !/^sources\/narration\/pronunciation-lexicon\.[a-f0-9]{64}\.json$/u.test(
+      manifest.narration.pronunciationLexiconPath
+    )
+  ) {
+    return false;
+  }
+
   const sourceIds = new Set<string>();
   const sourcePaths = new Set<string>();
   for (const source of manifest.sources) {
@@ -80,6 +89,20 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
     ) {
       return false;
     }
+
+    if (source.narrationMasterPath === undefined) {
+      if (source.narrationMasterSha256 !== undefined) {
+        return false;
+      }
+    } else if (
+      source.narrationMasterSha256 === undefined ||
+      source.narrationMasterPath !==
+        `sources/narration/${source.id}.${source.sha256}.` +
+          `${source.narrationMasterSha256}.master.json`
+    ) {
+      return false;
+    }
+
   }
 
   const episodeIds = new Set<string>();

@@ -33,6 +33,14 @@ test("the packaged app shows Chinese welcome and create states in a sandboxed Re
       processType: "undefined"
     });
 
+    const narrationMediaStatus = await page.evaluate(async () => {
+      const response = await fetch(
+        `static-comic-media://audio/${"a".repeat(32)}`
+      );
+      return response.status;
+    });
+    expect(narrationMediaStatus).toBe(404);
+
     await page.getByRole("button", { name: "新建项目" }).click();
     await expect(page.getByRole("dialog", { name: "新建项目" })).toBeVisible();
     await expect(page.getByLabel("项目名称")).toBeVisible();

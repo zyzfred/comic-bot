@@ -8,8 +8,9 @@ import type {
   BatchAgentResolveRequest,
   BatchAgentRunRequest
 } from "../agents/batch-agent-runner";
+import type { NarrationSynthesisRequest } from "../narration/narration-adapter";
 
-export const productionUtilityProtocolVersion = 6 as const;
+export const productionUtilityProtocolVersion = 8 as const;
 
 export type ProductionUtilityRequestBody =
   | {
@@ -119,6 +120,66 @@ export interface ProductionUtilityBatchAgentClose {
   protocolVersion: typeof productionUtilityProtocolVersion;
 }
 
+export type ProductionUtilityNarrationAdapterRequest =
+  | {
+      kind: "narration-adapter-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "preview" | "submit";
+      payload: NarrationSynthesisRequest;
+    }
+  | {
+      kind: "narration-adapter-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "query";
+      payload: { taskId: string };
+    }
+  | {
+      kind: "narration-adapter-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "download";
+      payload: { fileId: string };
+    };
+
+export interface ProductionUtilityNarrationAdapterCancel {
+  kind: "narration-adapter-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+}
+
+export interface ProductionUtilityNarrationStagedArtifactRelease {
+  kind: "narration-staged-artifact-release";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  token: string;
+}
+
+export type ProductionUtilityNarrationAdapterResponse =
+  | {
+      kind: "narration-adapter-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: true;
+      value: unknown;
+    }
+  | {
+      kind: "narration-adapter-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: false;
+      problem: {
+        code: string;
+        message: string;
+        retryable: boolean;
+      };
+    };
+
+export interface ProductionUtilityNarrationAdapterClose {
+  kind: "narration-adapter-close";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+}
+
 export type ProductionUtilitySubscriptionEnded =
   | {
       kind: "subscription-ended";
@@ -142,7 +203,9 @@ export type ProductionUtilityParentMessage =
   | ProductionUtilitySubscribe
   | ProductionUtilityUnsubscribe
   | ProductionUtilityBatchAgentResponse
-  | ProductionUtilityBatchAgentClose;
+  | ProductionUtilityBatchAgentClose
+  | ProductionUtilityNarrationAdapterResponse
+  | ProductionUtilityNarrationAdapterClose;
 
 export type ProductionUtilityMessage =
   | ProductionUtilityReady
@@ -150,4 +213,7 @@ export type ProductionUtilityMessage =
   | ProductionUtilityEventMessage
   | ProductionUtilitySubscriptionEnded
   | ProductionUtilityBatchAgentRequest
-  | ProductionUtilityBatchAgentCancel;
+  | ProductionUtilityBatchAgentCancel
+  | ProductionUtilityNarrationAdapterRequest
+  | ProductionUtilityNarrationAdapterCancel
+  | ProductionUtilityNarrationStagedArtifactRelease;

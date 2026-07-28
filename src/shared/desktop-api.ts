@@ -7,6 +7,12 @@ import type {
   SourceAnalysisSnapshot
 } from "./script-analysis-contract";
 import type {
+  NarrationPausesSeconds,
+  NarrationPronunciationEntry,
+} from "./narration-contract";
+import type { SourceNarrationSnapshot } from "./narration-production-contract";
+import type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
+import type {
   AgentTerminalCancelRequest,
   AgentTerminalInputRequest,
   AgentTerminalPublicEvent,
@@ -26,6 +32,8 @@ import type {
   SecretStoreStatus
 } from "./settings-contract";
 
+export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
+
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
   createProject: "project.create",
@@ -33,6 +41,17 @@ export const desktopChannels = {
   chooseAndImportSourceScript: "source.choose-and-import",
   chooseAndReplaceSourceScript: "source.choose-and-replace",
   sourceNarrationSave: "source.narration-save",
+  sourceNarration: "source.narration",
+  sourceNarrationPreviewAudio: "source.narration-preview-audio",
+  sourceNarrationDraftAudio: "source.narration-draft-audio",
+  sourceNarrationAudioRelease: "source.narration-audio-release",
+  sourceNarrationPreview: "source.narration-preview",
+  sourceNarrationGenerate: "source.narration-generate",
+  sourceNarrationCancel: "source.narration-cancel",
+  sourceNarrationLock: "source.narration-lock",
+  sourceNarrationMasterInvalidate: "source.narration-master-invalidate",
+  projectPronunciationLexicon: "project.pronunciation-lexicon",
+  projectPronunciationLexiconSave: "project.pronunciation-lexicon-save",
   projectSources: "source.project-list",
   sourceAnalysis: "source.analysis",
   sourceAnalysisRun: "source.analysis-run",
@@ -74,6 +93,7 @@ export interface ImportSourceScriptRequest {
 export interface ReplaceSourceScriptRequest {
   sourceId: string;
   expectedSourceSha256: string;
+  confirmLockedMasterInvalidation?: boolean;
 }
 
 export interface SaveSourceNarrationRequest {
@@ -81,6 +101,7 @@ export interface SaveSourceNarrationRequest {
   narrationText: string;
   expectedProjectRevision: string;
   expectedSourceSha256: string;
+  confirmLockedMasterInvalidation?: boolean;
 }
 
 export interface SourceAnalysisRequest {
@@ -89,11 +110,66 @@ export interface SourceAnalysisRequest {
 
 export interface RunSourceAnalysisRequest extends SourceAnalysisRequest {
   expectedSourceSha256: string;
+  confirmLockedMasterInvalidation?: boolean;
 }
 
 export interface RunSourceAnalysisResult {
   snapshot: SourceAnalysisSnapshot;
   resultDisposition: "generated" | "reused";
+}
+
+export interface SourceNarrationRequest {
+  sourceId: string;
+}
+
+export interface NarrationDraftAudioRequest extends SourceNarrationRequest {
+  generationId: string;
+}
+
+export interface NarrationGenerationDesktopRequest
+  extends SourceNarrationRequest {
+  expectedSourceSha256: string;
+  voice: {
+    id: string;
+    gender: "male" | "female";
+  };
+  preferredCharactersPerMinute: number;
+  pausesSeconds: NarrationPausesSeconds;
+  pronunciationDictionary?: NarrationPronunciationEntry[];
+}
+
+export interface GenerateNarrationRequest
+  extends NarrationGenerationDesktopRequest {
+  confirmLockedMasterInvalidation: boolean;
+}
+
+export interface LockNarrationRequest extends SourceNarrationRequest {
+  expectedGenerationId: string;
+}
+
+export interface InvalidateNarrationMasterRequest
+  extends SourceNarrationRequest {
+  expectedProjectRevision: string;
+}
+
+export interface NarrationPreviewAudio {
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  audioBytes: Uint8Array;
+}
+
+export interface NarrationDraftAudio {
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  playbackUrl: string;
+  byteLength: number;
+}
+
+export interface ReleaseNarrationAudioRequest {
+  playbackUrl: string;
+}
+
+export interface SavePronunciationLexiconRequest {
+  expectedProjectRevision: string;
+  entries: NarrationPronunciationEntry[];
 }
 
 export type ScriptAnalysisProgressPhase =
@@ -128,6 +204,39 @@ export interface StaticComicDesktopApi {
   saveSourceNarration(
     request: SaveSourceNarrationRequest
   ): Promise<DesktopResult<ProjectSourcesSnapshot>>;
+  getSourceNarration(
+    request: SourceNarrationRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  getNarrationPreviewAudio(
+    request: SourceNarrationRequest
+  ): Promise<DesktopResult<NarrationPreviewAudio>>;
+  getNarrationDraftAudio(
+    request: NarrationDraftAudioRequest
+  ): Promise<DesktopResult<NarrationDraftAudio>>;
+  releaseNarrationAudio(
+    request: ReleaseNarrationAudioRequest
+  ): Promise<DesktopResult<null>>;
+  getPronunciationLexicon(): Promise<
+    DesktopResult<PronunciationLexiconSnapshot>
+  >;
+  savePronunciationLexicon(
+    request: SavePronunciationLexiconRequest
+  ): Promise<DesktopResult<PronunciationLexiconSnapshot>>;
+  previewNarration(
+    request: NarrationGenerationDesktopRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  generateNarration(
+    request: GenerateNarrationRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  cancelNarration(
+    request: SourceNarrationRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  lockNarration(
+    request: LockNarrationRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  invalidateNarrationMaster(
+    request: InvalidateNarrationMasterRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
   getProjectSources(): Promise<DesktopResult<ProjectSourcesSnapshot>>;
   getSourceAnalysis(
     request: SourceAnalysisRequest

@@ -11,21 +11,41 @@ import type {
   CreateProjectRequest,
   DesktopResult,
   ImportSourceScriptRequest,
+  GenerateNarrationRequest,
+  InvalidateNarrationMasterRequest,
+  LockNarrationRequest,
+  NarrationDraftAudio,
+  NarrationDraftAudioRequest,
+  NarrationGenerationDesktopRequest,
+  PronunciationLexiconSnapshot,
   ReplaceSourceScriptRequest,
+  ReleaseNarrationAudioRequest,
   SaveSourceNarrationRequest,
   RunSourceAnalysisRequest,
   RunSourceAnalysisResult,
-  SourceAnalysisRequest
+  SavePronunciationLexiconRequest,
+  SourceAnalysisRequest,
+  SourceNarrationRequest
 } from "../shared/desktop-api";
 import { desktopChannels } from "../shared/desktop-api";
+import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
+import type { NarrationMediaGrantStore } from "./narration-media-grant-store";
 
 interface RecoverableProductionEngine extends ProductionEngine {
   retryRecovery(): Promise<Awaited<ReturnType<typeof inspectProject>> | null>;
 }
 
-export function registerProjectIpc(engine: RecoverableProductionEngine): void {
+export function registerProjectIpc(
+  engine: RecoverableProductionEngine,
+  options: {
+    narrationMediaGrants?: Pick<
+      NarrationMediaGrantStore,
+      "grant" | "release" | "revokeAll"
+    >;
+  } = {},
+): void {
   let selectedCreateDirectory: string | null = null;
 
   ipcMain.handle(
@@ -74,6 +94,7 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
             primaryAspectRatio: request.primaryAspectRatio
           }
         });
+        options.narrationMediaGrants?.revokeAll();
         selectedCreateDirectory = null;
         return { ok: true, value: await inspectProject(engine) };
       } catch (error) {
@@ -98,6 +119,7 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
           commandId: `command_${randomUUID()}`,
           input: { packagePath }
         });
+        options.narrationMediaGrants?.revokeAll();
         return { ok: true, value: await inspectProject(engine) };
       } catch (error) {
         return problemResult(error, "project.open_failed");
@@ -154,7 +176,13 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
           input: {
             sourceId: request.sourceId,
             sourcePath,
-            expectedSourceSha256: request.expectedSourceSha256
+            expectedSourceSha256: request.expectedSourceSha256,
+            ...(request.confirmLockedMasterInvalidation === undefined
+              ? {}
+              : {
+                  confirmLockedMasterInvalidation:
+                    request.confirmLockedMasterInvalidation
+                })
           }
         });
         return { ok: true, value: await inspectSources(engine) };
@@ -201,6 +229,280 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
   );
 
   ipcMain.handle(
+    desktopChannels.sourceNarration,
+    async (
+      event,
+      request: SourceNarrationRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (!isTrustedMainFrame(event) || !isSourceNarrationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "source.narration_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationPreviewAudio,
+    async (
+      event,
+      request: SourceNarrationRequest
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectNarrationPreviewAudio>>>
+    > => {
+      if (!isTrustedMainFrame(event) || !isSourceNarrationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectNarrationPreviewAudio(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "narration.preview_unavailable");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationDraftAudio,
+    async (
+      event,
+      request: NarrationDraftAudioRequest
+    ): Promise<
+      DesktopResult<NarrationDraftAudio>
+    > => {
+      if (!isTrustedMainFrame(event) || !isNarrationDraftAudioRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        if (options.narrationMediaGrants === undefined) {
+          throw new Error("Narration media protocol is unavailable.");
+        }
+        const identityBefore = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        const reference = await inspectNarrationDraftAudio(engine, request);
+        const identityAfter = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        if (!sameRuntimeIdentity(identityBefore, identityAfter)) {
+          throw new Error("Project identity changed while granting audio.");
+        }
+        const playback = await options.narrationMediaGrants.grant({
+            projectIdentity: identityAfter,
+            relativePath: reference.relativePath,
+            sha256: reference.sha256,
+            mediaType: reference.mediaType,
+          });
+        const identityFinal = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        if (!sameRuntimeIdentity(identityAfter, identityFinal)) {
+          options.narrationMediaGrants.release(playback.playbackUrl);
+          throw new Error("Project identity changed after granting audio.");
+        }
+        return {
+          ok: true,
+          value: playback
+        };
+      } catch (error) {
+        return problemResult(error, "narration.draft_unavailable");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationAudioRelease,
+    async (
+      event,
+      request: ReleaseNarrationAudioRequest,
+    ): Promise<DesktopResult<null>> => {
+      if (!isTrustedMainFrame(event) || !isReleaseNarrationAudioRequest(request)) {
+        return rejectedRequest();
+      }
+      options.narrationMediaGrants?.release(request.playbackUrl);
+      return { ok: true, value: null };
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationPreview,
+    async (
+      event,
+      request: NarrationGenerationDesktopRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (!isTrustedMainFrame(event) || !isNarrationGenerationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "narration.preview",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "narration.preview_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationGenerate,
+    async (
+      event,
+      request: GenerateNarrationRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (!isTrustedMainFrame(event) || !isGenerateNarrationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "narration.generate",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "narration.generate_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationCancel,
+    async (
+      event,
+      request: SourceNarrationRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (!isTrustedMainFrame(event) || !isSourceNarrationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "narration.cancel",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "narration.cancel_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationLock,
+    async (
+      event,
+      request: LockNarrationRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (!isTrustedMainFrame(event) || !isLockNarrationRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "narration.lock",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "narration.lock_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceNarrationMasterInvalidate,
+    async (
+      event,
+      request: InvalidateNarrationMasterRequest,
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isInvalidateNarrationMasterRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "narration.master.invalidate",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId),
+        };
+      } catch (error) {
+        return problemResult(error, "narration.invalidation_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectPronunciationLexicon,
+    async (
+      event,
+      request?: unknown
+    ): Promise<DesktopResult<PronunciationLexiconSnapshot>> => {
+      if (!isTrustedMainFrame(event) || request !== undefined) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await inspectPronunciationLexicon(engine) };
+      } catch (error) {
+        return problemResult(error, "pronunciation_lexicon.load_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectPronunciationLexiconSave,
+    async (
+      event,
+      request: SavePronunciationLexiconRequest
+    ): Promise<DesktopResult<PronunciationLexiconSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isSavePronunciationLexiconRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "project.pronunciation_lexicon.save",
+          commandId: `command_${randomUUID()}`,
+          input: request
+        });
+        return { ok: true, value: await inspectPronunciationLexicon(engine) };
+      } catch (error) {
+        return problemResult(error, "pronunciation_lexicon.save_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
     desktopChannels.sourceAnalysis,
     async (
       event,
@@ -242,7 +544,13 @@ export function registerProjectIpc(engine: RecoverableProductionEngine): void {
               kind: "script_analysis",
               sourceId: request.sourceId
             },
-            expectedSourceSha256: request.expectedSourceSha256
+            expectedSourceSha256: request.expectedSourceSha256,
+            ...(request.confirmLockedMasterInvalidation === undefined
+              ? {}
+              : {
+                  confirmLockedMasterInvalidation:
+                    request.confirmLockedMasterInvalidation
+                })
           }
         });
         const snapshot = await inspectAnalysis(engine, request.sourceId);
@@ -306,10 +614,17 @@ function isReplaceSourceScriptRequest(
   value: unknown
 ): value is ReplaceSourceScriptRequest {
   return (
-    hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) &&
+    (hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) ||
+      hasExactObjectKeys(value, [
+        "confirmLockedMasterInvalidation",
+        "expectedSourceSha256",
+        "sourceId"
+      ])) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedSourceSha256 === "string" &&
-    sha256Pattern.test(value.expectedSourceSha256)
+    sha256Pattern.test(value.expectedSourceSha256) &&
+    (!("confirmLockedMasterInvalidation" in value) ||
+      typeof value.confirmLockedMasterInvalidation === "boolean")
   );
 }
 
@@ -323,12 +638,19 @@ function isSaveSourceNarrationRequest(
   value: unknown
 ): value is SaveSourceNarrationRequest {
   return (
-    hasExactObjectKeys(value, [
+    (hasExactObjectKeys(value, [
       "expectedProjectRevision",
       "expectedSourceSha256",
       "narrationText",
       "sourceId"
-    ]) &&
+    ]) ||
+      hasExactObjectKeys(value, [
+        "confirmLockedMasterInvalidation",
+        "expectedProjectRevision",
+        "expectedSourceSha256",
+        "narrationText",
+        "sourceId"
+      ])) &&
     isSourceId(value.sourceId) &&
     typeof value.narrationText === "string" &&
     value.narrationText.trim().length > 0 &&
@@ -337,7 +659,192 @@ function isSaveSourceNarrationRequest(
     typeof value.expectedProjectRevision === "string" &&
     sha256Pattern.test(value.expectedProjectRevision) &&
     typeof value.expectedSourceSha256 === "string" &&
-    sha256Pattern.test(value.expectedSourceSha256)
+    sha256Pattern.test(value.expectedSourceSha256) &&
+    (!("confirmLockedMasterInvalidation" in value) ||
+      typeof value.confirmLockedMasterInvalidation === "boolean")
+  );
+}
+
+function isSourceNarrationRequest(
+  value: unknown
+): value is SourceNarrationRequest {
+  return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
+}
+
+function isNarrationDraftAudioRequest(
+  value: unknown
+): value is NarrationDraftAudioRequest {
+  return (
+    hasExactObjectKeys(value, ["generationId", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.generationId === "string" &&
+    narrationGenerationIdPattern.test(value.generationId)
+  );
+}
+
+function isReleaseNarrationAudioRequest(
+  value: unknown,
+): value is ReleaseNarrationAudioRequest {
+  return (
+    hasExactObjectKeys(value, ["playbackUrl"]) &&
+    typeof value.playbackUrl === "string" &&
+    /^static-comic-media:\/\/audio\/[a-f0-9]{32}$/u.test(value.playbackUrl)
+  );
+}
+
+function sameRuntimeIdentity(
+  left: { projectId: string; packagePath: string; device: string; inode: string },
+  right: { projectId: string; packagePath: string; device: string; inode: string },
+): boolean {
+  return (
+    left.projectId === right.projectId &&
+    left.packagePath === right.packagePath &&
+    left.device === right.device &&
+    left.inode === right.inode
+  );
+}
+
+function isSavePronunciationLexiconRequest(
+  value: unknown
+): value is SavePronunciationLexiconRequest {
+  return (
+    hasExactObjectKeys(value, ["entries", "expectedProjectRevision"]) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isNarrationPronunciationDictionary(value.entries)
+  );
+}
+
+function isNarrationGenerationRequest(
+  value: unknown
+): value is NarrationGenerationDesktopRequest {
+  return (
+    (hasExactObjectKeys(value, [
+      "expectedSourceSha256",
+      "pausesSeconds",
+      "preferredCharactersPerMinute",
+      "sourceId",
+      "voice"
+    ]) ||
+      hasExactObjectKeys(value, [
+        "expectedSourceSha256",
+        "pausesSeconds",
+        "preferredCharactersPerMinute",
+        "pronunciationDictionary",
+        "sourceId",
+        "voice"
+      ])) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedSourceSha256 === "string" &&
+    sha256Pattern.test(value.expectedSourceSha256) &&
+    isNarrationVoice(value.voice) &&
+    Number.isSafeInteger(value.preferredCharactersPerMinute) &&
+    (value.preferredCharactersPerMinute as number) >= 300 &&
+    (value.preferredCharactersPerMinute as number) <= 500 &&
+    isNarrationPauses(value.pausesSeconds) &&
+    (!("pronunciationDictionary" in value) ||
+      isPronunciationDictionary(value.pronunciationDictionary))
+  );
+}
+
+function isGenerateNarrationRequest(
+  value: unknown
+): value is GenerateNarrationRequest {
+  if (
+    !(hasExactObjectKeys(value, [
+      "confirmLockedMasterInvalidation",
+      "expectedSourceSha256",
+      "pausesSeconds",
+      "preferredCharactersPerMinute",
+      "sourceId",
+      "voice"
+    ]) ||
+      hasExactObjectKeys(value, [
+        "confirmLockedMasterInvalidation",
+        "expectedSourceSha256",
+        "pausesSeconds",
+        "preferredCharactersPerMinute",
+        "pronunciationDictionary",
+        "sourceId",
+        "voice"
+      ])) ||
+    typeof value.confirmLockedMasterInvalidation !== "boolean"
+  ) {
+    return false;
+  }
+  const { confirmLockedMasterInvalidation: _confirmation, ...base } = value;
+  return isNarrationGenerationRequest(base);
+}
+
+function isLockNarrationRequest(value: unknown): value is LockNarrationRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedGenerationId", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedGenerationId === "string" &&
+    narrationGenerationIdPattern.test(value.expectedGenerationId)
+  );
+}
+
+function isInvalidateNarrationMasterRequest(
+  value: unknown,
+): value is InvalidateNarrationMasterRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedProjectRevision", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision)
+  );
+}
+
+function isNarrationVoice(
+  value: unknown
+): value is NarrationGenerationDesktopRequest["voice"] {
+  return (
+    hasExactObjectKeys(value, ["gender", "id"]) &&
+    (value.gender === "male" || value.gender === "female") &&
+    isPortableIdentifier(value.id, 128)
+  );
+}
+
+function isNarrationPauses(
+  value: unknown
+): value is NarrationGenerationDesktopRequest["pausesSeconds"] {
+  return (
+    hasExactObjectKeys(value, [
+      "interSentence",
+      "intraSentence",
+      "paragraph"
+    ]) &&
+    isFiniteRange(value.intraSentence, 0, 3) &&
+    isFiniteRange(value.interSentence, 0, 3) &&
+    isFiniteRange(value.paragraph, 0, 5)
+  );
+}
+
+function isPronunciationDictionary(value: unknown): boolean {
+  return isNarrationPronunciationDictionary(value);
+}
+
+function isPortableIdentifier(value: unknown, maximumLength: number): boolean {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximumLength &&
+    value === value.trim() &&
+    !/[\u0000-\u001f\u007f]/u.test(value)
+  );
+}
+
+function isFiniteRange(
+  value: unknown,
+  minimum: number,
+  maximum: number
+): boolean {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= minimum &&
+    value <= maximum
   );
 }
 
@@ -345,10 +852,17 @@ function isRunSourceAnalysisRequest(
   value: unknown
 ): value is RunSourceAnalysisRequest {
   return (
-    hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) &&
+    (hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) ||
+      hasExactObjectKeys(value, [
+        "confirmLockedMasterInvalidation",
+        "expectedSourceSha256",
+        "sourceId"
+      ])) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedSourceSha256 === "string" &&
-    sha256Pattern.test(value.expectedSourceSha256)
+    sha256Pattern.test(value.expectedSourceSha256) &&
+    (!("confirmLockedMasterInvalidation" in value) ||
+      typeof value.confirmLockedMasterInvalidation === "boolean")
   );
 }
 
@@ -384,6 +898,38 @@ async function inspectAnalysis(engine: ProductionEngine, sourceId: string) {
     type: "source.analysis",
     input: { sourceId }
   });
+}
+async function inspectNarration(engine: ProductionEngine, sourceId: string) {
+  return engine.inspect({
+    type: "source.narration",
+    input: { sourceId }
+  });
+}
+
+async function inspectNarrationPreviewAudio(
+  engine: ProductionEngine,
+  sourceId: string
+) {
+  return engine.inspect({
+    type: "source.narration.preview_audio",
+    input: { sourceId }
+  });
+}
+
+async function inspectNarrationDraftAudio(
+  engine: ProductionEngine,
+  request: NarrationDraftAudioRequest
+) {
+  return engine.inspect({
+    type: "source.narration.draft_audio",
+    input: request
+  });
+}
+
+async function inspectPronunciationLexicon(
+  engine: ProductionEngine
+): Promise<PronunciationLexiconSnapshot> {
+  return engine.inspect({ type: "project.pronunciation_lexicon" });
 }
 
 async function currentAnalysisRunId(
@@ -459,3 +1005,5 @@ function problemResult<T>(
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;
+const narrationGenerationIdPattern =
+  /^narration_generation_[A-Za-z0-9_-]{1,128}$/u;

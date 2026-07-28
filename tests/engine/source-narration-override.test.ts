@@ -13,8 +13,17 @@ import type {
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 
 const temporaryRoots: string[] = [];
+const engines: Array<ReturnType<typeof createProductionEngine>> = [];
 
 afterEach(async () => {
+  await Promise.allSettled(
+    engines.splice(0).map((engine) =>
+      engine.execute({
+        type: "project.close",
+        commandId: "command_cleanup_narration_override_test",
+      }),
+    ),
+  );
   await Promise.all(
     temporaryRoots
       .splice(0)
@@ -37,6 +46,7 @@ test("a narration edit is stored separately while reads return the effective nar
   const engine = createProductionEngine({
     agentRunner: new ValidScriptAnalysisRunner(),
   });
+  engines.push(engine);
 
   await engine.execute({
     type: "project.create",
@@ -265,6 +275,7 @@ test("narration saves reject stale inputs and mark the related Episode for atten
   const engine = createProductionEngine({
     agentRunner: new ValidScriptAnalysisRunner(),
   });
+  engines.push(engine);
 
   await engine.execute({
     type: "project.create",

@@ -14,9 +14,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createProductionEngine } from "../../src/engine/create-production-engine";
+import { ProductionProblem } from "../../src/engine/production-engine";
+import type { NarrationAdapter } from "../../src/narration/narration-adapter";
+import { ProjectStore } from "../../src/project-store/project-store";
 
 describe("portable Project lifecycle", () => {
   const temporaryRoots: string[] = [];
@@ -85,6 +88,95 @@ describe("portable Project lifecycle", () => {
     await restartedProcess.execute({
       type: "project.close",
       commandId: "command_close_reopened_project",
+    });
+  });
+
+  test("a narration resume failure rolls back the newly opened Project and permits retry", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-open-rollback-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "打开回滚.staticcomic");
+    const creatingEngine = createProductionEngine();
+    await creatingEngine.execute({
+      type: "project.create",
+      commandId: "command_create_open_rollback",
+      input: {
+        packagePath,
+        title: "打开回滚",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await creatingEngine.execute({
+      type: "project.close",
+      commandId: "command_close_open_rollback_fixture",
+    });
+    const projectStore = new ResumeFailOnceProjectStore();
+    const engine = createProductionEngine({
+      projectStore,
+      narrationAdapter: {} as NarrationAdapter,
+    });
+
+    await expect(
+      engine.execute({
+        type: "project.open",
+        commandId: "command_open_resume_fails",
+        input: { packagePath },
+      }),
+    ).rejects.toMatchObject({ code: "narration.resume_fixture" });
+    await expect(
+      engine.execute({
+        type: "project.open",
+        commandId: "command_open_after_resume_failure",
+        input: { packagePath },
+      }),
+    ).resolves.toMatchObject({ status: "accepted" });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_after_resume_retry",
+    });
+  });
+
+  test("a coordinator stop failure still releases the Project lock for another engine", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-close-finally-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "关闭释放.staticcomic");
+    const engine = createProductionEngine();
+    await engine.execute({
+      type: "project.create",
+      commandId: "command_create_close_finally",
+      input: {
+        packagePath,
+        title: "关闭释放",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    const internal = engine as unknown as {
+      narrationCoordinator: { stop(): Promise<void> };
+    };
+    internal.narrationCoordinator.stop = vi.fn().mockRejectedValue(
+      new ProductionProblem(
+        "narration.stop_fixture",
+        "Fixture coordinator stop failure.",
+      ),
+    );
+
+    await expect(
+      engine.execute({
+        type: "project.close",
+        commandId: "command_close_with_stop_failure",
+      }),
+    ).rejects.toMatchObject({ code: "narration.stop_fixture" });
+
+    const nextEngine = createProductionEngine();
+    await expect(
+      nextEngine.execute({
+        type: "project.open",
+        commandId: "command_open_after_stop_failure",
+        input: { packagePath },
+      }),
+    ).resolves.toMatchObject({ status: "accepted" });
+    await nextEngine.execute({
+      type: "project.close",
+      commandId: "command_close_next_engine",
     });
   });
 
@@ -591,3 +683,18 @@ describe("portable Project lifecycle", () => {
     ).rejects.toMatchObject({ code: "project.locked" });
   });
 });
+
+class ResumeFailOnceProjectStore extends ProjectStore {
+  private shouldFailResume = true;
+
+  override async inspectResumableNarrationTasks() {
+    if (this.shouldFailResume) {
+      this.shouldFailResume = false;
+      throw new ProductionProblem(
+        "narration.resume_fixture",
+        "Fixture narration recovery failure.",
+      );
+    }
+    return super.inspectResumableNarrationTasks();
+  }
+}

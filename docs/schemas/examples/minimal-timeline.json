@@ -15,8 +15,8 @@
     "durationFrames": 9000,
     "lockedAt": "2026-07-27T12:00:00Z",
     "provider": "minimax",
-    "model": "speech-02-hd",
-    "voiceId": "fantasy-male-default",
+    "model": "speech-2.8-hd",
+    "voiceId": "Chinese (Mandarin)_Gentleman",
     "charactersPerMinute": 320
   },
   "narrationSegments": [

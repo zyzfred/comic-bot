@@ -11,6 +11,8 @@ import {
   projectScriptAnalysisProgressPhase,
   reconcileCompletedNarrationSave,
   reconcileNarrationDraft,
+  NarrationInvalidationDialog,
+  runProjectSourcesRefresh,
   scriptAnalysisProblemCopy,
   sourceReplacementChangedContent,
   stageRailStateFor,
@@ -90,6 +92,57 @@ test("the stage rail exposes persisted downstream staleness", () => {
       "stage.final": "notStarted",
     }),
   ).toBe("stale");
+});
+
+test("narration revision sync refreshes Sources even while a Script action is busy", async () => {
+  const latest = { revision: "b".repeat(64), sources: [] };
+  const refresh = vi.fn().mockResolvedValue(latest);
+
+  await expect(
+    runProjectSourcesRefresh(
+      "narration_revision_sync",
+      true,
+      refresh,
+    ),
+  ).resolves.toEqual(latest);
+  expect(refresh).toHaveBeenCalledOnce();
+
+  refresh.mockClear();
+  await expect(
+    runProjectSourcesRefresh("user_reload", true, refresh),
+  ).resolves.toBeNull();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+test("locked narration changes require an explicit Chinese confirmation", () => {
+  const markup = renderToStaticMarkup(
+    createElement(NarrationInvalidationDialog, {
+      intent: "spoken_text",
+      onDecision: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("旁白母版将失效");
+  expect(markup).toContain(
+    "修改旁白内容或声音设置后，需要重新生成并锁定旁白。",
+  );
+  expect(markup).toContain(">保留当前母版<");
+  expect(markup).toContain(">继续修改<");
+});
+
+test("Script reanalysis uses its own locked-master confirmation copy", () => {
+  const markup = renderToStaticMarkup(
+    createElement(NarrationInvalidationDialog, {
+      intent: "script_analysis",
+      onDecision: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("旁白母版将失效");
+  expect(markup).toContain("重新分析后，需要重新生成并锁定旁白。");
+  expect(markup).toContain("保留当前母版");
+  expect(markup).toContain("继续分析");
+  expect(markup).not.toContain("继续修改");
 });
 
 test("an empty Script workspace offers one accessible import action", () => {

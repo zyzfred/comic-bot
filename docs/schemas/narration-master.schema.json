@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/narration-master.schema.json",
+  "title": "Locked Narration Master",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "projectId",
+    "sourceId",
+    "spokenTextSha256",
+    "lockedAt",
+    "fps",
+    "durationFrames",
+    "provider",
+    "model",
+    "voice",
+    "charactersPerMinute",
+    "pausesSeconds",
+    "audio",
+    "timestamps"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^narration_master_[A-Za-z0-9_-]{1,128}$",
+      "maxLength": 145
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^project_[A-Za-z0-9_-]{1,128}$",
+      "maxLength": 136
+    },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^source_[A-Za-z0-9_-]{1,128}$",
+      "maxLength": 135
+    },
+    "spokenTextSha256": { "$ref": "#/$defs/sha256" },
+    "lockedAt": { "type": "string", "format": "date-time" },
+    "fps": { "const": 30 },
+    "durationFrames": { "type": "integer", "minimum": 1 },
+    "provider": { "const": "minimax" },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "voice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "gender"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+        },
+        "gender": { "enum": ["male", "female"] }
+      }
+    },
+    "charactersPerMinute": {
+      "type": "integer",
+      "minimum": 300,
+      "maximum": 500
+    },
+    "pausesSeconds": { "$ref": "#/$defs/pausesSeconds" },
+    "pronunciationDictionary": {
+      "type": "array",
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/pronunciationEntry" }
+    },
+    "audio": { "$ref": "#/$defs/audio" },
+    "timestamps": { "$ref": "#/$defs/timestamps" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "projectRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?!.*[\\u0000-\\u001F\\u007F])[^/]+(?:/[^/]+)*$"
+    },
+    "pausesSeconds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intraSentence", "interSentence", "paragraph"],
+      "properties": {
+        "intraSentence": { "type": "number", "minimum": 0, "maximum": 3 },
+        "interSentence": { "type": "number", "minimum": 0, "maximum": 3 },
+        "paragraph": { "type": "number", "minimum": 0, "maximum": 5 }
+      }
+    },
+    "pronunciationEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["term", "pronunciation"],
+      "properties": {
+        "term": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^/\\u0000-\\u001F\\u007F]+$"
+        },
+        "pronunciation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^/\\u0000-\\u001F\\u007F]+$"
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "mediaType",
+        "format",
+        "sampleRateHz",
+        "channels"
+      ],
+      "properties": {
+        "path": { "$ref": "#/$defs/projectRelativePath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "mediaType": { "enum": ["audio/mpeg", "audio/wav", "audio/flac"] },
+        "format": { "enum": ["mp3", "wav", "flac"] },
+        "sampleRateHz": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 192000
+        },
+        "channels": { "type": "integer", "minimum": 1, "maximum": 2 }
+      }
+    },
+    "timestamps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "format", "segments"],
+      "properties": {
+        "path": { "$ref": "#/$defs/projectRelativePath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "format": { "const": "normalized_frames_v1" },
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50000,
+          "items": { "$ref": "#/$defs/timingSegment" }
+        }
+      }
+    },
+    "timingSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "startFrame", "endFrame"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^narration_timing_[A-Za-z0-9_-]{1,128}$",
+          "maxLength": 145
+        },
+        "text": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "startFrame": { "type": "integer", "minimum": 0 },
+        "endFrame": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

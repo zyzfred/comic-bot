@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/pronunciation-lexicon.schema.json",
+  "title": "Pronunciation Lexicon",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "entries"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "entries": {
+      "type": "array",
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/pronunciationEntry" }
+    }
+  },
+  "$defs": {
+    "pronunciationEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["term", "pronunciation"],
+      "properties": {
+        "term": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^/\\u0000-\\u001F\\u007F]+$"
+        },
+        "pronunciation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^/\\u0000-\\u001F\\u007F]+$"
+        }
+      }
+    }
+  }
+}

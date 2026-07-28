@@ -80,6 +80,8 @@ export interface SourceRef {
   analysisConfigurationKey?: Sha256;
   narrationOverridePath?: string;
   narrationOverrideSha256?: Sha256;
+  narrationMasterPath?: string;
+  narrationMasterSha256?: Sha256;
 }
 export interface EpisodeRef {
   id: string;

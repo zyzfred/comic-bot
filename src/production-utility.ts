@@ -1,5 +1,6 @@
 import { createProductionEngine } from "./engine/create-production-engine";
 import { RemoteBatchAgentRunner } from "./engine/remote-batch-agent-runner";
+import { RemoteNarrationAdapter } from "./narration/remote-narration-adapter";
 import {
   ProductionProblem,
   type ProductionEvent
@@ -22,7 +23,13 @@ if (parentPort === undefined) {
 const batchAgentRunner = new RemoteBatchAgentRunner((message) =>
   parentPort.postMessage(message)
 );
-const engine = createProductionEngine({ agentRunner: batchAgentRunner });
+const narrationAdapter = new RemoteNarrationAdapter((message) =>
+  parentPort.postMessage(message)
+);
+const engine = createProductionEngine({
+  agentRunner: batchAgentRunner,
+  narrationAdapter
+});
 let operationQueue = Promise.resolve();
 const eventSubscriptions = new Map<string, AsyncIterator<ProductionEvent>>();
 
@@ -36,6 +43,14 @@ parentPort.on("message", ({ data }: Electron.MessageEvent) => {
   }
   if (data.kind === "batch-agent-close") {
     batchAgentRunner.close();
+    return;
+  }
+  if (data.kind === "narration-adapter-response") {
+    narrationAdapter.receive(data);
+    return;
+  }
+  if (data.kind === "narration-adapter-close") {
+    narrationAdapter.close();
     return;
   }
   if (data.kind === "subscribe") {
@@ -65,7 +80,10 @@ const ready: ProductionUtilityMessage = {
 };
 parentPort.postMessage(ready);
 
-process.once("exit", () => batchAgentRunner.close());
+process.once("exit", () => {
+  batchAgentRunner.close();
+  narrationAdapter.close();
+});
 
 async function handleRequest(
   request: ProductionUtilityRequest
@@ -178,6 +196,9 @@ function isParentMessage(
   if (value.kind === "batch-agent-close") {
     return true;
   }
+  if (value.kind === "narration-adapter-close") {
+    return true;
+  }
   if (value.kind === "batch-agent-response") {
     return (
       "id" in value &&
@@ -193,6 +214,25 @@ function isParentMessage(
           typeof value.problem.code === "string" &&
           "message" in value.problem &&
           typeof value.problem.message === "string")
+    );
+  }
+  if (value.kind === "narration-adapter-response") {
+    return (
+      "id" in value &&
+      typeof value.id === "string" &&
+      "ok" in value &&
+      typeof value.ok === "boolean" &&
+      (value.ok
+        ? "value" in value
+        : "problem" in value &&
+          typeof value.problem === "object" &&
+          value.problem !== null &&
+          "code" in value.problem &&
+          typeof value.problem.code === "string" &&
+          "message" in value.problem &&
+          typeof value.problem.message === "string" &&
+          "retryable" in value.problem &&
+          typeof value.problem.retryable === "boolean")
     );
   }
   if (value.kind === "request") {

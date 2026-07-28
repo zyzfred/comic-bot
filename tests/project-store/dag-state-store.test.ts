@@ -16,6 +16,7 @@ import {
   DagStateStore,
   type DagStateDocument,
 } from "../../src/project-store/dag-state-store";
+import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
 
 const temporaryRoots: string[] = [];
 
@@ -438,6 +439,71 @@ test("markScriptAnalysisSucceeded records the output and readies direct dependan
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
 });
 
+test("a completed reanalysis readies stale dependants that never produced artifacts", async () => {
+  const packagePath = await createProjectPackage();
+  const timestamps = [
+    "2026-07-28T01:00:00.000Z",
+    "2026-07-28T01:01:00.000Z",
+    "2026-07-28T01:02:00.000Z",
+    "2026-07-28T01:03:00.000Z",
+    "2026-07-28T01:04:00.000Z",
+    "2026-07-28T01:05:00.000Z",
+  ];
+  const store = new DagStateStore({ now: () => timestamps.shift()! });
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_dag_fixture";
+  const sourceHash = "a".repeat(64);
+  const firstInputHashes = scriptAnalysisInputHashes(sourceHash);
+  const reanalysisInputHashes = {
+    ...firstInputHashes,
+    agent_profile_sha256: "9".repeat(64),
+  };
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    firstInputHashes,
+    {
+      name: "script_analysis",
+      artifactId: `artifact_script_analysis_${sourceId}`,
+      sha256: "c".repeat(64),
+    },
+  );
+  await store.markScriptAnalysisRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    reanalysisInputHashes,
+  );
+  await store.invalidateScriptAnalysisDependants(
+    packagePath,
+    projectId,
+    sourceId,
+  );
+
+  const reanalyzed = await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    reanalysisInputHashes,
+    {
+      name: "script_analysis",
+      artifactId: `artifact_script_analysis_${sourceId}`,
+      sha256: "d".repeat(64),
+    },
+  );
+
+  expect(
+    reanalyzed.nodes
+      .filter(({ dependencies }) =>
+        dependencies.includes(`node_script_analyze_${sourceId}`),
+      )
+      .map(({ status }) => status),
+  ).toEqual(["ready", "ready"]);
+});
+
 test("invalidateSource transitively marks descendants stale and preserves attempt history", async () => {
   const packagePath = await createProjectPackage();
   const timestamps = [
@@ -498,6 +564,12 @@ test("invalidateSource transitively marks descendants stale and preserves attemp
   )!;
   Object.assign(narration, {
     status: "succeeded",
+    inputHashes: {
+      source_sha256: sourceHash,
+      analysis_sha256: outputHash,
+      narration_text_sha256: "d".repeat(64),
+      narration_configuration_sha256: "e".repeat(64),
+    },
     cacheKey: "narration-cache",
     outputs: [
       {
@@ -509,7 +581,28 @@ test("invalidateSource transitively marks descendants stale and preserves attemp
     attempts: 2,
     startedAt: "2026-07-28T01:02:30.000Z",
     finishedAt: "2026-07-28T01:02:40.000Z",
-    checkpoint: { providerTaskId: "redacted" },
+    checkpoint: narrationCheckpoint({
+      phase: "downloaded",
+      sourceSha256: sourceHash,
+      analysisSha256: outputHash,
+      spokenTextSha256: "d".repeat(64),
+      configurationSha256: "e".repeat(64),
+      providerTaskId: "task_redacted",
+      providerFileId: "file_redacted",
+      draft: {
+        durationFrames: 8_700,
+        audio: {
+          path:
+            "sources/narration/narration_generation_fixture.audio.mp3",
+          sha256: "e".repeat(64),
+        },
+        timestamps: {
+          path:
+            "sources/narration/narration_generation_fixture.timestamps.json",
+          sha256: "f".repeat(64),
+        },
+      },
+    }),
   });
   const narrationLockId = `node_narration_lock_${sourceId}`;
   seeded.nodes.push({
@@ -534,7 +627,6 @@ test("invalidateSource transitively marks descendants stale and preserves attemp
     maxAttempts: 5,
     startedAt: "2026-07-28T01:02:50.000Z",
     finishedAt: "2026-07-28T01:02:59.000Z",
-    checkpoint: { approved: true },
   });
   seeded.pendingInteractions = [
     {
@@ -903,7 +995,6 @@ test("invalidateNarration stores its strict provenance and only stales the narra
       outputs: [],
       attempts: 1,
       maxAttempts: 3,
-      checkpoint: { approval: "pending" },
     },
     {
       id: timelineId,
@@ -1233,6 +1324,227 @@ test("inspect rejects an oversized state before JSON parsing", async () => {
   ).rejects.toMatchObject({ code: "dag_state.resource_limit" });
 });
 
+test("a narration task checkpoints provider identity, downloads artifacts, and waits for an explicit lock", async () => {
+  const packagePath = await createProjectPackage();
+  let tick = 0;
+  const store = new DagStateStore({
+    now: () => `2026-07-28T02:0${tick++}:00.000Z`,
+  });
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_dag_fixture";
+  const sourceHash = "a".repeat(64);
+  const analysisHash = "b".repeat(64);
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    scriptAnalysisInputHashes(sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: "artifact_script_analysis_fixture",
+      sha256: analysisHash,
+    },
+  );
+
+  const inputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    narration_text_sha256: "c".repeat(64),
+    narration_configuration_sha256: "d".repeat(64),
+  };
+  const submitting = narrationCheckpoint({ phase: "submitting" });
+  const running = await store.markNarrationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    submitting,
+  );
+  expect(
+    running.nodes.find(({ type }) => type === "narration.synthesize"),
+  ).toMatchObject({
+    status: "running",
+    attempts: 1,
+    inputHashes,
+    checkpoint: submitting,
+  });
+
+  const polling = narrationCheckpoint({
+    phase: "polling",
+    providerTaskId: "95157322514444",
+  });
+  await store.updateNarrationCheckpoint(
+    packagePath,
+    projectId,
+    sourceId,
+    polling,
+  );
+  const downloaded = narrationCheckpoint({
+    phase: "downloaded",
+    providerTaskId: "95157322514444",
+    providerFileId: "95157322514496",
+    draft: {
+      durationFrames: 8_700,
+      audio: {
+        path:
+          "sources/narration/narration_generation_fixture.audio.mp3",
+        sha256: "e".repeat(64),
+      },
+      timestamps: {
+        path:
+          "sources/narration/narration_generation_fixture.timestamps.json",
+        sha256: "f".repeat(64),
+      },
+    },
+  });
+  const downloadedState = await store.markNarrationSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    downloaded,
+    [
+      {
+        name: "narration_audio",
+        artifactId: "artifact_narration_audio_fixture",
+        sha256: "e".repeat(64),
+      },
+      {
+        name: "provider_timestamps",
+        artifactId: "artifact_narration_timestamps_fixture",
+        sha256: "f".repeat(64),
+      },
+    ],
+  );
+  expect(
+    downloadedState.nodes.find(
+      ({ type }) => type === "narration.synthesize",
+    ),
+  ).toMatchObject({ status: "succeeded", checkpoint: downloaded });
+  expect(
+    downloadedState.nodes.find(({ type }) => type === "narration.lock"),
+  ).toMatchObject({
+    status: "waiting_for_user",
+    dependencies: [`node_narration_synthesize_${sourceId}`],
+    inputHashes: {
+      narration_draft_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    },
+  });
+
+  const locked = await store.markNarrationLocked(
+    packagePath,
+    projectId,
+    sourceId,
+    {
+      name: "narration_master",
+      artifactId: "artifact_narration_master_fixture",
+      sha256: "9".repeat(64),
+    },
+  );
+  expect(
+    locked.nodes.find(({ type }) => type === "narration.lock"),
+  ).toMatchObject({ status: "succeeded", attempts: 1 });
+});
+
+test("one DAG mutation interrupts every resumable submission in a large legal snapshot", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_bulk_narration_interrupt";
+  const sourceIds = Array.from(
+    { length: 700 },
+    (_, index) => `source_bulk_interrupt_${index + 1}`,
+  );
+  const startedAt = "2026-07-28T02:00:00.000Z";
+  const document: DagStateDocument = {
+    schemaVersion: 1,
+    graphVersion: "static-comic-production-v1",
+    projectId,
+    revision: 8,
+    updatedAt: startedAt,
+    pendingInteractions: [],
+    nodes: sourceIds.flatMap((sourceId, index) => {
+      const analysisId = `node_script_analyze_${sourceId}`;
+      const checkpoint = narrationCheckpoint({
+        generationId: `narration_generation_bulk_${index + 1}`,
+      });
+      return [
+        {
+          id: analysisId,
+          type: "script.analyze",
+          version: 1,
+          scope: { projectId, sourceId },
+          dependencies: [],
+          status: "ready" as const,
+          executor: "agent" as const,
+          resourceClass: "agent" as const,
+          inputHashes: { source_sha256: checkpoint.sourceSha256 },
+          outputs: [],
+          attempts: 0,
+          maxAttempts: 10_000,
+        },
+        {
+          id: `node_narration_synthesize_${sourceId}`,
+          type: "narration.synthesize",
+          version: 1,
+          scope: { projectId, sourceId },
+          dependencies: [analysisId],
+          status: "running" as const,
+          executor: "external" as const,
+          resourceClass: "tts" as const,
+          inputHashes: {
+            source_sha256: checkpoint.sourceSha256,
+            analysis_sha256: checkpoint.analysisSha256,
+            narration_text_sha256: checkpoint.spokenTextSha256,
+            narration_configuration_sha256: checkpoint.configurationSha256,
+          },
+          outputs: [],
+          attempts: 1,
+          maxAttempts: 10_000,
+          startedAt,
+          checkpoint,
+        },
+      ];
+    }),
+  };
+  const serialized = canonicalJson(document);
+  expect(Buffer.byteLength(serialized, "utf8")).toBeLessThan(4 * 1024 * 1024);
+  await writeFile(join(packagePath, "dag/state.json"), serialized, "utf8");
+  const store = new DagStateStore({
+    now: () => "2026-07-28T02:01:00.000Z",
+  });
+
+  const interrupted = await store.markInterruptedNarrationSubmissions(
+    packagePath,
+    projectId,
+    sourceIds,
+    {
+      code: "narration.interrupted_before_checkpoint",
+      messageKey: "narration.failed",
+      severity: "error",
+      retryable: true,
+    },
+  );
+
+  expect(interrupted.revision).toBe(9);
+  const narrationNodes = interrupted.nodes.filter(
+    ({ type }) => type === "narration.synthesize",
+  );
+  expect(narrationNodes).toHaveLength(sourceIds.length);
+  expect(
+    narrationNodes.every(
+      (node) =>
+        node.status === "failed" &&
+        node.checkpoint === undefined &&
+        node.problem?.code === "narration.interrupted_before_checkpoint" &&
+        node.finishedAt === "2026-07-28T02:01:00.000Z",
+    ),
+  ).toBe(true);
+  await expect(store.inspect(packagePath, projectId)).resolves.toEqual(
+    interrupted,
+  );
+});
+
 test("concurrent mutations serialize revisions without losing a Source", async () => {
   const packagePath = await createProjectPackage();
   let tick = 0;
@@ -1282,6 +1594,40 @@ function scriptAnalysisInputHashes(sourceHash: string): Record<string, string> {
     output_schema_sha256: "2".repeat(64),
     runtime_execution_fingerprint: "3".repeat(64),
     contract_version: "4".repeat(64),
+  };
+}
+
+function narrationCheckpoint(
+  overrides: Partial<NarrationGenerationCheckpoint>,
+): NarrationGenerationCheckpoint {
+  return {
+    schemaVersion: 1,
+    generationId: "narration_generation_fixture",
+    phase: "submitting",
+    sourceSha256: "a".repeat(64),
+    analysisSha256: "b".repeat(64),
+    spokenTextSha256: "c".repeat(64),
+    configurationSha256: "d".repeat(64),
+    settings: {
+      provider: "minimax",
+      model: "speech-2.8-hd",
+      voice: { id: "audiobook_male_1", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      charactersPerMinute: 300,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      audio: {
+        format: "mp3",
+        mediaType: "audio/mpeg",
+        sampleRateHz: 32_000,
+        bitrateBitsPerSecond: 128_000,
+        channels: 1,
+      },
+    },
+    ...overrides,
   };
 }
 

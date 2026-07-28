@@ -107,9 +107,26 @@ Configuration:
 - output format and sample rate;
 - characters-per-minute calibration.
 
-The Adapter prefers MiniMax asynchronous long-text speech generation because the official API currently supports long inputs, output metadata, and precise sentence-level timestamp/subtitle information. Generated download URLs are temporary, so completion means the audio has been copied into the Project and hashed, not merely that a provider URL exists. See [MiniMax API overview](https://platform.minimax.io/docs/api-reference/api-overview).
+Shipped global-region defaults use `speech-2.8-hd`, male `Chinese (Mandarin)_Gentleman`, female `Chinese (Mandarin)_Mature_Woman`, MP3/32 kHz/mono, and the encrypted `secret_slot_minimax_api_key`. Voice IDs are provider configuration, while UI and domain contracts retain only opaque IDs plus male/female presentation metadata.
 
-The settings screen provides `检查连接` and `生成试听`; a key is not considered usable merely because it was saved.
+The Adapter uses synchronous T2A only for a bounded preview and calibration sample. Preview text is collected with a 200-code-point bounded iterator. Formal narration uploads pause-marked UTF-8 text, creates an asynchronous long-text task, polls no faster than the documented limit, and downloads the result immediately because the generated file is available for only nine hours. Pause markup uses a linear suffix index and source-range chunks, including for punctuation-heavy near-limit input. The full submit/poll/download/persist lifecycle shares one global `tts` slot. Completion means audio and normalized sentence timestamps have been copied into the Project and hashed, not merely that a provider task succeeded. See [MiniMax async guide](https://platform.minimax.io/docs/guides/speech-t2a-async) and [task status API](https://platform.minimax.io/docs/api-reference/speech-t2a-async-query).
+
+Characters per minute never passes through as MiniMax's numeric `speed`. The Main-owned calibrated Adapter first measures the selected model/voice at provider speed 1 with a punctuation-free Chinese sample, then maps the requested CPM against that observed baseline. Unknown, out-of-range, or unmeasurable calibrations fail closed.
+
+The retrieved bundle and total expanded entries are each capped at 64 MiB and streamed into a private, app-profile staging directory owned by the single running Electron instance. A dedicated decoder worker inflates ZIP entries, scans MP3 frames, and validates sentence timing away from Electron Main's event loop. Main sends Utility only a short-lived staging capability with path, byte length, SHA-256, media metadata, and normalized timings; Utility reopens the single-link regular file without following symlinks, verifies its exact bytes with cancellation still active, and releases the capability in `finally`. Late and abandoned descriptors are also released, with a ten-minute lease as the final backstop. Unknown archive layouts fail as `narration.artifact_invalid`; the Utility Process and Project never receive provider URLs, credentials, task tokens, or raw bundle metadata. Draft and locked-Master playback use a revocable, Range-aware `static-comic-media:` capability, so whole formal audio buffers never cross Main IPC or preload. Renderer deliberately does not decode formal tracks into full PCM; it shows sentence timing until a trusted worker can produce a fixed-size derived waveform envelope.
+
+The settings screen reports whether the encrypted slot is configured; the Voice stage's `试听` is the operational connection check. A key is not considered usable merely because it was saved.
+
+The real asynchronous contract smoke is opt-in because it sends billable text. Run it only with an authorized test key:
+
+```bash
+RUN_MINIMAX_NARRATION_SMOKE=1 \
+MINIMAX_NARRATION_SMOKE_ACK_COST=YES \
+MINIMAX_API_KEY='<test key>' \
+pnpm vitest run tests/narration/minimax-narration-smoke.test.ts
+```
+
+The ordinary test suite skips this file and uses deterministic HTTP/provider fixtures. The smoke keeps the key in process memory only and never writes it into a Project, fixture, log, or assertion output.
 
 ## 8. Chrome and JiMeng
 

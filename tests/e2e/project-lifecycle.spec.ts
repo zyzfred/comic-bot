@@ -56,7 +56,9 @@ test("a user creates a portable Project and reopens it after an application rest
       });
       await voiceStage.click();
       await expect(voiceStage).toHaveAttribute("aria-current", "step");
-      await expect(page.getByRole("heading", { name: "声音" })).toBeVisible();
+      await expect(
+        page.getByRole("region", { name: "旁白工作区" })
+      ).toBeVisible();
 
       const stageShortcuts = ["剧本", "声音", "节拍", "分镜", "生图", "成片"];
       for (const [index, stageName] of stageShortcuts.entries()) {
@@ -64,6 +66,10 @@ test("a user creates a portable Project and reopens it after an application rest
         if (stageName === "剧本") {
           await expect(
             page.getByRole("region", { name: "剧本工作区" })
+          ).toBeVisible();
+        } else if (stageName === "声音") {
+          await expect(
+            page.getByRole("region", { name: "旁白工作区" })
           ).toBeVisible();
         } else {
           await expect(

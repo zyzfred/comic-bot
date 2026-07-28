@@ -85,3 +85,111 @@ test("the preload forwards narration saves through the narrow project channel", 
     request
   );
 });
+
+test("the preload forwards provider-neutral narration controls through narrow channels", async () => {
+  const api = electronBoundary.exposeInMainWorld.mock.calls[0]?.[1] as
+    | StaticComicDesktopApi
+    | undefined;
+  const sourceRequest = { sourceId: "source_fixture" };
+  const generationRequest = {
+    ...sourceRequest,
+    expectedSourceSha256: "a".repeat(64),
+    voice: {
+      id: "Chinese (Mandarin)_Gentleman",
+      gender: "male" as const
+    },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1
+    }
+  };
+  const lockRequest = {
+    ...sourceRequest,
+    expectedGenerationId: "narration_generation_fixture"
+  };
+
+  await api!.getSourceNarration(sourceRequest);
+  await api!.getNarrationPreviewAudio(sourceRequest);
+  await api!.previewNarration(generationRequest);
+  await api!.generateNarration({
+    ...generationRequest,
+    confirmLockedMasterInvalidation: true
+  });
+  await api!.cancelNarration(sourceRequest);
+  const invalidateRequest = {
+    ...sourceRequest,
+    expectedProjectRevision: "b".repeat(64)
+  };
+  await api!.invalidateNarrationMaster(invalidateRequest);
+  await api!.lockNarration(lockRequest);
+
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarration,
+    sourceRequest
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationPreviewAudio,
+    sourceRequest
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationPreview,
+    generationRequest
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationGenerate,
+    { ...generationRequest, confirmLockedMasterInvalidation: true }
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationCancel,
+    sourceRequest
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationMasterInvalidate,
+    invalidateRequest
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationLock,
+    lockRequest
+  );
+});
+
+test("the preload forwards narration review audio and the portable pronunciation lexicon", async () => {
+  const api = electronBoundary.exposeInMainWorld.mock.calls[0]?.[1] as
+    | StaticComicDesktopApi
+    | undefined;
+  const draftAudioRequest = {
+    sourceId: "source_fixture",
+    generationId: "narration_generation_fixture"
+  };
+  const saveRequest = {
+    expectedProjectRevision: "a".repeat(64),
+    entries: [{ term: "韩立", pronunciation: "han2 li4" }]
+  };
+
+  await api!.getNarrationDraftAudio(draftAudioRequest);
+  await api!.releaseNarrationAudio({
+    playbackUrl: "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  });
+  await api!.getPronunciationLexicon();
+  await api!.savePronunciationLexicon(saveRequest);
+
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationDraftAudio,
+    draftAudioRequest
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.sourceNarrationAudioRelease,
+    {
+      playbackUrl: "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.projectPronunciationLexicon
+  );
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.projectPronunciationLexiconSave,
+    saveRequest
+  );
+});

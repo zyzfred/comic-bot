@@ -29,10 +29,9 @@ interface FileSnapshot {
   size: bigint;
 }
 
-const readChunkBytes = 64 * 1024;
-
 export interface BoundedRegularFileReadOptions {
   requireSingleLink?: boolean;
+  signal?: AbortSignal;
 }
 
 export async function readBoundedRegularFileUtf8(
@@ -53,11 +52,13 @@ export async function readBoundedRegularFileBytes(
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
     throw new RangeError("maximumBytes must be a non-negative safe integer.");
   }
+  options.signal?.throwIfAborted();
 
   const handle = await openWithoutFollowing(path);
   let snapshot: FileSnapshot;
   let contents: Buffer;
   try {
+    options.signal?.throwIfAborted();
     const openedMetadata = await handle.stat({ bigint: true });
     if (
       !openedMetadata.isFile() ||
@@ -71,23 +72,23 @@ export async function readBoundedRegularFileBytes(
     snapshot = snapshotFile(openedMetadata);
     const byteLength = Number(openedMetadata.size);
 
-    const chunks: Buffer[] = [];
-    const chunk = Buffer.allocUnsafe(Math.min(readChunkBytes, maximumBytes || 1));
+    contents = Buffer.allocUnsafe(byteLength);
     let bytesReadTotal = 0;
     while (bytesReadTotal < byteLength) {
+      options.signal?.throwIfAborted();
       const { bytesRead } = await handle.read(
-        chunk,
-        0,
-        Math.min(chunk.byteLength, byteLength - bytesReadTotal),
-        null
+        contents,
+        bytesReadTotal,
+        byteLength - bytesReadTotal,
+        bytesReadTotal
       );
       if (bytesRead === 0) {
         break;
       }
       bytesReadTotal += bytesRead;
-      chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
     }
 
+    options.signal?.throwIfAborted();
     const finalMetadata = await handle.stat({ bigint: true });
     if (
       bytesReadTotal !== byteLength ||
@@ -97,7 +98,6 @@ export async function readBoundedRegularFileBytes(
     ) {
       throw new BoundedRegularFileProblem("changed");
     }
-    contents = Buffer.concat(chunks, bytesReadTotal);
   } catch (error) {
     if (error instanceof BoundedRegularFileProblem) {
       throw error;
@@ -107,6 +107,7 @@ export async function readBoundedRegularFileBytes(
     await handle.close();
   }
 
+  options.signal?.throwIfAborted();
   const finalPathMetadata = await inspectCurrentPath(path);
   if (
     finalPathMetadata.isSymbolicLink() ||

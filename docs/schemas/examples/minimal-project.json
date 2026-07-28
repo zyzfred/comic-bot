@@ -22,10 +22,10 @@
   },
   "narration": {
     "provider": "minimax",
-    "model": "speech-02-hd",
+    "model": "speech-2.8-hd",
     "defaultGender": "male",
-    "voiceId": "fantasy-male-default",
-    "secretSlotId": "secret_slot_minimax",
+    "voiceId": "Chinese (Mandarin)_Gentleman",
+    "secretSlotId": "secret_slot_minimax_api_key",
     "pausesSeconds": {
       "intraSentence": 0.1,
       "interSentence": 0.1,

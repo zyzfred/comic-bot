@@ -49,6 +49,10 @@ const config = {
           {
             entry: "src/agent-utility.ts",
             config: "vite.utility.config.ts"
+          },
+          {
+            entry: "src/minimax-narration-decoder-worker.ts",
+            config: "vite.utility.config.ts"
           }
         ],
         renderer: [

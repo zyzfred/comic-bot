@@ -16,8 +16,8 @@ import type {
 import { UtilityProductionEngine } from "../../src/engine/utility-production-engine";
 import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
 
-it("uses utility protocol v6 for output Schema integrity requests", () => {
-  expect(productionUtilityProtocolVersion).toBe(6);
+it("uses utility protocol v8 for narration draft and lexicon RPC", () => {
+  expect(productionUtilityProtocolVersion).toBe(8);
 });
 
 class FakeUtilityProcess extends EventEmitter {

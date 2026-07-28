@@ -1,0 +1,2291 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, test, vi } from "vitest";
+
+import type {
+  BatchAgentResolveRequest,
+  BatchAgentRunRequest,
+  BatchAgentRunner,
+} from "../../src/agents/batch-agent-runner";
+import { createProductionEngine } from "../../src/engine/create-production-engine";
+import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
+import { NarrationAdapterProblem } from "../../src/narration/narration-adapter";
+import type {
+  NarrationAdapter,
+  NarrationDownloadedArtifact,
+  NarrationSynthesisRequest,
+} from "../../src/narration/narration-adapter";
+import { ProjectStore } from "../../src/project-store/project-store";
+import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
+
+const temporaryRoots: string[] = [];
+const engines: Array<ReturnType<typeof createProductionEngine>> = [];
+
+afterEach(async () => {
+  await Promise.allSettled(
+    engines.splice(0).map((engine) =>
+      engine.execute({
+        type: "project.close",
+        commandId: "command_close_narration_test_project",
+      }),
+    ),
+  );
+  await Promise.all(
+    temporaryRoots
+      .splice(0)
+      .map((path) => rm(path, { recursive: true, force: true })),
+  );
+});
+
+test("a downloaded narration draft becomes the locked temporal authority only after explicit approval", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白主文件.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(
+    sourcePath,
+    `【改写后小说内容】：\n${"山".repeat(1_200)}。`,
+    "utf8",
+  );
+  const narrationAdapter = new FakeAsyncNarrationAdapter([
+    {
+      taskId: "task_narration_fixture",
+      fileId: "file_narration_fixture",
+      processingQueries: 1,
+      artifact: {
+        audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 290_000,
+        sampleRateHz: 32_000,
+        channels: 1,
+        sentenceTimings: [
+          {
+            id: "sentence_1",
+            text: "山海初开。",
+            startMilliseconds: 0,
+            endMilliseconds: 289_000,
+          },
+        ],
+      },
+    },
+  ]);
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const projectBeforeLexicon = await engine.inspect({ type: "project.snapshot" });
+  const pronunciationDictionary = [
+    { term: "山海", pronunciation: "shan1 hai3" },
+  ];
+  await engine.execute({
+    type: "project.pronunciation_lexicon.save",
+    commandId: "command_save_test_pronunciation_lexicon",
+    input: {
+      expectedProjectRevision: projectBeforeLexicon.revision,
+      entries: pronunciationDictionary,
+    },
+  });
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_preview_narration",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "audiobook_male_1", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ preview: { status: "ready" } });
+  });
+  await expect(
+    engine.inspect({
+      type: "source.narration.preview_audio",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toEqual({
+    mediaType: "audio/mpeg",
+    audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+  });
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_narration",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "audiobook_male_1", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      status: "ready_to_lock",
+      pronunciationDictionary,
+      draftReview: {
+        generationId: expect.stringMatching(/^narration_generation_/u),
+        durationFrames: 8_700,
+        mediaType: "audio/mpeg",
+        timingSegments: [
+          {
+            id: "narration_timing_1",
+            text: "山海初开。",
+            startFrame: 0,
+            endFrame: 8_670,
+          },
+        ],
+      },
+      usedFallback: true,
+      settings: { charactersPerMinute: 300 },
+      manualPaddingGap: {
+        durationFrames: 300,
+        durationSeconds: 10,
+        blocksProduction: false,
+      },
+    });
+  });
+  expect(narrationAdapter.submittedRequests()).toMatchObject([
+    {
+      charactersPerMinute: 300,
+      voiceId: "audiobook_male_1",
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+    },
+  ]);
+  const draft = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  expect(draft.generationId).toMatch(/^narration_generation_/u);
+  expect(draft.master).toBeNull();
+  await expect(
+    engine.inspect({
+      type: "source.narration.draft_audio",
+      input: {
+        sourceId: source.id,
+        generationId: draft.generationId!,
+      },
+    }),
+  ).resolves.toEqual({
+    mediaType: "audio/mpeg",
+    relativePath: `sources/narration/${draft.generationId!}.audio.mp3`,
+    sha256: createHash("sha256")
+      .update(Uint8Array.from([0x49, 0x44, 0x33, 0x04]))
+      .digest("hex"),
+  });
+  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+    stageStates: { "stage.voice": "waiting" },
+  });
+
+  await engine.execute({
+    type: "narration.lock",
+    commandId: "command_lock_narration",
+    input: {
+      sourceId: source.id,
+      expectedGenerationId: draft.generationId!,
+    },
+  });
+  const locked = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  expect(locked).toMatchObject({
+    status: "locked",
+    manualPaddingGap: {
+      durationFrames: 300,
+      durationSeconds: 10,
+      blocksProduction: false,
+    },
+    master: {
+      sourceId: source.id,
+      durationFrames: 8_700,
+      fps: 30,
+      voice: { id: "audiobook_male_1", gender: "male" },
+      charactersPerMinute: 300,
+      audio: {
+        sha256: createHash("sha256")
+          .update(Uint8Array.from([0x49, 0x44, 0x33, 0x04]))
+          .digest("hex"),
+      },
+    },
+  });
+  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+    stageStates: { "stage.voice": "complete" },
+  });
+  const manifest = JSON.parse(
+    await readFile(join(packagePath, "project.json"), "utf8"),
+  ) as {
+    sources: Array<{
+      narrationMasterPath?: string;
+      narrationMasterSha256?: string;
+    }>;
+  };
+  const masterReference = manifest.sources[0]!;
+  expect(masterReference.narrationMasterPath).toContain(
+    masterReference.narrationMasterSha256,
+  );
+  const serializedMaster = await readFile(
+    join(packagePath, masterReference.narrationMasterPath!),
+    "utf8",
+  );
+  expect(createHash("sha256").update(serializedMaster).digest("hex")).toBe(
+    masterReference.narrationMasterSha256,
+  );
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_preview_locked_narration_before_rejected_generation",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "audiobook_male_1", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ preview: { status: "ready" } });
+  });
+  await expect(
+    engine.execute({
+      type: "narration.generate",
+      commandId: "command_reject_locked_generation_without_confirmation",
+      input: {
+        sourceId: source.id,
+        expectedSourceSha256: source.sha256,
+        voice: {
+          id: "Chinese (Mandarin)_Mature_Woman",
+          gender: "female",
+        },
+        preferredCharactersPerMinute: 320,
+        pausesSeconds: {
+          intraSentence: 0.1,
+          interSentence: 0.1,
+          paragraph: 0.1,
+        },
+        confirmLockedMasterInvalidation: false,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "narration.confirmation_required" });
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ preview: { status: "ready" } });
+  await expect(
+    engine.inspect({
+      type: "source.narration.preview_audio",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ mediaType: "audio/mpeg" });
+
+  const lockedProject = await engine.inspect({ type: "project.snapshot" });
+  const editedNarration = `${"海".repeat(1_200)}。`;
+  await expect(
+    engine.execute({
+      type: "source.narration.save",
+      commandId: "command_edit_locked_narration_without_confirmation",
+      input: {
+        sourceId: source.id,
+        narrationText: editedNarration,
+        expectedProjectRevision: lockedProject.revision,
+        expectedSourceSha256: source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "narration.confirmation_required" });
+
+  await engine.execute({
+    type: "source.narration.save",
+    commandId: "command_edit_locked_narration_with_confirmation",
+    input: {
+      sourceId: source.id,
+      narrationText: editedNarration,
+      expectedProjectRevision: lockedProject.revision,
+      expectedSourceSha256: source.sha256,
+      confirmLockedMasterInvalidation: true,
+    },
+  });
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: "stale", master: null });
+});
+
+test("a pronunciation dictionary reaches preview and generation and participates in the deterministic configuration hash", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-pronunciation-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "发音词典.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"韩立".repeat(600)}。`, "utf8");
+  const adapter = new DictionaryRecordingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const commonInput = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+  };
+  const firstDictionary = [
+    { pronunciation: "han2 li4", term: "韩立" },
+    { pronunciation: "zhang3 tian1 ping2", term: "掌天瓶" },
+  ];
+  const secondDictionary = [
+    { term: "韩立", pronunciation: "han2 li4" },
+    { term: "掌天瓶", pronunciation: "zhang3 tian1 ping2" },
+  ];
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_preview_with_pronunciation_dictionary",
+    input: { ...commonInput, pronunciationDictionary: firstDictionary },
+  });
+  await vi.waitFor(() => expect(adapter.previewRequests).toHaveLength(1));
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      preview: {
+        status: "ready",
+        settings: {
+          preferredCharactersPerMinute: 320,
+          pronunciationDictionary: secondDictionary,
+        },
+      },
+    });
+  });
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_with_first_dictionary_shape",
+    input: {
+      ...commonInput,
+      pronunciationDictionary: firstDictionary,
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submittedRequests).toHaveLength(1));
+  const firstHash = await readNarrationConfigurationSha256(
+    packagePath,
+    source.id,
+  );
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_first_dictionary_generation",
+    input: { sourceId: source.id },
+  });
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_with_second_dictionary_shape",
+    input: {
+      ...commonInput,
+      pronunciationDictionary: secondDictionary,
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submittedRequests).toHaveLength(2));
+  const secondHash = await readNarrationConfigurationSha256(
+    packagePath,
+    source.id,
+  );
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_second_dictionary_generation",
+    input: { sourceId: source.id },
+  });
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_without_pronunciation_dictionary",
+    input: {
+      ...commonInput,
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submittedRequests).toHaveLength(3));
+  const hashWithoutDictionary = await readNarrationConfigurationSha256(
+    packagePath,
+    source.id,
+  );
+
+  expect(adapter.previewRequests[0]).toMatchObject({
+    pronunciationDictionary: secondDictionary,
+  });
+  expect(adapter.submittedRequests.slice(0, 2)).toMatchObject([
+    { pronunciationDictionary: secondDictionary },
+    { pronunciationDictionary: secondDictionary },
+  ]);
+  expect(adapter.submittedRequests[2]).not.toHaveProperty(
+    "pronunciationDictionary",
+  );
+  expect(firstHash).toBe(secondHash);
+  expect(hashWithoutDictionary).not.toBe(firstHash);
+
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_dictionary_fixture",
+    input: { sourceId: source.id },
+  });
+});
+
+test("a custom preferred rate keeps its fallback decision before and after reopening", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-custom-rate-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "自定义语速.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_800)}。`, "utf8");
+  const adapter = new FakeAsyncNarrationAdapter([
+    {
+      taskId: "task_custom_rate_fixture",
+      fileId: "file_custom_rate_fixture",
+      processingQueries: 0,
+      artifact: {
+        audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 360_000,
+        sampleRateHz: 32_000,
+        channels: 1,
+        sentenceTimings: [
+          {
+            id: "sentence_custom_rate_fixture",
+            text: "山海徐行。",
+            startMilliseconds: 0,
+            endMilliseconds: 359_000,
+          },
+        ],
+      },
+    },
+  ]);
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_custom_preferred_rate",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 450,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      status: "ready_to_lock",
+      usedFallback: true,
+      settings: {
+        preferredCharactersPerMinute: 450,
+        charactersPerMinute: 300,
+      },
+    });
+  });
+
+  await engine.execute({
+    type: "project.close",
+    commandId: "command_close_custom_rate_project",
+  });
+  const reopened = createTrackedProductionEngine({});
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_custom_rate_project",
+    input: { packagePath },
+  });
+  await expect(
+    reopened.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "ready_to_lock",
+    usedFallback: true,
+    settings: {
+      preferredCharactersPerMinute: 450,
+      charactersPerMinute: 300,
+    },
+  });
+});
+
+test("reanalysis of a locked Narration Master requires confirmation before Agent work", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-reanalysis-confirmation-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "重分析确认.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_600)}。`, "utf8");
+  const runner = new FixtureScriptAnalysisRunner();
+  const adapter = new FakeAsyncNarrationAdapter([
+    {
+      taskId: "task_reanalysis_confirmation",
+      fileId: "file_reanalysis_confirmation",
+      processingQueries: 0,
+      artifact: {
+        audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 300_000,
+        sampleRateHz: 32_000,
+        channels: 1,
+        sentenceTimings: [
+          {
+            id: "sentence_reanalysis_confirmation",
+            text: "山河入梦。",
+            startMilliseconds: 0,
+            endMilliseconds: 299_000,
+          },
+        ],
+      },
+    },
+  ]);
+  const engine = createTrackedProductionEngine({
+    agentRunner: runner,
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_reanalysis",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  const draft = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  await engine.execute({
+    type: "narration.lock",
+    commandId: "command_lock_before_reanalysis",
+    input: {
+      sourceId: source.id,
+      expectedGenerationId: draft.generationId!,
+    },
+  });
+
+  runner.executionFingerprint = "8".repeat(64);
+  const callsBeforeRejectedRun = {
+    resolve: runner.resolveCalls,
+    run: runner.runCalls,
+  };
+  await expect(
+    engine.execute({
+      type: "production.run",
+      commandId: "command_reanalyze_locked_without_confirmation",
+      input: {
+        target: { kind: "script_analysis", sourceId: source.id },
+        expectedSourceSha256: source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "narration.confirmation_required" });
+  expect({ resolve: runner.resolveCalls, run: runner.runCalls }).toEqual(
+    callsBeforeRejectedRun,
+  );
+
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_reanalyze_locked_with_confirmation",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+      confirmLockedMasterInvalidation: true,
+    },
+  });
+
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: "stale", master: null });
+  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+    stageStates: { "stage.voice": "stale" },
+  });
+});
+
+test("a persisted provider task resumes polling and downloads immediately after restart", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-resume-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "恢复旁白.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const setupEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+  });
+  const source = await createAnalyzedSource(
+    setupEngine,
+    packagePath,
+    sourcePath,
+  );
+  await setupEngine.execute({
+    type: "project.close",
+    commandId: "command_close_before_recovery_fixture",
+  });
+
+  const store = new ProjectStore();
+  await store.open(packagePath);
+  const prepared = await store.prepareNarrationInput(source.id, source.sha256);
+  const settings = {
+    provider: "minimax" as const,
+    model: prepared.model,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    charactersPerMinute: 300,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    audio: {
+      format: "mp3" as const,
+      mediaType: "audio/mpeg" as const,
+      sampleRateHz: 32_000,
+      bitrateBitsPerSecond: 128_000,
+      channels: 1 as const,
+    },
+  };
+  const configurationSha256 = createHash("sha256")
+    .update(JSON.stringify(settings))
+    .digest("hex");
+  const submitting: NarrationGenerationCheckpoint = {
+    schemaVersion: 1,
+    generationId: "narration_generation_recovery_fixture",
+    phase: "submitting",
+    sourceSha256: prepared.sourceSha256,
+    analysisSha256: prepared.analysisSha256,
+    spokenTextSha256: prepared.spokenTextSha256,
+    configurationSha256,
+    settings,
+  };
+  const inputHashes = {
+    source_sha256: prepared.sourceSha256,
+    analysis_sha256: prepared.analysisSha256,
+    narration_text_sha256: prepared.spokenTextSha256,
+    narration_configuration_sha256: configurationSha256,
+  };
+  await store.beginNarrationGeneration(
+    source.id,
+    inputHashes,
+    submitting,
+    false,
+  );
+  await store.updateNarrationCheckpoint(source.id, {
+    ...submitting,
+    phase: "polling",
+    providerTaskId: "95157322514445",
+  });
+  await store.close();
+
+  const resumedAdapter = new ResumeOnlyNarrationAdapter({
+    audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+    mediaType: "audio/mpeg",
+    durationMilliseconds: 301_000,
+    sampleRateHz: 32_000,
+    channels: 1,
+    sentenceTimings: [
+      {
+        id: "sentence_resume",
+        text: "山海重开。",
+        startMilliseconds: 0,
+        endMilliseconds: 300_000,
+      },
+    ],
+  });
+  const resumedEngine = createTrackedProductionEngine({
+    narrationAdapter: resumedAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  await resumedEngine.execute({
+    type: "project.open",
+    commandId: "command_reopen_for_narration_recovery",
+    input: { packagePath },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      resumedEngine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  expect(resumedAdapter.queries).toEqual(["95157322514445"]);
+  expect(resumedAdapter.downloads).toEqual(["95157322514446"]);
+});
+
+test("a corrupt downloaded draft reopens as recoverable and can be regenerated", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-corrupt-draft-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "损坏草稿恢复.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const firstAdapter = new FakeAsyncNarrationAdapter([
+    narrationTaskFixture("corrupt_draft_first", 300_000),
+  ]);
+  const firstEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: firstAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(
+    firstEngine,
+    packagePath,
+    sourcePath,
+  );
+  const generationInput = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+  await firstEngine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_draft_before_corruption",
+    input: generationInput,
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      firstEngine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  const dag = JSON.parse(
+    await readFile(join(packagePath, "dag/state.json"), "utf8"),
+  ) as {
+    nodes: Array<{
+      type: string;
+      scope: { sourceId?: string };
+      checkpoint?: { draft?: { audio: { path: string } } };
+    }>;
+  };
+  const audioPath = dag.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === source.id,
+  )!.checkpoint!.draft!.audio.path;
+  await firstEngine.execute({
+    type: "project.close",
+    commandId: "command_close_before_draft_corruption",
+  });
+  await writeFile(
+    join(packagePath, audioPath),
+    Uint8Array.from([0x49, 0x44, 0x33, 0xff]),
+  );
+
+  const replacementAdapter = new FakeAsyncNarrationAdapter([
+    narrationTaskFixture("corrupt_draft_replacement", 301_000),
+  ]);
+  const reopened = createTrackedProductionEngine({
+    narrationAdapter: replacementAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_corrupt_draft_project",
+    input: { packagePath },
+  });
+  await expect(
+    reopened.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    draftReview: null,
+    problem: { code: "narration.artifact_invalid", retryable: true },
+  });
+
+  await reopened.execute({
+    type: "narration.generate",
+    commandId: "command_regenerate_corrupt_draft",
+    input: generationInput,
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      reopened.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock", problem: null });
+  });
+  expect(replacementAdapter.submittedRequests()).toHaveLength(1);
+});
+
+test("a running narration can be cancelled and retried without losing its source", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-cancel-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "取消重试.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const generate = (commandId: string) =>
+    engine.execute({
+      type: "narration.generate",
+      commandId,
+      input: {
+        sourceId: source.id,
+        expectedSourceSha256: source.sha256,
+        voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+        preferredCharactersPerMinute: 320,
+        pausesSeconds: {
+          intraSentence: 0.1,
+          interSentence: 0.1,
+          paragraph: 0.1,
+        },
+        confirmLockedMasterInvalidation: false,
+      },
+    });
+  await generate("command_generate_before_cancel");
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "processing" });
+  });
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_narration",
+    input: { sourceId: source.id },
+  });
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: "cancelled" });
+
+  await generate("command_retry_cancelled_narration");
+  await vi.waitFor(() => expect(adapter.submissions).toBe(2));
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_retry",
+    input: { sourceId: source.id },
+  });
+});
+
+test("cancellation wins while a downloaded draft is still before its atomic DAG commit", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-persist-cancel-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "落盘前取消.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  let gateEnabled = false;
+  let enterPersist!: () => void;
+  const persistEntered = new Promise<void>((resolve) => {
+    enterPersist = resolve;
+  });
+  let releasePersist!: () => void;
+  const persistGate = new Promise<void>((resolve) => {
+    releasePersist = resolve;
+  });
+  const projectStore = new ProjectStore({
+    async beforeSourceStorageAccess(access) {
+      if (
+        gateEnabled &&
+        access.access === "write" &&
+        /narration_generation_.*\.timestamps\.json$/u.test(access.relativePath)
+      ) {
+        enterPersist();
+        await persistGate;
+      }
+    },
+  });
+  const engine = createTrackedProductionEngine({
+    projectStore,
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: new FakeAsyncNarrationAdapter([
+      narrationTaskFixture("cancel_before_commit", 300_000),
+    ]),
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  gateEnabled = true;
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_persist_cancel",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await persistEntered;
+  const beforeCancellation = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  const generationId = beforeCancellation.generationId!;
+  const timestampPath = join(
+    packagePath,
+    `sources/narration/${generationId}.timestamps.json`,
+  );
+  await writeFile(
+    timestampPath,
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        sourceId: source.id,
+        generationId,
+        fps: 30,
+        durationFrames: 9_000,
+        segments: [
+          {
+            id: "narration_timing_1",
+            text: "山河仍在。",
+            startFrame: 0,
+            endFrame: 8_970,
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const cancellation = engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_before_draft_commit",
+    input: { sourceId: source.id },
+  });
+  releasePersist();
+  await cancellation;
+
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "cancelled",
+    draftReview: null,
+    problem: { code: "narration.request_cancelled", retryable: true },
+  });
+  await expect(
+    stat(
+      join(
+        packagePath,
+        `sources/narration/${generationId}.audio.mp3`,
+      ),
+    ),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(
+    stat(timestampPath),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("cancelling a Source aborts its active narration preview", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-cancel-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "取消试听.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingPreviewAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_start_preview_before_cancel",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+    },
+  });
+  await vi.waitFor(() => expect(adapter.previewSignal).toBeDefined());
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ preview: { status: "generating" } });
+
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cancel_active_preview",
+    input: { sourceId: source.id },
+  });
+
+  expect(adapter.previewSignal?.aborted).toBe(true);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    preview: {
+      status: "failed",
+      problem: { code: "narration.request_cancelled", retryable: true },
+    },
+  });
+});
+
+test("a blocked narration preview reaches a bounded retryable timeout", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-timeout-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "试听超时.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"海".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingPreviewAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPreviewTimeoutMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_start_preview_before_timeout",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+    },
+  });
+
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      preview: {
+        status: "failed",
+        problem: { code: "narration.preview_timed_out", retryable: true },
+      },
+    });
+  });
+  expect(adapter.previewSignal?.aborted).toBe(true);
+});
+
+test("changing spoken text aborts its preview and ignores a late provider result", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-stale-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "过期试听.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"风".repeat(1_200)}。`, "utf8");
+  const adapter = new DeferredPreviewAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_start_preview_before_text_edit",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+    },
+  });
+  await vi.waitFor(() => expect(adapter.previewStarted).toBe(true));
+  const project = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "source.narration.save",
+    commandId: "command_edit_text_during_preview",
+    input: {
+      sourceId: source.id,
+      narrationText: `${"雨".repeat(1_200)}。`,
+      expectedProjectRevision: project.revision,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+
+  expect(adapter.previewSignal?.aborted).toBe(true);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ preview: { status: "idle" } });
+
+  adapter.completePreview();
+  await Promise.resolve();
+
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ preview: { status: "idle" } });
+  await expect(
+    engine.inspect({
+      type: "source.narration.preview_audio",
+      input: { sourceId: source.id },
+    }),
+  ).rejects.toMatchObject({ code: "narration.preview_unavailable" });
+});
+
+test("starting full generation aborts and clears an active preview", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-generate-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "试听转生成.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingPreviewAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const input = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+  };
+
+  await engine.execute({
+    type: "narration.preview",
+    commandId: "command_start_preview_before_generation",
+    input,
+  });
+  await vi.waitFor(() => expect(adapter.previewSignal).toBeDefined());
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_during_preview",
+    input: { ...input, confirmLockedMasterInvalidation: false },
+  });
+
+  expect(adapter.previewSignal?.aborted).toBe(true);
+  expect(adapter.submissions).toBe(1);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ preview: { status: "idle" } });
+});
+
+test("a rejected stale narration edit leaves active paid generation running", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-rejected-generation-text-change-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "拒绝过期旁白修改.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_rejected_text_change",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+
+  await expect(
+    engine.execute({
+      type: "source.narration.save",
+      commandId: "command_reject_stale_text_change",
+      input: {
+        sourceId: source.id,
+        narrationText: `${"雨".repeat(1_200)}。`,
+        expectedProjectRevision: "f".repeat(64),
+        expectedSourceSha256: source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "project.revision_stale" });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(false);
+  const narrationAfterRejectedEdit = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  expect(["submitting", "processing"]).toContain(
+    narrationAfterRejectedEdit.status,
+  );
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cleanup_rejected_text_change",
+    input: { sourceId: source.id },
+  });
+});
+
+test("a rejected Source replacement leaves active paid generation running", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-rejected-generation-source-change-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "拒绝无效源稿替换.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  const invalidReplacementPath = join(rootPath, "replacement.md");
+  await Promise.all([
+    writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8"),
+    writeFile(invalidReplacementPath, "不支持的格式", "utf8"),
+  ]);
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_rejected_source_change",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+
+  await expect(
+    engine.execute({
+      type: "source.replace",
+      commandId: "command_reject_invalid_source_change",
+      input: {
+        sourceId: source.id,
+        sourcePath: invalidReplacementPath,
+        expectedSourceSha256: source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "source.filename_invalid" });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(false);
+  const narrationAfterRejectedReplacement = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  expect(["submitting", "processing"]).toContain(
+    narrationAfterRejectedReplacement.status,
+  );
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cleanup_rejected_source_change",
+    input: { sourceId: source.id },
+  });
+});
+
+test("an unchanged narration save leaves active paid generation running", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-unchanged-generation-text-save-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "未变化旁白保存.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  const editedNarration = `${"雨".repeat(1_200)}。`;
+  await writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const project = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "source.narration.save",
+    commandId: "command_save_initial_override",
+    input: {
+      sourceId: source.id,
+      narrationText: editedNarration,
+      expectedProjectRevision: project.revision,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  const afterOverride = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_unchanged_text_save",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+
+  await engine.execute({
+    type: "source.narration.save",
+    commandId: "command_repeat_unchanged_text_during_generation",
+    input: {
+      sourceId: source.id,
+      narrationText: editedNarration,
+      expectedProjectRevision: afterOverride.revision,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(false);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: expect.stringMatching(/submitting|processing/u) });
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cleanup_unchanged_text_save",
+    input: { sourceId: source.id },
+  });
+});
+
+test("an identical Source replacement leaves active paid generation running", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-identical-generation-source-replace-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "相同源稿替换.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  const replacementPath = join(rootPath, "replacement.txt");
+  const sourceText = `【正文】：\n${"云".repeat(1_200)}。`;
+  await Promise.all([
+    writeFile(sourcePath, sourceText, "utf8"),
+    writeFile(replacementPath, sourceText, "utf8"),
+  ]);
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_identical_source_replace",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+
+  await engine.execute({
+    type: "source.replace",
+    commandId: "command_replace_with_identical_source",
+    input: {
+      sourceId: source.id,
+      sourcePath: replacementPath,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(false);
+  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+    sources: [{ id: source.id, analysisStatus: "complete" }],
+  });
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cleanup_identical_source_replace",
+    input: { sourceId: source.id },
+  });
+});
+
+test("changing spoken text drains active generation before invalidation and permits an immediate restart", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-generation-text-change-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "生成中修改旁白.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const generationInput = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_text_change",
+    input: generationInput,
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+  const project = await engine.inspect({ type: "project.snapshot" });
+
+  await engine.execute({
+    type: "source.narration.save",
+    commandId: "command_save_text_during_generation",
+    input: {
+      sourceId: source.id,
+      narrationText: `${"雨".repeat(1_200)}。`,
+      expectedProjectRevision: project.revision,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(true);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: "stale" });
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_after_text_change",
+    input: generationInput,
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(2));
+});
+
+test("replacing a Source drains active generation before the production graph becomes stale", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-generation-source-change-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "生成中替换源稿.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  const replacementPath = join(rootPath, "replacement.txt");
+  await writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8");
+  await writeFile(replacementPath, `【正文】：\n${"风".repeat(1_200)}。`, "utf8");
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_source_change",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+
+  await engine.execute({
+    type: "source.replace",
+    commandId: "command_replace_during_generation",
+    input: {
+      sourceId: source.id,
+      sourcePath: replacementPath,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(true);
+  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+    sources: [{ id: source.id, analysisStatus: "stale" }],
+    stageStates: {
+      "stage.script": "stale",
+      "stage.voice": "stale",
+    },
+  });
+});
+
+test("successful reanalysis drains the previous generation and immediately permits generation from the new analysis", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-generation-reanalysis-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "生成中重新分析.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"雷".repeat(1_200)}。`, "utf8");
+  const runner = new FixtureScriptAnalysisRunner();
+  const adapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: runner,
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const generationInput = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_reanalysis",
+    input: generationInput,
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+  runner.executionFingerprint = "9".repeat(64);
+
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_reanalyze_during_generation",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+    },
+  });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(true);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: "stale" });
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_after_reanalysis",
+    input: generationInput,
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(2));
+});
+
+test("failed analysis activation leaves the previous paid generation running", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-generation-activation-failure-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "分析提交失败.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"雷".repeat(1_200)}。`, "utf8");
+  const runner = new FixtureScriptAnalysisRunner();
+  const adapter = new BlockingNarrationAdapter();
+  const projectStore = new FailingAnalysisActivationProjectStore();
+  const engine = createTrackedProductionEngine({
+    projectStore,
+    agentRunner: runner,
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_failed_activation",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(adapter.submissions).toBe(1));
+
+  runner.executionFingerprint = "9".repeat(64);
+  projectStore.failNextActivation = true;
+  await expect(
+    engine.execute({
+      type: "production.run",
+      commandId: "command_reanalyze_with_failed_activation",
+      input: {
+        target: { kind: "script_analysis", sourceId: source.id },
+        expectedSourceSha256: source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "script.analysis_failed" });
+
+  expect(adapter.generationSignals[0]?.aborted).toBe(false);
+  await engine.execute({
+    type: "narration.cancel",
+    commandId: "command_cleanup_after_failed_activation",
+    input: { sourceId: source.id },
+  });
+});
+
+test("closing the application suspends a provider task so the next process can resume it", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-suspend-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "重启续传.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const firstAdapter = new BlockingNarrationAdapter();
+  const firstEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: firstAdapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(firstEngine, packagePath, sourcePath);
+  await firstEngine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_application_restart",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(firstAdapter.submissions).toBe(1));
+  await firstEngine.execute({
+    type: "project.close",
+    commandId: "command_close_for_application_restart",
+  });
+
+  const resumedAdapter = new ResumeOnlyNarrationAdapter({
+    audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+    mediaType: "audio/mpeg",
+    durationMilliseconds: 300_000,
+    sampleRateHz: 32_000,
+    channels: 1,
+    sentenceTimings: [
+      {
+        id: "sentence_after_restart",
+        text: "山河仍在。",
+        startMilliseconds: 0,
+        endMilliseconds: 299_000,
+      },
+    ],
+  });
+  const resumedEngine = createTrackedProductionEngine({
+    narrationAdapter: resumedAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  await resumedEngine.execute({
+    type: "project.open",
+    commandId: "command_open_after_application_restart",
+    input: { packagePath },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      resumedEngine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  expect(resumedAdapter.queries).toEqual(["task_blocking_1"]);
+});
+
+test("closing during a formal download preserves its checkpoint for restart instead of cancelling it", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-download-suspend-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "下载期续传.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const firstAdapter = new BlockingDownloadNarrationAdapter();
+  const firstEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: firstAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(firstEngine, packagePath, sourcePath);
+  await firstEngine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_download_restart",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(() => expect(firstAdapter.downloadSignals).toHaveLength(1));
+  await firstEngine.execute({
+    type: "project.close",
+    commandId: "command_close_during_formal_download",
+  });
+  expect(firstAdapter.downloadSignals[0]?.aborted).toBe(true);
+
+  const resumedAdapter = new ResumeOnlyNarrationAdapter({
+    audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+    mediaType: "audio/mpeg",
+    durationMilliseconds: 300_000,
+    sampleRateHz: 32_000,
+    channels: 1,
+    sentenceTimings: [
+      {
+        id: "sentence_download_after_restart",
+        text: "山河仍在。",
+        startMilliseconds: 0,
+        endMilliseconds: 299_000,
+      },
+    ],
+  });
+  const resumedEngine = createTrackedProductionEngine({
+    narrationAdapter: resumedAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  await resumedEngine.execute({
+    type: "project.open",
+    commandId: "command_reopen_during_formal_download",
+    input: { packagePath },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      resumedEngine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock", problem: null });
+  });
+  expect(resumedAdapter.queries).toEqual([]);
+  expect(resumedAdapter.downloads).toEqual(["file_blocking_download_1"]);
+});
+
+async function createAnalyzedSource(
+  engine: ReturnType<typeof createProductionEngine>,
+  packagePath: string,
+  sourcePath: string,
+) {
+  await engine.execute({
+    type: "project.create",
+    commandId: "command_create_narration_project",
+    input: {
+      packagePath,
+      title: "旁白主文件",
+      primaryAspectRatio: "9:16",
+    },
+  });
+  const project = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "source.import",
+    commandId: "command_import_narration_source",
+    input: { sourcePath, expectedProjectRevision: project.revision },
+  });
+  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_analyze_narration_source",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  return source;
+}
+
+async function readNarrationConfigurationSha256(
+  packagePath: string,
+  sourceId: string,
+): Promise<string> {
+  const document = JSON.parse(
+    await readFile(join(packagePath, "dag/state.json"), "utf8"),
+  ) as {
+    nodes: Array<{
+      type: string;
+      scope: { sourceId?: string };
+      checkpoint?: { configurationSha256?: string };
+    }>;
+  };
+  const checkpoint = document.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === sourceId,
+  )?.checkpoint;
+  expect(checkpoint?.configurationSha256).toMatch(/^[a-f0-9]{64}$/u);
+  return checkpoint!.configurationSha256!;
+}
+
+class FixtureScriptAnalysisRunner implements BatchAgentRunner {
+  resolveCalls = 0;
+  runCalls = 0;
+  executionFingerprint = "7".repeat(64);
+
+  async resolve(_request: BatchAgentResolveRequest) {
+    this.resolveCalls += 1;
+    return {
+      kind: "codex" as const,
+      installationId: "cli_installation_codex_narration_fixture",
+      version: "1.0.0",
+      model: "gpt-fixture",
+      adapterVersion: "narration-fixture-v1",
+      executionFingerprint: this.executionFingerprint,
+      executablePath: "/fixture/codex",
+    };
+  }
+
+  async run(request: BatchAgentRunRequest) {
+    this.runCalls += 1;
+    const units = request.structure.sections.map((section, index) => ({
+      id: `narration_unit_${index + 1}`,
+      text: section.content,
+      kind: "sentence" as const,
+      sourceSpan: section.sourceSpan,
+    }));
+    return {
+      structuredOutput: {
+        schemaVersion: 2 as const,
+        sourceId: request.source.id,
+        sourceSha256: request.source.sha256,
+        agentRunId: request.runId,
+        sections: request.structure.sections,
+        narrationText: request.structure.narrationText,
+        narrationUnits: units,
+        storyBeats: request.structure.sections.map((section, index) => ({
+          id: `story_beat_${index + 1}`,
+          summary: section.content.slice(0, 24),
+          kind: "setup" as const,
+          sourceSpan: section.sourceSpan,
+          importance: 0.8,
+        })),
+        boundaryCandidates: [
+          {
+            id: "boundary_1",
+            afterNarrationUnitId: units.at(-1)!.id,
+            storyCompleteness: 0.8,
+            reason: "样例结尾完整",
+            endsWithHook: false,
+          },
+        ],
+        protagonistCandidates: [],
+      },
+    };
+  }
+}
+
+class FailingAnalysisActivationProjectStore extends ProjectStore {
+  failNextActivation = false;
+
+  override async activateSourceAnalysis(
+    ...args: Parameters<ProjectStore["activateSourceAnalysis"]>
+  ): Promise<void> {
+    if (this.failNextActivation) {
+      this.failNextActivation = false;
+      throw new Error("fixture activation failure");
+    }
+    await super.activateSourceAnalysis(...args);
+  }
+}
+
+function narrationTaskFixture(id: string, durationMilliseconds: number) {
+  return {
+    taskId: `task_${id}`,
+    fileId: `file_${id}`,
+    processingQueries: 0,
+    artifact: {
+      audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+      mediaType: "audio/mpeg" as const,
+      durationMilliseconds,
+      sampleRateHz: 32_000,
+      channels: 1 as const,
+      sentenceTimings: [
+        {
+          id: `sentence_${id}`,
+          text: "山河仍在。",
+          startMilliseconds: 0,
+          endMilliseconds: durationMilliseconds - 1_000,
+        },
+      ],
+    },
+  };
+}
+
+class ResumeOnlyNarrationAdapter implements NarrationAdapter {
+  readonly queries: string[] = [];
+  readonly downloads: string[] = [];
+
+  constructor(private readonly artifact: NarrationDownloadedArtifact) {}
+
+  async preview(): Promise<NarrationDownloadedArtifact> {
+    throw new Error("preview is not used during recovery");
+  }
+
+  async submit(): Promise<never> {
+    throw new Error("a persisted task must not be submitted twice");
+  }
+
+  async query(taskId: string) {
+    this.queries.push(taskId);
+    return {
+      taskId,
+      status: "succeeded" as const,
+      fileId: "95157322514446",
+    };
+  }
+
+  async download(fileId: string) {
+    this.downloads.push(fileId);
+    return this.artifact;
+  }
+}
+
+class BlockingNarrationAdapter implements NarrationAdapter {
+  submissions = 0;
+  readonly generationSignals: AbortSignal[] = [];
+
+  async preview(): Promise<NarrationDownloadedArtifact> {
+    throw new Error("unused");
+  }
+
+  async submit(
+    _request: Parameters<NarrationAdapter["submit"]>[0],
+    options: Parameters<NarrationAdapter["submit"]>[1] = {},
+  ) {
+    this.submissions += 1;
+    if (options.signal !== undefined) {
+      this.generationSignals.push(options.signal);
+    }
+    return { taskId: `task_blocking_${this.submissions}` };
+  }
+
+  async query(taskId: string) {
+    return { taskId, status: "processing" as const };
+  }
+
+  async download(): Promise<NarrationDownloadedArtifact> {
+    throw new Error("unused");
+  }
+}
+
+class BlockingDownloadNarrationAdapter implements NarrationAdapter {
+  readonly downloadSignals: AbortSignal[] = [];
+
+  async preview(): Promise<NarrationDownloadedArtifact> {
+    throw new Error("preview is unused");
+  }
+
+  async submit() {
+    return { taskId: "task_blocking_download_1" };
+  }
+
+  async query(taskId: string) {
+    return {
+      taskId,
+      status: "succeeded" as const,
+      fileId: "file_blocking_download_1",
+    };
+  }
+
+  async download(
+    _fileId: string,
+    options: Parameters<NarrationAdapter["download"]>[1] = {},
+  ): Promise<NarrationDownloadedArtifact> {
+    const signal = options.signal;
+    if (signal === undefined) {
+      throw new Error("formal download must be cancellable");
+    }
+    this.downloadSignals.push(signal);
+    return new Promise<NarrationDownloadedArtifact>((_resolve, reject) => {
+      const abort = () => {
+        signal.removeEventListener("abort", abort);
+        reject(
+          new NarrationAdapterProblem("narration.request_cancelled", true),
+        );
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) {
+        abort();
+      }
+    });
+  }
+}
+
+class DictionaryRecordingNarrationAdapter implements NarrationAdapter {
+  readonly previewRequests: NarrationSynthesisRequest[] = [];
+  readonly submittedRequests: NarrationSynthesisRequest[] = [];
+
+  async preview(
+    request: NarrationSynthesisRequest,
+  ): Promise<NarrationDownloadedArtifact> {
+    this.previewRequests.push(structuredClone(request));
+    return {
+      audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 1_000,
+      sampleRateHz: 32_000,
+      channels: 1,
+      sentenceTimings: [],
+    };
+  }
+
+  async submit(request: NarrationSynthesisRequest) {
+    this.submittedRequests.push(structuredClone(request));
+    return { taskId: `task_dictionary_${this.submittedRequests.length}` };
+  }
+
+  async query(taskId: string) {
+    return { taskId, status: "processing" as const };
+  }
+
+  async download(): Promise<never> {
+    throw new Error("download is not used by the dictionary fixture");
+  }
+}
+
+class BlockingPreviewAdapter implements NarrationAdapter {
+  previewSignal: AbortSignal | undefined;
+  submissions = 0;
+
+  async preview(
+    _request: Parameters<NarrationAdapter["preview"]>[0],
+    options: Parameters<NarrationAdapter["preview"]>[1] = {},
+  ): Promise<NarrationDownloadedArtifact> {
+    this.previewSignal = options.signal;
+    return new Promise<NarrationDownloadedArtifact>((_resolve, reject) => {
+      const abort = () => {
+        options.signal?.removeEventListener("abort", abort);
+        reject(
+          new NarrationAdapterProblem("narration.request_cancelled", true),
+        );
+      };
+      options.signal?.addEventListener("abort", abort, { once: true });
+      if (options.signal?.aborted === true) {
+        abort();
+      }
+    });
+  }
+
+  async submit() {
+    this.submissions += 1;
+    return { taskId: `task_after_preview_${this.submissions}` };
+  }
+
+  async query(taskId: string) {
+    return { taskId, status: "processing" as const };
+  }
+
+  async download(): Promise<never> {
+    throw new Error("download is not used by the preview cancellation fixture");
+  }
+}
+
+class DeferredPreviewAdapter implements NarrationAdapter {
+  previewStarted = false;
+  previewSignal: AbortSignal | undefined;
+  private resolvePreview: ((artifact: NarrationDownloadedArtifact) => void) | undefined;
+
+  async preview(
+    _request: Parameters<NarrationAdapter["preview"]>[0],
+    options: Parameters<NarrationAdapter["preview"]>[1] = {},
+  ): Promise<NarrationDownloadedArtifact> {
+    this.previewStarted = true;
+    this.previewSignal = options.signal;
+    return new Promise<NarrationDownloadedArtifact>((resolve) => {
+      this.resolvePreview = resolve;
+    });
+  }
+
+  completePreview(): void {
+    if (this.resolvePreview === undefined) {
+      throw new Error("preview has not started");
+    }
+    this.resolvePreview({
+      audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 1_000,
+      sampleRateHz: 32_000,
+      channels: 1,
+      sentenceTimings: [],
+    });
+  }
+
+  async submit(): Promise<never> {
+    throw new Error("submit is not used by the stale preview fixture");
+  }
+
+  async query(): Promise<never> {
+    throw new Error("query is not used by the stale preview fixture");
+  }
+
+  async download(): Promise<never> {
+    throw new Error("download is not used by the stale preview fixture");
+  }
+}
+
+function createTrackedProductionEngine(
+  options: Parameters<typeof createProductionEngine>[0],
+): ReturnType<typeof createProductionEngine> {
+  const engine = createProductionEngine(options);
+  engines.push(engine);
+  return engine;
+}

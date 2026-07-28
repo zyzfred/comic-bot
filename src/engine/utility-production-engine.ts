@@ -6,6 +6,17 @@ import { utilityProcess } from "electron";
 import type { UtilityProcess } from "electron";
 
 import type { BatchAgentRunner } from "../agents/batch-agent-runner";
+import {
+  assertNarrationRequest,
+  assertNarrationTaskIdentifier,
+  isStagingNarrationAdapter,
+  NarrationAdapterProblem,
+  validateNarrationArtifact,
+  validateNarrationStagedArtifact,
+  type NarrationAdapter,
+  type NarrationAdapterProblemCode,
+  type NarrationSynthesisRequest,
+} from "../narration/narration-adapter";
 import type {
   CommandReceipt,
   EventScope,
@@ -23,6 +34,8 @@ import type {
   ProductionUtilityBatchAgentRequest,
   ProductionUtilityBatchAgentResponse,
   ProductionUtilityMessage,
+  ProductionUtilityNarrationAdapterRequest,
+  ProductionUtilityNarrationAdapterResponse,
   ProductionUtilityRequest,
   ProductionUtilityRequestBody,
   ProductionUtilityResponse,
@@ -35,6 +48,7 @@ const queryTimeoutMs = 15_000;
 const shutdownTimeoutMs = 2_000;
 const maximumConsecutiveRestarts = 3;
 const initialRestartDelayMs = 100;
+const stagedNarrationArtifactTtlMs = 10 * 60 * 1_000;
 
 type PendingRequest = {
   timeout: ReturnType<typeof setTimeout> | null;
@@ -55,6 +69,22 @@ type PendingBatchAgentRequest = {
   runId?: string;
 };
 
+type PendingNarrationAdapterRequest = {
+  child: UtilityProcess;
+  controller: AbortController;
+};
+
+type StagedNarrationArtifactLease = {
+  child: UtilityProcess;
+  timeout: ReturnType<typeof setTimeout>;
+};
+
+type PendingProjectAuthorization = {
+  child: UtilityProcess;
+  promise: Promise<boolean>;
+  resolve(authorized: boolean): void;
+};
+
 export class UtilityProductionEngine implements ProductionEngine {
   private child: UtilityProcess | null = null;
   private starting: Promise<void> | null = null;
@@ -63,6 +93,15 @@ export class UtilityProductionEngine implements ProductionEngine {
     string,
     PendingBatchAgentRequest
   >();
+  private readonly pendingNarrationAdapterRequests = new Map<
+    string,
+    PendingNarrationAdapterRequest
+  >();
+  private readonly stagedNarrationArtifacts = new Map<
+    string,
+    StagedNarrationArtifactLease
+  >();
+  private pendingProjectAuthorization: PendingProjectAuthorization | null = null;
   private readonly subscriptions = new Map<string, EventSubscription>();
   private readonly problemListeners = new Set<
     (problem: ProductionProblem) => void
@@ -78,6 +117,7 @@ export class UtilityProductionEngine implements ProductionEngine {
   constructor(
     private readonly modulePath: string,
     private readonly batchAgentRunner?: BatchAgentRunner,
+    private readonly narrationAdapter?: NarrationAdapter,
   ) {}
 
   async start(): Promise<void> {
@@ -158,7 +198,12 @@ export class UtilityProductionEngine implements ProductionEngine {
       "The Production Engine is stopping.",
     );
     this.rejectPending(problem);
+    this.completeProjectAuthorization(child, false);
     this.cancelBatchAgentRequests(child);
+    this.cancelNarrationAdapterRequests(child);
+    if (child !== null) {
+      this.releaseNarrationStagedArtifacts(child);
+    }
     this.failSubscriptions(problem);
     if (child !== null) {
       try {
@@ -169,17 +214,46 @@ export class UtilityProductionEngine implements ProductionEngine {
       } catch {
         // The utility exit is already the lifecycle boundary.
       }
+      try {
+        child.postMessage({
+          kind: "narration-adapter-close",
+          protocolVersion: productionUtilityProtocolVersion,
+        });
+      } catch {
+        // The utility exit is already the lifecycle boundary.
+      }
     }
     child?.kill();
   }
 
   async execute(command: ProductionCommand): Promise<CommandReceipt> {
-    const receipt = await this.request<CommandReceipt>({
-      operation: "execute",
-      payload: command,
-    });
+    const opensProject =
+      command.type === "project.create" || command.type === "project.open";
+    const authorization: { current: PendingProjectAuthorization | null } = {
+      current: null,
+    };
+    let receipt: CommandReceipt;
+    try {
+      receipt = await this.request<CommandReceipt>(
+        {
+          operation: "execute",
+          payload: command,
+        },
+        opensProject
+          ? (child) => {
+              authorization.current = this.beginProjectAuthorization(child);
+            }
+          : undefined,
+      );
+    } catch (error) {
+      this.completeProjectAuthorization(
+        authorization.current?.child ?? null,
+        false,
+      );
+      throw error;
+    }
 
-    if (command.type === "project.create" || command.type === "project.open") {
+    if (opensProject) {
       const child = this.child;
       try {
         const identity = await this.inspect({
@@ -192,8 +266,16 @@ export class UtilityProductionEngine implements ProductionEngine {
           );
         }
         this.recoveryProjectIdentity = identity;
+        this.completeProjectAuthorization(
+          authorization.current?.child ?? null,
+          true,
+        );
       } catch (error) {
         this.recoveryProjectIdentity = null;
+        this.completeProjectAuthorization(
+          authorization.current?.child ?? null,
+          false,
+        );
         if (child !== null) {
           this.discardUnverifiedProjectProcess(child);
         }
@@ -264,8 +346,19 @@ export class UtilityProductionEngine implements ProductionEngine {
     return iterator;
   }
 
-  private async request<T>(body: ProductionUtilityRequestBody): Promise<T> {
+  private async request<T>(
+    body: ProductionUtilityRequestBody,
+    beforeSend?: (child: UtilityProcess) => void,
+  ): Promise<T> {
     await this.ensureProcess();
+    const child = this.child;
+    if (child === null) {
+      throw new ProductionProblem(
+        "engine.process_unavailable",
+        "The Production Engine utility process is unavailable.",
+      );
+    }
+    beforeSend?.(child);
     const value = await this.send<T>(
       {
         ...body,
@@ -539,6 +632,18 @@ export class UtilityProductionEngine implements ProductionEngine {
       this.cancelBatchAgentRequest(child, message.id);
       return;
     }
+    if (isNarrationAdapterRequest(message)) {
+      this.handleNarrationAdapterRequest(child, message);
+      return;
+    }
+    if (isNarrationAdapterCancel(message)) {
+      this.cancelNarrationAdapterRequest(child, message.id);
+      return;
+    }
+    if (isNarrationStagedArtifactRelease(message)) {
+      this.releaseNarrationStagedArtifact(child, message.token);
+      return;
+    }
     if (isResponseMessage(message)) {
       const pending = this.pending.get(message.id);
       if (pending === undefined) {
@@ -613,7 +718,10 @@ export class UtilityProductionEngine implements ProductionEngine {
       `The Production Engine utility process exited with code ${code}.`,
     );
     this.rejectPending(problem);
+    this.completeProjectAuthorization(child, false);
     this.cancelBatchAgentRequests(child);
+    this.cancelNarrationAdapterRequests(child);
+    this.releaseNarrationStagedArtifacts(child);
 
     if (this.stopping) {
       return;
@@ -645,7 +753,10 @@ export class UtilityProductionEngine implements ProductionEngine {
       "The Production Engine could not verify the open Project.",
     );
     this.rejectPending(problem);
+    this.completeProjectAuthorization(child, false);
     this.cancelBatchAgentRequests(child);
+    this.cancelNarrationAdapterRequests(child);
+    this.releaseNarrationStagedArtifacts(child);
     for (const subscription of this.subscriptions.values()) {
       if (subscription.child === child) {
         subscription.child = null;
@@ -778,6 +889,211 @@ export class UtilityProductionEngine implements ProductionEngine {
         // Dropping the response still closes this transport request safely.
       }
     }
+  }
+
+  private handleNarrationAdapterRequest(
+    child: UtilityProcess,
+    request: ProductionUtilityNarrationAdapterRequest,
+  ): void {
+    if (this.pendingNarrationAdapterRequests.has(request.id)) {
+      return;
+    }
+    const controller = new AbortController();
+    this.pendingNarrationAdapterRequests.set(request.id, {
+      child,
+      controller,
+    });
+    const operation =
+      this.narrationAdapter === undefined
+        ? Promise.reject(
+            new NarrationAdapterProblem(
+              "narration.provider_unavailable",
+              true,
+            ),
+          )
+        : this.waitForProjectAuthorization(child).then((authorized) => {
+            if (!authorized) {
+              throw new NarrationAdapterProblem(
+                "narration.provider_unavailable",
+                true,
+              );
+            }
+            return invokeNarrationAdapter(
+              this.narrationAdapter!,
+              request,
+              controller.signal,
+            );
+          });
+    void operation.then(
+      (value) => {
+        let sanitized: unknown;
+        try {
+          sanitized = sanitizeNarrationAdapterValue(request, value);
+        } catch {
+          const token = narrationStagedArtifactToken(value);
+          if (token !== null) {
+            this.releaseUntrackedNarrationStagedArtifact(token);
+          }
+          this.completeNarrationAdapterRequest(child, request.id, {
+            kind: "narration-adapter-response",
+            protocolVersion: productionUtilityProtocolVersion,
+            id: request.id,
+            ok: false,
+            problem: {
+              code: "narration.provider_result_invalid",
+              message: "narration.provider_result_invalid",
+              retryable: false,
+            },
+          });
+          return;
+        }
+        this.completeNarrationAdapterRequest(child, request.id, {
+          kind: "narration-adapter-response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: request.id,
+          ok: true,
+          value: sanitized,
+        });
+      },
+      (error: unknown) => {
+        this.completeNarrationAdapterRequest(child, request.id, {
+          kind: "narration-adapter-response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: request.id,
+          ok: false,
+          problem: asNarrationAdapterProblem(error),
+        });
+      },
+    );
+  }
+
+  private completeNarrationAdapterRequest(
+    child: UtilityProcess,
+    id: string,
+    response: ProductionUtilityNarrationAdapterResponse,
+  ): void {
+    const stagedToken = response.ok
+      ? narrationStagedArtifactToken(response.value)
+      : null;
+    if (
+      this.child !== child ||
+      this.pendingNarrationAdapterRequests.get(id)?.child !== child
+    ) {
+      if (stagedToken !== null) {
+        this.releaseUntrackedNarrationStagedArtifact(stagedToken);
+      }
+      return;
+    }
+    this.pendingNarrationAdapterRequests.delete(id);
+    if (stagedToken !== null) {
+      const timeout = setTimeout(() => {
+        this.releaseNarrationStagedArtifact(child, stagedToken);
+      }, stagedNarrationArtifactTtlMs);
+      timeout.unref?.();
+      this.stagedNarrationArtifacts.set(stagedToken, { child, timeout });
+    }
+    try {
+      child.postMessage(response);
+    } catch {
+      if (stagedToken !== null) {
+        this.releaseNarrationStagedArtifact(child, stagedToken);
+      }
+    }
+  }
+
+  private cancelNarrationAdapterRequests(child: UtilityProcess | null): void {
+    if (child === null) {
+      return;
+    }
+    for (const [id, pending] of this.pendingNarrationAdapterRequests) {
+      if (pending.child === child) {
+        this.cancelNarrationAdapterRequest(child, id);
+      }
+    }
+  }
+
+  private cancelNarrationAdapterRequest(
+    child: UtilityProcess,
+    id: string,
+  ): void {
+    const pending = this.pendingNarrationAdapterRequests.get(id);
+    if (pending?.child !== child) {
+      return;
+    }
+    this.pendingNarrationAdapterRequests.delete(id);
+    pending.controller.abort();
+  }
+
+  private releaseNarrationStagedArtifact(
+    child: UtilityProcess,
+    token: string,
+  ): void {
+    const lease = this.stagedNarrationArtifacts.get(token);
+    if (lease?.child !== child) {
+      return;
+    }
+    this.stagedNarrationArtifacts.delete(token);
+    clearTimeout(lease.timeout);
+    this.releaseUntrackedNarrationStagedArtifact(token);
+  }
+
+  private releaseUntrackedNarrationStagedArtifact(token: string): void {
+    if (
+      this.narrationAdapter !== undefined &&
+      isStagingNarrationAdapter(this.narrationAdapter)
+    ) {
+      void Promise.resolve(
+        this.narrationAdapter.releaseStagedArtifact(token),
+      ).catch(() => undefined);
+    }
+  }
+
+  private releaseNarrationStagedArtifacts(child: UtilityProcess): void {
+    for (const [token, lease] of this.stagedNarrationArtifacts) {
+      if (lease.child === child) {
+        this.releaseNarrationStagedArtifact(child, token);
+      }
+    }
+  }
+
+  private beginProjectAuthorization(
+    child: UtilityProcess,
+  ): PendingProjectAuthorization {
+    this.completeProjectAuthorization(
+      this.pendingProjectAuthorization?.child ?? null,
+      false,
+    );
+    let resolve!: (authorized: boolean) => void;
+    const promise = new Promise<boolean>((settle) => {
+      resolve = settle;
+    });
+    const pending = { child, promise, resolve };
+    this.pendingProjectAuthorization = pending;
+    return pending;
+  }
+
+  private completeProjectAuthorization(
+    child: UtilityProcess | null,
+    authorized: boolean,
+  ): void {
+    const pending = this.pendingProjectAuthorization;
+    if (child === null || pending?.child !== child) {
+      return;
+    }
+    this.pendingProjectAuthorization = null;
+    pending.resolve(authorized);
+  }
+
+  private waitForProjectAuthorization(
+    child: UtilityProcess,
+  ): Promise<boolean> {
+    const pending = this.pendingProjectAuthorization;
+    if (pending?.child === child) {
+      return pending.promise;
+    }
+    return Promise.resolve(
+      this.child === child && this.recoveryProjectIdentity !== null,
+    );
   }
 
   private scheduleRestart(): void {
@@ -1158,6 +1474,322 @@ function isBatchAgentCancel(value: unknown): value is {
     "id" in value &&
     typeof value.id === "string"
   );
+}
+
+function isNarrationAdapterRequest(
+  value: unknown,
+): value is ProductionUtilityNarrationAdapterRequest {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "kind",
+      "protocolVersion",
+      "id",
+      "operation",
+      "payload",
+    ]) ||
+    value.kind !== "narration-adapter-request" ||
+    value.protocolVersion !== productionUtilityProtocolVersion ||
+    !isTransportIdentifier(value.id) ||
+    (value.operation !== "preview" &&
+      value.operation !== "submit" &&
+      value.operation !== "query" &&
+      value.operation !== "download")
+  ) {
+    return false;
+  }
+  if (value.operation === "preview" || value.operation === "submit") {
+    return asNarrationSynthesisRequest(value.payload) !== null;
+  }
+  if (!isRecord(value.payload)) {
+    return false;
+  }
+  const key = value.operation === "query" ? "taskId" : "fileId";
+  if (
+    !hasExactKeys(value.payload, [key]) ||
+    typeof value.payload[key] !== "string"
+  ) {
+    return false;
+  }
+  try {
+    assertNarrationTaskIdentifier(value.payload[key]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNarrationAdapterCancel(value: unknown): value is {
+  kind: "narration-adapter-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+} {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["kind", "protocolVersion", "id"]) &&
+    value.kind === "narration-adapter-cancel" &&
+    value.protocolVersion === productionUtilityProtocolVersion &&
+    isTransportIdentifier(value.id)
+  );
+}
+
+function asNarrationSynthesisRequest(
+  value: unknown,
+): NarrationSynthesisRequest | null {
+  const baseKeys = [
+    "text",
+    "model",
+    "voiceId",
+    "language",
+    "charactersPerMinute",
+    "pausesSeconds",
+    "audio",
+  ];
+  if (
+    !isRecord(value) ||
+    (!hasExactKeys(value, baseKeys) &&
+      !hasExactKeys(value, [...baseKeys, "pronunciationDictionary"])) ||
+    typeof value.text !== "string" ||
+    typeof value.model !== "string" ||
+    typeof value.voiceId !== "string" ||
+    value.language !== "zh-CN" ||
+    typeof value.charactersPerMinute !== "number" ||
+    !isRecord(value.pausesSeconds) ||
+    !hasExactKeys(value.pausesSeconds, [
+      "intraSentence",
+      "interSentence",
+      "paragraph",
+    ]) ||
+    typeof value.pausesSeconds.intraSentence !== "number" ||
+    typeof value.pausesSeconds.interSentence !== "number" ||
+    typeof value.pausesSeconds.paragraph !== "number" ||
+    !isRecord(value.audio) ||
+    !hasExactKeys(value.audio, [
+      "format",
+      "sampleRateHz",
+      "bitrateBitsPerSecond",
+      "channels",
+    ]) ||
+    (value.audio.format !== "mp3" &&
+      value.audio.format !== "wav" &&
+      value.audio.format !== "flac") ||
+    typeof value.audio.sampleRateHz !== "number" ||
+    typeof value.audio.bitrateBitsPerSecond !== "number" ||
+    (value.audio.channels !== 1 && value.audio.channels !== 2)
+  ) {
+    return null;
+  }
+  const pronunciationDictionary =
+    value.pronunciationDictionary === undefined
+      ? undefined
+      : asPronunciationDictionary(value.pronunciationDictionary);
+  if (pronunciationDictionary === null) {
+    return null;
+  }
+  const request: NarrationSynthesisRequest = {
+    text: value.text,
+    model: value.model,
+    voiceId: value.voiceId,
+    language: value.language,
+    charactersPerMinute: value.charactersPerMinute,
+    pausesSeconds: {
+      intraSentence: value.pausesSeconds.intraSentence,
+      interSentence: value.pausesSeconds.interSentence,
+      paragraph: value.pausesSeconds.paragraph,
+    },
+    ...(pronunciationDictionary === undefined
+      ? {}
+      : { pronunciationDictionary }),
+    audio: {
+      format: value.audio.format,
+      sampleRateHz: value.audio.sampleRateHz,
+      bitrateBitsPerSecond: value.audio.bitrateBitsPerSecond,
+      channels: value.audio.channels,
+    },
+  };
+  try {
+    assertNarrationRequest(request);
+    return request;
+  } catch {
+    return null;
+  }
+}
+
+function asPronunciationDictionary(
+  value: unknown,
+): Array<{ term: string; pronunciation: string }> | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const entries: Array<{ term: string; pronunciation: string }> = [];
+  for (const entry of value) {
+    if (
+      !isRecord(entry) ||
+      !hasExactKeys(entry, ["term", "pronunciation"]) ||
+      typeof entry.term !== "string" ||
+      typeof entry.pronunciation !== "string"
+    ) {
+      return null;
+    }
+    entries.push({ term: entry.term, pronunciation: entry.pronunciation });
+  }
+  return entries;
+}
+
+function invokeNarrationAdapter(
+  adapter: NarrationAdapter,
+  request: ProductionUtilityNarrationAdapterRequest,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (request.operation === "preview") {
+    return adapter.preview(request.payload, { signal });
+  }
+  if (request.operation === "submit") {
+    return adapter.submit(request.payload, { signal });
+  }
+  if (request.operation === "query") {
+    return adapter.query(request.payload.taskId, { signal });
+  }
+  if ("fileId" in request.payload) {
+    if (isStagingNarrationAdapter(adapter)) {
+      return adapter.downloadStaged(request.payload.fileId, { signal });
+    }
+    return adapter.download(request.payload.fileId, { signal });
+  }
+  return Promise.reject(
+    new NarrationAdapterProblem("narration.request_invalid", false),
+  );
+}
+
+function sanitizeNarrationAdapterValue(
+  request: ProductionUtilityNarrationAdapterRequest,
+  value: unknown,
+): unknown {
+  if (request.operation === "preview" || request.operation === "download") {
+    if (request.operation === "download" && isRecord(value) && "audioFile" in value) {
+      return validateNarrationStagedArtifact(value);
+    }
+    const artifact = validateNarrationArtifact(value, {
+      requireSentenceTimings: request.operation === "download",
+    });
+    return {
+      ...artifact,
+      audioBytes: Uint8Array.from(artifact.audioBytes),
+      sentenceTimings: artifact.sentenceTimings.map((timing) => ({
+        ...timing,
+      })),
+    };
+  }
+  if (request.operation === "submit") {
+    if (!isRecord(value) || typeof value.taskId !== "string") {
+      throw new Error("Invalid narration submission.");
+    }
+    assertNarrationTaskIdentifier(value.taskId);
+    return { taskId: value.taskId };
+  }
+  const expectedTaskId =
+    "taskId" in request.payload ? request.payload.taskId : null;
+  if (
+    !isRecord(value) ||
+    value.taskId !== expectedTaskId ||
+    typeof value.taskId !== "string" ||
+    typeof value.status !== "string"
+  ) {
+    throw new Error("Invalid narration task status.");
+  }
+  assertNarrationTaskIdentifier(value.taskId);
+  if (value.status === "processing") {
+    return { taskId: value.taskId, status: value.status };
+  }
+  if (value.status === "succeeded" && typeof value.fileId === "string") {
+    assertNarrationTaskIdentifier(value.fileId);
+    return {
+      taskId: value.taskId,
+      status: value.status,
+      fileId: value.fileId,
+    };
+  }
+  if (
+    (value.status === "failed" || value.status === "expired") &&
+    typeof value.retryable === "boolean"
+  ) {
+    return {
+      taskId: value.taskId,
+      status: value.status,
+      retryable: value.retryable,
+    };
+  }
+  throw new Error("Invalid narration task status.");
+}
+
+function narrationStagedArtifactToken(value: unknown): string | null {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.audioFile) ||
+    typeof value.audioFile.token !== "string" ||
+    !/^narration_staging_[A-Za-z0-9_-]{1,192}$/u.test(value.audioFile.token)
+  ) {
+    return null;
+  }
+  return value.audioFile.token;
+}
+
+function isNarrationStagedArtifactRelease(value: unknown): value is {
+  kind: "narration-staged-artifact-release";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  token: string;
+} {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["kind", "protocolVersion", "token"]) &&
+    value.kind === "narration-staged-artifact-release" &&
+    value.protocolVersion === productionUtilityProtocolVersion &&
+    typeof value.token === "string" &&
+    /^narration_staging_[A-Za-z0-9_-]{1,192}$/u.test(value.token)
+  );
+}
+
+function asNarrationAdapterProblem(error: unknown): {
+  code: NarrationAdapterProblemCode;
+  message: string;
+  retryable: boolean;
+} {
+  if (error instanceof NarrationAdapterProblem) {
+    return {
+      code: error.code,
+      message: error.code,
+      retryable: error.retryable,
+    };
+  }
+  return {
+    code: "narration.provider_unavailable",
+    message: "narration.provider_unavailable",
+    retryable: true,
+  };
+}
+
+function isTransportIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    !/[\u0000-\u001f\u007f]/u.test(value)
+  );
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  expectedKeys: readonly string[],
+): boolean {
+  const actual = Object.keys(value);
+  return (
+    actual.length === expectedKeys.length &&
+    expectedKeys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function asBatchAgentProblem(error: unknown): {

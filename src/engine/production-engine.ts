@@ -11,6 +11,12 @@ import type {
   ProjectSourcesSnapshot,
   SourceAnalysisSnapshot
 } from "../shared/script-analysis-contract";
+import type {
+  NarrationPausesSeconds,
+  NarrationPronunciationEntry,
+} from "../shared/narration-contract";
+import type { SourceNarrationSnapshot } from "../shared/narration-production-contract";
+import type { PronunciationLexiconSnapshot } from "../shared/pronunciation-lexicon-contract";
 
 export type {
   AgentProfilesSnapshot,
@@ -75,6 +81,7 @@ export type ProductionCommand =
         sourceId: string;
         sourcePath: string;
         expectedSourceSha256: string;
+        confirmLockedMasterInvalidation?: boolean;
       };
     }
   | {
@@ -85,6 +92,42 @@ export type ProductionCommand =
         narrationText: string;
         expectedProjectRevision: string;
         expectedSourceSha256: string;
+        confirmLockedMasterInvalidation?: boolean;
+      };
+    }
+  | {
+      type: "narration.preview";
+      commandId: string;
+      input: NarrationGenerationRequest;
+    }
+  | {
+      type: "narration.generate";
+      commandId: string;
+      input: NarrationGenerationRequest & {
+        confirmLockedMasterInvalidation: boolean;
+      };
+    }
+  | {
+      type: "narration.cancel";
+      commandId: string;
+      input: { sourceId: string };
+    }
+  | {
+      type: "narration.lock";
+      commandId: string;
+      input: { sourceId: string; expectedGenerationId: string };
+    }
+  | {
+      type: "narration.master.invalidate";
+      commandId: string;
+      input: { sourceId: string; expectedProjectRevision: string };
+    }
+  | {
+      type: "project.pronunciation_lexicon.save";
+      commandId: string;
+      input: {
+        expectedProjectRevision: string;
+        entries: readonly NarrationPronunciationEntry[];
       };
     }
   | {
@@ -96,6 +139,7 @@ export type ProductionCommand =
           sourceId: string;
         };
         expectedSourceSha256: string;
+        confirmLockedMasterInvalidation?: boolean;
       };
     };
 
@@ -105,10 +149,43 @@ export type ProductionQuery =
   | { type: "agent.profiles" }
   | { type: "agent.skills" }
   | { type: "project.sources" }
+  | { type: "project.pronunciation_lexicon" }
   | {
       type: "source.analysis";
       input: { sourceId: string };
+    }
+  | {
+      type: "source.narration";
+      input: { sourceId: string };
+    }
+  | {
+      type: "source.narration.preview_audio";
+      input: { sourceId: string };
+    }
+  | {
+      type: "source.narration.draft_audio";
+      input: { sourceId: string; generationId: string };
     };
+
+export interface NarrationPreviewAudio {
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  audioBytes: Uint8Array;
+}
+
+export interface NarrationDraftAudio {
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  relativePath: string;
+  sha256: string;
+}
+
+export interface NarrationGenerationRequest {
+  sourceId: string;
+  expectedSourceSha256: string;
+  voice: { id: string; gender: "male" | "female" };
+  preferredCharactersPerMinute: number;
+  pausesSeconds: NarrationPausesSeconds;
+  pronunciationDictionary?: readonly NarrationPronunciationEntry[];
+}
 
 export interface CommandReceipt {
   commandId: string;
@@ -131,11 +208,19 @@ export type QueryResult<Q extends ProductionQuery> =
         ? AgentProfilesSnapshot
         : Q["type"] extends "agent.skills"
           ? ProjectSkill[]
-          : Q["type"] extends "project.sources"
-            ? ProjectSourcesSnapshot
-            : Q["type"] extends "source.analysis"
-              ? SourceAnalysisSnapshot
-              : never;
+          : Q["type"] extends "project.pronunciation_lexicon"
+            ? PronunciationLexiconSnapshot
+            : Q["type"] extends "project.sources"
+              ? ProjectSourcesSnapshot
+              : Q["type"] extends "source.analysis"
+                ? SourceAnalysisSnapshot
+                : Q["type"] extends "source.narration"
+                  ? SourceNarrationSnapshot
+                  : Q["type"] extends "source.narration.preview_audio"
+                    ? NarrationPreviewAudio
+                    : Q["type"] extends "source.narration.draft_audio"
+                      ? NarrationDraftAudio
+                      : never;
 
 export interface ProductionEvent {
   cursor: number;

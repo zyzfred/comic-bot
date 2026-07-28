@@ -13,14 +13,25 @@ import { discoverCliCapabilities } from "./agents/cli-discovery";
 import { CliInstallationStore } from "./agents/cli-installation-store";
 import { UtilityAgentTerminal } from "./agents/utility-agent-terminal";
 import { UtilityProductionEngine } from "./engine/utility-production-engine";
+import { CalibratedNarrationAdapter } from "./narration/calibrated-narration-adapter";
+import { MiniMaxAsyncNarrationAdapter } from "./narration/minimax-narration-adapter";
+import { decodeMiniMaxDownloadedOutput } from "./narration/minimax-output-decoder";
+import { MiniMaxNarrationFileStager } from "./narration/minimax-narration-file-stager";
+import { WorkerMiniMaxNarrationFileDecoder } from "./narration/worker-minimax-narration-file-decoder";
 import { registerAgentTerminalIpc } from "./main/agent-terminal-ipc";
 import { registerAgentSettingsIpc } from "./main/agent-settings-ipc";
 import { AgentSettingsService } from "./main/agent-settings-service";
 import { ElectronSecretProtection } from "./main/electron-secret-protection";
 import { registerProjectIpc } from "./main/project-ipc";
+import { NarrationMediaGrantStore } from "./main/narration-media-grant-store";
+import {
+  installNarrationMediaProtocol,
+  registerNarrationMediaScheme,
+} from "./main/narration-media-protocol";
 import { ProjectBatchAgentRuntimeResolver } from "./main/project-batch-agent-runtime-resolver";
 import { registerProductionEventIpc } from "./main/production-event-ipc";
 import { registerSettingsIpc } from "./main/settings-ipc";
+import { shutdownApplicationServices } from "./main/shutdown-application-services";
 import { SecretStore } from "./settings/secret-store";
 import { desktopChannels } from "./shared/desktop-api";
 
@@ -28,10 +39,17 @@ declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
 
 app.setName(copy["app.name"]);
+registerNarrationMediaScheme();
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
 let productionEngine: UtilityProductionEngine | null = null;
 let agentTerminal: UtilityAgentTerminal | null = null;
 let batchAgentRunner: LocalBatchAgentRunner | null = null;
 let stopProductionEventIpc: (() => void) | null = null;
+let narrationFileStager: MiniMaxNarrationFileStager | null = null;
+const narrationMediaGrants = new NarrationMediaGrantStore();
 let closingProject = false;
 
 function createWindow(): BrowserWindow {
@@ -55,6 +73,7 @@ function createWindow(): BrowserWindow {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  window.once("closed", () => narrationMediaGrants.revokeAll());
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     void window.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
@@ -71,6 +90,10 @@ function createWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) {
+    return;
+  }
+  installNarrationMediaProtocol(narrationMediaGrants);
   const terminal = new UtilityAgentTerminal(join(__dirname, "agent-utility.js"));
   const secretStore = new SecretStore({
     filePath: join(app.getPath("userData"), "settings", "secrets.v1.json"),
@@ -94,9 +117,37 @@ void app.whenReady().then(async () => {
       synchronizeCliInstallations: discoverAndSyncCliInstallations
     })
   );
+  const fileDecoder = new WorkerMiniMaxNarrationFileDecoder(
+    join(__dirname, "minimax-narration-decoder-worker.js")
+  );
+  const fileStager = new MiniMaxNarrationFileStager({
+    stagingRoot: join(
+      app.getPath("userData"),
+      "runtime",
+      "narration-staging",
+    ),
+    decodeFile: (request, signal) => fileDecoder.decodeFile(request, signal)
+  });
+  // A poisoned runtime staging directory disables formal provider downloads,
+  // but must not prevent the local Project UI from opening for recovery.
+  await fileStager.initialize().catch(() => undefined);
+  const narrationAdapter = new CalibratedNarrationAdapter(
+    (resolveProviderSpeed) =>
+      new MiniMaxAsyncNarrationAdapter({
+        resolveApiKey: () =>
+          secretStore.get("secret_slot_minimax_api_key"),
+        resolveProviderSpeed,
+        decodeDownloadedOutput: decodeMiniMaxDownloadedOutput,
+        stageDownloadedOutput: (input) =>
+          fileStager.stageDownloadedOutput(input),
+        releaseStagedOutput: (token) =>
+          fileStager.releaseStagedOutput(token)
+      })
+  );
   const utilityEngine = new UtilityProductionEngine(
     join(__dirname, "production-utility.js"),
-    localBatchAgentRunner
+    localBatchAgentRunner,
+    narrationAdapter
   );
   utilityEngine.onProblem((problem) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -115,7 +166,8 @@ void app.whenReady().then(async () => {
   productionEngine = utilityEngine;
   agentTerminal = terminal;
   batchAgentRunner = localBatchAgentRunner;
-  registerProjectIpc(utilityEngine);
+  narrationFileStager = fileStager;
+  registerProjectIpc(utilityEngine, { narrationMediaGrants });
   stopProductionEventIpc = registerProductionEventIpc(utilityEngine);
   registerSettingsIpc({
     secretStore,
@@ -204,6 +256,19 @@ void app.whenReady().then(async () => {
   });
 });
 
+if (hasSingleInstanceLock) {
+  app.on("second-instance", () => {
+    const window = BrowserWindow.getAllWindows()[0];
+    if (window === undefined || window.isDestroyed()) {
+      return;
+    }
+    if (window.isMinimized()) {
+      window.restore();
+    }
+    window.focus();
+  });
+}
+
 app.on("window-all-closed", () => {
   app.quit();
 });
@@ -216,11 +281,13 @@ app.on("before-quit", (event) => {
   closingProject = true;
   stopProductionEventIpc?.();
   stopProductionEventIpc = null;
-  void Promise.allSettled([
-    agentTerminal?.shutdown() ?? Promise.resolve(),
-    productionEngine?.shutdown() ?? Promise.resolve(),
-    batchAgentRunner?.shutdown() ?? Promise.resolve()
-  ]).finally(() => app.quit());
+  narrationMediaGrants.revokeAll();
+  void shutdownApplicationServices({
+    productionEngine,
+    agentTerminal,
+    batchAgentRunner,
+    narrationFileStager
+  }).finally(() => app.quit());
 });
 
 class AgentStartProblem extends Error {

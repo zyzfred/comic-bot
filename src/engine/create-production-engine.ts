@@ -42,9 +42,15 @@ import type {
   ProductionStageState,
   ProductionStageStates,
 } from "../shared/production-contract";
+import type { NarrationAdapter } from "../narration/narration-adapter";
+import { NarrationCoordinator } from "./narration-coordinator";
 
 export interface CreateProductionEngineOptions {
+  projectStore?: ProjectStore;
   agentRunner?: BatchAgentRunner;
+  narrationAdapter?: NarrationAdapter;
+  narrationPollIntervalMs?: number;
+  narrationPreviewTimeoutMs?: number;
 }
 
 const scriptAnalysisContractId = "script-analysis/v2";
@@ -52,11 +58,26 @@ const scriptAnalysisContractHash = sha256Text(scriptAnalysisContractId);
 
 class LocalProductionEngine implements ProductionEngine {
   private readonly eventLog = new ProductionEventLog();
+  private readonly narrationCoordinator: NarrationCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
     private readonly agentRunner?: BatchAgentRunner,
-  ) {}
+    narrationAdapter?: NarrationAdapter,
+    narrationPollIntervalMs?: number,
+    narrationPreviewTimeoutMs?: number,
+  ) {
+    this.narrationCoordinator = new NarrationCoordinator(projectStore, {
+      ...(narrationAdapter === undefined ? {} : { adapter: narrationAdapter }),
+      ...(narrationPollIntervalMs === undefined
+        ? {}
+        : { pollIntervalMs: narrationPollIntervalMs }),
+      ...(narrationPreviewTimeoutMs === undefined
+        ? {}
+        : { previewTimeoutMs: narrationPreviewTimeoutMs }),
+      emit: (type, sourceId) => this.emit(type, sourceId),
+    });
+  }
 
   async execute(command: ProductionCommand): Promise<CommandReceipt> {
     switch (command.type) {
@@ -64,19 +85,60 @@ class LocalProductionEngine implements ProductionEngine {
         await this.projectStore.create(command.input);
         break;
       case "project.open":
-        await this.projectStore.open(
-          command.input.packagePath,
-          command.input.expectedRuntimeIdentity,
-        );
+        {
+          let openedByThisCommand = false;
+          try {
+            await this.projectStore.open(
+              command.input.packagePath,
+              command.input.expectedRuntimeIdentity,
+            );
+            openedByThisCommand = true;
+            await this.narrationCoordinator.resume();
+          } catch (error) {
+            if (openedByThisCommand) {
+              try {
+                await this.narrationCoordinator.stop();
+              } catch {
+                // Preserve the failure that caused this open to roll back.
+              }
+              try {
+                await this.projectStore.close();
+              } catch {
+                // Preserve the failure that caused this open to roll back.
+              }
+            }
+            throw error;
+          }
+        }
         break;
       case "project.close":
-        await this.projectStore.close();
+        {
+          let stopFailure: unknown;
+          try {
+            await this.narrationCoordinator.stop();
+          } catch (error) {
+            stopFailure = error;
+          }
+          try {
+            await this.projectStore.close();
+          } catch (error) {
+            if (stopFailure === undefined) {
+              throw error;
+            }
+          }
+          if (stopFailure !== undefined) {
+            throw stopFailure;
+          }
+        }
         break;
       case "agent.profile.update":
         await this.projectStore.updateAgentProfile(
           command.input.profile,
           command.input.expectedRevision,
         );
+        break;
+      case "project.pronunciation_lexicon.save":
+        await this.projectStore.savePronunciationLexicon(command.input);
         break;
       case "source.import":
         {
@@ -91,12 +153,51 @@ class LocalProductionEngine implements ProductionEngine {
           const source = await this.projectStore.replaceSourceScript(
             command.input,
           );
-          this.emit("source.replaced", source.id);
+          if (source.sha256 !== command.input.expectedSourceSha256) {
+            await this.narrationCoordinator.cancel(source.id);
+            await this.narrationCoordinator.invalidatePreview(source.id);
+            this.emit("source.replaced", source.id);
+          }
         }
         break;
       case "source.narration.save":
-        await this.projectStore.saveSourceNarration(command.input);
-        this.emit("source.narration.saved", command.input.sourceId);
+        if (await this.projectStore.saveSourceNarration(command.input)) {
+          await this.narrationCoordinator.cancel(command.input.sourceId);
+          await this.narrationCoordinator.invalidatePreview(
+            command.input.sourceId,
+          );
+          this.emit("source.narration.saved", command.input.sourceId);
+        }
+        break;
+      case "narration.preview":
+        await this.narrationCoordinator.preview(command.input);
+        break;
+      case "narration.generate":
+        await this.narrationCoordinator.generate(
+          command.input,
+          command.input.confirmLockedMasterInvalidation,
+        );
+        break;
+      case "narration.cancel":
+        await this.narrationCoordinator.cancel(command.input.sourceId);
+        break;
+      case "narration.lock":
+        await this.narrationCoordinator.lock(
+          command.input.sourceId,
+          command.input.expectedGenerationId,
+        );
+        break;
+      case "narration.master.invalidate":
+        if (
+          await this.projectStore.invalidateLockedNarrationMaster(
+            command.input,
+          )
+        ) {
+          await this.narrationCoordinator.invalidatePreview(
+            command.input.sourceId,
+          );
+          this.emit("narration.master.invalidated", command.input.sourceId);
+        }
         break;
       case "production.run":
         await this.runScriptAnalysis(command.input);
@@ -118,12 +219,29 @@ class LocalProductionEngine implements ProductionEngine {
         return this.projectStore.inspectProjectSkills() as Promise<
           QueryResult<Q>
         >;
+      case "project.pronunciation_lexicon":
+        return this.projectStore.inspectPronunciationLexicon() as Promise<
+          QueryResult<Q>
+        >;
       case "project.sources":
         return this.inspectProjectSources() as Promise<QueryResult<Q>>;
       case "source.analysis":
         return this.inspectSourceAnalysis(query.input.sourceId) as Promise<
           QueryResult<Q>
         >;
+      case "source.narration":
+        return this.narrationCoordinator.inspect(
+          query.input.sourceId,
+        ) as Promise<QueryResult<Q>>;
+      case "source.narration.preview_audio":
+        return Promise.resolve(
+          this.narrationCoordinator.inspectPreviewAudio(query.input.sourceId),
+        ) as Promise<QueryResult<Q>>;
+      case "source.narration.draft_audio":
+        return this.inspectNarrationDraftAudioReference(
+          query.input.sourceId,
+          query.input.generationId,
+        ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<
           QueryResult<Q>
@@ -157,6 +275,30 @@ class LocalProductionEngine implements ProductionEngine {
 
   events(scope: EventScope): AsyncIterable<ProductionEvent> {
     return this.eventLog.subscribe(scope);
+  }
+
+  private async inspectNarrationDraftAudioReference(
+    sourceId: string,
+    expectedGenerationId: string,
+  ) {
+    const state = await this.projectStore.inspectNarrationState(sourceId);
+    const checkpoint = state.checkpoint;
+    if (
+      state.synthesis.status !== "succeeded" ||
+      checkpoint?.phase !== "downloaded" ||
+      checkpoint.generationId !== expectedGenerationId ||
+      checkpoint.draft === undefined
+    ) {
+      throw new ProductionProblem(
+        "narration.draft_unavailable",
+        "The reviewed narration audio is unavailable.",
+      );
+    }
+    return {
+      mediaType: checkpoint.settings.audio.mediaType,
+      relativePath: checkpoint.draft.audio.path,
+      sha256: checkpoint.draft.audio.sha256,
+    };
   }
 
   private async inspectProjectSources() {
@@ -218,6 +360,8 @@ class LocalProductionEngine implements ProductionEngine {
     if (staleSourceIds.size > 0) {
       for (const sourceId of staleSourceIds) {
         await this.projectStore.invalidateSourceAnalysis(sourceId);
+        await this.narrationCoordinator.cancel(sourceId);
+        await this.narrationCoordinator.invalidatePreview(sourceId);
       }
       snapshot = await this.projectStore.inspectSources();
     }
@@ -227,6 +371,7 @@ class LocalProductionEngine implements ProductionEngine {
   private async runScriptAnalysis(input: {
     target: { kind: "script_analysis"; sourceId: string };
     expectedSourceSha256: string;
+    confirmLockedMasterInvalidation?: boolean;
   }): Promise<void> {
     if (this.agentRunner === undefined) {
       throw new ProductionProblem(
@@ -238,6 +383,13 @@ class LocalProductionEngine implements ProductionEngine {
     const loaded = await this.projectStore.loadSourceScript(
       input.target.sourceId,
       input.expectedSourceSha256,
+    );
+    const confirmLockedMasterInvalidation =
+      input.confirmLockedMasterInvalidation === true;
+    await this.projectStore.assertSourceAnalysisCanStart(
+      loaded.source.id,
+      loaded.source.sha256,
+      confirmLockedMasterInvalidation,
     );
     this.emit("script.analysis.started", loaded.source.id);
     let activeRunId: string | null = null;
@@ -341,11 +493,16 @@ class LocalProductionEngine implements ProductionEngine {
               executionProfile.configurationKey,
               cacheKey,
               previousAttempt.output,
+              confirmLockedMasterInvalidation,
             );
+            await this.narrationCoordinator.cancel(loaded.source.id);
             await this.projectStore.markSourceAnalysisSucceeded(
               loaded.source.id,
               dagInputHashes,
               previousAttempt.output,
+            );
+            await this.narrationCoordinator.invalidatePreview(
+              loaded.source.id,
             );
             this.emit("script.analysis.cache_reused", loaded.source.id);
             this.emit("script.analysis.completed", loaded.source.id);
@@ -356,12 +513,6 @@ class LocalProductionEngine implements ProductionEngine {
             }
           }
         }
-      }
-
-      const currentDagState =
-        await this.projectStore.inspectSourceAnalysisDagState(loaded.source.id);
-      if (currentDagState.status === "succeeded") {
-        await this.projectStore.invalidateSourceAnalysis(loaded.source.id);
       }
 
       const runId = `agent_run_${randomUUID()}`;
@@ -485,12 +636,15 @@ class LocalProductionEngine implements ProductionEngine {
         executionProfile.configurationKey,
         cacheKey,
         output,
+        confirmLockedMasterInvalidation,
       );
+      await this.narrationCoordinator.cancel(loaded.source.id);
       await this.projectStore.markSourceAnalysisSucceeded(
         loaded.source.id,
         dagInputHashes,
         output,
       );
+      await this.narrationCoordinator.invalidatePreview(loaded.source.id);
       this.emit("script.analysis.completed", loaded.source.id);
     } catch (error) {
       const problem = analysisProductionProblem(error);
@@ -611,7 +765,13 @@ class LocalProductionEngine implements ProductionEngine {
 export function createProductionEngine(
   options: CreateProductionEngineOptions = {},
 ): ProductionEngine {
-  return new LocalProductionEngine(new ProjectStore(), options.agentRunner);
+  return new LocalProductionEngine(
+    options.projectStore ?? new ProjectStore(),
+    options.agentRunner,
+    options.narrationAdapter,
+    options.narrationPollIntervalMs,
+    options.narrationPreviewTimeoutMs,
+  );
 }
 
 function readAgentRunId(value: unknown): string {
