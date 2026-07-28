@@ -28,18 +28,16 @@ ProjectName.staticcomic/
 │       ├── source_<id>.<source-sha256>.<override-sha256>.txt
 │       ├── narration_generation_<id>.audio.mp3
 │       ├── narration_generation_<id>.timestamps.json
-│       └── source_<id>.<source-sha256>.<master-sha256>.master.json
+│       ├── source_<id>.<source-sha256>.<master-sha256>.master.json
+│       └── source_<id>.<master-sha256>.<alignment-sha256>.alignment.json
 ├── characters/
 │   ├── source_<id>.<source-sha256>.<catalog-sha256>.character-designs.json
 │   └── references/
 ├── episodes/
 │   └── episode_<id>/
-│       ├── episode.json
-│       ├── narration/
-│       │   ├── master.wav
-│       │   └── provider-timestamps.json
-│       ├── timeline.json
-│       ├── subtitles.srt
+│       ├── episode.<sha256>.json
+│       ├── timeline.<sha256>.json
+│       ├── subtitles.<sha256>[.recovery-<uuid>].srt
 │       ├── bgm/
 │       │   ├── beat-map.json
 │       │   └── rough-mix.wav
@@ -80,7 +78,9 @@ flowchart LR
     S["Source Script"] --> A["Immutable Script Analysis"]
     A --> E["Effective narration text\noptional user override"]
     E --> N["Narration Master"]
-    N --> T["Timeline"]
+    N --> A50["Narration Alignment"]
+    A50 --> EP["Episode slices"]
+    EP --> T["Timeline"]
     T --> SRT["SRT"]
     T --> SB["Storyboard Shots"]
     T --> MIX["BGM mix"]
@@ -95,7 +95,7 @@ flowchart LR
 - A Source Script edit invalidates narration and every transitive descendant.
 - Saving a narration override changes the effective spoken text without mutating the immutable Agent analysis. It invalidates narration and every transitive descendant; related Episodes become `needs_attention`.
 - A voice or pause edit invalidates the Narration Master and every transitive descendant.
-- A subtitle-only text edit invalidates SRT and render, not narration, unless it changes spoken content.
+- A subtitle display-text or frame-boundary edit creates a new immutable Timeline revision and derived SRT, then invalidates render descendants; it never mutates or invalidates the locked narration. Editing spoken text follows the narration invalidation path instead.
 - A BGM selection edit invalidates Beat Map, rough mix, Storyboard Shots that snapped to beats, Timeline compilation, and render.
 - A Character Design or prompt edit invalidates only affected image jobs, selections, and renders.
 - A Candidate Image selection edit invalidates only affected render nodes.
@@ -103,11 +103,16 @@ flowchart LR
 
 ## 4. Timeline invariants
 
-- `durationFrames` equals the Narration Master duration rounded to the nearest frame, unless a user-created manual edit explicitly extends the Timeline.
+- 每个 Episode Timeline 的 `durationFrames` 等于其在 Source Narration Master 上的半开切片 `sourceEndFrame - sourceStartFrame`；同一 Source 的全部 Episode 切片连续覆盖 Master。
+- 非整 Source 的 Episode 不得短于 9,000 帧。唯一允许的短 Episode 是“整条 Source 本身不足五分钟”，此时保留真实时长并记录 `manualPaddingFrames`，不伪造 Timeline 时长。
 - `startFrame` is inclusive and `endFrame` is exclusive.
 - Every interval has `endFrame > startFrame`.
 - Narration segments do not overlap and remain ordered.
 - Subtitle events do not overlap by default; an explicit style mode is required to change that rule.
+- Subtitle edits atomically replace `displayText`, `startFrame`, and `endFrame` against both Project and Timeline revisions. The content-addressed Episode artifact remains unchanged; Timeline and SRT hashes change together.
+- Subtitle display text canonicalizes CRLF and CR to LF before persistence. Non-empty line whitespace is preserved exactly; empty text, NUL, and any empty line (including a leading or trailing one) are rejected so normalization never silently edits content or creates an accidental SRT cue boundary.
+- An explicitly missing, checksum-mismatched, or Timeline-inconsistent derived SRT may be regenerated at a new immutable `recovery-<uuid>` path and committed through `project.json`; the old path is never replaced or deleted by recovery. Episode/Timeline authority, path, or storage-recovery failures are never classified as SRT damage and create no recovery SRT.
+- The safe review projection exposes the bound Narration Master SHA-256 as a lineage identity, but never its Project-relative audio path. Renderer drafts use that hash only to prevent a draft from an old Master being applied to a regenerated Timeline.
 - Storyboard Shots cover the visual range without gaps once the Storyboard stage is complete.
 - Every completed Storyboard Shot has exactly one motion.
 - Every renderable Storyboard Shot has at least one available Candidate Image and one selected candidate; selection defaults to the first successful ordinal.
@@ -120,6 +125,8 @@ flowchart LR
 - `project.schema.json` — Project configuration and manifest.
 - `script-analysis.schema.json` — Agent extraction from one Source Script.
 - `narration-master.schema.json` — explicitly locked source-level narration authority.
+- `narration-alignment.schema.json` — deterministic P50 binding between Script Analysis narration units, locked spoken text, and provider timing segments.
+- `episode.schema.json` — one finalized Source-local Episode slice bound to its Narration Master.
 - `character-designs.schema.json` — protagonists, protagonist states, and Text Identities.
 - `character-designer-output.schema.json` — validated Character Designer evidence and draft identities before product derivation or user edits.
 - `timeline.schema.json` — authoritative edit.
@@ -164,6 +171,11 @@ flowchart LR
 - Provider success is not production authority. Downloaded audio and normalized sentence timings create an immutable draft; `narration.lock` then waits for explicit user approval. Only its succeeded Narration Master reference in `project.json` is authoritative.
 - A formal MiniMax download and its total decoded bundle are each limited to 64 MiB. Provider bytes are streamed to single-instance, app-profile staging, decoded in a worker, then passed Main → Utility as a SHA-256/size/media descriptor. Utility verifies the no-follow single-link file before Project persistence and always releases the staging token, including cancellation or a late response; Main applies a ten-minute abnormal-lifecycle lease. Draft and locked-Master playback use a revocable opaque media capability with Range support and credential-free CORS; Desktop IPC never returns formal audio bytes or Project paths. Renderer does not decode a formal track into full PCM and presents the bounded timing ruler unless a future trusted worker supplies an at-most-192-point derived envelope.
 - The Narration Master stores the actual audio checksum, frame-rounded duration at 30 fps, model, voice, measured CPM target, pause settings, media properties, timestamp checksum, and normalized non-overlapping frame segments.
+- P50 stores a verified, content-addressed alignment that binds Script Analysis narration units and effective spoken text to the locked Narration Master timing segments. P60 stores Source-local Episode slices; P70 stores one authoritative Timeline plus a byte-for-byte derived SRT per Episode. `project.json` commits only complete artifact triples. Parent directory device/inode identities are checked around every artifact access. New immutable files use path-and-content-bound Project-root stages and no-replace hard links; the captured destination chain is reasserted after the pre-publication boundary and immediately before `link`. After publication but before the reserved stage alias is unlinked, uncertainty retains the owned two-link pair and reports `project.recovery_required`; the destination is never pathname-unlinked. Once the bounded stage unlink has succeeded, a later postcondition failure cannot promise that pair still exists: it preserves the destination and reports `project.recovery_required`. Retry removes only one unique, strictly named, same-inode two-link stage alias after bounded Project-root validation; ambiguous, malformed, active, or link-count-drifted candidates remain untouched. Because Node exposes no directory-descriptor-relative conditional unlink, Project-root stage cleanup is an explicitly bounded pathname operation, not an atomic inode-conditional delete, and recovery may require reopening or manual inspection. A verified damaged derived SRT is never overwritten: repair enters the Project manifest mutation boundary, rereads current authority, and creates a new `subtitles.<sha256>.recovery-<uuid>.srt` only when the current reference is still repairable. Manifest and derived DAG publication complete before that boundary releases, so concurrent repair reads reuse the single published recovery generation.
+- When effective spoken text still matches Analysis narration after Unicode-whitespace removal, P50 maps canonical character ranges. Provider timings may split one Analysis unit across adjacent segments or combine adjacent units; `sourceSpan` exists only when both timing boundaries coincide with complete unit boundaries.
+- When a user narration override no longer matches immutable Analysis text, P50 uses effective-text-only segments with empty `narrationUnitIds` and no `sourceSpan`. P60 creates one Source-wide Episode rather than inventing semantic boundaries. Reopen derives the expected mapping again from current Analysis, effective text, and Master timings before accepting the saved Alignment.
+- Episode compilation persists `running` before work starts, including its complete Source/Analysis/spoken-text/Narration-Master input fingerprint and baseline manifest-authority hash. `attempts` and `maxAttempts` apply only within that exact fingerprint: a same-input retry increments monotonically, while a new Narration Master or other input lineage starts at attempt 1 with no inherited diagnosis. A same-input retry checkpoint may carry the strictly validated optional `previousTerminalProblem`; the running projection still exposes no problem, and reopening an abandoned retry restores that concrete failure instead of replacing it with `episode_timeline.interrupted`. A first abandoned run without a previous failure becomes retryably interrupted. Only publication of verified manifest authority clears the checkpoint and terminal problem.
+- Opening a Project reconciles P50/P60/P70 from the manifest and verified alignment/Master bindings in one DAG mutation per locked Source. An unchanged baseline preserves the Source-scoped failed state, while a valid manifest published after that baseline repairs an interrupted DAG to success. Missing or damaged authority rewinds P50 to `ready`, P60 to `pending`, and P70 to `stale`; valid immutable Episode and Timeline bodies remain lazily read.
 - A preferred 320 Chinese characters per minute that predicts less than five minutes falls back to 300 before submission. Actual downloaded duration always wins; any remaining difference to 9,000 frames is a non-blocking Manual Padding Gap.
 - A preview projection carries the exact normalized voice, preferred/effective rate, pauses, and pronunciation dictionary that produced it. Renderer state presents preview audio only while those settings still match, so a Project refresh cannot relabel stale audio with newly edited settings.
 - Changing effective spoken text, the Source Script, voice, pauses, or rate after lock requires explicit confirmation. For settings, confirmation immediately runs a revision-bound domain command before the new Renderer settings are accepted. The command atomically removes the active master reference, marks related Episodes `needs_attention`, and stales transitive DAG dependants; failure rolls the manifest back and retains both the previous settings and authority. Immutable historical bytes remain available for audit.

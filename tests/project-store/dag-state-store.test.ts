@@ -15,6 +15,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   DagStateStore,
   type DagCharacterDesignInputHashes,
+  type DagNarrationAlignmentInputHashes,
   type DagStateDocument,
 } from "../../src/project-store/dag-state-store";
 import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
@@ -981,7 +982,7 @@ test("invalidateNarration stores its strict provenance and only stales the narra
     },
   });
   const lockId = `node_narration_lock_${sourceId}`;
-  const timelineId = `node_timeline_compile_${sourceId}`;
+  const dependantId = `node_downstream_fixture_${sourceId}`;
   seeded.nodes.push(
     {
       id: lockId,
@@ -998,8 +999,8 @@ test("invalidateNarration stores its strict provenance and only stales the narra
       maxAttempts: 3,
     },
     {
-      id: timelineId,
-      type: "timeline.compile_base",
+      id: dependantId,
+      type: "downstream.fixture",
       version: 1,
       scope: { projectId, sourceId },
       dependencies: [lockId],
@@ -1009,8 +1010,8 @@ test("invalidateNarration stores its strict provenance and only stales the narra
       inputHashes: { narration_master: "f".repeat(64) },
       outputs: [
         {
-          name: "timeline",
-          artifactId: `artifact_timeline_${sourceId}`,
+          name: "derived_output",
+          artifactId: `artifact_downstream_${sourceId}`,
           sha256: "1".repeat(64),
         },
       ],
@@ -1068,7 +1069,7 @@ test("invalidateNarration stores its strict provenance and only stales the narra
     inputHashes: { analysis: analysisHash },
   });
   const affected = invalidated.nodes.filter((node) =>
-    [narration.id, lockId, timelineId].includes(node.id),
+    [narration.id, lockId, dependantId].includes(node.id),
   );
   expect(affected.map(({ status }) => status)).toEqual([
     "stale",
@@ -1447,6 +1448,782 @@ test("a narration task checkpoints provider identity, downloads artifacts, and w
   expect(
     locked.nodes.find(({ type }) => type === "narration.lock"),
   ).toMatchObject({ status: "succeeded", attempts: 1 });
+});
+
+test("locked Narration authority advances P50, P60, and per-Episode P70 in dependency order", async () => {
+  const fixture = await createLockedNarrationDag();
+  const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =
+    fixture;
+  const alignmentNodeId = `node_narration_align_${sourceId}`;
+  const finalizationNodeId = `node_episodes_finalize_${sourceId}`;
+  const episodeId = "episode_dag_fixture_001";
+
+  expect(
+    fixture.locked.nodes.find(({ id }) => id === alignmentNodeId),
+  ).toMatchObject({
+    type: "narration.align",
+    status: "ready",
+    dependencies: [`node_narration_lock_${sourceId}`],
+    executor: "local",
+    resourceClass: "audio",
+  });
+  expect(
+    fixture.locked.nodes.find(({ id }) => id === finalizationNodeId),
+  ).toMatchObject({
+    type: "episodes.finalize",
+    status: "pending",
+    dependencies: [
+      `node_script_analyze_${sourceId}`,
+      alignmentNodeId,
+    ],
+    executor: "local",
+    resourceClass: "project_writer",
+  });
+
+  const alignmentSha256 = "5".repeat(64);
+  const alignmentInputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    spoken_text_sha256: "c".repeat(64),
+    narration_master_sha256: "9".repeat(64),
+    alignment_contract_sha256: "1".repeat(64),
+  };
+  const aligned = await store.markNarrationAlignmentSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    alignmentInputHashes,
+    {
+      name: "aligned_narration_segments",
+      artifactId: `artifact_narration_alignment_${sourceId}`,
+      sha256: alignmentSha256,
+    },
+  );
+
+  expect(aligned.nodes.find(({ id }) => id === alignmentNodeId)).toMatchObject({
+    status: "succeeded",
+    attempts: 1,
+    inputHashes: alignmentInputHashes,
+    outputs: [{ sha256: alignmentSha256 }],
+  });
+  expect(
+    aligned.nodes.find(({ id }) => id === finalizationNodeId),
+  ).toMatchObject({ status: "ready", outputs: [] });
+
+  const episodeSha256 = "6".repeat(64);
+  const finalizationInputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    narration_alignment_sha256: alignmentSha256,
+    narration_master_sha256: "9".repeat(64),
+    episode_policy_sha256: "2".repeat(64),
+  };
+  const finalized = await store.markEpisodesFinalized(
+    packagePath,
+    projectId,
+    sourceId,
+    finalizationInputHashes,
+    [
+      {
+        episodeId,
+        output: {
+          name: "episode_manifest",
+          artifactId: `artifact_episode_manifest_${episodeId}`,
+          sha256: episodeSha256,
+        },
+      },
+    ],
+  );
+  const timelineNodeId = `node_timeline_compile_base_${episodeId}`;
+
+  expect(
+    finalized.nodes.find(({ id }) => id === finalizationNodeId),
+  ).toMatchObject({
+    status: "succeeded",
+    attempts: 1,
+    inputHashes: finalizationInputHashes,
+    outputs: [{ sha256: episodeSha256 }],
+  });
+  expect(
+    finalized.nodes.find(({ id }) => id === timelineNodeId),
+  ).toMatchObject({
+    type: "timeline.compile_base",
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [finalizationNodeId],
+    status: "ready",
+    inputHashes: { episode_sha256: episodeSha256 },
+    executor: "local",
+    resourceClass: "project_writer",
+  });
+
+  const timelineInputHashes = {
+    episode_sha256: episodeSha256,
+    narration_alignment_sha256: alignmentSha256,
+    narration_master_sha256: "9".repeat(64),
+    primary_aspect_ratio_sha256: "3".repeat(64),
+    timeline_contract_sha256: "4".repeat(64),
+  };
+  const compiled = await store.markTimelineCompiled(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    timelineInputHashes,
+    [
+      {
+        name: "base_timeline",
+        artifactId: `artifact_base_timeline_${episodeId}`,
+        sha256: "7".repeat(64),
+      },
+      {
+        name: "srt",
+        artifactId: `artifact_srt_${episodeId}`,
+        sha256: "8".repeat(64),
+      },
+    ],
+  );
+
+  expect(compiled.nodes.find(({ id }) => id === timelineNodeId)).toMatchObject({
+    status: "succeeded",
+    attempts: 1,
+    inputHashes: timelineInputHashes,
+    outputs: [
+      { name: "base_timeline", sha256: "7".repeat(64) },
+      { name: "srt", sha256: "8".repeat(64) },
+    ],
+  });
+  const subtitleEdited = await store.replaceTimelineDerivedOutputs(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    episodeSha256,
+    [
+      {
+        name: "base_timeline",
+        artifactId: `artifact_base_timeline_edited_${episodeId}`,
+        sha256: "d".repeat(64),
+      },
+      {
+        name: "srt",
+        artifactId: `artifact_srt_edited_${episodeId}`,
+        sha256: "e".repeat(64),
+      },
+    ],
+  );
+  expect(
+    subtitleEdited.nodes.find(({ id }) => id === timelineNodeId),
+  ).toMatchObject({
+    status: "succeeded",
+    attempts: 1,
+    inputHashes: timelineInputHashes,
+    outputs: [
+      { name: "base_timeline", sha256: "d".repeat(64) },
+      { name: "srt", sha256: "e".repeat(64) },
+    ],
+  });
+  await expect(
+    new DagStateStore().inspect(packagePath, projectId),
+  ).resolves.toEqual(subtitleEdited);
+});
+
+test("P50 retry budget resets for a new Narration Master fingerprint", async () => {
+  const fixture = await createLockedNarrationDag();
+  const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =
+    fixture;
+  const firstInput: DagNarrationAlignmentInputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    spoken_text_sha256: "c".repeat(64),
+    narration_master_sha256: "9".repeat(64),
+    alignment_contract_sha256: "1".repeat(64),
+  };
+  const checkpoint = {
+    schemaVersion: 1 as const,
+    baselineProjectRevision: "2".repeat(64),
+    baselineAuthoritySha256: "3".repeat(64),
+  };
+  const problem = {
+    code: "episode_timeline.compile_failed",
+    messageKey: "episode_timeline.compile_failed",
+    severity: "error" as const,
+    retryable: true,
+  };
+  const failedAttempts: number[] = [];
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const running = await store.markEpisodeTimelineCompilationRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      firstInput,
+      checkpoint,
+    );
+    if (attempt === 2) {
+      await expect(
+        store.markEpisodeTimelineCompilationRunning(
+          packagePath,
+          projectId,
+          sourceId,
+          firstInput,
+          checkpoint,
+        ),
+      ).resolves.toEqual(running);
+      await expect(
+        store.markEpisodeTimelineCompilationRunning(
+          packagePath,
+          projectId,
+          sourceId,
+          firstInput,
+          { ...checkpoint, previousTerminalProblem: problem },
+        ),
+      ).resolves.toEqual(running);
+      await expect(
+        store.markEpisodeTimelineCompilationRunning(
+          packagePath,
+          projectId,
+          sourceId,
+          firstInput,
+          {
+            ...checkpoint,
+            previousTerminalProblem: { ...problem, retryable: false },
+          },
+        ),
+      ).rejects.toMatchObject({ code: "dag_state.conflict" });
+      await expect(
+        store.markEpisodeTimelineCompilationRunning(
+          packagePath,
+          projectId,
+          sourceId,
+          firstInput,
+          { ...checkpoint, baselineAuthoritySha256: "4".repeat(64) },
+        ),
+      ).rejects.toMatchObject({ code: "dag_state.conflict" });
+      await expect(
+        store.markEpisodeTimelineCompilationRunning(
+          packagePath,
+          projectId,
+          sourceId,
+          { ...firstInput, alignment_contract_sha256: "6".repeat(64) },
+          checkpoint,
+        ),
+      ).rejects.toMatchObject({ code: "dag_state.conflict" });
+    }
+    const failed = await store.markEpisodeTimelineCompilationFailed(
+      packagePath,
+      projectId,
+      sourceId,
+      firstInput,
+      problem,
+    );
+    failedAttempts.push(
+      failed.nodes.find(({ type }) => type === "narration.align")!.attempts,
+    );
+  }
+  expect(failedAttempts).toEqual([1, 2, 3]);
+  await expect(
+    store.markEpisodeTimelineCompilationRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      firstInput,
+      checkpoint,
+    ),
+  ).rejects.toMatchObject({ code: "dag_state.conflict" });
+
+  await store.reconcileNarrationAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    {
+      name: "narration_master",
+      artifactId: "artifact_narration_master_replacement",
+      sha256: "8".repeat(64),
+    },
+  );
+  const nextInput: DagNarrationAlignmentInputHashes = {
+    ...firstInput,
+    narration_master_sha256: "8".repeat(64),
+  };
+  const restarted = await store.markEpisodeTimelineCompilationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    nextInput,
+    {
+      ...checkpoint,
+      baselineProjectRevision: "4".repeat(64),
+      baselineAuthoritySha256: "5".repeat(64),
+    },
+  );
+  expect(
+    restarted.nodes.find(({ type }) => type === "narration.align"),
+  ).toMatchObject({
+    status: "running",
+    attempts: 1,
+    inputHashes: nextInput,
+  });
+});
+
+test("reconciling a different locked Narration authority stales P50, P60, and P70 transitively", async () => {
+  const fixture = await createLockedNarrationDag();
+  const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =
+    fixture;
+  const alignmentSha256 = "5".repeat(64);
+  const episodeSha256 = "6".repeat(64);
+  const episodeId = "episode_dag_fixture_001";
+  await store.markNarrationAlignmentSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    {
+      source_sha256: sourceHash,
+      analysis_sha256: analysisHash,
+      spoken_text_sha256: "c".repeat(64),
+      narration_master_sha256: "9".repeat(64),
+      alignment_contract_sha256: "1".repeat(64),
+    },
+    {
+      name: "aligned_narration_segments",
+      artifactId: `artifact_narration_alignment_${sourceId}`,
+      sha256: alignmentSha256,
+    },
+  );
+  await store.markEpisodesFinalized(
+    packagePath,
+    projectId,
+    sourceId,
+    {
+      source_sha256: sourceHash,
+      analysis_sha256: analysisHash,
+      narration_alignment_sha256: alignmentSha256,
+      narration_master_sha256: "9".repeat(64),
+      episode_policy_sha256: "2".repeat(64),
+    },
+    [
+      {
+        episodeId,
+        output: {
+          name: "episode_manifest",
+          artifactId: `artifact_episode_manifest_${episodeId}`,
+          sha256: episodeSha256,
+        },
+      },
+    ],
+  );
+  await store.markTimelineCompiled(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    {
+      episode_sha256: episodeSha256,
+      narration_alignment_sha256: alignmentSha256,
+      narration_master_sha256: "9".repeat(64),
+      primary_aspect_ratio_sha256: "3".repeat(64),
+      timeline_contract_sha256: "4".repeat(64),
+    },
+    [
+      {
+        name: "base_timeline",
+        artifactId: `artifact_base_timeline_${episodeId}`,
+        sha256: "7".repeat(64),
+      },
+      {
+        name: "srt",
+        artifactId: `artifact_srt_${episodeId}`,
+        sha256: "8".repeat(64),
+      },
+    ],
+  );
+
+  const reconciled = await store.reconcileNarrationAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    {
+      name: "narration_master",
+      artifactId: "artifact_narration_master_recovered",
+      sha256: "0".repeat(64),
+    },
+  );
+
+  expect(
+    reconciled.nodes.find(({ type }) => type === "narration.lock"),
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [{ sha256: "0".repeat(64) }],
+  });
+  const derived = reconciled.nodes.filter(({ type }) =>
+    ["narration.align", "episodes.finalize", "timeline.compile_base"].includes(
+      type,
+    ),
+  );
+  expect(derived.map(({ status }) => status)).toEqual([
+    "stale",
+    "stale",
+    "stale",
+  ]);
+  expect(derived.map(({ attempts }) => attempts)).toEqual([1, 1, 1]);
+  for (const node of derived) {
+    expect(node.inputHashes).toEqual({});
+    expect(node.outputs).toEqual([]);
+    expect(node).not.toHaveProperty("cacheKey");
+    expect(node).not.toHaveProperty("startedAt");
+    expect(node).not.toHaveProperty("finishedAt");
+  }
+});
+
+test("reconciling an existing P45 authority idempotently adds the missing P50 and P60 frontier", async () => {
+  const fixture = await createLockedNarrationDag();
+  const { packagePath, projectId, sourceId, store } = fixture;
+  const statePath = join(packagePath, "dag/state.json");
+  const legacy = structuredClone(fixture.locked);
+  legacy.nodes = legacy.nodes.filter(
+    ({ type }) => !["narration.align", "episodes.finalize"].includes(type),
+  );
+  const legacyLock = structuredClone(
+    legacy.nodes.find(({ type }) => type === "narration.lock")!,
+  );
+  await writeFile(statePath, canonicalJson(legacy), "utf8");
+  const authority = {
+    name: "narration_master" as const,
+    artifactId: "artifact_narration_master_fixture",
+    sha256: "9".repeat(64),
+  };
+
+  const reconciled = await store.reconcileNarrationAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    authority,
+  );
+
+  expect(
+    reconciled.nodes.find(({ type }) => type === "narration.align"),
+  ).toMatchObject({ status: "ready", outputs: [] });
+  expect(
+    reconciled.nodes.find(({ type }) => type === "episodes.finalize"),
+  ).toMatchObject({ status: "pending", outputs: [] });
+  expect(
+    reconciled.nodes.find(({ type }) => type === "narration.lock"),
+  ).toEqual(legacyLock);
+  const bytesBeforeRepeat = await readFile(statePath);
+  await expect(
+    store.reconcileNarrationAuthority(
+      packagePath,
+      projectId,
+      sourceId,
+      authority,
+    ),
+  ).resolves.toEqual(reconciled);
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
+});
+
+test("manifest Episode authority atomically repairs P50 through P70 and can rewind to the locked frontier", async () => {
+  const fixture = await createLockedNarrationDag();
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    sourceHash,
+    analysisHash,
+    store,
+  } = fixture;
+  const episodeId = "episode_reconciled_001";
+  const episodeSha256 = "6".repeat(64);
+  const alignmentSha256 = "5".repeat(64);
+  const authority = {
+    alignment: {
+      inputHashes: {
+        source_sha256: sourceHash,
+        analysis_sha256: analysisHash,
+        spoken_text_sha256: "c".repeat(64),
+        narration_master_sha256: "9".repeat(64),
+        alignment_contract_sha256: "1".repeat(64),
+      },
+      output: {
+        name: "aligned_narration_segments" as const,
+        artifactId: `artifact_narration_alignment_${sourceId}`,
+        sha256: alignmentSha256,
+      },
+    },
+    finalization: {
+      inputHashes: {
+        source_sha256: sourceHash,
+        analysis_sha256: analysisHash,
+        narration_alignment_sha256: alignmentSha256,
+        narration_master_sha256: "9".repeat(64),
+        episode_policy_sha256: "2".repeat(64),
+      },
+      episodes: [
+        {
+          episodeId,
+          output: {
+            name: "episode_manifest" as const,
+            artifactId: `artifact_episode_manifest_${episodeId}`,
+            sha256: episodeSha256,
+          },
+          timeline: {
+            inputHashes: {
+              episode_sha256: episodeSha256,
+              narration_alignment_sha256: alignmentSha256,
+              narration_master_sha256: "9".repeat(64),
+              primary_aspect_ratio_sha256: "3".repeat(64),
+              timeline_contract_sha256: "4".repeat(64),
+            },
+            outputs: [
+              {
+                name: "base_timeline" as const,
+                artifactId: `artifact_base_timeline_${episodeId}`,
+                sha256: "7".repeat(64),
+              },
+              {
+                name: "srt" as const,
+                artifactId: `artifact_srt_${episodeId}`,
+                sha256: "8".repeat(64),
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  const reconciled = await store.reconcileEpisodeTimelineAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    authority,
+  );
+  expect(
+    reconciled.nodes.find(({ type }) => type === "narration.align"),
+  ).toMatchObject({ status: "succeeded", outputs: [{ sha256: alignmentSha256 }] });
+  expect(
+    reconciled.nodes.find(({ type }) => type === "episodes.finalize"),
+  ).toMatchObject({ status: "succeeded", outputs: [{ sha256: episodeSha256 }] });
+  expect(
+    reconciled.nodes.find(({ type }) => type === "timeline.compile_base"),
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [{ sha256: "7".repeat(64) }, { sha256: "8".repeat(64) }],
+  });
+
+  const changedTimeline = structuredClone(authority);
+  changedTimeline.finalization.episodes[0]!.timeline.outputs = [
+    {
+      name: "base_timeline",
+      artifactId: `artifact_base_timeline_edited_${episodeId}`,
+      sha256: "d".repeat(64),
+    },
+    {
+      name: "srt",
+      artifactId: `artifact_srt_edited_${episodeId}`,
+      sha256: "e".repeat(64),
+    },
+  ];
+  const repaired = await store.reconcileEpisodeTimelineAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    changedTimeline,
+  );
+  expect(
+    repaired.nodes.find(({ type }) => type === "timeline.compile_base"),
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [{ sha256: "d".repeat(64) }, { sha256: "e".repeat(64) }],
+  });
+
+  const rewound = await store.reconcileEpisodeTimelineAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    null,
+  );
+  expect(
+    rewound.nodes.find(({ type }) => type === "narration.align"),
+  ).toMatchObject({ status: "ready", inputHashes: {}, outputs: [] });
+  expect(
+    rewound.nodes.find(({ type }) => type === "episodes.finalize"),
+  ).toMatchObject({ status: "pending", inputHashes: {}, outputs: [] });
+  expect(
+    rewound.nodes.find(({ type }) => type === "timeline.compile_base"),
+  ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
+});
+
+test("changing reconciled P70 outputs stales its Episode downstream and clears its pending interaction", async () => {
+  const fixture = await createLockedNarrationDag();
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    sourceHash,
+    analysisHash,
+    store,
+  } = fixture;
+  const episodeId = "episode_downstream_invalidation_001";
+  const episodeSha256 = "6".repeat(64);
+  const alignmentSha256 = "5".repeat(64);
+  const authority = {
+    alignment: {
+      inputHashes: {
+        source_sha256: sourceHash,
+        analysis_sha256: analysisHash,
+        spoken_text_sha256: "c".repeat(64),
+        narration_master_sha256: "9".repeat(64),
+        alignment_contract_sha256: "1".repeat(64),
+      },
+      output: {
+        name: "aligned_narration_segments" as const,
+        artifactId: `artifact_narration_alignment_${sourceId}`,
+        sha256: alignmentSha256,
+      },
+    },
+    finalization: {
+      inputHashes: {
+        source_sha256: sourceHash,
+        analysis_sha256: analysisHash,
+        narration_alignment_sha256: alignmentSha256,
+        narration_master_sha256: "9".repeat(64),
+        episode_policy_sha256: "2".repeat(64),
+      },
+      episodes: [
+        {
+          episodeId,
+          output: {
+            name: "episode_manifest" as const,
+            artifactId: `artifact_episode_manifest_${episodeId}`,
+            sha256: episodeSha256,
+          },
+          timeline: {
+            inputHashes: {
+              episode_sha256: episodeSha256,
+              narration_alignment_sha256: alignmentSha256,
+              narration_master_sha256: "9".repeat(64),
+              primary_aspect_ratio_sha256: "3".repeat(64),
+              timeline_contract_sha256: "4".repeat(64),
+            },
+            outputs: [
+              {
+                name: "base_timeline" as const,
+                artifactId: `artifact_base_timeline_${episodeId}`,
+                sha256: "7".repeat(64),
+              },
+              {
+                name: "srt" as const,
+                artifactId: `artifact_srt_${episodeId}`,
+                sha256: "8".repeat(64),
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const reconciled = await store.reconcileEpisodeTimelineAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    authority,
+  );
+  const timelineNode = reconciled.nodes.find(
+    (node) =>
+      node.type === "timeline.compile_base" &&
+      node.scope.episodeId === episodeId,
+  )!;
+  const downstreamNodeId = `node_bgm_select_and_analyze_${episodeId}`;
+  const seeded: DagStateDocument = {
+    ...reconciled,
+    nodes: [
+      ...reconciled.nodes,
+      {
+        id: downstreamNodeId,
+        type: "bgm.select_and_analyze",
+        version: 1,
+        scope: { projectId, sourceId, episodeId },
+        dependencies: [timelineNode.id],
+        status: "waiting_for_user",
+        executor: "local",
+        resourceClass: "audio",
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          srt_sha256: "8".repeat(64),
+        },
+        cacheKey: "downstream-cache",
+        outputs: [
+          {
+            name: "beat_map",
+            artifactId: `artifact_beat_map_${episodeId}`,
+            sha256: "a".repeat(64),
+          },
+        ],
+        attempts: 2,
+        maxAttempts: 3,
+        startedAt: "2026-07-28T02:10:00.000Z",
+        checkpoint: { selectedAssetId: "artifact_bgm_fixture" },
+      },
+    ],
+    pendingInteractions: [
+      {
+        id: "interaction_bgm_selection_fixture",
+        nodeId: downstreamNodeId,
+        kind: "selection",
+        titleKey: "bgm.selection.title",
+        messageKey: "bgm.selection.message",
+        createdAt: "2026-07-28T02:10:00.000Z",
+        actions: [
+          {
+            id: "confirm",
+            labelKey: "common.confirm",
+            role: "default",
+          },
+        ],
+      },
+    ],
+  };
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(seeded),
+    "utf8",
+  );
+
+  const changed = structuredClone(authority);
+  changed.finalization.episodes[0]!.timeline.outputs = [
+    {
+      name: "base_timeline",
+      artifactId: `artifact_base_timeline_changed_${episodeId}`,
+      sha256: "d".repeat(64),
+    },
+    {
+      name: "srt",
+      artifactId: `artifact_srt_changed_${episodeId}`,
+      sha256: "e".repeat(64),
+    },
+  ];
+  const updated = await store.reconcileEpisodeTimelineAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    changed,
+  );
+
+  expect(
+    updated.nodes.find(({ id }) => id === timelineNode.id),
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [{ sha256: "d".repeat(64) }, { sha256: "e".repeat(64) }],
+  });
+  const downstream = updated.nodes.find(({ id }) => id === downstreamNodeId)!;
+  expect(downstream).toMatchObject({
+    status: "stale",
+    inputHashes: {},
+    outputs: [],
+    attempts: 2,
+  });
+  expect(downstream).not.toHaveProperty("cacheKey");
+  expect(downstream).not.toHaveProperty("startedAt");
+  expect(downstream).not.toHaveProperty("checkpoint");
+  expect(updated.pendingInteractions).toEqual([]);
 });
 
 test("one DAG mutation interrupts every resumable submission in a large legal snapshot", async () => {
@@ -1874,6 +2651,107 @@ function characterDesignInputHashes(
     output_schema_sha256: "6".repeat(64),
     runtime_execution_fingerprint: "7".repeat(64),
     contract_version: "8".repeat(64),
+  };
+}
+
+async function createLockedNarrationDag(): Promise<{
+  packagePath: string;
+  projectId: string;
+  sourceId: string;
+  sourceHash: string;
+  analysisHash: string;
+  store: DagStateStore;
+  locked: DagStateDocument;
+}> {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_dag_fixture";
+  const sourceHash = "a".repeat(64);
+  const analysisHash = "b".repeat(64);
+  let tick = 0;
+  const store = new DagStateStore({
+    now: () =>
+      new Date(Date.UTC(2026, 6, 28, 2, tick++, 0)).toISOString(),
+  });
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    scriptAnalysisInputHashes(sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: "artifact_script_analysis_fixture",
+      sha256: analysisHash,
+    },
+  );
+  const narrationInputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    narration_text_sha256: "c".repeat(64),
+    narration_configuration_sha256: "d".repeat(64),
+  };
+  await store.markNarrationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    narrationInputHashes,
+    narrationCheckpoint({ phase: "submitting" }),
+  );
+  const downloaded = narrationCheckpoint({
+    phase: "downloaded",
+    providerTaskId: "95157322514444",
+    providerFileId: "95157322514496",
+    draft: {
+      durationFrames: 9_000,
+      audio: {
+        path: "sources/narration/narration_generation_fixture.audio.mp3",
+        sha256: "e".repeat(64),
+      },
+      timestamps: {
+        path: "sources/narration/narration_generation_fixture.timestamps.json",
+        sha256: "f".repeat(64),
+      },
+    },
+  });
+  await store.markNarrationSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    narrationInputHashes,
+    downloaded,
+    [
+      {
+        name: "narration_audio",
+        artifactId: "artifact_narration_audio_fixture",
+        sha256: "e".repeat(64),
+      },
+      {
+        name: "provider_timestamps",
+        artifactId: "artifact_narration_timestamps_fixture",
+        sha256: "f".repeat(64),
+      },
+    ],
+  );
+  const locked = await store.markNarrationLocked(
+    packagePath,
+    projectId,
+    sourceId,
+    {
+      name: "narration_master",
+      artifactId: "artifact_narration_master_fixture",
+      sha256: "9".repeat(64),
+    },
+  );
+  return {
+    packagePath,
+    projectId,
+    sourceId,
+    sourceHash,
+    analysisHash,
+    store,
+    locked,
   };
 }
 

@@ -22,6 +22,11 @@ import type {
   CharacterDesignsSnapshot,
   CharacterIdentityInvalidationImpact,
 } from "../shared/character-design-contract";
+import type {
+  EpisodeTimelineReviewSnapshot,
+  ProjectEpisodeIndexSnapshot,
+  SaveEpisodeSubtitleInput,
+} from "../shared/episode-timeline-api";
 
 export type {
   AgentProfilesSnapshot,
@@ -157,13 +162,19 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.subtitle.save";
+      commandId: string;
+      input: SaveEpisodeSubtitleInput;
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: {
         target: {
-          kind: "script_analysis" | "character_designs";
+          kind: "script_analysis" | "character_designs" | "episode_timelines";
           sourceId: string;
         };
+        expectedProjectRevision?: string;
         expectedSourceSha256: string;
         confirmLockedMasterInvalidation?: boolean;
       };
@@ -195,6 +206,11 @@ export type ProductionQuery =
   | {
       type: "source.character_designs";
       input: { sourceId: string };
+    }
+  | { type: "project.episode_index" }
+  | {
+      type: "episode.timeline_review";
+      input: { episodeId: string };
     };
 
 export interface NarrationPreviewAudio {
@@ -269,6 +285,10 @@ export type QueryResult<Q extends ProductionQuery> =
                       ? NarrationDraftAudio
                       : Q["type"] extends "source.character_designs"
                         ? CharacterDesignsSnapshot
+                        : Q["type"] extends "project.episode_index"
+                          ? ProjectEpisodeIndexSnapshot
+                          : Q["type"] extends "episode.timeline_review"
+                            ? EpisodeTimelineReviewSnapshot
                       : never;
 
 export interface ProductionEvent {

@@ -27,6 +27,7 @@ export interface StaticComicProject {
     minimumSeconds: 300;
     preferredCharactersPerMinute: number;
     fallbackCharactersPerMinute: 300;
+    minimumStoryCompleteness?: number;
     allowStoryExtension: true;
     shortfallPolicy: "manual_editing";
   };
@@ -82,6 +83,8 @@ export interface SourceRef {
   narrationOverrideSha256?: Sha256;
   narrationMasterPath?: string;
   narrationMasterSha256?: Sha256;
+  narrationAlignmentPath?: string;
+  narrationAlignmentSha256?: Sha256;
   characterDesignsPath?: string;
   characterDesignsSha256?: Sha256;
 }
@@ -89,9 +92,17 @@ export interface EpisodeRef {
   id: string;
   sourceId: string;
   relativePath: string;
+  episodeSha256: Sha256;
+  timelinePath: string;
+  timelineSha256: Sha256;
+  srtPath: string;
+  srtSha256: Sha256;
   ordinal: number;
   title?: string;
   status: "draft" | "processing" | "needs_attention" | "ready" | "exported";
-  actualDurationFrames?: number;
-  manualPaddingFrames?: number;
+  actualDurationFrames: number;
+  manualPaddingFrames: number;
+  sourceStartFrame: number;
+  sourceEndFrame: number;
+  timelineRevision: number;
 }

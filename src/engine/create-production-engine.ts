@@ -46,6 +46,7 @@ import type { NarrationAdapter } from "../narration/narration-adapter";
 import { NarrationCoordinator } from "./narration-coordinator";
 import { CharacterDesignCoordinator } from "../characters/character-design-coordinator";
 import type { CharacterDesignInvalidationAdapter } from "../characters/character-design-invalidation-adapter";
+import { EpisodeTimelineCoordinator } from "./episode-timeline-coordinator";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -63,6 +64,7 @@ class LocalProductionEngine implements ProductionEngine {
   private readonly eventLog = new ProductionEventLog();
   private readonly narrationCoordinator: NarrationCoordinator;
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
+  private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
@@ -88,6 +90,10 @@ class LocalProductionEngine implements ProductionEngine {
       (type, sourceId) => this.emit(type, sourceId),
       characterDesignInvalidationAdapter,
     );
+    this.episodeTimelineCoordinator = new EpisodeTimelineCoordinator(
+      projectStore,
+      (type, sourceId) => this.emit(type, sourceId),
+    );
   }
 
   async execute<C extends ProductionCommand>(
@@ -111,6 +117,7 @@ class LocalProductionEngine implements ProductionEngine {
             );
             openedByThisCommand = true;
             await this.narrationCoordinator.resume();
+            await this.episodeTimelineCoordinator.resume();
           } catch (error) {
             if (openedByThisCommand) {
               try {
@@ -164,6 +171,9 @@ class LocalProductionEngine implements ProductionEngine {
       case "characters.reference.import":
         characterDesignInvalidation =
           await this.characterDesignCoordinator.importReference(command.input);
+        break;
+      case "episode.subtitle.save":
+        await this.episodeTimelineCoordinator.saveSubtitle(command.input);
         break;
       case "source.import":
         {
@@ -230,6 +240,17 @@ class LocalProductionEngine implements ProductionEngine {
             sourceId: command.input.target.sourceId,
             expectedSourceSha256: command.input.expectedSourceSha256,
           });
+        } else if (command.input.target.kind === "episode_timelines") {
+          await this.episodeTimelineCoordinator.run({
+            sourceId: command.input.target.sourceId,
+            expectedSourceSha256: command.input.expectedSourceSha256,
+            ...(command.input.expectedProjectRevision === undefined
+              ? {}
+              : {
+                  expectedProjectRevision:
+                    command.input.expectedProjectRevision,
+                }),
+          });
         } else {
           await this.runScriptAnalysis({
             target: {
@@ -295,6 +316,14 @@ class LocalProductionEngine implements ProductionEngine {
       case "source.character_designs":
         return this.characterDesignCoordinator.inspect(
           query.input.sourceId,
+        ) as Promise<QueryResult<Q>>;
+      case "project.episode_index":
+        return this.episodeTimelineCoordinator.inspectIndex() as Promise<
+          QueryResult<Q>
+        >;
+      case "episode.timeline_review":
+        return this.episodeTimelineCoordinator.inspectEpisode(
+          query.input.episodeId,
         ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<

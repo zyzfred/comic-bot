@@ -25,8 +25,8 @@ import { UtilityProductionEngine } from "../../src/engine/utility-production-eng
 import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
 import { assertValidCharacterDesignCatalog } from "../../src/shared/character-design-contract";
 
-it("uses utility protocol v8 for narration draft and lexicon RPC", () => {
-  expect(productionUtilityProtocolVersion).toBe(8);
+it("uses utility protocol v9 for Episode Timeline RPC", () => {
+  expect(productionUtilityProtocolVersion).toBe(9);
 });
 
 class FakeUtilityProcess extends EventEmitter {

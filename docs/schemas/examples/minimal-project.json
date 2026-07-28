@@ -17,6 +17,7 @@
     "minimumSeconds": 300,
     "preferredCharactersPerMinute": 320,
     "fallbackCharactersPerMinute": 300,
+    "minimumStoryCompleteness": 0.8,
     "allowStoryExtension": true,
     "shortfallPolicy": "manual_editing"
   },
@@ -59,12 +60,20 @@
     {
       "id": "episode_01",
       "sourceId": "source_01",
-      "relativePath": "episodes/episode_01",
+      "relativePath": "episodes/episode_01/episode.3333333333333333333333333333333333333333333333333333333333333333.json",
+      "episodeSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "timelinePath": "episodes/episode_01/timeline.4444444444444444444444444444444444444444444444444444444444444444.json",
+      "timelineSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "srtPath": "episodes/episode_01/subtitles.5555555555555555555555555555555555555555555555555555555555555555.srt",
+      "srtSha256": "5555555555555555555555555555555555555555555555555555555555555555",
       "ordinal": 1,
       "title": "碎骨崖试炼",
       "status": "ready",
       "actualDurationFrames": 9000,
-      "manualPaddingFrames": 0
+      "manualPaddingFrames": 0,
+      "sourceStartFrame": 0,
+      "sourceEndFrame": 9000,
+      "timelineRevision": 1
     }
   ],
   "agentProfileRefs": {

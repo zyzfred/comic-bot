@@ -86,9 +86,22 @@ const schemaValidNonDefaultProject = {
     {
       id: "episode_contract",
       sourceId: "source_contract",
-      relativePath: "episodes/episode_contract",
+      relativePath:
+        `episodes/episode_contract/episode.${"1".repeat(64)}.json`,
+      episodeSha256: "1".repeat(64),
+      timelinePath:
+        `episodes/episode_contract/timeline.${"2".repeat(64)}.json`,
+      timelineSha256: "2".repeat(64),
+      srtPath:
+        `episodes/episode_contract/subtitles.${"3".repeat(64)}.srt`,
+      srtSha256: "3".repeat(64),
       ordinal: 1,
-      status: "draft"
+      status: "draft",
+      actualDurationFrames: 9000,
+      manualPaddingFrames: 0,
+      sourceStartFrame: 0,
+      sourceEndFrame: 9000,
+      timelineRevision: 1
     }
   ],
   agentProfileRefs: {
@@ -266,6 +279,32 @@ test("the Project accepts only the pronunciation lexicon content-addressed locat
 
   document.narration.pronunciationLexiconPath = "sources/pronunciation.json";
 
+  expect(validate(document)).toBe(false);
+  expect(() => assertProjectDocument(document)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" })
+  );
+});
+
+test("the Project accepts a UUID-scoped immutable SRT recovery path", async () => {
+  const projectSchema = JSON.parse(
+    await readFile("docs/schemas/project.schema.json", "utf8")
+  ) as object;
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  addFormats(ajv);
+  const validate = ajv.compile(projectSchema);
+  const document = structuredClone(
+    schemaValidNonDefaultProject
+  ) as ProjectManifest;
+  document.episodes[0]!.srtPath =
+    `episodes/episode_contract/subtitles.${"3".repeat(64)}.` +
+    "recovery-123e4567-e89b-12d3-a456-426614174000.srt";
+
+  expect(validate(document), JSON.stringify(validate.errors)).toBe(true);
+  expect(() => assertProjectDocument(document)).not.toThrow();
+
+  document.episodes[0]!.srtPath =
+    `episodes/episode_contract/subtitles.${"3".repeat(64)}.` +
+    "recovery-../../outside.srt";
   expect(validate(document)).toBe(false);
   expect(() => assertProjectDocument(document)).toThrowError(
     expect.objectContaining({ code: "project.document_invalid" })

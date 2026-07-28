@@ -19,6 +19,7 @@ import type {
   CharacterReferenceImage,
   CharacterReferenceImageRequest,
   DesktopResult,
+  EpisodeTimelineReviewRequest,
   ImportSourceScriptRequest,
   GenerateNarrationRequest,
   InvalidateNarrationMasterRequest,
@@ -33,11 +34,20 @@ import type {
   RunSourceAnalysisRequest,
   RunSourceAnalysisResult,
   RunCharacterDesignsRequest,
+  RunEpisodeTimelinesRequest,
   SavePronunciationLexiconRequest,
   SourceAnalysisRequest,
   SourceNarrationRequest,
   ImportCharacterReferenceRequest
 } from "../shared/desktop-api";
+import type {
+  EpisodeIndexEntry,
+  EpisodeSourceIndexEntry,
+  EpisodeTimelineReviewSnapshot,
+  ProjectEpisodeIndexSnapshot,
+  SaveEpisodeSubtitleInput,
+} from "../shared/episode-timeline-api";
+import { normalizeEpisodeSubtitleDisplayText } from "../shared/episode-timeline-api";
 import type {
   CharacterDesignCatalogChange,
   CharacterIdentityInvalidationImpact
@@ -219,6 +229,105 @@ export function registerProjectIpc(
         return problemResult(error, "source.list_failed");
       }
     }
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectEpisodeIndex,
+    async (
+      event,
+      request: unknown,
+    ): Promise<DesktopResult<ProjectEpisodeIndexSnapshot>> => {
+      if (!isTrustedMainFrame(event) || request !== undefined) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await inspectProjectEpisodeIndex(engine) };
+      } catch (error) {
+        return problemResult(error, "episode_timeline.index_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeTimelineReview,
+    async (
+      event,
+      request: EpisodeTimelineReviewRequest,
+    ): Promise<DesktopResult<EpisodeTimelineReviewSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isEpisodeTimelineReviewRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectEpisodeTimelineReview(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "episode_timeline.review_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceEpisodeTimelinesRun,
+    async (
+      event,
+      request: RunEpisodeTimelinesRequest,
+    ): Promise<DesktopResult<ProjectEpisodeIndexSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isRunEpisodeTimelinesRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "production.run",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: {
+              kind: "episode_timelines",
+              sourceId: request.sourceId,
+            },
+            expectedProjectRevision: request.expectedProjectRevision,
+            expectedSourceSha256: request.expectedSourceSha256,
+          },
+        });
+        return { ok: true, value: await inspectProjectEpisodeIndex(engine) };
+      } catch (error) {
+        return problemResult(error, "episode_timeline.run_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeSubtitleSave,
+    async (
+      event,
+      request: SaveEpisodeSubtitleInput,
+    ): Promise<DesktopResult<EpisodeTimelineReviewSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isSaveEpisodeSubtitleInput(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.subtitle.save",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeTimelineReview(engine, {
+            episodeId: request.episodeId,
+          }),
+        };
+      } catch (error) {
+        return problemResult(error, "episode_timeline.subtitle_save_failed");
+      }
+    },
   );
 
   ipcMain.handle(
@@ -812,6 +921,63 @@ function isSourceAnalysisRequest(
   return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
 }
 
+function isEpisodeTimelineReviewRequest(
+  value: unknown,
+): value is EpisodeTimelineReviewRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isRunEpisodeTimelinesRequest(
+  value: unknown,
+): value is RunEpisodeTimelinesRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "expectedProjectRevision",
+      "expectedSourceSha256",
+      "sourceId",
+    ]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    typeof value.expectedSourceSha256 === "string" &&
+    sha256Pattern.test(value.expectedSourceSha256)
+  );
+}
+
+function isSaveEpisodeSubtitleInput(
+  value: unknown,
+): value is SaveEpisodeSubtitleInput {
+  return (
+    hasExactObjectKeys(value, [
+      "displayText",
+      "endFrame",
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+      "startFrame",
+      "subtitleId",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.subtitleId === "string" &&
+    subtitleIdPattern.test(value.subtitleId) &&
+    typeof value.displayText === "string" &&
+    normalizeEpisodeSubtitleDisplayText(value.displayText) !== null &&
+    Number.isSafeInteger(value.startFrame) &&
+    (value.startFrame as number) >= 0 &&
+    Number.isSafeInteger(value.endFrame) &&
+    (value.endFrame as number) > (value.startFrame as number) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedTimelineRevision) &&
+    (value.expectedTimelineRevision as number) >= 1
+  );
+}
+
 function isSaveSourceNarrationRequest(
   value: unknown
 ): value is SaveSourceNarrationRequest {
@@ -1394,6 +1560,304 @@ async function inspectSources(engine: ProductionEngine) {
   return engine.inspect({ type: "project.sources" });
 }
 
+async function inspectProjectEpisodeIndex(
+  engine: ProductionEngine,
+): Promise<ProjectEpisodeIndexSnapshot> {
+  const value = await engine.inspect({
+    type: "project.episode_index",
+  });
+  return projectEpisodeIndexProjection(value);
+}
+
+async function inspectEpisodeTimelineReview(
+  engine: ProductionEngine,
+  request: EpisodeTimelineReviewRequest,
+): Promise<EpisodeTimelineReviewSnapshot> {
+  const value = await engine.inspect({
+    type: "episode.timeline_review",
+    input: request,
+  });
+  return episodeTimelineReviewProjection(value, request.episodeId);
+}
+
+function projectEpisodeIndexProjection(
+  value: unknown,
+): ProjectEpisodeIndexSnapshot {
+  if (
+    !isRecord(value) ||
+    typeof value.projectRevision !== "string" ||
+    !sha256Pattern.test(value.projectRevision) ||
+    !Array.isArray(value.sources) ||
+    value.sources.length > 128
+  ) {
+    throw new TypeError("Invalid Episode index projection.");
+  }
+  return {
+    projectRevision: value.projectRevision,
+    sources: value.sources.map(sourceEpisodeIndexProjection),
+  };
+}
+
+function sourceEpisodeIndexProjection(value: unknown): EpisodeSourceIndexEntry {
+  if (
+    !isRecord(value) ||
+    typeof value.sourceId !== "string" ||
+    !sourceIdPattern.test(value.sourceId) ||
+    !isSafeLabel(value.sourceLabel) ||
+    !isEpisodeTimelineSourceStatus(value.status) ||
+    !Array.isArray(value.episodes) ||
+    value.episodes.length > 50_000
+  ) {
+    throw new TypeError("Invalid Source Episode index projection.");
+  }
+  return {
+    sourceId: value.sourceId,
+    sourceLabel: value.sourceLabel,
+    status: value.status,
+    episodes: value.episodes.map(episodeIndexEntryProjection),
+    problem: episodeTimelineProblemProjection(value.problem),
+  };
+}
+
+function episodeIndexEntryProjection(value: unknown): EpisodeIndexEntry {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    !episodeIdPattern.test(value.id) ||
+    typeof value.sourceId !== "string" ||
+    !sourceIdPattern.test(value.sourceId) ||
+    !isPositiveSafeInteger(value.ordinal) ||
+    !isEpisodeProductionStatus(value.status) ||
+    !isNullablePositiveSafeInteger(value.timelineRevision) ||
+    !isPositiveSafeInteger(value.actualDurationFrames) ||
+    !isNonNegativeSafeInteger(value.manualPaddingFrames) ||
+    !isNonNegativeSafeInteger(value.sourceStartFrame) ||
+    !isPositiveSafeInteger(value.sourceEndFrame) ||
+    value.sourceEndFrame <= value.sourceStartFrame ||
+    value.actualDurationFrames !== value.sourceEndFrame - value.sourceStartFrame
+  ) {
+    throw new TypeError("Invalid Episode index entry projection.");
+  }
+  return {
+    id: value.id,
+    sourceId: value.sourceId,
+    ordinal: value.ordinal,
+    status: value.status,
+    actualDurationFrames: value.actualDurationFrames,
+    manualPaddingFrames: value.manualPaddingFrames,
+    sourceStartFrame: value.sourceStartFrame,
+    sourceEndFrame: value.sourceEndFrame,
+    timelineRevision: value.timelineRevision,
+  };
+}
+
+function episodeTimelineReviewProjection(
+  value: unknown,
+  expectedEpisodeId: string,
+): EpisodeTimelineReviewSnapshot {
+  if (
+    !isRecord(value) ||
+    typeof value.projectRevision !== "string" ||
+    !sha256Pattern.test(value.projectRevision) ||
+    !isPositiveSafeInteger(value.timelineRevision) ||
+    typeof value.narrationMasterSha256 !== "string" ||
+    !sha256Pattern.test(value.narrationMasterSha256) ||
+    value.fps !== 30 ||
+    !isRecord(value.episode) ||
+    value.episode.id !== expectedEpisodeId ||
+    typeof value.episode.id !== "string" ||
+    !episodeIdPattern.test(value.episode.id) ||
+    typeof value.episode.sourceId !== "string" ||
+    !sourceIdPattern.test(value.episode.sourceId) ||
+    !isSafeLabel(value.episode.sourceLabel) ||
+    !isPositiveSafeInteger(value.episode.ordinal) ||
+    !isEpisodeProductionStatus(value.episode.status) ||
+    !isPositiveSafeInteger(value.episode.actualDurationFrames) ||
+    !isNonNegativeSafeInteger(value.episode.manualPaddingFrames) ||
+    !isNonNegativeSafeInteger(value.episode.sourceStartFrame) ||
+    !isPositiveSafeInteger(value.episode.sourceEndFrame) ||
+    value.episode.sourceEndFrame <= value.episode.sourceStartFrame ||
+    value.episode.actualDurationFrames !==
+      value.episode.sourceEndFrame - value.episode.sourceStartFrame ||
+    !Array.isArray(value.boundaries) ||
+    value.boundaries.length > 20_000 ||
+    !Array.isArray(value.narrationSegments) ||
+    value.narrationSegments.length > 50_000 ||
+    !Array.isArray(value.subtitles) ||
+    value.subtitles.length > 50_000
+  ) {
+    throw new TypeError("Invalid Episode Timeline review projection.");
+  }
+  const durationFrames = value.episode.actualDurationFrames;
+  const boundaries = value.boundaries.map((boundary) => {
+    if (
+      !isRecord(boundary) ||
+      typeof boundary.id !== "string" ||
+      !boundaryIdPattern.test(boundary.id) ||
+      !isNonNegativeSafeInteger(boundary.frame) ||
+      boundary.frame > durationFrames ||
+      typeof boundary.storyCompleteness !== "number" ||
+      !Number.isFinite(boundary.storyCompleteness) ||
+      boundary.storyCompleteness < 0 ||
+      boundary.storyCompleteness > 1
+    ) {
+      throw new TypeError("Invalid Episode boundary projection.");
+    }
+    return {
+      id: boundary.id,
+      frame: boundary.frame,
+      storyCompleteness: boundary.storyCompleteness,
+    };
+  });
+  const narrationSegments = value.narrationSegments.map((segment) => {
+    if (
+      !isRecord(segment) ||
+      typeof segment.id !== "string" ||
+      !narrationSegmentIdPattern.test(segment.id) ||
+      !isReviewText(segment.spokenText, 200_000) ||
+      !isTimelineRange(segment, durationFrames)
+    ) {
+      throw new TypeError("Invalid narration segment projection.");
+    }
+    return {
+      id: segment.id,
+      spokenText: segment.spokenText,
+      startFrame: segment.startFrame,
+      endFrame: segment.endFrame,
+    };
+  });
+  const subtitles = value.subtitles.map((subtitle) => {
+    if (
+      !isRecord(subtitle) ||
+      typeof subtitle.id !== "string" ||
+      !subtitleIdPattern.test(subtitle.id) ||
+      !isReviewText(subtitle.displayText, 4_096) ||
+      !isReviewText(subtitle.spokenText, 200_000) ||
+      !isTimelineRange(subtitle, durationFrames) ||
+      typeof subtitle.edited !== "boolean" ||
+      typeof subtitle.timingEdited !== "boolean"
+    ) {
+      throw new TypeError("Invalid subtitle projection.");
+    }
+    return {
+      id: subtitle.id,
+      displayText: subtitle.displayText,
+      spokenText: subtitle.spokenText,
+      startFrame: subtitle.startFrame,
+      endFrame: subtitle.endFrame,
+      edited: subtitle.edited,
+      timingEdited: subtitle.timingEdited,
+    };
+  });
+  return {
+    projectRevision: value.projectRevision,
+    timelineRevision: value.timelineRevision,
+    narrationMasterSha256: value.narrationMasterSha256,
+    fps: 30,
+    episode: {
+      id: value.episode.id,
+      sourceId: value.episode.sourceId,
+      sourceLabel: value.episode.sourceLabel,
+      ordinal: value.episode.ordinal,
+      status: value.episode.status,
+      actualDurationFrames: value.episode.actualDurationFrames,
+      manualPaddingFrames: value.episode.manualPaddingFrames,
+      sourceStartFrame: value.episode.sourceStartFrame,
+      sourceEndFrame: value.episode.sourceEndFrame,
+    },
+    boundaries,
+    narrationSegments,
+    subtitles,
+    problem: episodeTimelineProblemProjection(value.problem),
+  };
+}
+
+function episodeTimelineProblemProjection(
+  value: unknown,
+): { code: string; retryable: boolean } | null {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    typeof value.code !== "string" ||
+    !/^[a-z][a-z0-9_.-]{0,159}$/u.test(value.code) ||
+    typeof value.retryable !== "boolean"
+  ) {
+    throw new TypeError("Invalid Episode Timeline problem projection.");
+  }
+  return { code: value.code, retryable: value.retryable };
+}
+
+function isTimelineRange(
+  value: Record<string, unknown>,
+  durationFrames: number,
+): value is Record<string, unknown> & {
+  startFrame: number;
+  endFrame: number;
+} {
+  return (
+    isNonNegativeSafeInteger(value.startFrame) &&
+    isPositiveSafeInteger(value.endFrame) &&
+    value.endFrame > value.startFrame &&
+    value.endFrame <= durationFrames
+  );
+}
+
+function isReviewText(value: unknown, maximumLength: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= maximumLength &&
+    !value.includes("\u0000")
+  );
+}
+
+function isSafeLabel(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    !/[\\/\u0000-\u001F\u007F]/u.test(value)
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isNullablePositiveSafeInteger(value: unknown): value is number | null {
+  return value === null || isPositiveSafeInteger(value);
+}
+
+function isEpisodeTimelineSourceStatus(
+  value: unknown,
+): value is EpisodeSourceIndexEntry["status"] {
+  return ["not_ready", "running", "ready", "stale", "failed"].includes(
+    value as EpisodeSourceIndexEntry["status"],
+  );
+}
+
+function isEpisodeProductionStatus(
+  value: unknown,
+): value is EpisodeIndexEntry["status"] {
+  return [
+    "draft",
+    "processing",
+    "needs_attention",
+    "ready",
+    "exported",
+  ].includes(value as EpisodeIndexEntry["status"]);
+}
+
 async function inspectAnalysis(engine: ProductionEngine, sourceId: string) {
   return engine.inspect({
     type: "source.analysis",
@@ -1541,6 +2005,11 @@ function problemResult<T>(
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;
+const episodeIdPattern = /^episode_[A-Za-z0-9_-]{1,152}$/u;
+const subtitleIdPattern = /^subtitle_[A-Za-z0-9_-]{1,153}$/u;
+const boundaryIdPattern = /^boundary_[A-Za-z0-9_-]{1,153}$/u;
+const narrationSegmentIdPattern =
+  /^narration_segment_[A-Za-z0-9_-]{1,143}$/u;
 const characterDesignIdPattern =
   /^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$/u;
 const characterStateIdPattern =

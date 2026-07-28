@@ -36,8 +36,18 @@ import type {
   RemoveSecretRequest,
   SecretStoreStatus
 } from "./settings-contract";
+import type {
+  EpisodeTimelineReviewSnapshot,
+  ProjectEpisodeIndexSnapshot,
+  SaveEpisodeSubtitleInput,
+} from "./episode-timeline-api";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
+export type {
+  EpisodeTimelineReviewSnapshot,
+  ProjectEpisodeIndexSnapshot,
+  SaveEpisodeSubtitleInput,
+} from "./episode-timeline-api";
 
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
@@ -46,6 +56,10 @@ export const desktopChannels = {
   chooseAndImportSourceScript: "source.choose-and-import",
   chooseAndReplaceSourceScript: "source.choose-and-replace",
   sourceNarrationSave: "source.narration-save",
+  projectEpisodeIndex: "project.episode-index",
+  episodeTimelineReview: "episode.timeline-review",
+  sourceEpisodeTimelinesRun: "source.episode-timelines-run",
+  episodeSubtitleSave: "episode.subtitle-save",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -112,6 +126,16 @@ export interface SaveSourceNarrationRequest {
   expectedProjectRevision: string;
   expectedSourceSha256: string;
   confirmLockedMasterInvalidation?: boolean;
+}
+
+export interface EpisodeTimelineReviewRequest {
+  episodeId: string;
+}
+
+export interface RunEpisodeTimelinesRequest {
+  sourceId: string;
+  expectedProjectRevision: string;
+  expectedSourceSha256: string;
 }
 
 export interface SourceAnalysisRequest {
@@ -252,6 +276,16 @@ export interface StaticComicDesktopApi {
   saveSourceNarration(
     request: SaveSourceNarrationRequest
   ): Promise<DesktopResult<ProjectSourcesSnapshot>>;
+  getProjectEpisodeIndex(): Promise<DesktopResult<ProjectEpisodeIndexSnapshot>>;
+  getEpisodeTimelineReview(
+    request: EpisodeTimelineReviewRequest
+  ): Promise<DesktopResult<EpisodeTimelineReviewSnapshot>>;
+  runEpisodeTimelines(
+    request: RunEpisodeTimelinesRequest
+  ): Promise<DesktopResult<ProjectEpisodeIndexSnapshot>>;
+  saveEpisodeSubtitle(
+    request: SaveEpisodeSubtitleInput
+  ): Promise<DesktopResult<EpisodeTimelineReviewSnapshot>>;
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;

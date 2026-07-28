@@ -62,6 +62,20 @@ import {
 import type { NarrationDownloadedArtifact } from "../narration/narration-adapter";
 import { assertValidScriptAnalysis } from "../shared/script-analysis-contract";
 import type { ScriptAnalysisDocument } from "../shared/script-analysis-contract";
+import type {
+  CompiledEpisode,
+  EpisodeSourceAnalysisArtifact,
+  SourceNarrationMasterArtifact,
+  VerifiedNarrationAlignmentArtifact,
+} from "../shared/episode-timeline-contract";
+import {
+  assertVerifiedNarrationAlignmentArtifact,
+  assertVerifiedNarrationAlignmentAuthority,
+} from "../shared/episode-timeline-contract";
+import {
+  normalizeEpisodeSubtitleDisplayText,
+  type SaveEpisodeSubtitleInput,
+} from "../shared/episode-timeline-api";
 import {
   applyCharacterDesignCatalogChange,
   assertValidCharacterDesignCatalog,
@@ -89,7 +103,10 @@ import {
   DagStateStore,
   type DagCharacterDesignInputHashes,
   type DagCharacterDesignOutputRepair,
+  type DagEpisodeTimelineCompilationCheckpoint,
+  type DagNarrationAlignmentInputHashes,
   type DagNarrationGenerationInputHashes,
+  type DagEpisodeTimelineAuthority,
   type DagStateDocument,
   type DagStateNode,
   type DagStateProblem,
@@ -100,6 +117,12 @@ import {
   serializeProject,
 } from "./project-document";
 import type { ProjectManifest } from "./project-manifest";
+import {
+  EpisodeTimelineStore,
+  type EpisodeManifestReference,
+  type StoredEpisodeAuthority,
+  type StoredEpisodeBundle,
+} from "./episode-timeline-store";
 import {
   hashProjectSkillPackage,
   isValidAgentSkillName,
@@ -250,6 +273,42 @@ export interface PreparedNarrationInput {
   defaultVoice: { id: string; gender: "male" | "female" };
 }
 
+export interface PreparedEpisodeTimelineInput {
+  projectId: string;
+  projectRevision: string;
+  primaryAspectRatio: PrimaryAspectRatio;
+  minimumStoryCompleteness: number;
+  sourceLabel: string;
+  sourceSha256: string;
+  spokenText: string;
+  analysis: EpisodeSourceAnalysisArtifact;
+  narrationMaster: SourceNarrationMasterArtifact;
+}
+
+export interface PersistEpisodeTimelineCompilationInput {
+  sourceId: string;
+  expectedProjectRevision: string;
+  expectedSourceSha256: string;
+  expectedAnalysisSha256: string;
+  expectedNarrationMasterSha256: string;
+  alignment: VerifiedNarrationAlignmentArtifact;
+  compiledEpisodes: readonly CompiledEpisode[];
+}
+
+export interface BeginEpisodeTimelineCompilationInput {
+  sourceId: string;
+  expectedProjectRevision: string;
+  expectedSourceSha256: string;
+  expectedAnalysisSha256: string;
+  expectedSpokenTextSha256: string;
+  expectedNarrationMasterSha256: string;
+}
+
+export interface EpisodeTimelineCompilationDagState {
+  status: "running" | "failed" | null;
+  problem: { code: string; retryable: boolean } | null;
+}
+
 export interface StoredNarrationState {
   synthesis: DagStateNode;
   lock: DagStateNode | null;
@@ -285,18 +344,17 @@ export interface ProjectStoreFileSystemBoundary {
     operation: "runs.scan" | "run.indexed" | "run.lookup",
     count: number,
   ): void;
+  beforeEpisodeStorageAccess?(access: {
+    operation: "read" | "write";
+    relativePath: string;
+  }): void | Promise<void>;
   beforeBundledAgentMigrationWrite?(access: {
     phase: "upgrade" | "rollback";
     relativePath: string;
   }): void | Promise<void>;
   beforeProjectStoragePathOperation?(access: {
     operation:
-      | "cleanup"
-      | "cleanup_verify"
-      | "copy"
-      | "link"
-      | "rename"
-      | "verify";
+      "cleanup" | "cleanup_verify" | "copy" | "link" | "rename" | "verify";
     purpose:
       | "agent_migration"
       | "agent_migration_backup"
@@ -310,6 +368,7 @@ export interface ProjectStoreFileSystemBoundary {
 export class ProjectStore {
   private readonly agentRunStore: AgentRunStore;
   private readonly dagStateStore: DagStateStore;
+  private readonly episodeTimelineStore: EpisodeTimelineStore;
   private manifestWriteQueue: Promise<void> = Promise.resolve();
   private characterReferenceImportQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
@@ -319,12 +378,17 @@ export class ProjectStore {
 
   constructor(
     private readonly fileSystemBoundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+    dagStateStore: DagStateStore = new DagStateStore(),
   ) {
     this.agentRunStore = new AgentRunStore({
       onOperation: (operation, count) =>
         this.fileSystemBoundary.onReopenOperation?.(operation, count),
     });
-    this.dagStateStore = new DagStateStore();
+    this.dagStateStore = dagStateStore;
+    this.episodeTimelineStore = new EpisodeTimelineStore({
+      beforeAccess: (access) =>
+        this.fileSystemBoundary.beforeEpisodeStorageAccess?.(access),
+    });
   }
 
   async create(input: CreateProjectInput): Promise<OpenProject> {
@@ -461,6 +525,7 @@ export class ProjectStore {
         this.inspect().manifest,
         this.fileSystemBoundary,
       );
+      await this.reconcileEpisodeTimelineAuthorities();
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       return this.currentProject;
     } catch (error) {
@@ -631,12 +696,12 @@ export class ProjectStore {
         manifest,
         openProject.revision,
         async () =>
-        this.dagStateStore.registerSource(
-          openProject.packagePath,
-          openProject.manifest.id,
-          sourceId,
-          sourceSha256,
-        ),
+          this.dagStateStore.registerSource(
+            openProject.packagePath,
+            openProject.manifest.id,
+            sourceId,
+            sourceSha256,
+          ),
       );
     } catch (error) {
       throw asProjectProblem("source.import_failed", error);
@@ -695,6 +760,8 @@ export class ProjectStore {
       narrationOverrideSha256: _previousNarrationOverrideSha256,
       narrationMasterPath: _previousNarrationMasterPath,
       narrationMasterSha256: _previousNarrationMasterSha256,
+      narrationAlignmentPath: _previousNarrationAlignmentPath,
+      narrationAlignmentSha256: _previousNarrationAlignmentSha256,
       characterDesignsPath: _previousCharacterDesignsPath,
       characterDesignsSha256: _previousCharacterDesignsSha256,
       ...sourceWithoutNarrationState
@@ -731,12 +798,12 @@ export class ProjectStore {
         manifest,
         openProject.revision,
         async () =>
-        this.dagStateStore.invalidateSource(
-          openProject.packagePath,
-          openProject.manifest.id,
-          input.sourceId,
-          sourceSha256,
-        ),
+          this.dagStateStore.invalidateSource(
+            openProject.packagePath,
+            openProject.manifest.id,
+            input.sourceId,
+            sourceSha256,
+          ),
       );
     } catch (error) {
       throw asProjectProblem("source.replace_failed", error);
@@ -993,8 +1060,7 @@ export class ProjectStore {
         sourceReference.analysisPath === undefined
           ? null
           : analysisContentSha256(sourceReference.analysisPath);
-      const analysisContentChanged =
-        previousAnalysisSha256 !== artifact.sha256;
+      const analysisContentChanged = previousAnalysisSha256 !== artifact.sha256;
       const replacesExistingAnalysis =
         previousAnalysisSha256 !== null && analysisContentChanged;
       if (
@@ -1053,11 +1119,11 @@ export class ProjectStore {
           manifest,
           openProject.revision,
           () =>
-          this.dagStateStore.invalidateScriptAnalysisDependants(
-            openProject.packagePath,
-            openProject.manifest.id,
-            sourceId,
-          ),
+            this.dagStateStore.invalidateScriptAnalysisDependants(
+              openProject.packagePath,
+              openProject.manifest.id,
+              sourceId,
+            ),
         );
       } else {
         await this.replaceManifest(manifest, openProject.revision);
@@ -1546,22 +1612,21 @@ export class ProjectStore {
           "The Character Design catalog no longer matches its checksum.",
         );
       }
-      const catalog = assertValidCharacterDesignCatalog(JSON.parse(serialized), {
-        projectId: openProject.manifest.id,
-        sourceId,
-        sourceSha256: source.sha256,
-        analysisSha256: analysisContentSha256(source.analysisPath),
-      });
+      const catalog = assertValidCharacterDesignCatalog(
+        JSON.parse(serialized),
+        {
+          projectId: openProject.manifest.id,
+          sourceId,
+          sourceSha256: source.sha256,
+          analysisSha256: analysisContentSha256(source.analysisPath),
+        },
+      );
       for (const design of catalog.characterDesigns) {
         if (design.localReferences.length === 0) {
           continue;
         }
         await assertRealDirectory(
-          join(
-            openProject.packagePath,
-            "characters/references",
-            design.id,
-          ),
+          join(openProject.packagePath, "characters/references", design.id),
         );
         for (const reference of design.localReferences) {
           await assertLocalReferenceMetadata(
@@ -1609,8 +1674,7 @@ export class ProjectStore {
     }
     const outputSha256 = sha256(serialized);
     const relativePath =
-      `agents/outputs/${outputSha256}.` +
-      "character-designer-output.json";
+      `agents/outputs/${outputSha256}.` + "character-designer-output.json";
     try {
       await assertAgentOutputStorageDirectories(openProject.packagePath);
       await this.inspectVerifiedProject();
@@ -1888,15 +1952,15 @@ export class ProjectStore {
       `characters/references/${design.id}/` +
       `${candidate.sha256}.${candidate.extension}`;
     const reference = {
-      id: `local_reference_${sha256(
-        `${design.id}\u0000${candidate.sha256}`,
-      )}`,
+      id: `local_reference_${sha256(`${design.id}\u0000${candidate.sha256}`)}`,
       relativePath,
       sha256: candidate.sha256,
       mediaType: candidate.mediaType,
     } as const;
     const next = structuredClone(catalog);
-    const nextDesign = next.characterDesigns.find(({ id }) => id === design.id)!;
+    const nextDesign = next.characterDesigns.find(
+      ({ id }) => id === design.id,
+    )!;
     nextDesign.localReferences.push(reference);
     nextDesign.approvalStatus = "unapproved";
     nextDesign.userEdited = true;
@@ -1952,9 +2016,7 @@ export class ProjectStore {
         candidate.bytes,
         maximumLocalReferenceBytes,
         () =>
-          assertCharacterStorageDirectoryIdentities(
-            characterStorageIdentities,
-          ),
+          assertCharacterStorageDirectoryIdentities(characterStorageIdentities),
       );
       await assertCharacterStorageDirectoryIdentities(
         characterStorageIdentities,
@@ -1985,10 +2047,7 @@ export class ProjectStore {
         }
         if (!active) {
           try {
-            await rollbackCreatedRegularFile(
-              destinationPath,
-              createdReference,
-            );
+            await rollbackCreatedRegularFile(destinationPath, createdReference);
           } catch (rollbackError) {
             throw asProjectProblem(
               "character_reference.import_failed",
@@ -2073,6 +2132,728 @@ export class ProjectStore {
     };
   }
 
+  async prepareEpisodeTimelineInput(
+    sourceId: string,
+    expectedSourceSha256: string,
+  ): Promise<PreparedEpisodeTimelineInput> {
+    const preparedNarration = await this.prepareNarrationInput(
+      sourceId,
+      expectedSourceSha256,
+    );
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    const [storedAnalysis, narrationState] = await Promise.all([
+      this.readSourceAnalysis(sourceId),
+      this.inspectNarrationState(sourceId),
+    ]);
+    if (
+      source.analysisPath === undefined ||
+      source.narrationMasterPath === undefined ||
+      source.narrationMasterSha256 === undefined ||
+      storedAnalysis === null ||
+      narrationState.master === null ||
+      narrationState.lock?.status !== "succeeded" ||
+      narrationState.lock.outputs.length !== 1 ||
+      narrationState.lock.outputs[0]!.sha256 !== source.narrationMasterSha256
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.narration_required",
+        "Lock the current narration before creating Episodes.",
+      );
+    }
+    let analysis: ScriptAnalysisDocument;
+    try {
+      analysis = assertValidScriptAnalysis(storedAnalysis, {
+        sourceId,
+        sourceSha256: source.sha256,
+        agentRunId: narrationAnalysisRunId(storedAnalysis),
+        sourceText: (await this.loadSourceScript(sourceId, source.sha256))
+          .sourceText,
+      });
+    } catch (error) {
+      throw new ProductionProblem(
+        "episode_timeline.analysis_required",
+        "Complete Script Analysis before creating Episodes.",
+        { cause: error },
+      );
+    }
+    const master = narrationState.master;
+    if (
+      master.spokenTextSha256 !== preparedNarration.spokenTextSha256 ||
+      master.sourceId !== sourceId ||
+      master.projectId !== openProject.manifest.id
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.narration_stale",
+        "The locked narration no longer matches the active spoken text.",
+      );
+    }
+    return {
+      projectId: openProject.manifest.id,
+      projectRevision: openProject.revision,
+      primaryAspectRatio: openProject.manifest.primaryAspectRatio,
+      minimumStoryCompleteness:
+        openProject.manifest.durationPolicy.minimumStoryCompleteness ?? 0.8,
+      sourceLabel: source.originalFilename,
+      sourceSha256: source.sha256,
+      spokenText: preparedNarration.spokenText,
+      analysis: {
+        sha256: preparedNarration.analysisSha256,
+        sourceId,
+        narrationUnits: analysis.narrationUnits.map((unit) => ({
+          id: unit.id,
+          text: unit.text,
+          sourceSpan: { ...unit.sourceSpan },
+        })),
+        boundaryCandidates: analysis.boundaryCandidates.map((candidate) => ({
+          id: candidate.id,
+          afterNarrationUnitId: candidate.afterNarrationUnitId,
+          storyCompleteness: candidate.storyCompleteness,
+        })),
+      },
+      narrationMaster: {
+        id: master.id,
+        sha256: source.narrationMasterSha256,
+        sourceId,
+        spokenTextSha256: master.spokenTextSha256,
+        durationFrames: master.durationFrames,
+        audio: {
+          path: master.audio.path,
+          sha256: master.audio.sha256,
+          mediaType: master.audio.mediaType,
+        },
+        timingSegments: master.timestamps.segments.map((segment) => ({
+          ...segment,
+        })),
+      },
+    };
+  }
+
+  async beginEpisodeTimelineCompilation(
+    input: BeginEpisodeTimelineCompilationInput,
+  ): Promise<DagNarrationAlignmentInputHashes> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before Episode generation started.",
+      );
+    }
+    const source = findSourceReference(openProject.manifest, input.sourceId);
+    if (
+      source.sha256 !== input.expectedSourceSha256 ||
+      source.analysisPath === undefined ||
+      analysisContentSha256(source.analysisPath) !==
+        input.expectedAnalysisSha256 ||
+      source.narrationMasterSha256 !== input.expectedNarrationMasterSha256
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.input_changed",
+        "The Source analysis or locked narration changed before Episode generation started.",
+      );
+    }
+    const inputHashes = episodeTimelineCompilationInputHashes({
+      sourceSha256: input.expectedSourceSha256,
+      analysisSha256: input.expectedAnalysisSha256,
+      spokenTextSha256: input.expectedSpokenTextSha256,
+      narrationMasterSha256: input.expectedNarrationMasterSha256,
+    });
+    try {
+      await this.dagStateStore.markEpisodeTimelineCompilationRunning(
+        openProject.packagePath,
+        openProject.manifest.id,
+        source.id,
+        inputHashes,
+        {
+          schemaVersion: 1,
+          baselineProjectRevision: openProject.revision,
+          baselineAuthoritySha256:
+            episodeTimelineManifestAuthoritySha256(
+              openProject.manifest,
+              source.id,
+            ),
+        },
+      );
+      await this.inspectVerifiedProject();
+      return inputHashes;
+    } catch (error) {
+      throw asProjectProblem("episode_timeline.state_save_failed", error);
+    }
+  }
+
+  async failEpisodeTimelineCompilation(
+    sourceId: string,
+    inputHashes: DagNarrationAlignmentInputHashes,
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    try {
+      await this.dagStateStore.markEpisodeTimelineCompilationFailed(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        inputHashes,
+        {
+          code: /^[a-z][a-z0-9_.-]{0,127}$/u.test(problem.code)
+            ? problem.code
+            : "episode_timeline.compile_failed",
+          messageKey: "episode_timeline.compile_failed",
+          severity: "error",
+          retryable: problem.retryable,
+        },
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("episode_timeline.state_save_failed", error);
+    }
+  }
+
+  async inspectEpisodeTimelineCompilationDagState(
+    sourceId: string,
+    verifiedMaster: NarrationMasterDocument | null,
+  ): Promise<EpisodeTimelineCompilationDagState> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (
+      verifiedMaster === null ||
+      source.analysisPath === undefined ||
+      source.narrationMasterSha256 === undefined ||
+      verifiedMaster.projectId !== openProject.manifest.id ||
+      verifiedMaster.sourceId !== source.id
+    ) {
+      return { status: null, problem: null };
+    }
+    const expectedInputHashes = episodeTimelineCompilationInputHashes({
+      sourceSha256: source.sha256,
+      analysisSha256: analysisContentSha256(source.analysisPath),
+      spokenTextSha256: verifiedMaster.spokenTextSha256,
+      narrationMasterSha256: source.narrationMasterSha256,
+    });
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const relevant = state.nodes.filter(
+      (node) =>
+        node.scope.sourceId === source.id &&
+        ["narration.align", "episodes.finalize", "timeline.compile_base"].includes(
+          node.type,
+        ) &&
+        ["running", "failed"].includes(node.status) &&
+        episodeTimelineLifecycleNodeMatchesCurrentAuthority(
+          node,
+          expectedInputHashes,
+          source,
+          openProject.manifest,
+        ),
+    );
+    const running = relevant.find(({ status }) => status === "running");
+    if (running !== undefined) {
+      return { status: "running", problem: null };
+    }
+    const failed = relevant.find(({ status }) => status === "failed");
+    if (failed === undefined) {
+      return { status: null, problem: null };
+    }
+    return {
+      status: "failed",
+      problem: {
+        code: failed.problem?.code ?? "episode_timeline.compile_failed",
+        retryable: failed.problem?.retryable ?? true,
+      },
+    };
+  }
+
+  async persistEpisodeTimelineCompilation(
+    input: PersistEpisodeTimelineCompilationInput,
+  ): Promise<StoredEpisodeBundle[]> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before its Episodes could be saved.",
+      );
+    }
+    const source = findSourceReference(openProject.manifest, input.sourceId);
+    const activeMaster = await readNarrationMaster(
+      openProject.packagePath,
+      openProject.manifest.id,
+      source,
+      this.fileSystemBoundary,
+    );
+    if (
+      source.sha256 !== input.expectedSourceSha256 ||
+      source.analysisPath === undefined ||
+      analysisContentSha256(source.analysisPath) !==
+        input.expectedAnalysisSha256 ||
+      source.narrationMasterSha256 !== input.expectedNarrationMasterSha256
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.input_changed",
+        "The Source analysis or locked narration changed before the Episodes were saved.",
+      );
+    }
+    if (
+      input.alignment.sourceId !== source.id ||
+      input.alignment.bindings.analysisSha256 !==
+        input.expectedAnalysisSha256 ||
+      input.alignment.bindings.narrationMasterSha256 !==
+        input.expectedNarrationMasterSha256 ||
+      activeMaster === null ||
+      input.alignment.bindings.spokenTextSha256 !==
+        activeMaster.spokenTextSha256 ||
+      input.compiledEpisodes.length === 0 ||
+      input.compiledEpisodes.some(
+        ({ episode, timeline }) =>
+          episode.sourceId !== source.id ||
+          timeline.sourceId !== source.id ||
+          episode.narrationMasterSha256 !==
+            input.expectedNarrationMasterSha256 ||
+          !episodeTimelineMatchesProjectAuthority(
+            openProject.manifest,
+            source,
+            activeMaster,
+            episode,
+            timeline,
+          ),
+      )
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.output_invalid",
+        "The compiled Episodes do not match their Source authority.",
+      );
+    }
+    assertCompleteSourceEpisodePartition(
+      input.compiledEpisodes.map(({ episode }) => episode),
+      source.id,
+      activeMaster.durationFrames,
+    );
+    assertVerifiedNarrationAlignmentArtifact(input.alignment);
+
+    try {
+      const [alignment, bundles] = await Promise.all([
+        this.episodeTimelineStore.writeAlignment(
+          openProject.packagePath,
+          source.id,
+          input.expectedNarrationMasterSha256,
+          input.alignment,
+        ),
+        this.episodeTimelineStore.writeCompilation(
+          openProject.packagePath,
+          input.compiledEpisodes,
+        ),
+      ]);
+      const updatedSource = {
+        ...source,
+        narrationAlignmentPath: alignment.relativePath,
+        narrationAlignmentSha256: alignment.sha256,
+      };
+      const nextEpisodes = [
+        ...openProject.manifest.episodes.filter(
+          ({ sourceId }) => sourceId !== source.id,
+        ),
+        ...bundles.map(({ reference }) => reference),
+      ];
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt: new Date().toISOString(),
+        sources: openProject.manifest.sources.map((candidate) =>
+          candidate.id === source.id ? updatedSource : candidate,
+        ),
+        episodes: nextEpisodes,
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        () =>
+          this.dagStateStore.reconcileEpisodeTimelineAuthority(
+            openProject.packagePath,
+            openProject.manifest.id,
+            source.id,
+            episodeTimelineDagAuthority(
+              manifest,
+              updatedSource,
+              input.alignment,
+              activeMaster.durationFrames,
+            ),
+          ),
+      );
+      return bundles;
+    } catch (error) {
+      throw asProjectProblem("episode_timeline.save_failed", error);
+    }
+  }
+
+  async inspectEpisodeTimelineManifest(): Promise<{
+    revision: string;
+    sources: ProjectManifest["sources"];
+    episodes: ProjectManifest["episodes"];
+  }> {
+    const openProject = await this.inspectVerifiedProject();
+    return {
+      revision: openProject.revision,
+      sources: openProject.manifest.sources.map((source) => ({ ...source })),
+      episodes: openProject.manifest.episodes.map((episode) => ({
+        ...episode,
+      })),
+    };
+  }
+
+  async inspectNarrationAlignmentArtifact(
+    sourceId: string,
+    verifiedMaster?: NarrationMasterDocument | null,
+  ): Promise<VerifiedNarrationAlignmentArtifact | null> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    return this.readVerifiedNarrationAlignment(
+      openProject,
+      source,
+      verifiedMaster,
+    );
+  }
+
+  async reconcileEpisodeTimelineAuthorities(): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const lockedSourceIds = new Set(
+      state.nodes
+        .filter(
+          (node) =>
+            node.type === "narration.lock" &&
+            node.status === "succeeded" &&
+            node.scope.sourceId !== undefined,
+        )
+        .map((node) => node.scope.sourceId!),
+    );
+    for (const source of openProject.manifest.sources) {
+      if (!lockedSourceIds.has(source.id)) {
+        continue;
+      }
+      let authority: DagEpisodeTimelineAuthority | null = null;
+      try {
+        const activeMaster = await readNarrationMaster(
+          openProject.packagePath,
+          openProject.manifest.id,
+          source,
+          this.fileSystemBoundary,
+        );
+        const lifecycleNode = state.nodes.find(
+          (node) =>
+            node.type === "narration.align" &&
+            node.scope.sourceId === source.id,
+        );
+        const alignment = await this.readVerifiedNarrationAlignment(
+          openProject,
+          source,
+          activeMaster,
+        );
+        const episodes = openProject.manifest.episodes.filter(
+          ({ sourceId }) => sourceId === source.id,
+        );
+        if (
+          alignment !== null &&
+          activeMaster !== null &&
+          episodes.length > 0
+        ) {
+          authority = episodeTimelineDagAuthority(
+            openProject.manifest,
+            source,
+            alignment,
+            activeMaster.durationFrames,
+          );
+        }
+        const currentInputHashes =
+          activeMaster !== null &&
+          source.analysisPath !== undefined &&
+          source.narrationMasterSha256 !== undefined
+            ? episodeTimelineCompilationInputHashes({
+                sourceSha256: source.sha256,
+                analysisSha256: analysisContentSha256(source.analysisPath),
+                spokenTextSha256: activeMaster.spokenTextSha256,
+                narrationMasterSha256: source.narrationMasterSha256,
+              })
+            : null;
+        const checkpoint = episodeTimelineCompilationCheckpoint(lifecycleNode);
+        const currentAuthoritySha256 =
+          episodeTimelineManifestAuthoritySha256(
+            openProject.manifest,
+            source.id,
+          );
+        const lifecycleMatchesCurrentAuthority =
+          currentInputHashes !== null &&
+          lifecycleNode !== undefined &&
+          ["running", "failed"].includes(lifecycleNode.status) &&
+          sameEpisodeTimelineCompilationInputHashes(
+            lifecycleNode.inputHashes,
+            currentInputHashes,
+          );
+        const noPublishedAuthority =
+          source.narrationAlignmentPath === undefined &&
+          source.narrationAlignmentSha256 === undefined &&
+          episodes.length === 0;
+        if (
+          lifecycleMatchesCurrentAuthority &&
+          checkpoint !== null &&
+          checkpoint.baselineAuthoritySha256 === currentAuthoritySha256 &&
+          (authority !== null || noPublishedAuthority)
+        ) {
+          if (lifecycleNode.status === "running") {
+            await this.dagStateStore.markEpisodeTimelineCompilationFailed(
+              openProject.packagePath,
+              openProject.manifest.id,
+              source.id,
+              currentInputHashes,
+              checkpoint.previousTerminalProblem ?? {
+                code: "episode_timeline.interrupted",
+                messageKey: "episode_timeline.compile_failed",
+                severity: "error",
+                retryable: true,
+              },
+            );
+          }
+          continue;
+        }
+      } catch {
+        authority = null;
+      }
+      await this.dagStateStore.reconcileEpisodeTimelineAuthority(
+        openProject.packagePath,
+        openProject.manifest.id,
+        source.id,
+        authority,
+      );
+    }
+  }
+
+  async readEpisodeTimelineBundle(
+    episodeId: string,
+  ): Promise<StoredEpisodeBundle> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = findEpisodeReference(openProject.manifest, episodeId);
+    try {
+      const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+        openProject.packagePath,
+        reference,
+      );
+      await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+      return bundle;
+    } catch (error) {
+      if (!isRepairableDerivedSrtProblem(error)) {
+        throw error;
+      }
+      return this.enqueueManifestMutation(() =>
+        this.repairDerivedSrtWithinManifestMutation(episodeId),
+      );
+    }
+  }
+
+  private async repairDerivedSrtWithinManifestMutation(
+    episodeId: string,
+  ): Promise<StoredEpisodeBundle> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = findEpisodeReference(openProject.manifest, episodeId);
+    try {
+      const current = await this.episodeTimelineStore.readEpisodeBundle(
+        openProject.packagePath,
+        reference,
+      );
+      await this.assertEpisodeTimelineBundleAuthority(openProject, current);
+      return current;
+    } catch (error) {
+      if (!isRepairableDerivedSrtProblem(error)) {
+        throw error;
+      }
+    }
+
+    const authority =
+      await this.episodeTimelineStore.readEpisodeAuthorityBundle(
+        openProject.packagePath,
+        reference,
+      );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, authority);
+    const repaired = await this.episodeTimelineStore.repairDerivedSrt(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, repaired);
+    const manifest: ProjectManifest = {
+      ...openProject.manifest,
+      updatedAt: new Date().toISOString(),
+      episodes: openProject.manifest.episodes.map((candidate) =>
+        candidate.id === reference.id ? repaired.reference : candidate,
+      ),
+    };
+    assertProjectDocument(manifest);
+    const source = findSourceReference(
+      openProject.manifest,
+      reference.sourceId,
+    );
+    let activeMaster: NarrationMasterDocument | null = null;
+    let alignment: VerifiedNarrationAlignmentArtifact | null = null;
+    try {
+      activeMaster = await readNarrationMaster(
+        openProject.packagePath,
+        openProject.manifest.id,
+        source,
+        this.fileSystemBoundary,
+      );
+      alignment = await this.readVerifiedNarrationAlignment(
+        openProject,
+        source,
+        activeMaster,
+      );
+    } catch {
+      activeMaster = null;
+      alignment = null;
+    }
+    if (
+      activeMaster === null ||
+      alignment === null ||
+      !this.episodeTimelineBundleHasActivePublishAuthority(
+        openProject,
+        source,
+        activeMaster,
+        alignment,
+        repaired,
+      )
+    ) {
+      await this.replaceManifestNow(manifest, openProject.revision);
+    } else {
+      await this.replaceManifestWithDerivedStateNow(
+        manifest,
+        openProject.revision,
+        () =>
+          this.dagStateStore.reconcileEpisodeTimelineAuthority(
+            openProject.packagePath,
+            openProject.manifest.id,
+            reference.sourceId,
+            episodeTimelineDagAuthority(
+              manifest,
+              source,
+              alignment,
+              activeMaster.durationFrames,
+            ),
+          ),
+      );
+    }
+    return repaired;
+  }
+
+  async saveEpisodeSubtitle(
+    input: SaveEpisodeSubtitleInput,
+  ): Promise<StoredEpisodeBundle> {
+    const displayText = normalizeEpisodeSubtitleDisplayText(input.displayText);
+    if (
+      displayText === null ||
+      !Number.isSafeInteger(input.startFrame) ||
+      !Number.isSafeInteger(input.endFrame) ||
+      input.startFrame < 0 ||
+      input.endFrame <= input.startFrame
+    ) {
+      throw new ProductionProblem(
+        "episode.subtitle_invalid",
+        "Subtitle text and frame boundaries must contain supported values.",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed since the subtitle was opened.",
+      );
+    }
+    const reference = findEpisodeReference(
+      openProject.manifest,
+      input.episodeId,
+    );
+    const source = findSourceReference(
+      openProject.manifest,
+      reference.sourceId,
+    );
+    if (reference.timelineRevision !== input.expectedTimelineRevision) {
+      throw new ProductionProblem(
+        "episode.timeline_revision_stale",
+        "The Timeline changed since the subtitle was opened.",
+      );
+    }
+    try {
+      const activeMaster = await readNarrationMaster(
+        openProject.packagePath,
+        openProject.manifest.id,
+        source,
+        this.fileSystemBoundary,
+      );
+      if (activeMaster === null) {
+        throw new ProductionProblem(
+          "episode_timeline.artifact_invalid",
+          "The Episode Timeline no longer has an active Narration Master.",
+        );
+      }
+      const alignment = await this.readVerifiedNarrationAlignment(
+        openProject,
+        source,
+        activeMaster,
+      );
+      if (alignment === null) {
+        throw new ProductionProblem(
+          "episode_timeline.alignment_invalid",
+          "The saved narration alignment is unavailable.",
+        );
+      }
+      const current = await this.episodeTimelineStore.readEpisodeBundle(
+        openProject.packagePath,
+        reference,
+      );
+      this.assertActiveEditableEpisodeTimelineAuthority(
+        openProject,
+        source,
+        activeMaster,
+        alignment,
+        current,
+      );
+      const updated = await this.episodeTimelineStore.writeSubtitleRevision(
+        openProject.packagePath,
+        current,
+        input.subtitleId,
+        displayText,
+        input.startFrame,
+        input.endFrame,
+      );
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt: new Date().toISOString(),
+        episodes: openProject.manifest.episodes.map((candidate) =>
+          candidate.id === reference.id ? updated.reference : candidate,
+        ),
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        () =>
+          this.dagStateStore.reconcileEpisodeTimelineAuthority(
+            openProject.packagePath,
+            openProject.manifest.id,
+            reference.sourceId,
+            episodeTimelineDagAuthority(
+              manifest,
+              source,
+              alignment,
+              updated.timeline.narrationMaster.durationFrames,
+            ),
+          ),
+      );
+      return updated;
+    } catch (error) {
+      throw asProjectProblem("episode.subtitle_save_failed", error);
+    }
+  }
+
   async beginNarrationGeneration(
     sourceId: string,
     inputHashes: DagNarrationGenerationInputHashes,
@@ -2111,11 +2892,7 @@ export class ProjectStore {
       await begin();
       return;
     }
-    const {
-      narrationMasterPath: _narrationMasterPath,
-      narrationMasterSha256: _narrationMasterSha256,
-      ...sourceWithoutMaster
-    } = source;
+    const sourceWithoutMaster = withoutNarrationMasterReference(source);
     const updatedAt = new Date().toISOString();
     const manifest: ProjectManifest = {
       ...openProject.manifest,
@@ -2244,9 +3021,7 @@ export class ProjectStore {
         "The narration output does not match its requested format.",
       );
     }
-    const durationFrames = millisecondsToFrames(
-      artifact.durationMilliseconds,
-    );
+    const durationFrames = millisecondsToFrames(artifact.durationMilliseconds);
     const timings = normalizeNarrationTimings(
       artifact.sentenceTimings,
       durationFrames,
@@ -2264,8 +3039,7 @@ export class ProjectStore {
     const audioPath =
       `sources/narration/${checkpoint.generationId}.audio.` +
       checkpoint.settings.audio.format;
-    const timestampPath =
-      `sources/narration/${checkpoint.generationId}.timestamps.json`;
+    const timestampPath = `sources/narration/${checkpoint.generationId}.timestamps.json`;
     const timestampDocument = {
       schemaVersion: 1,
       sourceId,
@@ -2295,7 +3069,9 @@ export class ProjectStore {
     try {
       await assertRealDirectory(openProject.packagePath);
       await assertRealDirectory(join(openProject.packagePath, "sources"));
-      await ensureRealDirectory(join(openProject.packagePath, "sources/narration"));
+      await ensureRealDirectory(
+        join(openProject.packagePath, "sources/narration"),
+      );
       await this.inspectVerifiedProject();
       const audioIdentity = await createOrVerifySourceStorageFile(
         openProject.packagePath,
@@ -2304,7 +3080,10 @@ export class ProjectStore {
         maximumNarrationAudioBytes,
         this.fileSystemBoundary,
       );
-      createdArtifacts.push({ relativePath: audioPath, identity: audioIdentity });
+      createdArtifacts.push({
+        relativePath: audioPath,
+        identity: audioIdentity,
+      });
       options.signal?.throwIfAborted();
       const timestampsIdentity = await createOrVerifySourceStorageFile(
         openProject.packagePath,
@@ -2368,8 +3147,7 @@ export class ProjectStore {
         await Promise.allSettled(
           createdArtifacts
             .filter(
-              ({ identity }) =>
-                identity.created || canRollbackVerifiedExisting,
+              ({ identity }) => identity.created || canRollbackVerifiedExisting,
             )
             .map(({ relativePath, identity }) =>
               rollbackCreatedSourceStorageFile(
@@ -2402,9 +3180,7 @@ export class ProjectStore {
     let checkpoint: NarrationGenerationCheckpoint | null = null;
     if (synthesis.checkpoint !== undefined) {
       try {
-        checkpoint = assertNarrationGenerationCheckpoint(
-          synthesis.checkpoint,
-        );
+        checkpoint = assertNarrationGenerationCheckpoint(synthesis.checkpoint);
       } catch (error) {
         throw new ProductionProblem(
           "narration.checkpoint_invalid",
@@ -2533,15 +3309,16 @@ export class ProjectStore {
         { cause: error },
       );
     }
-    if (Buffer.byteLength(serialized, "utf8") > maximumPronunciationLexiconBytes) {
+    if (
+      Buffer.byteLength(serialized, "utf8") > maximumPronunciationLexiconBytes
+    ) {
       throw new ProductionProblem(
         "pronunciation_lexicon.invalid",
         "The pronunciation lexicon exceeds the supported file size.",
       );
     }
     const contentSha256 = sha256(serialized);
-    const relativePath =
-      `sources/narration/pronunciation-lexicon.${contentSha256}.json`;
+    const relativePath = `sources/narration/pronunciation-lexicon.${contentSha256}.json`;
     try {
       await assertSourceStorageDirectories(openProject.packagePath);
       await this.inspectVerifiedProject();
@@ -2740,19 +3517,19 @@ export class ProjectStore {
         manifest,
         openProject.revision,
         () =>
-        this.dagStateStore.markNarrationLocked(
-          openProject.packagePath,
-          openProject.manifest.id,
-          sourceId,
-          {
-            name: "narration_master",
-            artifactId: narrationArtifactId(
-              "master",
-              checkpoint.generationId,
-            ),
-            sha256: masterSha256,
-          },
-        ),
+          this.dagStateStore.markNarrationLocked(
+            openProject.packagePath,
+            openProject.manifest.id,
+            sourceId,
+            {
+              name: "narration_master",
+              artifactId: narrationArtifactId(
+                "master",
+                checkpoint.generationId,
+              ),
+              sha256: masterSha256,
+            },
+          ),
       );
       return master;
     } catch (error) {
@@ -2898,8 +3675,7 @@ export class ProjectStore {
       this.fileSystemBoundary,
     );
     const invalidatesLockedMaster =
-      lockedMaster !== null &&
-      lockedMaster.spokenTextSha256 !== overrideSha256;
+      lockedMaster !== null && lockedMaster.spokenTextSha256 !== overrideSha256;
     if (
       invalidatesLockedMaster &&
       input.confirmLockedMasterInvalidation !== true
@@ -2959,16 +3735,16 @@ export class ProjectStore {
         manifest,
         openProject.revision,
         async () =>
-        this.dagStateStore.invalidateNarration(
-          openProject.packagePath,
-          openProject.manifest.id,
-          sourceReference.id,
-          {
-            source_sha256: sourceReference.sha256,
-            analysis_sha256: analysisContentSha256(analysisPath),
-            narration_text_sha256: overrideSha256,
-          },
-        ),
+          this.dagStateStore.invalidateNarration(
+            openProject.packagePath,
+            openProject.manifest.id,
+            sourceReference.id,
+            {
+              source_sha256: sourceReference.sha256,
+              analysis_sha256: analysisContentSha256(analysisPath),
+              narration_text_sha256: overrideSha256,
+            },
+          ),
       );
       return true;
     } catch (error) {
@@ -3147,10 +3923,7 @@ export class ProjectStore {
       }
       const sourceId = node.scope.sourceId;
       this.fileSystemBoundary.onReopenOperation?.("run.lookup", 1);
-      const recoveryKey = scriptAnalysisRecoveryKey(
-        sourceId,
-        node.inputHashes,
-      );
+      const recoveryKey = scriptAnalysisRecoveryKey(sourceId, node.inputHashes);
       const terminalRun =
         recoveryKey === null
           ? undefined
@@ -3283,9 +4056,8 @@ export class ProjectStore {
       }
 
       const inputHashes = characterDesignInputHashesFromRun(terminalRun)!;
-      const agentOutput = await this.readCharacterDesignerAgentOutput(
-        terminalRun,
-      );
+      const agentOutput =
+        await this.readCharacterDesignerAgentOutput(terminalRun);
       let catalog: CharacterDesignCatalogDocument | null = null;
       try {
         catalog = await this.readCharacterDesignCatalog(sourceId);
@@ -3325,32 +4097,208 @@ export class ProjectStore {
     await this.releaseLock(packagePath, rootIdentity);
   }
 
+  private async readVerifiedNarrationAlignment(
+    openProject: OpenProject,
+    source: ProjectManifest["sources"][number],
+    verifiedMaster?: NarrationMasterDocument | null,
+  ): Promise<VerifiedNarrationAlignmentArtifact | null> {
+    if (
+      source.narrationAlignmentPath === undefined &&
+      source.narrationAlignmentSha256 === undefined
+    ) {
+      return null;
+    }
+    if (
+      source.narrationAlignmentPath === undefined ||
+      source.narrationAlignmentSha256 === undefined ||
+      source.analysisPath === undefined ||
+      source.narrationMasterPath === undefined ||
+      source.narrationMasterSha256 === undefined
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.alignment_invalid",
+        "The saved narration alignment no longer has its authority bindings.",
+      );
+    }
+    const [alignment, master, storedAnalysis, loadedSource, narrationOverride] =
+      await Promise.all([
+        this.episodeTimelineStore.readAlignment(
+          openProject.packagePath,
+          source.narrationAlignmentPath,
+          source.narrationAlignmentSha256,
+          assertVerifiedNarrationAlignmentArtifact,
+        ),
+        verifiedMaster === undefined
+          ? readNarrationMaster(
+              openProject.packagePath,
+              openProject.manifest.id,
+              source,
+              this.fileSystemBoundary,
+            )
+          : Promise.resolve(verifiedMaster),
+        this.readSourceAnalysis(source.id),
+        this.loadSourceScript(source.id, source.sha256),
+        this.readSourceNarrationOverride(source.id),
+      ]);
+    if (
+      master === null ||
+      storedAnalysis === null ||
+      alignment.sourceId !== source.id ||
+      alignment.bindings.analysisSha256 !==
+        analysisContentSha256(source.analysisPath) ||
+      alignment.bindings.spokenTextSha256 !== master.spokenTextSha256 ||
+      alignment.bindings.narrationMasterSha256 !== source.narrationMasterSha256
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.alignment_invalid",
+        "The saved narration alignment no longer matches its Source authority.",
+      );
+    }
+    try {
+      const analysis = assertValidScriptAnalysis(storedAnalysis, {
+        sourceId: source.id,
+        sourceSha256: source.sha256,
+        agentRunId: narrationAnalysisRunId(storedAnalysis),
+        sourceText: loadedSource.sourceText,
+      });
+      const spokenText = narrationOverride ?? analysis.narrationText;
+      if (sha256(spokenText) !== master.spokenTextSha256) {
+        throw new Error("spokenTextSha256");
+      }
+      return assertVerifiedNarrationAlignmentAuthority({
+        spokenText,
+        analysis: {
+          sha256: analysisContentSha256(source.analysisPath),
+          sourceId: source.id,
+          narrationUnits: analysis.narrationUnits.map((unit) => ({
+            id: unit.id,
+            text: unit.text,
+            sourceSpan: { ...unit.sourceSpan },
+          })),
+          boundaryCandidates: analysis.boundaryCandidates.map((candidate) => ({
+            id: candidate.id,
+            afterNarrationUnitId: candidate.afterNarrationUnitId,
+            storyCompleteness: candidate.storyCompleteness,
+          })),
+        },
+        narrationMaster: {
+          id: master.id,
+          sha256: source.narrationMasterSha256,
+          sourceId: master.sourceId,
+          spokenTextSha256: master.spokenTextSha256,
+          durationFrames: master.durationFrames,
+          audio: {
+            path: master.audio.path,
+            sha256: master.audio.sha256,
+            mediaType: master.audio.mediaType,
+          },
+          timingSegments: master.timestamps.segments.map((segment) => ({
+            ...segment,
+          })),
+        },
+        alignment,
+      });
+    } catch (error) {
+      throw new ProductionProblem(
+        "episode_timeline.alignment_invalid",
+        "The saved narration alignment no longer matches its Source authority.",
+        { cause: error },
+      );
+    }
+  }
+
+  private async assertEpisodeTimelineBundleAuthority(
+    openProject: OpenProject,
+    bundle: StoredEpisodeAuthority,
+  ): Promise<void> {
+    const source = findSourceReference(
+      openProject.manifest,
+      bundle.reference.sourceId,
+    );
+    const activeMaster =
+      source.narrationMasterSha256 === bundle.episode.narrationMasterSha256
+        ? await readNarrationMasterAuthorityDocument(
+            openProject.packagePath,
+            openProject.manifest.id,
+            source,
+            this.fileSystemBoundary,
+          )
+        : null;
+    if (
+      !episodeTimelineMatchesProjectAuthority(
+        openProject.manifest,
+        source,
+        activeMaster,
+        bundle.episode,
+        bundle.timeline,
+      )
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.artifact_invalid",
+        "The saved Episode Timeline does not match its Project authority.",
+      );
+    }
+  }
+
+  private assertActiveEditableEpisodeTimelineAuthority(
+    openProject: OpenProject,
+    source: ProjectManifest["sources"][number],
+    activeMaster: NarrationMasterDocument,
+    alignment: VerifiedNarrationAlignmentArtifact,
+    bundle: StoredEpisodeBundle,
+  ): void {
+    if (
+      !this.episodeTimelineBundleHasActivePublishAuthority(
+        openProject,
+        source,
+        activeMaster,
+        alignment,
+        bundle,
+      )
+    ) {
+      throw new ProductionProblem(
+        "episode_timeline.artifact_invalid",
+        "The Episode Timeline is stale and cannot accept subtitle edits.",
+      );
+    }
+  }
+
+  private episodeTimelineBundleHasActivePublishAuthority(
+    openProject: OpenProject,
+    source: ProjectManifest["sources"][number],
+    activeMaster: NarrationMasterDocument,
+    alignment: VerifiedNarrationAlignmentArtifact,
+    bundle: StoredEpisodeBundle,
+  ): boolean {
+    return !(
+      ["needs_attention", "processing"].includes(bundle.reference.status) ||
+      ["needs_attention", "processing"].includes(bundle.episode.status) ||
+      alignment.sourceId !== source.id ||
+      alignment.bindings.narrationMasterSha256 !==
+        source.narrationMasterSha256 ||
+      !episodeTimelineMatchesProjectAuthority(
+        openProject.manifest,
+        source,
+        activeMaster,
+        bundle.episode,
+        bundle.timeline,
+      )
+    );
+  }
+
   private async replaceManifest(
     manifest: ProjectManifest,
     expectedRevision: string,
   ): Promise<string> {
-    const operation = this.manifestWriteQueue.then(async () => {
-      const openProject = await this.inspectVerifiedProject();
-      if (
-        openProject.revision !== expectedRevision
-      ) {
-        throw new ProductionProblem(
-          "project.revision_stale",
-          "The Project changed before its manifest could be saved.",
-        );
-      }
-      const serialized = serializeProject(manifest);
-      await atomicWriteFile(
-        join(openProject.packagePath, "project.json"),
-        serialized,
-      );
-      this.currentProject = {
-        packagePath: openProject.packagePath,
-        manifest,
-        revision: projectRevision(serialized),
-      };
-      return this.currentProject.revision;
-    });
+    return this.enqueueManifestMutation(() =>
+      this.replaceManifestNow(manifest, expectedRevision),
+    );
+  }
+
+  private async enqueueManifestMutation<T>(
+    mutation: () => Promise<T>,
+  ): Promise<T> {
+    const operation = this.manifestWriteQueue.then(mutation);
     this.manifestWriteQueue = operation.then(
       () => undefined,
       () => undefined,
@@ -3358,7 +4306,45 @@ export class ProjectStore {
     return operation;
   }
 
+  private async replaceManifestNow(
+    manifest: ProjectManifest,
+    expectedRevision: string,
+  ): Promise<string> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== expectedRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before its manifest could be saved.",
+      );
+    }
+    const serialized = serializeProject(manifest);
+    await atomicWriteFile(
+      join(openProject.packagePath, "project.json"),
+      serialized,
+    );
+    this.currentProject = {
+      packagePath: openProject.packagePath,
+      manifest,
+      revision: projectRevision(serialized),
+    };
+    return this.currentProject.revision;
+  }
+
   private async replaceManifestWithDerivedState(
+    manifest: ProjectManifest,
+    expectedRevision: string,
+    updateDerivedState: () => Promise<unknown>,
+  ): Promise<void> {
+    await this.enqueueManifestMutation(() =>
+      this.replaceManifestWithDerivedStateNow(
+        manifest,
+        expectedRevision,
+        updateDerivedState,
+      ),
+    );
+  }
+
+  private async replaceManifestWithDerivedStateNow(
     manifest: ProjectManifest,
     expectedRevision: string,
     updateDerivedState: () => Promise<unknown>,
@@ -3370,7 +4356,7 @@ export class ProjectStore {
         "The Project changed before its derived state could be saved.",
       );
     }
-    const committedRevision = await this.replaceManifest(
+    const committedRevision = await this.replaceManifestNow(
       manifest,
       expectedRevision,
     );
@@ -3378,7 +4364,7 @@ export class ProjectStore {
       await updateDerivedState();
     } catch (error) {
       try {
-        await this.replaceManifest(
+        await this.replaceManifestNow(
           previousProject.manifest,
           committedRevision,
         );
@@ -3531,6 +4517,7 @@ function createProjectManifest(
       minimumSeconds: 300,
       preferredCharactersPerMinute: 320,
       fallbackCharactersPerMinute: 300,
+      minimumStoryCompleteness: 0.8,
       allowStoryExtension: true,
       shortfallPolicy: "manual_editing",
     },
@@ -3637,9 +4624,7 @@ async function reconcileDagState(
       analysis_sha256: analysisSha256,
       narration_text_sha256: narrationTextSha256,
     };
-    if (
-      sameNarrationInputHashes(narration.inputHashes, desiredInputHashes)
-    ) {
+    if (sameNarrationInputHashes(narration.inputHashes, desiredInputHashes)) {
       continue;
     }
     state = await store.invalidateNarration(
@@ -3658,11 +4643,7 @@ async function reconcileDagState(
     if (!hasManifestMaster && lock?.status !== "succeeded") {
       continue;
     }
-    const master = await readNarrationMaster(
-      packagePath,
-      manifest.id,
-      source,
-    );
+    const master = await readNarrationMaster(packagePath, manifest.id, source);
     const authority =
       master === null
         ? null
@@ -3680,7 +4661,9 @@ async function reconcileDagState(
       lock.outputs.length === 1 &&
       lock.outputs[0]?.name === authority.name &&
       lock.outputs[0].artifactId === authority.artifactId &&
-      lock.outputs[0].sha256 === authority.sha256
+      lock.outputs[0].sha256 === authority.sha256 &&
+      sourceNodes.narrationAlignment.has(source.id) &&
+      sourceNodes.episodeFinalization.has(source.id)
     ) {
       continue;
     }
@@ -3700,6 +4683,8 @@ interface DagSourceNodeIndex {
   characters: Map<string, DagStateNode>;
   narration: Map<string, DagStateNode>;
   narrationLock: Map<string, DagStateNode>;
+  narrationAlignment: Map<string, DagStateNode>;
+  episodeFinalization: Map<string, DagStateNode>;
 }
 
 function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
@@ -3708,6 +4693,8 @@ function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
     characters: new Map(),
     narration: new Map(),
     narrationLock: new Map(),
+    narrationAlignment: new Map(),
+    episodeFinalization: new Map(),
   };
   for (const node of state.nodes) {
     const sourceId = node.scope.sourceId;
@@ -3719,11 +4706,15 @@ function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
         ? index.analysis
         : node.type === "characters.extract"
           ? index.characters
-        : node.type === "narration.synthesize"
-          ? index.narration
-          : node.type === "narration.lock"
-            ? index.narrationLock
-            : null;
+          : node.type === "narration.synthesize"
+            ? index.narration
+            : node.type === "narration.lock"
+              ? index.narrationLock
+              : node.type === "narration.align"
+                ? index.narrationAlignment
+                : node.type === "episodes.finalize"
+                  ? index.episodeFinalization
+                  : null;
     if (target !== null && !target.has(sourceId)) {
       target.set(sourceId, node);
     }
@@ -3736,8 +4727,10 @@ async function reconcileScriptAnalysisConfiguration(
   packagePath: string,
   manifest: ProjectManifest,
 ): Promise<void> {
-  const currentConfigurationKey =
-    await readScriptEditorConfigurationKey(packagePath, manifest);
+  const currentConfigurationKey = await readScriptEditorConfigurationKey(
+    packagePath,
+    manifest,
+  );
   const staleSources = manifest.sources
     .filter(
       (source) =>
@@ -3798,8 +4791,7 @@ async function reconcileCharacterDesignConfiguration(
         configuration.outputSchemaSha256 &&
       node.inputHashes.runtime_execution_fingerprint ===
         runtimeExecutionFingerprint &&
-      node.inputHashes.contract_version ===
-        sha256("character-designs/v1");
+      node.inputHashes.contract_version === sha256("character-designs/v1");
     if (
       !configurationMatches ||
       source.characterDesignsPath === undefined ||
@@ -4240,8 +5232,9 @@ function analysisRecoveryProblem(): AgentRunProblem {
 }
 
 function characterDesignRecoveryProblem(
-  messageKey: "character_designs.failed" | "character_designs.invalid" =
-    "character_designs.failed",
+  messageKey:
+    | "character_designs.failed"
+    | "character_designs.invalid" = "character_designs.failed",
 ): AgentRunProblem {
   return {
     code:
@@ -4346,7 +5339,11 @@ function normalizeNarrationTimings(
   timings: NarrationDownloadedArtifact["sentenceTimings"],
   durationFrames: number,
 ): NarrationTimingSegment[] {
-  if (!Array.isArray(timings) || timings.length === 0 || timings.length > 50_000) {
+  if (
+    !Array.isArray(timings) ||
+    timings.length === 0 ||
+    timings.length > 50_000
+  ) {
     throw new ProductionProblem(
       "narration.artifact_invalid",
       "The narration timestamps are invalid.",
@@ -4587,37 +5584,17 @@ async function readNarrationMaster(
   source: ProjectManifest["sources"][number],
   boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
 ): Promise<NarrationMasterDocument | null> {
-  if (
-    source.narrationMasterPath === undefined ||
-    source.narrationMasterSha256 === undefined
-  ) {
-    return null;
-  }
   try {
-    const serialized = await readSourceStorageContentAddressedUtf8(
+    const master = await readNarrationMasterAuthorityDocument(
       packagePath,
-      source.narrationMasterPath,
-      maximumNarrationMasterBytes,
-      source.narrationMasterSha256,
+      projectId,
+      source,
       boundary,
     );
-    if (serialized === null) {
-      throw new ProductionProblem(
-        "narration.master_invalid",
-        "The Narration Master no longer matches its checksum.",
-      );
+    if (master === null) {
+      return null;
     }
-    const master = assertNarrationMasterDocument(JSON.parse(serialized));
     const generationId = narrationGenerationIdFromMaster(master);
-    if (
-      master.projectId !== projectId ||
-      master.sourceId !== source.id
-    ) {
-      throw new ProductionProblem(
-        "narration.master_invalid",
-        "The Narration Master does not belong to this Source Script.",
-      );
-    }
     const [audioBytes, timestamps] = await Promise.all([
       readSourceStorageBytes(
         packagePath,
@@ -4644,6 +5621,56 @@ async function readNarrationMaster(
       throw new ProductionProblem(
         "narration.master_invalid",
         "The Narration Master artifacts do not match their authority record.",
+      );
+    }
+    return master;
+  } catch (error) {
+    if (
+      error instanceof ProductionProblem &&
+      error.code === "narration.master_invalid"
+    ) {
+      throw error;
+    }
+    throw new ProductionProblem(
+      "narration.master_invalid",
+      "The Narration Master could not be read.",
+      { cause: error },
+    );
+  }
+}
+
+async function readNarrationMasterAuthorityDocument(
+  packagePath: string,
+  projectId: string,
+  source: ProjectManifest["sources"][number],
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<NarrationMasterDocument | null> {
+  if (
+    source.narrationMasterPath === undefined ||
+    source.narrationMasterSha256 === undefined
+  ) {
+    return null;
+  }
+  try {
+    const serialized = await readSourceStorageContentAddressedUtf8(
+      packagePath,
+      source.narrationMasterPath,
+      maximumNarrationMasterBytes,
+      source.narrationMasterSha256,
+      boundary,
+    );
+    if (serialized === null) {
+      throw new ProductionProblem(
+        "narration.master_invalid",
+        "The Narration Master no longer matches its checksum.",
+      );
+    }
+    const master = assertNarrationMasterDocument(JSON.parse(serialized));
+    narrationGenerationIdFromMaster(master);
+    if (master.projectId !== projectId || master.sourceId !== source.id) {
+      throw new ProductionProblem(
+        "narration.master_invalid",
+        "The Narration Master does not belong to this Source Script.",
       );
     }
     return master;
@@ -4936,9 +5963,7 @@ function bundledAgentSchemaUpgrade(
 function agentSchemaSemanticSha256(serialized: string): string | null {
   try {
     const value: unknown = JSON.parse(serialized);
-    return createHash("sha256")
-      .update(canonicalJsonValue(value))
-      .digest("hex");
+    return createHash("sha256").update(canonicalJsonValue(value)).digest("hex");
   } catch {
     return null;
   }
@@ -4958,9 +5983,7 @@ function canonicalJsonValue(value: unknown): string {
   const record = value as Record<string, unknown>;
   return `{${Object.keys(record)
     .sort()
-    .map(
-      (key) => `${JSON.stringify(key)}:${canonicalJsonValue(record[key])}`,
-    )
+    .map((key) => `${JSON.stringify(key)}:${canonicalJsonValue(record[key])}`)
     .join(",")}}`;
 }
 
@@ -5026,8 +6049,7 @@ async function planHistoricalBundledCharacterDesignerMigration(
   );
   const skillFile = defaultProjectSkillFiles.find(
     ({ relativePath }) =>
-      relativePath ===
-      "agents/skills/staticcomic-character-designer/SKILL.md",
+      relativePath === "agents/skills/staticcomic-character-designer/SKILL.md",
   );
   if (schemaFile === undefined || skillFile === undefined) {
     return null;
@@ -5037,10 +6059,7 @@ async function planHistoricalBundledCharacterDesignerMigration(
   const skillPath = join(packagePath, skillFile.relativePath);
   const profilesPath = join(packagePath, "agents/profiles.json");
   const [schemaBytes, skillBytes, profilesBytes] = await Promise.all([
-    readBoundedRegularFileBytes(
-      schemaPath,
-      maximumAgentOutputSchemaBytes,
-    ),
+    readBoundedRegularFileBytes(schemaPath, maximumAgentOutputSchemaBytes),
     readBoundedRegularFileBytes(skillPath, maximumAgentOutputSchemaBytes),
     readBoundedRegularFileBytes(profilesPath, maximumAgentProfilesBytes),
   ]);
@@ -5267,8 +6286,7 @@ async function applyHistoricalBundledCharacterDesignerMigration(
     if (
       migratedSkill?.sha256 !== migration.expectedSkillPackageSha256 ||
       migratedProfile?.skills.length !== 1 ||
-      migratedProfile.skills[0]?.sha256 !==
-        migration.expectedSkillPackageSha256
+      migratedProfile.skills[0]?.sha256 !== migration.expectedSkillPackageSha256
     ) {
       throw new Error(
         "The migrated Character Designer Skill binding is inconsistent.",
@@ -5438,7 +6456,10 @@ interface CreatedSchemaMigrationBackup {
 }
 
 class BundledAgentMigrationConflict extends Error {
-  constructor(readonly recoveryRelativePath?: string, options?: ErrorOptions) {
+  constructor(
+    readonly recoveryRelativePath?: string,
+    options?: ErrorOptions,
+  ) {
     super(
       recoveryRelativePath === undefined
         ? "A bundled Agent asset changed while it was being migrated."
@@ -5458,7 +6479,10 @@ async function conditionallyPublishBundledAgentMigrationFile(
   validateReplacement: (temporaryPath: string) => Promise<void>,
 ): Promise<void> {
   const targetPath = migration.absolutePath;
-  const targetRelativePath = projectStorageRelativePath(packagePath, targetPath);
+  const targetRelativePath = projectStorageRelativePath(
+    packagePath,
+    targetPath,
+  );
   const directory = dirname(targetPath);
   const identities = await captureProjectStorageDirectoryIdentities(
     packagePath,
@@ -5612,8 +6636,13 @@ async function conditionallyPublishBundledAgentMigrationFile(
 
   try {
     temporaryHandle = await open(temporaryPath, "wx");
-    const openedTemporaryMetadata = await temporaryHandle.stat({ bigint: true });
-    if (!openedTemporaryMetadata.isFile() || openedTemporaryMetadata.nlink !== 1n) {
+    const openedTemporaryMetadata = await temporaryHandle.stat({
+      bigint: true,
+    });
+    if (
+      !openedTemporaryMetadata.isFile() ||
+      openedTemporaryMetadata.nlink !== 1n
+    ) {
       throw new BundledAgentMigrationConflict();
     }
     temporaryIdentity = {
@@ -5829,15 +6858,12 @@ async function conditionallyPublishBundledAgentMigrationFile(
       }
     }
     if (recoveryErrors.length > 0) {
-      throw new BundledAgentMigrationConflict(
-        recoveryRelativePath,
-        {
-          cause: new AggregateError(
-            [error, ...recoveryErrors],
-            `Bundled Agent migration recovery is retained at ${recoveryRelativePath}.`,
-          ),
-        },
-      );
+      throw new BundledAgentMigrationConflict(recoveryRelativePath, {
+        cause: new AggregateError(
+          [error, ...recoveryErrors],
+          `Bundled Agent migration recovery is retained at ${recoveryRelativePath}.`,
+        ),
+      });
     }
     throw error;
   } finally {
@@ -6202,9 +7228,7 @@ async function removeCreatedSchemaMigrationBackup(
       maximumAgentOutputSchemaBytes,
     ))
   ) {
-    throw new BundledAgentMigrationConflict(
-      created.migration.backupPath,
-    );
+    throw new BundledAgentMigrationConflict(created.migration.backupPath);
   }
   await assertStorageDirectoryIdentities(created.directoryIdentities);
 }
@@ -6301,7 +7325,10 @@ function projectStorageRelativePath(
   packagePath: string,
   absolutePath: string,
 ): string {
-  const relativePath = relative(packagePath, absolutePath).replaceAll("\\", "/");
+  const relativePath = relative(packagePath, absolutePath).replaceAll(
+    "\\",
+    "/",
+  );
   if (
     relativePath.length === 0 ||
     relativePath === ".." ||
@@ -6865,12 +7892,393 @@ function findSourceReference(
   return source;
 }
 
+function findEpisodeReference(
+  manifest: ProjectManifest,
+  episodeId: string,
+): EpisodeManifestReference {
+  const episode = manifest.episodes.find(
+    (candidate) => candidate.id === episodeId,
+  );
+  if (episode === undefined) {
+    throw new ProductionProblem(
+      "episode.not_found",
+      "The Episode could not be found.",
+    );
+  }
+  return episode;
+}
+
+function episodeTimelineCompilationInputHashes(input: {
+  sourceSha256: string;
+  analysisSha256: string;
+  spokenTextSha256: string;
+  narrationMasterSha256: string;
+}): DagNarrationAlignmentInputHashes {
+  return {
+    source_sha256: input.sourceSha256,
+    analysis_sha256: input.analysisSha256,
+    spoken_text_sha256: input.spokenTextSha256,
+    narration_master_sha256: input.narrationMasterSha256,
+    alignment_contract_sha256: sha256("verified_narration_alignment_v1"),
+  };
+}
+
+function episodeTimelineManifestAuthoritySha256(
+  manifest: ProjectManifest,
+  sourceId: string,
+): string {
+  const source = findSourceReference(manifest, sourceId);
+  return sha256(
+    JSON.stringify({
+      narrationAlignmentPath: source.narrationAlignmentPath ?? null,
+      narrationAlignmentSha256: source.narrationAlignmentSha256 ?? null,
+      episodes: manifest.episodes
+        .filter((episode) => episode.sourceId === sourceId)
+        .sort(
+          (left, right) =>
+            left.ordinal - right.ordinal ||
+            (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+        )
+        .map((episode) => ({ ...episode })),
+    }),
+  );
+}
+
+function episodeTimelineCompilationCheckpoint(
+  node: DagStateNode | undefined,
+): DagEpisodeTimelineCompilationCheckpoint | null {
+  const value = node?.checkpoint;
+  const hasPreviousTerminalProblem =
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    "previousTerminalProblem" in value;
+  const expectedKeys = [
+    "baselineAuthoritySha256",
+    "baselineProjectRevision",
+    ...(hasPreviousTerminalProblem ? ["previousTerminalProblem"] : []),
+    "schemaVersion",
+  ].sort();
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(expectedKeys) ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("baselineProjectRevision" in value) ||
+    typeof value.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineProjectRevision) ||
+    !("baselineAuthoritySha256" in value) ||
+    typeof value.baselineAuthoritySha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineAuthoritySha256)
+  ) {
+    return null;
+  }
+  const previousTerminalProblem = hasPreviousTerminalProblem
+    ? episodeTimelineCompilationProblem(value.previousTerminalProblem)
+    : null;
+  if (hasPreviousTerminalProblem && previousTerminalProblem === null) {
+    return null;
+  }
+  return {
+    schemaVersion: 1,
+    baselineProjectRevision: value.baselineProjectRevision,
+    baselineAuthoritySha256: value.baselineAuthoritySha256,
+    ...(previousTerminalProblem === null ? {} : { previousTerminalProblem }),
+  };
+}
+
+function episodeTimelineCompilationProblem(
+  value: unknown,
+): DagStateProblem | null {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    JSON.stringify(Object.keys(value).sort()) !==
+      JSON.stringify(["code", "messageKey", "retryable", "severity"]) ||
+    !("code" in value) ||
+    typeof value.code !== "string" ||
+    !/^[a-z][a-z0-9_.-]{0,127}$/u.test(value.code) ||
+    !("messageKey" in value) ||
+    value.messageKey !== "episode_timeline.compile_failed" ||
+    !("severity" in value) ||
+    value.severity !== "error" ||
+    !("retryable" in value) ||
+    typeof value.retryable !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    code: value.code,
+    messageKey: "episode_timeline.compile_failed",
+    severity: "error",
+    retryable: value.retryable,
+  };
+}
+
+function sameEpisodeTimelineCompilationInputHashes(
+  actual: Readonly<Record<string, string>>,
+  expected: DagNarrationAlignmentInputHashes,
+): boolean {
+  return (
+    Object.keys(actual).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([key, value]) => actual[key] === value)
+  );
+}
+
+function episodeTimelineLifecycleNodeMatchesCurrentAuthority(
+  node: DagStateNode,
+  expected: DagNarrationAlignmentInputHashes,
+  source: ProjectManifest["sources"][number],
+  manifest: ProjectManifest,
+): boolean {
+  if (node.type === "narration.align") {
+    return sameEpisodeTimelineCompilationInputHashes(
+      node.inputHashes,
+      expected,
+    );
+  }
+  if (node.type === "episodes.finalize") {
+    return (
+      source.narrationAlignmentSha256 !== undefined &&
+      node.inputHashes.source_sha256 === expected.source_sha256 &&
+      node.inputHashes.analysis_sha256 === expected.analysis_sha256 &&
+      node.inputHashes.narration_master_sha256 ===
+        expected.narration_master_sha256 &&
+      node.inputHashes.narration_alignment_sha256 ===
+        source.narrationAlignmentSha256
+    );
+  }
+  if (node.type === "timeline.compile_base") {
+    const episode = manifest.episodes.find(
+      (candidate) =>
+        candidate.id === node.scope.episodeId &&
+        candidate.sourceId === source.id,
+    );
+    return (
+      episode !== undefined &&
+      source.narrationAlignmentSha256 !== undefined &&
+      node.inputHashes.episode_sha256 === episode.episodeSha256 &&
+      node.inputHashes.narration_master_sha256 ===
+        expected.narration_master_sha256 &&
+      node.inputHashes.narration_alignment_sha256 ===
+        source.narrationAlignmentSha256
+    );
+  }
+  return false;
+}
+
+function episodeTimelineMatchesProjectAuthority(
+  manifest: ProjectManifest,
+  source: ProjectManifest["sources"][number],
+  activeMaster: NarrationMasterDocument | null,
+  episode: CompiledEpisode["episode"],
+  timeline: CompiledEpisode["timeline"],
+): boolean {
+  if (
+    episode.projectId !== manifest.id ||
+    timeline.projectId !== manifest.id ||
+    episode.sourceId !== source.id ||
+    timeline.sourceId !== source.id ||
+    timeline.primaryAspectRatio !== manifest.primaryAspectRatio ||
+    episode.narrationMasterId !== timeline.narrationMaster.id ||
+    episode.narrationMasterSha256 !== timeline.narrationMaster.sha256 ||
+    episode.narrationMasterDurationFrames !==
+      timeline.narrationMaster.durationFrames ||
+    episode.spokenTextSha256 !== timeline.narrationMaster.spokenTextSha256
+  ) {
+    return false;
+  }
+  if (activeMaster === null) {
+    return true;
+  }
+  return (
+    activeMaster.projectId === manifest.id &&
+    activeMaster.sourceId === source.id &&
+    source.narrationMasterSha256 === episode.narrationMasterSha256 &&
+    episode.narrationMasterId === activeMaster.id &&
+    episode.narrationMasterDurationFrames === activeMaster.durationFrames &&
+    episode.spokenTextSha256 === activeMaster.spokenTextSha256 &&
+    timeline.narrationMaster.audio.path === activeMaster.audio.path &&
+    timeline.narrationMaster.audio.sha256 === activeMaster.audio.sha256 &&
+    timeline.narrationMaster.audio.mediaType === activeMaster.audio.mediaType
+  );
+}
+
+function isRepairableDerivedSrtProblem(error: unknown): boolean {
+  return (
+    error instanceof ProductionProblem &&
+    (error.code === "episode_timeline.srt_missing" ||
+      error.code === "episode_timeline.srt_corrupt")
+  );
+}
+
+function episodeTimelineDagAuthority(
+  manifest: ProjectManifest,
+  source: ProjectManifest["sources"][number],
+  alignment: VerifiedNarrationAlignmentArtifact,
+  narrationMasterDurationFrames: number,
+): DagEpisodeTimelineAuthority {
+  if (
+    source.analysisPath === undefined ||
+    source.narrationMasterSha256 === undefined ||
+    source.narrationAlignmentSha256 === undefined ||
+    alignment.sourceId !== source.id ||
+    alignment.bindings.analysisSha256 !==
+      analysisContentSha256(source.analysisPath) ||
+    alignment.bindings.narrationMasterSha256 !== source.narrationMasterSha256
+  ) {
+    throw new ProductionProblem(
+      "episode_timeline.alignment_invalid",
+      "The Episode authority does not match its Source bindings.",
+    );
+  }
+  const episodes = manifest.episodes
+    .filter(({ sourceId }) => sourceId === source.id)
+    .sort((left, right) => left.ordinal - right.ordinal);
+  assertCompleteSourceEpisodePartition(
+    episodes,
+    source.id,
+    narrationMasterDurationFrames,
+  );
+  const alignmentSha256 = source.narrationAlignmentSha256;
+  const narrationMasterSha256 = source.narrationMasterSha256;
+  return {
+    alignment: {
+      inputHashes: {
+        source_sha256: source.sha256,
+        analysis_sha256: alignment.bindings.analysisSha256,
+        spoken_text_sha256: alignment.bindings.spokenTextSha256,
+        narration_master_sha256: narrationMasterSha256,
+        alignment_contract_sha256:
+          episodeTimelineCompilationInputHashes({
+            sourceSha256: source.sha256,
+            analysisSha256: alignment.bindings.analysisSha256,
+            spokenTextSha256: alignment.bindings.spokenTextSha256,
+            narrationMasterSha256,
+          }).alignment_contract_sha256,
+      },
+      output: {
+        name: "aligned_narration_segments",
+        artifactId: artifactIdFor(
+          "narration_alignment",
+          source.id,
+          alignmentSha256,
+        ),
+        sha256: alignmentSha256,
+      },
+    },
+    finalization: {
+      inputHashes: {
+        source_sha256: source.sha256,
+        analysis_sha256: alignment.bindings.analysisSha256,
+        narration_alignment_sha256: alignmentSha256,
+        narration_master_sha256: narrationMasterSha256,
+        episode_policy_sha256: sha256(
+          JSON.stringify({
+            minimumSeconds: manifest.durationPolicy.minimumSeconds,
+            minimumStoryCompleteness:
+              manifest.durationPolicy.minimumStoryCompleteness ?? 0.8,
+            shortfallPolicy: manifest.durationPolicy.shortfallPolicy,
+          }),
+        ),
+      },
+      episodes: episodes.map((episode) => ({
+        episodeId: episode.id,
+        output: {
+          name: "episode_manifest",
+          artifactId: artifactIdFor(
+            "episode_manifest",
+            episode.id,
+            episode.episodeSha256,
+          ),
+          sha256: episode.episodeSha256,
+        },
+        timeline: {
+          inputHashes: {
+            episode_sha256: episode.episodeSha256,
+            narration_alignment_sha256: alignmentSha256,
+            narration_master_sha256: narrationMasterSha256,
+            primary_aspect_ratio_sha256: sha256(manifest.primaryAspectRatio),
+            timeline_contract_sha256: sha256("timeline/v2"),
+          },
+          outputs: [
+            {
+              name: "base_timeline",
+              artifactId: artifactIdFor(
+                "base_timeline",
+                episode.id,
+                episode.timelineSha256,
+              ),
+              sha256: episode.timelineSha256,
+            },
+            {
+              name: "srt",
+              artifactId: artifactIdFor("srt", episode.id, episode.srtSha256),
+              sha256: episode.srtSha256,
+            },
+          ],
+        },
+      })),
+    },
+  };
+}
+
+function assertCompleteSourceEpisodePartition(
+  episodes: readonly {
+    sourceId: string;
+    ordinal: number;
+    sourceStartFrame: number;
+    sourceEndFrame: number;
+  }[],
+  sourceId: string,
+  narrationMasterDurationFrames: number,
+): void {
+  const ordered = [...episodes].sort(
+    (left, right) => left.ordinal - right.ordinal,
+  );
+  let expectedStartFrame = 0;
+  const invalid =
+    !Number.isSafeInteger(narrationMasterDurationFrames) ||
+    narrationMasterDurationFrames <= 0 ||
+    ordered.length === 0 ||
+    ordered.some((episode, index) => {
+      const isInvalid =
+        episode.sourceId !== sourceId ||
+        episode.ordinal !== index + 1 ||
+        episode.sourceStartFrame !== expectedStartFrame ||
+        episode.sourceEndFrame <= episode.sourceStartFrame ||
+        episode.sourceEndFrame > narrationMasterDurationFrames;
+      expectedStartFrame = episode.sourceEndFrame;
+      return isInvalid;
+    }) ||
+    expectedStartFrame !== narrationMasterDurationFrames;
+  if (invalid) {
+    throw new ProductionProblem(
+      "episode_timeline.output_invalid",
+      "The Episodes must continuously and completely partition one locked Narration Master.",
+    );
+  }
+}
+
+function artifactIdFor(
+  kind: string,
+  authorityId: string,
+  contentSha256: string,
+): string {
+  return `artifact_${kind}_${authorityId}_${contentSha256.slice(0, 16)}`;
+}
+
 function withoutNarrationMasterReference(
   source: ProjectManifest["sources"][number],
 ): ProjectManifest["sources"][number] {
   const {
     narrationMasterPath: _narrationMasterPath,
     narrationMasterSha256: _narrationMasterSha256,
+    narrationAlignmentPath: _narrationAlignmentPath,
+    narrationAlignmentSha256: _narrationAlignmentSha256,
     ...sourceWithoutMaster
   } = source;
   return sourceWithoutMaster;
@@ -7064,7 +8472,9 @@ async function atomicCreateOrVerifyFile(
         { requireSingleLink: true },
       );
       if (!persistedBytes.equals(expectedBytes)) {
-        throw new Error("The content-addressed artifact was not persisted exactly.");
+        throw new Error(
+          "The content-addressed artifact was not persisted exactly.",
+        );
       }
       const persistedMetadata = await lstat(path, { bigint: true });
       if (

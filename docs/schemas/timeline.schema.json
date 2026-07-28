@@ -12,6 +12,9 @@
     "fps",
     "primaryAspectRatio",
     "durationFrames",
+    "sourceId",
+    "sourceStartFrame",
+    "sourceEndFrame",
     "narrationMaster",
     "narrationSegments",
     "subtitleEvents",
@@ -21,14 +24,49 @@
     "manualPaddingFrames"
   ],
   "properties": {
-    "schemaVersion": { "const": 1 },
-    "projectId": { "type": "string", "pattern": "^project_" },
-    "episodeId": { "type": "string", "pattern": "^episode_" },
-    "revision": { "type": "integer", "minimum": 1 },
+    "schemaVersion": { "const": 2 },
+    "projectId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^project_[A-Za-z0-9_-]+$"
+    },
+    "episodeId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^episode_[A-Za-z0-9_-]+$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
     "fps": { "const": 30 },
     "primaryAspectRatio": { "enum": ["9:16", "16:9"] },
-    "durationFrames": { "type": "integer", "minimum": 1 },
-    "manualPaddingFrames": { "type": "integer", "minimum": 0 },
+    "durationFrames": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "manualPaddingFrames": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "sourceId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9_-]+$"
+    },
+    "sourceStartFrame": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "sourceEndFrame": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
     "narrationMaster": { "$ref": "#/$defs/narrationMaster" },
     "narrationSegments": {
       "type": "array",
@@ -57,8 +95,16 @@
       "type": "object",
       "required": ["startFrame", "endFrame"],
       "properties": {
-        "startFrame": { "type": "integer", "minimum": 0 },
-        "endFrame": { "type": "integer", "minimum": 1 }
+        "startFrame": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "endFrame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       }
     },
     "artifactRef": {
@@ -75,28 +121,58 @@
     "narrationMaster": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["artifactId", "relativePath", "sha256", "mediaType", "durationFrames", "lockedAt", "provider", "voiceId"],
+      "required": [
+        "id",
+        "sha256",
+        "spokenTextSha256",
+        "durationFrames",
+        "audio"
+      ],
       "properties": {
-        "artifactId": { "type": "string", "pattern": "^artifact_" },
-        "relativePath": { "type": "string", "minLength": 1 },
+        "id": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^narration_master_[A-Za-z0-9_-]+$"
+        },
         "sha256": { "$ref": "#/$defs/sha256" },
-        "mediaType": { "type": "string", "minLength": 1 },
-        "durationFrames": { "type": "integer", "minimum": 1 },
-        "lockedAt": { "type": "string", "format": "date-time" },
-        "provider": { "const": "minimax" },
-        "model": { "type": "string" },
-        "voiceId": { "type": "string" },
-        "charactersPerMinute": { "type": "number", "minimum": 1 }
+        "spokenTextSha256": { "$ref": "#/$defs/sha256" },
+        "durationFrames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "audio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256", "mediaType"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)(?!.*[\\u0000-\\u001F\\u007F])[^/]+(?:/[^/]+)*$"
+            },
+            "sha256": { "$ref": "#/$defs/sha256" },
+            "mediaType": { "enum": ["audio/mpeg", "audio/wav", "audio/flac"] }
+          }
+        }
       }
     },
-    "sourceSpan": {
+    "characterSpan": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sourceId", "startCharacter", "endCharacter"],
+      "required": ["startCharacter", "endCharacter"],
       "properties": {
-        "sourceId": { "type": "string", "pattern": "^source_" },
-        "startCharacter": { "type": "integer", "minimum": 0 },
-        "endCharacter": { "type": "integer", "minimum": 1 }
+        "startCharacter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "endCharacter": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       }
     },
     "narrationSegment": {
@@ -106,13 +182,28 @@
         { "$ref": "#/$defs/frameRange" },
         {
           "type": "object",
-          "required": ["id", "text", "sourceSpan"],
+          "required": [
+            "id",
+            "timingSegmentId",
+            "narrationUnitIds",
+            "spokenText",
+            "spokenTextSpan"
+          ],
           "properties": {
             "id": { "type": "string", "pattern": "^narration_segment_" },
-            "text": { "type": "string", "minLength": 1 },
-            "sourceSpan": { "$ref": "#/$defs/sourceSpan" },
-            "speaker": { "const": "narrator" },
-            "providerTimestampId": { "type": "string" }
+            "timingSegmentId": {
+              "type": "string",
+              "pattern": "^narration_timing_"
+            },
+            "narrationUnitIds": {
+              "type": "array",
+              "minItems": 0,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^narration_unit_" }
+            },
+            "spokenText": { "type": "string", "minLength": 1 },
+            "spokenTextSpan": { "$ref": "#/$defs/characterSpan" },
+            "sourceSpan": { "$ref": "#/$defs/characterSpan" }
           }
         }
       ]
@@ -124,16 +215,32 @@
         { "$ref": "#/$defs/frameRange" },
         {
           "type": "object",
-          "required": ["id", "text", "narrationSegmentIds"],
+          "required": [
+            "id",
+            "displayText",
+            "narrationSegmentIds",
+            "spokenTextSpan",
+            "edited"
+          ],
           "properties": {
             "id": { "type": "string", "pattern": "^subtitle_" },
-            "text": { "type": "string", "minLength": 1 },
+            "displayText": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
             "narrationSegmentIds": {
               "type": "array",
               "minItems": 1,
               "items": { "type": "string", "pattern": "^narration_segment_" }
             },
-            "lineBreakAfterCharacter": { "type": "integer", "minimum": 1 },
+            "spokenTextSpan": { "$ref": "#/$defs/characterSpan" },
+            "sourceSpan": { "$ref": "#/$defs/characterSpan" },
+            "lineBreakAfterCharacter": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
             "edited": { "type": "boolean", "default": false }
           }
         }
@@ -146,16 +253,38 @@
         { "$ref": "#/$defs/frameRange" },
         {
           "type": "object",
-          "required": ["id", "artifactId", "sourceInFrame", "sourceOutFrame", "gainDb"],
+          "required": [
+            "id",
+            "artifactId",
+            "sourceInFrame",
+            "sourceOutFrame",
+            "gainDb"
+          ],
           "properties": {
             "id": { "type": "string", "pattern": "^bgm_clip_" },
             "artifactId": { "type": "string", "pattern": "^artifact_" },
-            "sourceInFrame": { "type": "integer", "minimum": 0 },
-            "sourceOutFrame": { "type": "integer", "minimum": 1 },
+            "sourceInFrame": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "sourceOutFrame": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
             "gainDb": { "type": "number", "minimum": -60, "maximum": 12 },
             "ducking": { "type": "boolean", "default": true },
-            "fadeInFrames": { "type": "integer", "minimum": 0 },
-            "fadeOutFrames": { "type": "integer", "minimum": 0 }
+            "fadeInFrames": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "fadeOutFrames": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
           }
         }
       ]
@@ -180,8 +309,16 @@
         "ordinal": { "type": "integer", "minimum": 1, "maximum": 4 },
         "status": { "enum": ["available", "failed"] },
         "artifact": { "$ref": "#/$defs/artifactRef" },
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "downloadedAt": { "type": "string", "format": "date-time" },
         "failureMessage": { "type": "string" }
       }
@@ -215,11 +352,22 @@
             "visualDescription": { "type": "string", "minLength": 1 },
             "composition": { "type": "string" },
             "lighting": { "type": "string" },
-            "settingIdentityIds": { "type": "array", "items": { "type": "string", "pattern": "^identity_" } },
-            "propIdentityIds": { "type": "array", "items": { "type": "string", "pattern": "^identity_" } },
-            "characterStateIds": { "type": "array", "items": { "type": "string", "pattern": "^character_state_" } },
+            "settingIdentityIds": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^identity_" }
+            },
+            "propIdentityIds": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^identity_" }
+            },
+            "characterStateIds": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^character_state_" }
+            },
             "sourceRatio": { "enum": ["9:16", "16:9", "21:9", "3:4", "4:3"] },
-            "imageModelOverride": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"] },
+            "imageModelOverride": {
+              "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"]
+            },
             "prompt": { "type": "string", "minLength": 1 },
             "negativePrompt": { "type": "string" },
             "motion": {
@@ -227,15 +375,31 @@
               "additionalProperties": false,
               "required": ["type", "startCrop", "endCrop", "easing"],
               "properties": {
-                "type": { "enum": ["slow_push_in", "slow_pull_out", "pan_horizontal", "pan_vertical"] },
+                "type": {
+                  "enum": [
+                    "slow_push_in",
+                    "slow_pull_out",
+                    "pan_horizontal",
+                    "pan_vertical"
+                  ]
+                },
                 "startCrop": { "$ref": "#/$defs/normalizedRect" },
                 "endCrop": { "$ref": "#/$defs/normalizedRect" },
                 "easing": { "enum": ["linear", "ease_in_out"] }
               }
             },
-            "candidates": { "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/candidate" } },
-            "selectedCandidateId": { "type": "string", "pattern": "^candidate_" },
-            "generationStatus": { "enum": ["planned", "queued", "generating", "ready", "failed"] }
+            "candidates": {
+              "type": "array",
+              "maxItems": 4,
+              "items": { "$ref": "#/$defs/candidate" }
+            },
+            "selectedCandidateId": {
+              "type": "string",
+              "pattern": "^candidate_"
+            },
+            "generationStatus": {
+              "enum": ["planned", "queued", "generating", "ready", "failed"]
+            }
           }
         }
       ]
@@ -246,8 +410,21 @@
       "required": ["id", "frame", "kind", "label"],
       "properties": {
         "id": { "type": "string", "pattern": "^marker_" },
-        "frame": { "type": "integer", "minimum": 0 },
-        "kind": { "enum": ["story_boundary", "beat", "downbeat", "section", "warning", "manual"] },
+        "frame": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "enum": [
+            "story_boundary",
+            "beat",
+            "downbeat",
+            "section",
+            "warning",
+            "manual"
+          ]
+        },
         "label": { "type": "string" },
         "data": { "type": "object" }
       }

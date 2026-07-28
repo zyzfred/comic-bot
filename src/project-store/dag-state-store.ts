@@ -63,6 +63,63 @@ export interface DagCharacterDesignInputHashes extends Record<string, string> {
   contract_version: string;
 }
 
+export interface DagNarrationAlignmentInputHashes
+  extends Record<string, string> {
+  source_sha256: string;
+  analysis_sha256: string;
+  spoken_text_sha256: string;
+  narration_master_sha256: string;
+  alignment_contract_sha256: string;
+}
+
+export interface DagEpisodeTimelineCompilationCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  baselineAuthoritySha256: string;
+  previousTerminalProblem?: DagStateProblem;
+}
+
+export interface DagEpisodeFinalizationInputHashes
+  extends Record<string, string> {
+  source_sha256: string;
+  analysis_sha256: string;
+  narration_alignment_sha256: string;
+  narration_master_sha256: string;
+  episode_policy_sha256: string;
+}
+
+export interface DagTimelineCompilationInputHashes
+  extends Record<string, string> {
+  episode_sha256: string;
+  narration_alignment_sha256: string;
+  narration_master_sha256: string;
+  primary_aspect_ratio_sha256: string;
+  timeline_contract_sha256: string;
+}
+
+export interface DagFinalizedEpisode {
+  episodeId: string;
+  output: DagArtifactOutput;
+}
+
+export interface DagEpisodeTimelineAuthority {
+  alignment: {
+    inputHashes: DagNarrationAlignmentInputHashes;
+    output: DagArtifactOutput;
+  };
+  finalization: {
+    inputHashes: DagEpisodeFinalizationInputHashes;
+    episodes: Array<
+      DagFinalizedEpisode & {
+        timeline: {
+          inputHashes: DagTimelineCompilationInputHashes;
+          outputs: DagArtifactOutput[];
+        };
+      }
+    >;
+  };
+}
+
 export interface DagStateProblem {
   code: string;
   messageKey: string;
@@ -193,6 +250,27 @@ const characterDesignInputKeys = [
   "output_schema_sha256",
   "runtime_execution_fingerprint",
   "source_sha256",
+] as const;
+const narrationAlignmentInputKeys = [
+  "alignment_contract_sha256",
+  "analysis_sha256",
+  "narration_master_sha256",
+  "source_sha256",
+  "spoken_text_sha256",
+] as const;
+const episodeFinalizationInputKeys = [
+  "analysis_sha256",
+  "episode_policy_sha256",
+  "narration_alignment_sha256",
+  "narration_master_sha256",
+  "source_sha256",
+] as const;
+const timelineCompilationInputKeys = [
+  "episode_sha256",
+  "narration_alignment_sha256",
+  "narration_master_sha256",
+  "primary_aspect_ratio_sha256",
+  "timeline_contract_sha256",
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
@@ -1294,6 +1372,9 @@ export class DagStateStore {
   ): Promise<DagStateDocument> {
     assertSourceId(sourceId);
     assertArtifactOutput(output);
+    if (output.name !== "narration_master") {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
     return withDagStateMutation(packagePath, async () => {
       try {
         const document = await this.inspect(packagePath, projectId);
@@ -1309,17 +1390,507 @@ export class DagStateStore {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
         const finishedAt = this.now();
+        const alignmentId = narrationAlignmentNodeId(sourceId);
+        const finalizationId = episodeFinalizationNodeId(sourceId);
+        let foundAlignment = false;
+        let foundFinalization = false;
         const nodes = document.nodes.map((node): DagStateNode => {
-          if (node.id !== lock.id) {
+          if (node.id === lock.id) {
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              inputHashes: { ...lock.inputHashes },
+              cacheKey: hashCanonical(lock.inputHashes),
+              outputs: [{ ...output }],
+              attempts: node.attempts + 1,
+              startedAt: finishedAt,
+              finishedAt,
+            };
+          }
+          if (node.id === alignmentId) {
+            foundAlignment = true;
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "ready",
+              inputHashes: {},
+              outputs: [],
+            };
+          }
+          if (node.id === finalizationId) {
+            foundFinalization = true;
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "pending",
+              inputHashes: {},
+              outputs: [],
+            };
+          }
+          return node;
+        });
+        if (!foundAlignment) {
+          nodes.push(narrationAlignmentNode(projectId, sourceId, "ready"));
+        }
+        if (!foundFinalization) {
+          nodes.push(episodeFinalizationNode(projectId, sourceId, "pending"));
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markNarrationAlignmentSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagNarrationAlignmentInputHashes,
+    output: DagArtifactOutput,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationAlignmentInputHashes(inputHashes);
+    assertArtifactOutput(output);
+    if (output.name !== "aligned_narration_segments") {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = scriptAnalysisNodeFor(document, sourceId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        const lock = narrationLockNode(document, sourceId);
+        const alignment = narrationAlignmentNodeFor(document, sourceId);
+        const finalization = episodeFinalizationNodeFor(document, sourceId);
+        if (
+          analysis.status !== "succeeded" ||
+          analysis.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+          analysis.outputs.length !== 1 ||
+          analysis.outputs[0]!.sha256 !== inputHashes.analysis_sha256 ||
+          narration.status !== "succeeded" ||
+          narration.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+          narration.inputHashes.analysis_sha256 !==
+            inputHashes.analysis_sha256 ||
+          narration.inputHashes.narration_text_sha256 !==
+            inputHashes.spoken_text_sha256 ||
+          lock.status !== "succeeded" ||
+          lock.outputs.length !== 1 ||
+          lock.outputs[0]!.sha256 !== inputHashes.narration_master_sha256
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          alignment.status === "succeeded" &&
+          equalJson(alignment.inputHashes, inputHashes) &&
+          alignment.outputs.length === 1 &&
+          equalJson(alignment.outputs[0], output)
+        ) {
+          return document;
+        }
+        if (
+          alignment.status !== "ready" ||
+          alignment.attempts >= alignment.maxAttempts ||
+          !["pending", "ready", "stale"].includes(finalization.status)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === alignment.id) {
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              inputHashes: { ...inputHashes },
+              cacheKey: hashCanonical(inputHashes),
+              outputs: [{ ...output }],
+              attempts: node.attempts + 1,
+              startedAt: finishedAt,
+              finishedAt,
+            };
+          }
+          if (node.id === finalization.id) {
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "ready",
+              inputHashes: {
+                analysis_sha256: inputHashes.analysis_sha256,
+                narration_alignment_sha256: output.sha256,
+                narration_master_sha256:
+                  inputHashes.narration_master_sha256,
+              },
+              outputs: [],
+            };
+          }
+          return node;
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeTimelineCompilationRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagNarrationAlignmentInputHashes,
+    checkpoint: DagEpisodeTimelineCompilationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationAlignmentInputHashes(inputHashes);
+    assertEpisodeTimelineCompilationCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertNarrationAlignmentUpstreamAuthority(
+          document,
+          sourceId,
+          inputHashes,
+        );
+        const alignment = narrationAlignmentNodeFor(document, sourceId);
+        if (alignment.status === "running") {
+          if (
+            equalJson(alignment.inputHashes, inputHashes) &&
+            episodeTimelineCompilationCheckpointMatches(
+              alignment.checkpoint,
+              checkpoint,
+            )
+          ) {
+            return document;
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const retriesCurrentInput = equalJson(
+          alignment.inputHashes,
+          inputHashes,
+        );
+        if (
+          !["ready", "succeeded", "failed", "stale"].includes(
+            alignment.status,
+          ) ||
+          (retriesCurrentInput && alignment.attempts >= alignment.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const previousTerminalProblem =
+          retriesCurrentInput && alignment.status === "failed"
+            ? alignment.problem
+            : undefined;
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== alignment.id) {
+            return node;
+          }
+          return {
+            ...withoutDerivedExecutionState(node),
+            status: "running",
+            inputHashes: { ...inputHashes },
+            cacheKey: hashCanonical(inputHashes),
+            outputs: [],
+            attempts: retriesCurrentInput ? node.attempts + 1 : 1,
+            startedAt,
+            checkpoint: {
+              schemaVersion: checkpoint.schemaVersion,
+              baselineProjectRevision: checkpoint.baselineProjectRevision,
+              baselineAuthoritySha256: checkpoint.baselineAuthoritySha256,
+              ...(previousTerminalProblem === undefined
+                ? {}
+                : {
+                    previousTerminalProblem: {
+                      ...previousTerminalProblem,
+                    },
+                  }),
+            },
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeTimelineCompilationFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagNarrationAlignmentInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationAlignmentInputHashes(inputHashes);
+    assertEpisodeTimelineCompilationProblem(problem);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const alignment = narrationAlignmentNodeFor(document, sourceId);
+        if (
+          alignment.status === "failed" &&
+          equalJson(alignment.inputHashes, inputHashes) &&
+          equalJson(alignment.problem, problem)
+        ) {
+          return document;
+        }
+        if (
+          alignment.status !== "running" ||
+          alignment.startedAt === undefined ||
+          !equalJson(alignment.inputHashes, inputHashes) ||
+          alignment.checkpoint === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertEpisodeTimelineCompilationCheckpoint(alignment.checkpoint);
+        const finishedAt = terminalTimestamp(this.now(), alignment.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === alignment.id
+            ? {
+                ...node,
+                status: "failed",
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodesFinalized(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagEpisodeFinalizationInputHashes,
+    episodes: readonly DagFinalizedEpisode[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeFinalizationInputHashes(inputHashes);
+    assertFinalizedEpisodes(episodes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = scriptAnalysisNodeFor(document, sourceId);
+        const lock = narrationLockNode(document, sourceId);
+        const alignment = narrationAlignmentNodeFor(document, sourceId);
+        const finalization = episodeFinalizationNodeFor(document, sourceId);
+        const outputs = episodes.map(({ output }) => ({ ...output }));
+        if (
+          analysis.status !== "succeeded" ||
+          analysis.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+          analysis.outputs.length !== 1 ||
+          analysis.outputs[0]!.sha256 !== inputHashes.analysis_sha256 ||
+          lock.status !== "succeeded" ||
+          lock.outputs.length !== 1 ||
+          lock.outputs[0]!.sha256 !== inputHashes.narration_master_sha256 ||
+          alignment.status !== "succeeded" ||
+          alignment.outputs.length !== 1 ||
+          alignment.outputs[0]!.sha256 !==
+            inputHashes.narration_alignment_sha256
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          finalization.status === "succeeded" &&
+          equalJson(finalization.inputHashes, inputHashes) &&
+          equalJson(finalization.outputs, outputs)
+        ) {
+          return document;
+        }
+        if (
+          finalization.status !== "ready" ||
+          finalization.attempts >= finalization.maxAttempts
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = this.now();
+        const episodeByNodeId = new Map(
+          episodes.map((episode) => [
+            timelineCompilationNodeId(episode.episodeId),
+            episode,
+          ]),
+        );
+        const foundTimelineNodeIds = new Set<string>();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === finalization.id) {
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              inputHashes: { ...inputHashes },
+              cacheKey: hashCanonical(inputHashes),
+              outputs,
+              attempts: node.attempts + 1,
+              startedAt: finishedAt,
+              finishedAt,
+            };
+          }
+          if (
+            node.type !== "timeline.compile_base" ||
+            node.scope.sourceId !== sourceId
+          ) {
+            return node;
+          }
+          const episode = episodeByNodeId.get(node.id);
+          if (episode === undefined) {
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "stale",
+              inputHashes: {},
+              outputs: [],
+            };
+          }
+          foundTimelineNodeIds.add(node.id);
+          return {
+            ...withoutDerivedExecutionState(node),
+            status: "ready",
+            inputHashes: { episode_sha256: episode.output.sha256 },
+            outputs: [],
+          };
+        });
+        for (const episode of episodes) {
+          const nodeId = timelineCompilationNodeId(episode.episodeId);
+          if (!foundTimelineNodeIds.has(nodeId)) {
+            nodes.push(
+              timelineCompilationNode(
+                projectId,
+                sourceId,
+                episode.episodeId,
+                episode.output.sha256,
+              ),
+            );
+          }
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markTimelineCompiled(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagTimelineCompilationInputHashes,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertTimelineCompilationInputHashes(inputHashes);
+    assertTimelineCompilationOutputs(outputs);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const lock = narrationLockNode(document, sourceId);
+        const alignment = narrationAlignmentNodeFor(document, sourceId);
+        const finalization = episodeFinalizationNodeFor(document, sourceId);
+        const timeline = timelineCompilationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+        );
+        if (
+          lock.status !== "succeeded" ||
+          lock.outputs.length !== 1 ||
+          lock.outputs[0]!.sha256 !== inputHashes.narration_master_sha256 ||
+          alignment.status !== "succeeded" ||
+          alignment.outputs.length !== 1 ||
+          alignment.outputs[0]!.sha256 !==
+            inputHashes.narration_alignment_sha256 ||
+          finalization.status !== "succeeded" ||
+          !finalization.outputs.some(
+            (output) => output.sha256 === inputHashes.episode_sha256,
+          ) ||
+          timeline.inputHashes.episode_sha256 !== inputHashes.episode_sha256
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          timeline.status === "succeeded" &&
+          equalJson(timeline.inputHashes, inputHashes) &&
+          equalJson(timeline.outputs, outputs)
+        ) {
+          return document;
+        }
+        if (
+          timeline.status !== "ready" ||
+          timeline.attempts >= timeline.maxAttempts
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== timeline.id) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
           return {
             ...base,
             status: "succeeded",
-            inputHashes: { ...lock.inputHashes },
-            cacheKey: hashCanonical(lock.inputHashes),
-            outputs: [{ ...output }],
+            inputHashes: { ...inputHashes },
+            cacheKey: hashCanonical(inputHashes),
+            outputs: outputs.map((output) => ({ ...output })),
             attempts: node.attempts + 1,
             startedAt: finishedAt,
             finishedAt,
@@ -1330,6 +1901,273 @@ export class DagStateStore {
           revision: nextRevision(document.revision),
           updatedAt: finishedAt,
           nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async replaceTimelineDerivedOutputs(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    expectedEpisodeSha256: string,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertSha256(expectedEpisodeSha256);
+    assertTimelineCompilationOutputs(outputs);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const timeline = timelineCompilationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+        );
+        if (
+          timeline.status !== "succeeded" ||
+          timeline.inputHashes.episode_sha256 !== expectedEpisodeSha256
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (equalJson(timeline.outputs, outputs)) {
+          return document;
+        }
+        const affectedNodeIds = transitiveDependants(
+          document.nodes,
+          timeline.id,
+        );
+        affectedNodeIds.delete(timeline.id);
+        const finishedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === timeline.id) {
+            return {
+              ...node,
+              cacheKey: hashCanonical({
+                inputHashes: node.inputHashes,
+                outputs,
+              }),
+              outputs: outputs.map((output) => ({ ...output })),
+              finishedAt,
+            };
+          }
+          if (!affectedNodeIds.has(node.id)) {
+            return node;
+          }
+          return {
+            ...withoutDerivedExecutionState(node),
+            status: "stale",
+            outputs: [],
+          };
+        });
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => !affectedNodeIds.has(nodeId),
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async reconcileEpisodeTimelineAuthority(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    authority: DagEpisodeTimelineAuthority | null,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    if (authority !== null) {
+      assertEpisodeTimelineAuthority(authority);
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = scriptAnalysisNodeFor(document, sourceId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        const lock = narrationLockNode(document, sourceId);
+        if (lock.status !== "succeeded" || lock.outputs.length !== 1) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          authority !== null &&
+          (analysis.status !== "succeeded" ||
+            analysis.inputHashes.source_sha256 !==
+              authority.alignment.inputHashes.source_sha256 ||
+            analysis.outputs.length !== 1 ||
+            analysis.outputs[0]!.sha256 !==
+              authority.alignment.inputHashes.analysis_sha256 ||
+            narration.status !== "succeeded" ||
+            narration.inputHashes.source_sha256 !==
+              authority.alignment.inputHashes.source_sha256 ||
+            narration.inputHashes.analysis_sha256 !==
+              authority.alignment.inputHashes.analysis_sha256 ||
+            narration.inputHashes.narration_text_sha256 !==
+              authority.alignment.inputHashes.spoken_text_sha256 ||
+            lock.outputs[0]!.sha256 !==
+              authority.alignment.inputHashes.narration_master_sha256)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+
+        const finishedAt = this.now();
+        const alignmentId = narrationAlignmentNodeId(sourceId);
+        const finalizationId = episodeFinalizationNodeId(sourceId);
+        const existingAlignment = document.nodes.find(
+          ({ id }) => id === alignmentId,
+        );
+        const existingFinalization = document.nodes.find(
+          ({ id }) => id === finalizationId,
+        );
+        const alignmentBase =
+          existingAlignment ??
+          narrationAlignmentNode(projectId, sourceId, "ready");
+        const finalizationBase =
+          existingFinalization ??
+          episodeFinalizationNode(projectId, sourceId, "pending");
+        const desiredNodes = new Map<string, DagStateNode>();
+
+        if (authority === null) {
+          desiredNodes.set(
+            alignmentId,
+            resetReconciledNode(alignmentBase, "ready"),
+          );
+          desiredNodes.set(
+            finalizationId,
+            resetReconciledNode(finalizationBase, "pending"),
+          );
+        } else {
+          desiredNodes.set(
+            alignmentId,
+            reconcileSucceededNode(
+              alignmentBase,
+              authority.alignment.inputHashes,
+              [authority.alignment.output],
+              finishedAt,
+              false,
+            ),
+          );
+          const finalizationOutputs = authority.finalization.episodes.map(
+            ({ output }) => ({ ...output }),
+          );
+          desiredNodes.set(
+            finalizationId,
+            reconcileSucceededNode(
+              finalizationBase,
+              authority.finalization.inputHashes,
+              finalizationOutputs,
+              finishedAt,
+              false,
+            ),
+          );
+          for (const episode of authority.finalization.episodes) {
+            const timelineId = timelineCompilationNodeId(episode.episodeId);
+            const timelineBase =
+              document.nodes.find(({ id }) => id === timelineId) ??
+              timelineCompilationNode(
+                projectId,
+                sourceId,
+                episode.episodeId,
+                episode.output.sha256,
+              );
+            desiredNodes.set(
+              timelineId,
+              reconcileSucceededNode(
+                timelineBase,
+                episode.timeline.inputHashes,
+                episode.timeline.outputs,
+                finishedAt,
+                true,
+              ),
+            );
+          }
+        }
+
+        const affectedNodeIds = new Set<string>();
+        for (const [nodeId, desired] of desiredNodes) {
+          const existing = document.nodes.find(({ id }) => id === nodeId);
+          if (existing !== undefined && !equalJson(existing, desired)) {
+            for (const affected of transitiveDependants(document.nodes, nodeId)) {
+              affectedNodeIds.add(affected);
+            }
+          }
+        }
+        const desiredTimelineIds = new Set(
+          [...desiredNodes.keys()].filter((id) =>
+            id.startsWith("node_timeline_compile_base_"),
+          ),
+        );
+        for (const node of document.nodes) {
+          if (
+            node.type === "timeline.compile_base" &&
+            node.scope.sourceId === sourceId &&
+            !desiredTimelineIds.has(node.id)
+          ) {
+            for (const affected of transitiveDependants(document.nodes, node.id)) {
+              affectedNodeIds.add(affected);
+            }
+          }
+        }
+
+        const foundDesiredIds = new Set<string>();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const desired = desiredNodes.get(node.id);
+          if (desired !== undefined) {
+            foundDesiredIds.add(node.id);
+            return desired;
+          }
+          if (
+            (node.type === "timeline.compile_base" &&
+              node.scope.sourceId === sourceId &&
+              !desiredTimelineIds.has(node.id)) ||
+            affectedNodeIds.has(node.id)
+          ) {
+            return staleReconciledNode(node);
+          }
+          return node;
+        });
+        for (const [nodeId, desired] of desiredNodes) {
+          if (!foundDesiredIds.has(nodeId)) {
+            nodes.push(desired);
+          }
+        }
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => !affectedNodeIds.has(nodeId),
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions,
         });
         await atomicReplaceFile(
           await stateDocumentPath(packagePath),
@@ -1408,35 +2246,76 @@ export class DagStateStore {
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
-        if (
+        const authorityMatches =
           lock.status === "succeeded" &&
           lock.outputs.length === 1 &&
-          equalJson(lock.outputs[0], authority)
+          equalJson(lock.outputs[0], authority);
+        if (
+          authorityMatches &&
+          document.nodes.some(
+            ({ id }) => id === narrationAlignmentNodeId(sourceId),
+          ) &&
+          document.nodes.some(
+            ({ id }) => id === episodeFinalizationNodeId(sourceId),
+          )
         ) {
           return document;
         }
         const finishedAt = this.now();
+        const staleDescendantIds =
+          lock.status === "succeeded" && !authorityMatches
+            ? transitiveDependants(document.nodes, lock.id)
+            : new Set<string>();
+        staleDescendantIds.delete(lock.id);
         const nodes = document.nodes.map((node): DagStateNode => {
-          if (node.id !== lock.id) {
-            return node;
+          if (node.id === lock.id) {
+            if (authorityMatches) {
+              return node;
+            }
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              cacheKey: hashCanonical(lock.inputHashes),
+              outputs: [{ ...authority }],
+              attempts:
+                lock.status === "waiting_for_user"
+                  ? lock.attempts + 1
+                  : lock.attempts,
+              startedAt:
+                lock.status === "waiting_for_user"
+                  ? finishedAt
+                  : lock.startedAt ?? finishedAt,
+              finishedAt,
+            };
           }
-          const base = withoutDerivedExecutionState(node);
-          return {
-            ...base,
-            status: "succeeded",
-            cacheKey: hashCanonical(lock.inputHashes),
-            outputs: [{ ...authority }],
-            attempts:
-              lock.status === "waiting_for_user"
-                ? lock.attempts + 1
-                : lock.attempts,
-            startedAt:
-              lock.status === "waiting_for_user"
-                ? finishedAt
-                : lock.startedAt ?? finishedAt,
-            finishedAt,
-          };
+          if (staleDescendantIds.has(node.id)) {
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "stale",
+              inputHashes: {},
+              outputs: [],
+            };
+          }
+          return node;
         });
+        const alignment = nodes.find(
+          ({ id }) => id === narrationAlignmentNodeId(sourceId),
+        );
+        if (alignment === undefined) {
+          nodes.push(narrationAlignmentNode(projectId, sourceId, "ready"));
+        }
+        if (
+          !nodes.some(({ id }) => id === episodeFinalizationNodeId(sourceId))
+        ) {
+          nodes.push(
+            episodeFinalizationNode(
+              projectId,
+              sourceId,
+              alignment?.status === "succeeded" ? "ready" : "pending",
+            ),
+          );
+        }
         const next = assertDagStateDocument({
           ...document,
           revision: nextRevision(document.revision),
@@ -1938,6 +2817,8 @@ function assertDagStateDocument(value: unknown): DagStateDocument {
       node.scope.projectId !== value.projectId ||
       (node.scope.sourceId !== undefined &&
         !/^source_[A-Za-z0-9_-]{1,153}$/u.test(node.scope.sourceId)) ||
+      (node.scope.episodeId !== undefined &&
+        !/^episode_[A-Za-z0-9_-]{1,152}$/u.test(node.scope.episodeId)) ||
       nodeIds.has(node.id) ||
       !Number.isSafeInteger(node.attempts) ||
       !Number.isSafeInteger(node.maxAttempts) ||
@@ -2007,6 +2888,47 @@ function assertNodeExecutionState(node: DagStateNode): void {
     assertCharacterDesignInputHashes(
       node.inputHashes as DagCharacterDesignInputHashes,
     );
+  } else if (node.type === "narration.align") {
+    if (node.status === "succeeded") {
+      assertNarrationAlignmentInputHashes(
+        node.inputHashes as DagNarrationAlignmentInputHashes,
+      );
+      if (
+        node.outputs.length !== 1 ||
+        node.outputs[0]!.name !== "aligned_narration_segments"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.status === "running" || node.status === "failed") {
+      assertNarrationAlignmentInputHashes(
+        node.inputHashes as DagNarrationAlignmentInputHashes,
+      );
+      assertEpisodeTimelineCompilationCheckpoint(node.checkpoint);
+      if (node.status === "failed") {
+        assertEpisodeTimelineCompilationProblem(node.problem!);
+      }
+    }
+  } else if (
+    node.type === "episodes.finalize" &&
+    node.status === "succeeded"
+  ) {
+    assertEpisodeFinalizationInputHashes(
+      node.inputHashes as DagEpisodeFinalizationInputHashes,
+    );
+    if (
+      node.outputs.length === 0 ||
+      node.outputs.some(({ name }) => name !== "episode_manifest")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  } else if (
+    node.type === "timeline.compile_base" &&
+    node.status === "succeeded"
+  ) {
+    assertTimelineCompilationInputHashes(
+      node.inputHashes as DagTimelineCompilationInputHashes,
+    );
+    assertTimelineCompilationOutputs(node.outputs);
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -2060,6 +2982,45 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
         node.dependencies[0] !== narrationNodeId(sourceId) ||
         node.executor !== "human" ||
         node.resourceClass !== "human"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "narration.align") {
+      if (
+        sourceId === undefined ||
+        node.scope.episodeId !== undefined ||
+        node.id !== narrationAlignmentNodeId(sourceId) ||
+        node.dependencies.length !== 1 ||
+        node.dependencies[0] !== narrationLockNodeId(sourceId) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "audio"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "episodes.finalize") {
+      if (
+        sourceId === undefined ||
+        node.scope.episodeId !== undefined ||
+        node.id !== episodeFinalizationNodeId(sourceId) ||
+        !equalJson(node.dependencies, [
+          analysisNodeId(sourceId),
+          narrationAlignmentNodeId(sourceId),
+        ]) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "project_writer"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "timeline.compile_base") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.id !== timelineCompilationNodeId(episodeId) ||
+        node.dependencies.length !== 1 ||
+        node.dependencies[0] !== episodeFinalizationNodeId(sourceId) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "project_writer"
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
@@ -2137,6 +3098,12 @@ function assertSourceId(sourceId: string): void {
   }
 }
 
+function assertEpisodeId(episodeId: string): void {
+  if (!/^episode_[A-Za-z0-9_-]{1,152}$/u.test(episodeId)) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
 function assertSha256(value: string): void {
   if (!/^[a-f0-9]{64}$/u.test(value)) {
     throw new DagStateStoreProblem("dag_state.invalid");
@@ -2185,6 +3152,186 @@ function assertCharacterDesignInputHashes(
   if (
     keys.length !== characterDesignInputKeys.length ||
     keys.some((key, index) => key !== characterDesignInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertNarrationAlignmentInputHashes(
+  value: DagNarrationAlignmentInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== narrationAlignmentInputKeys.length ||
+    keys.some((key, index) => key !== narrationAlignmentInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertNarrationAlignmentUpstreamAuthority(
+  document: DagStateDocument,
+  sourceId: string,
+  inputHashes: DagNarrationAlignmentInputHashes,
+): void {
+  const analysis = scriptAnalysisNodeFor(document, sourceId);
+  const narration = narrationSynthesisNode(document, sourceId);
+  const lock = narrationLockNode(document, sourceId);
+  if (
+    analysis.status !== "succeeded" ||
+    analysis.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+    analysis.outputs.length !== 1 ||
+    analysis.outputs[0]!.sha256 !== inputHashes.analysis_sha256 ||
+    narration.status !== "succeeded" ||
+    narration.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+    narration.inputHashes.analysis_sha256 !== inputHashes.analysis_sha256 ||
+    narration.inputHashes.narration_text_sha256 !==
+      inputHashes.spoken_text_sha256 ||
+    lock.status !== "succeeded" ||
+    lock.outputs.length !== 1 ||
+    lock.outputs[0]!.sha256 !== inputHashes.narration_master_sha256
+  ) {
+    throw new DagStateStoreProblem("dag_state.conflict");
+  }
+}
+
+function assertEpisodeFinalizationInputHashes(
+  value: DagEpisodeFinalizationInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== episodeFinalizationInputKeys.length ||
+    keys.some((key, index) => key !== episodeFinalizationInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertTimelineCompilationInputHashes(
+  value: DagTimelineCompilationInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== timelineCompilationInputKeys.length ||
+    keys.some((key, index) => key !== timelineCompilationInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertFinalizedEpisodes(
+  episodes: readonly DagFinalizedEpisode[],
+): void {
+  if (!Array.isArray(episodes) || episodes.length === 0) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  const episodeIds = new Set<string>();
+  const artifactIds = new Set<string>();
+  const outputHashes = new Set<string>();
+  for (const episode of episodes) {
+    if (
+      episode === null ||
+      typeof episode !== "object" ||
+      Array.isArray(episode) ||
+      Object.getPrototypeOf(episode) !== Object.prototype ||
+      Object.keys(episode).sort(compareCodeUnits).join(",") !==
+        "episodeId,output"
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    assertEpisodeId(episode.episodeId);
+    assertArtifactOutput(episode.output);
+    if (
+      episode.output.name !== "episode_manifest" ||
+      episodeIds.has(episode.episodeId) ||
+      artifactIds.has(episode.output.artifactId) ||
+      outputHashes.has(episode.output.sha256)
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    episodeIds.add(episode.episodeId);
+    artifactIds.add(episode.output.artifactId);
+    outputHashes.add(episode.output.sha256);
+  }
+}
+
+function assertEpisodeTimelineAuthority(
+  authority: DagEpisodeTimelineAuthority,
+): void {
+  if (
+    authority === null ||
+    typeof authority !== "object" ||
+    Array.isArray(authority) ||
+    authority.alignment === null ||
+    typeof authority.alignment !== "object" ||
+    authority.finalization === null ||
+    typeof authority.finalization !== "object" ||
+    !Array.isArray(authority.finalization.episodes) ||
+    authority.finalization.episodes.length === 0
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertNarrationAlignmentInputHashes(authority.alignment.inputHashes);
+  assertArtifactOutput(authority.alignment.output);
+  assertEpisodeFinalizationInputHashes(authority.finalization.inputHashes);
+  if (authority.alignment.output.name !== "aligned_narration_segments") {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertFinalizedEpisodes(
+    authority.finalization.episodes.map(({ episodeId, output }) => ({
+      episodeId,
+      output,
+    })),
+  );
+  if (
+    authority.finalization.inputHashes.source_sha256 !==
+      authority.alignment.inputHashes.source_sha256 ||
+    authority.finalization.inputHashes.analysis_sha256 !==
+      authority.alignment.inputHashes.analysis_sha256 ||
+    authority.finalization.inputHashes.narration_alignment_sha256 !==
+      authority.alignment.output.sha256 ||
+    authority.finalization.inputHashes.narration_master_sha256 !==
+      authority.alignment.inputHashes.narration_master_sha256
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  for (const episode of authority.finalization.episodes) {
+    if (
+      episode.timeline === null ||
+      typeof episode.timeline !== "object" ||
+      Array.isArray(episode.timeline)
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    assertTimelineCompilationInputHashes(episode.timeline.inputHashes);
+    assertTimelineCompilationOutputs(episode.timeline.outputs);
+    if (
+      episode.timeline.inputHashes.episode_sha256 !== episode.output.sha256 ||
+      episode.timeline.inputHashes.narration_alignment_sha256 !==
+        authority.alignment.output.sha256 ||
+      episode.timeline.inputHashes.narration_master_sha256 !==
+        authority.alignment.inputHashes.narration_master_sha256
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  }
+}
+
+function assertTimelineCompilationOutputs(
+  outputs: readonly DagArtifactOutput[],
+): void {
+  if (!Array.isArray(outputs) || outputs.length !== 2) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  outputs.forEach(assertArtifactOutput);
+  if (
+    outputs[0]!.name !== "base_timeline" ||
+    outputs[1]!.name !== "srt" ||
+    outputs[0]!.artifactId === outputs[1]!.artifactId ||
+    outputs[0]!.sha256 === outputs[1]!.sha256
   ) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -2293,6 +3440,85 @@ function assertScriptAnalysisProblem(problem: DagStateProblem): void {
   }
 }
 
+function assertEpisodeTimelineCompilationProblem(
+  problem: DagStateProblem,
+): void {
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    !equalJson(Object.keys(problem).sort(compareCodeUnits), [
+      "code",
+      "messageKey",
+      "retryable",
+      "severity",
+    ]) ||
+    typeof problem.code !== "string" ||
+    !/^[a-z][a-z0-9_.-]{0,127}$/u.test(problem.code) ||
+    problem.messageKey !== "episode_timeline.compile_failed" ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean"
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertEpisodeTimelineCompilationCheckpoint(
+  value: unknown,
+): asserts value is DagEpisodeTimelineCompilationCheckpoint {
+  const expectedKeys = [
+    "baselineAuthoritySha256",
+    "baselineProjectRevision",
+    "schemaVersion",
+  ];
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    !equalJson(
+      Object.keys(value).sort(compareCodeUnits),
+      ("previousTerminalProblem" in value
+        ? [...expectedKeys, "previousTerminalProblem"]
+        : expectedKeys
+      ).sort(compareCodeUnits),
+    ) ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("baselineProjectRevision" in value) ||
+    typeof value.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineProjectRevision) ||
+    !("baselineAuthoritySha256" in value) ||
+    typeof value.baselineAuthoritySha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineAuthoritySha256)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  if ("previousTerminalProblem" in value) {
+    assertEpisodeTimelineCompilationProblem(
+      value.previousTerminalProblem as DagStateProblem,
+    );
+  }
+}
+
+function episodeTimelineCompilationCheckpointMatches(
+  persisted: unknown,
+  expected: DagEpisodeTimelineCompilationCheckpoint,
+): boolean {
+  assertEpisodeTimelineCompilationCheckpoint(persisted);
+  return (
+    persisted.schemaVersion === expected.schemaVersion &&
+    persisted.baselineProjectRevision === expected.baselineProjectRevision &&
+    persisted.baselineAuthoritySha256 === expected.baselineAuthoritySha256 &&
+    (expected.previousTerminalProblem === undefined ||
+      equalJson(
+        persisted.previousTerminalProblem,
+        expected.previousTerminalProblem,
+      ))
+  );
+}
+
 function assertNarrationProblem(
   problem: DagStateProblem,
   status: "failed" | "cancelled",
@@ -2365,6 +3591,58 @@ function withoutDerivedExecutionState(node: DagStateNode): DagStateNode {
     ...base
   } = node;
   return base;
+}
+
+function resetReconciledNode(
+  node: DagStateNode,
+  status: "pending" | "ready",
+): DagStateNode {
+  const base = withoutDerivedExecutionState(node);
+  return {
+    ...base,
+    status,
+    inputHashes: {},
+    outputs: [],
+  };
+}
+
+function staleReconciledNode(node: DagStateNode): DagStateNode {
+  const base = withoutDerivedExecutionState(node);
+  return {
+    ...base,
+    status: "stale",
+    inputHashes: {},
+    outputs: [],
+  };
+}
+
+function reconcileSucceededNode(
+  node: DagStateNode,
+  inputHashes: Readonly<Record<string, string>>,
+  outputs: readonly DagArtifactOutput[],
+  finishedAt: string,
+  bindOutputsToCacheKey: boolean,
+): DagStateNode {
+  if (
+    node.status === "succeeded" &&
+    equalJson(node.inputHashes, inputHashes) &&
+    equalJson(node.outputs, outputs)
+  ) {
+    return node;
+  }
+  const base = withoutDerivedExecutionState(node);
+  return {
+    ...base,
+    status: "succeeded",
+    inputHashes: { ...inputHashes },
+    cacheKey: hashCanonical(
+      bindOutputsToCacheKey ? { inputHashes, outputs } : inputHashes,
+    ),
+    outputs: outputs.map((output) => ({ ...output })),
+    attempts: Math.max(1, node.attempts),
+    startedAt: node.startedAt ?? finishedAt,
+    finishedAt,
+  };
 }
 
 function equalJson(left: unknown, right: unknown): boolean {
@@ -2473,6 +3751,85 @@ function narrationLockNodeId(sourceId: string): string {
   return `node_narration_lock_${sourceId}`;
 }
 
+function narrationAlignmentNodeId(sourceId: string): string {
+  return `node_narration_align_${sourceId}`;
+}
+
+function episodeFinalizationNodeId(sourceId: string): string {
+  return `node_episodes_finalize_${sourceId}`;
+}
+
+function timelineCompilationNodeId(episodeId: string): string {
+  return `node_timeline_compile_base_${episodeId}`;
+}
+
+function narrationAlignmentNode(
+  projectId: string,
+  sourceId: string,
+  status: "pending" | "ready",
+): DagStateNode {
+  return {
+    id: narrationAlignmentNodeId(sourceId),
+    type: "narration.align",
+    version: 1,
+    scope: { projectId, sourceId },
+    dependencies: [narrationLockNodeId(sourceId)],
+    status,
+    executor: "local",
+    resourceClass: "audio",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function episodeFinalizationNode(
+  projectId: string,
+  sourceId: string,
+  status: "pending" | "ready",
+): DagStateNode {
+  return {
+    id: episodeFinalizationNodeId(sourceId),
+    type: "episodes.finalize",
+    version: 1,
+    scope: { projectId, sourceId },
+    dependencies: [
+      analysisNodeId(sourceId),
+      narrationAlignmentNodeId(sourceId),
+    ],
+    status,
+    executor: "local",
+    resourceClass: "project_writer",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function timelineCompilationNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+  episodeSha256: string,
+): DagStateNode {
+  return {
+    id: timelineCompilationNodeId(episodeId),
+    type: "timeline.compile_base",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [episodeFinalizationNodeId(sourceId)],
+    status: "ready",
+    executor: "local",
+    resourceClass: "project_writer",
+    inputHashes: { episode_sha256: episodeSha256 },
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
 function narrationSynthesisNode(
   document: DagStateDocument,
   sourceId: string,
@@ -2486,6 +3843,61 @@ function narrationSynthesisNode(
     throw new DagStateStoreProblem("dag_state.not_found");
   }
   return narration;
+}
+
+function narrationLockNode(
+  document: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const lock = document.nodes.find(
+    (node) => node.id === narrationLockNodeId(sourceId),
+  );
+  if (lock === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return lock;
+}
+
+function narrationAlignmentNodeFor(
+  document: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const alignment = document.nodes.find(
+    (node) => node.id === narrationAlignmentNodeId(sourceId),
+  );
+  if (alignment === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return alignment;
+}
+
+function episodeFinalizationNodeFor(
+  document: DagStateDocument,
+  sourceId: string,
+): DagStateNode {
+  const finalization = document.nodes.find(
+    (node) => node.id === episodeFinalizationNodeId(sourceId),
+  );
+  if (finalization === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return finalization;
+}
+
+function timelineCompilationNodeFor(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  const timeline = document.nodes.find(
+    (node) =>
+      node.id === timelineCompilationNodeId(episodeId) &&
+      node.scope.sourceId === sourceId,
+  );
+  if (timeline === undefined) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return timeline;
 }
 
 async function withDagStateMutation<T>(

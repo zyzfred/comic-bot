@@ -15,9 +15,17 @@ import { join } from "node:path";
 
 import { afterEach, expect, test } from "vitest";
 
-import { ProjectStore } from "../../src/project-store/project-store";
+import {
+  ProjectStore,
+  type PreparedEpisodeTimelineInput,
+} from "../../src/project-store/project-store";
+import { DagStateStore } from "../../src/project-store/dag-state-store";
 import { extractScriptStructure } from "../../src/shared/script-analysis-contract";
 import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
+import type {
+  CompiledEpisode,
+  VerifiedNarrationAlignmentArtifact,
+} from "../../src/shared/episode-timeline-contract";
 
 const temporaryRoots: string[] = [];
 const stores: ProjectStore[] = [];
@@ -58,6 +66,102 @@ test("opening finishes a manifest-first Narration Master lock after a crash", as
   await expect(reopened.inspectSources()).resolves.toMatchObject({
     stageStates: { "stage.voice": "complete" },
   });
+});
+
+test("opening a legacy locked Project restores the P50 and P60 frontier", async () => {
+  const fixture = await createLockedNarrationFixture();
+  const projectId = fixture.store.inspect().manifest.id;
+  await fixture.store.close();
+  const legacy = JSON.parse(await readFile(fixture.dagPath, "utf8")) as {
+    nodes: Array<{ type: string }>;
+  };
+  legacy.nodes = legacy.nodes.filter(
+    ({ type }) => !["narration.align", "episodes.finalize"].includes(type),
+  );
+  await writeFile(fixture.dagPath, `${JSON.stringify(legacy, null, 2)}\n`);
+
+  const reopened = trackStore(new ProjectStore());
+  await reopened.open(fixture.packagePath);
+  const state = await new DagStateStore().inspect(fixture.packagePath, projectId);
+
+  expect(state.nodes.find(({ type }) => type === "narration.align")).toMatchObject({
+    status: "ready",
+  });
+  expect(state.nodes.find(({ type }) => type === "episodes.finalize")).toMatchObject({
+    status: "pending",
+  });
+});
+
+test("ProjectStore rejects an Episode collection that is not one continuous complete Source partition", async () => {
+  const fixture = await createLockedNarrationFixture({
+    durationMilliseconds: 1_200_000,
+    timingText: `${"山".repeat(1_200)}。`,
+  });
+  const prepared = await fixture.store.prepareEpisodeTimelineInput(
+    fixture.source.id,
+    fixture.source.sha256,
+  );
+  const expectedInput = {
+    sourceId: fixture.source.id,
+    expectedProjectRevision: prepared.projectRevision,
+    expectedSourceSha256: fixture.source.sha256,
+    expectedAnalysisSha256: prepared.analysis.sha256,
+    expectedNarrationMasterSha256: prepared.narrationMaster.sha256,
+    alignment: episodeAlignmentFixture(prepared),
+  };
+  const invalidCollections = [
+    episodeCompilationFixture(
+      prepared,
+      [
+        [0, 9_000],
+        [9_000, 18_000],
+        [18_000, 36_000],
+      ],
+      [1, 3, 4],
+    ),
+    episodeCompilationFixture(prepared, [
+      [1, 9_001],
+      [9_001, 18_001],
+      [18_001, 36_000],
+    ]),
+    episodeCompilationFixture(prepared, [
+      [0, 9_000],
+      [9_001, 18_001],
+      [18_001, 36_000],
+    ]),
+    episodeCompilationFixture(prepared, [
+      [0, 9_001],
+      [9_000, 18_000],
+      [18_000, 36_000],
+    ]),
+    episodeCompilationFixture(prepared, [
+      [0, 9_000],
+      [9_000, 18_000],
+    ]),
+    episodeCompilationFixture(prepared, [
+      [0, 9_000],
+      [9_000, 18_000],
+      [18_000, 36_000],
+    ]).map((compiled, index) =>
+      index === 1
+        ? {
+            ...compiled,
+            episode: { ...compiled.episode, sourceId: "source_other" },
+            timeline: { ...compiled.timeline, sourceId: "source_other" },
+          }
+        : compiled,
+    ),
+  ];
+
+  for (const compiledEpisodes of invalidCollections) {
+    await expect(
+      fixture.store.persistEpisodeTimelineCompilation({
+        ...expectedInput,
+        compiledEpisodes,
+      }),
+    ).rejects.toMatchObject({ code: "episode_timeline.output_invalid" });
+  }
+  expect(fixture.store.inspect().manifest.episodes).toEqual([]);
 });
 
 test("opening stales a DAG-first lock when the manifest has no Narration Master", async () => {
@@ -799,6 +903,7 @@ async function createLockedNarrationFixture(
   options: {
     withEpisode?: boolean;
     timingText?: string;
+    durationMilliseconds?: number;
     voiceId?: string;
     pronunciationDictionary?: Array<{
       term: string;
@@ -834,9 +939,22 @@ async function createLockedNarrationFixture(
     manifest.episodes.push({
       id: "episode_narration_authority_fixture",
       sourceId: source.id,
-      relativePath: "episodes/episode_narration_authority_fixture",
+      relativePath:
+        `episodes/episode_narration_authority_fixture/episode.${"1".repeat(64)}.json`,
+      episodeSha256: "1".repeat(64),
+      timelinePath:
+        `episodes/episode_narration_authority_fixture/timeline.${"2".repeat(64)}.json`,
+      timelineSha256: "2".repeat(64),
+      srtPath:
+        `episodes/episode_narration_authority_fixture/subtitles.${"3".repeat(64)}.srt`,
+      srtSha256: "3".repeat(64),
       ordinal: 1,
       status: "ready",
+      actualDurationFrames: 9_000,
+      manualPaddingFrames: 0,
+      sourceStartFrame: 0,
+      sourceEndFrame: 9_000,
+      timelineRevision: 1,
     });
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     await store.open(packagePath);
@@ -961,7 +1079,7 @@ async function createLockedNarrationFixture(
     {
       audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
       mediaType: "audio/mpeg",
-      durationMilliseconds: 300_000,
+      durationMilliseconds: options.durationMilliseconds ?? 300_000,
       sampleRateHz: 32_000,
       channels: 1,
       sentenceTimings: [
@@ -969,7 +1087,7 @@ async function createLockedNarrationFixture(
           id: "sentence_authority_fixture",
           text: options.timingText ?? "山海仍在。",
           startMilliseconds: 0,
-          endMilliseconds: 299_000,
+          endMilliseconds: (options.durationMilliseconds ?? 300_000) - 1_000,
         },
       ],
     },
@@ -994,6 +1112,99 @@ async function createLockedNarrationFixture(
     masterSha256: lockedSource.narrationMasterSha256!,
     master,
   };
+}
+
+function episodeAlignmentFixture(
+  prepared: PreparedEpisodeTimelineInput,
+): VerifiedNarrationAlignmentArtifact {
+  const firstUnit = prepared.analysis.narrationUnits[0]!;
+  const lastUnit = prepared.analysis.narrationUnits.at(-1)!;
+  return {
+    schemaVersion: 1,
+    kind: "verified_narration_alignment_v1",
+    sourceId: prepared.analysis.sourceId,
+    bindings: {
+      analysisSha256: prepared.analysis.sha256,
+      spokenTextSha256: prepared.narrationMaster.spokenTextSha256,
+      narrationMasterSha256: prepared.narrationMaster.sha256,
+    },
+    segments: [
+      {
+        timingSegmentId: prepared.narrationMaster.timingSegments[0]!.id,
+        narrationUnitIds: prepared.analysis.narrationUnits.map(({ id }) => id),
+        spokenTextSpan: {
+          startCharacter: 0,
+          endCharacter: prepared.spokenText.length,
+        },
+        sourceSpan: {
+          startCharacter: firstUnit.sourceSpan.startCharacter,
+          endCharacter: lastUnit.sourceSpan.endCharacter,
+        },
+      },
+    ],
+  };
+}
+
+function episodeCompilationFixture(
+  prepared: PreparedEpisodeTimelineInput,
+  ranges: readonly (readonly [number, number])[],
+  ordinals: readonly number[] = ranges.map((_, index) => index + 1),
+): CompiledEpisode[] {
+  return ranges.map(([sourceStartFrame, sourceEndFrame], index) => {
+    const ordinal = ordinals[index]!;
+    const id = `episode_collection_${index + 1}`;
+    const durationFrames = sourceEndFrame - sourceStartFrame;
+    const isTerminal =
+      sourceEndFrame === prepared.narrationMaster.durationFrames;
+    return {
+      episode: {
+        schemaVersion: 1,
+        id,
+        projectId: prepared.projectId,
+        sourceId: prepared.analysis.sourceId,
+        ordinal,
+        status: "draft",
+        narrationMasterId: prepared.narrationMaster.id,
+        narrationMasterSha256: prepared.narrationMaster.sha256,
+        narrationMasterDurationFrames:
+          prepared.narrationMaster.durationFrames,
+        spokenTextSha256: prepared.narrationMaster.spokenTextSha256,
+        sourceStartFrame,
+        sourceEndFrame,
+        actualDurationFrames: durationFrames,
+        manualPaddingFrames: 0,
+        endBoundaryCandidateId: isTerminal
+          ? null
+          : prepared.analysis.boundaryCandidates[0]!.id,
+      },
+      timeline: {
+        schemaVersion: 2,
+        projectId: prepared.projectId,
+        episodeId: id,
+        revision: 1,
+        fps: 30,
+        primaryAspectRatio: prepared.primaryAspectRatio,
+        durationFrames,
+        manualPaddingFrames: 0,
+        sourceId: prepared.analysis.sourceId,
+        sourceStartFrame,
+        sourceEndFrame,
+        narrationMaster: {
+          id: prepared.narrationMaster.id,
+          sha256: prepared.narrationMaster.sha256,
+          spokenTextSha256: prepared.narrationMaster.spokenTextSha256,
+          durationFrames: prepared.narrationMaster.durationFrames,
+          audio: { ...prepared.narrationMaster.audio },
+        },
+        narrationSegments: [],
+        subtitleEvents: [],
+        bgmClips: [],
+        shots: [],
+        markers: [],
+      },
+      srt: "",
+    };
+  });
 }
 
 function trackStore(store: ProjectStore): ProjectStore {

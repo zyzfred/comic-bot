@@ -103,6 +103,20 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
       return false;
     }
 
+    if (source.narrationAlignmentPath === undefined) {
+      if (source.narrationAlignmentSha256 !== undefined) {
+        return false;
+      }
+    } else if (
+      source.narrationAlignmentSha256 === undefined ||
+      source.narrationMasterSha256 === undefined ||
+      source.narrationAlignmentPath !==
+        `sources/narration/${source.id}.${source.narrationMasterSha256}.` +
+          `${source.narrationAlignmentSha256}.alignment.json`
+    ) {
+      return false;
+    }
+
     if (source.characterDesignsPath === undefined) {
       if (source.characterDesignsSha256 !== undefined) {
         return false;
@@ -118,16 +132,52 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
   }
 
   const episodeIds = new Set<string>();
+  const episodePaths = new Set<string>();
+  const episodeOrdinalKeys = new Set<string>();
   for (const episode of manifest.episodes) {
+    const ordinalKey = `${episode.sourceId}:${episode.ordinal}`;
     if (
       episodeIds.has(episode.id) ||
-      !sourceIds.has(episode.sourceId)
+      !sourceIds.has(episode.sourceId) ||
+      episodePaths.has(episode.relativePath) ||
+      episodePaths.has(episode.timelinePath) ||
+      episodePaths.has(episode.srtPath) ||
+      episodeOrdinalKeys.has(ordinalKey) ||
+      episode.relativePath !==
+        `episodes/${episode.id}/episode.${episode.episodeSha256}.json` ||
+      episode.timelinePath !==
+        `episodes/${episode.id}/timeline.${episode.timelineSha256}.json` ||
+      !hasValidEpisodeSrtPath(episode) ||
+      episode.sourceEndFrame <= episode.sourceStartFrame ||
+      episode.actualDurationFrames !==
+        episode.sourceEndFrame - episode.sourceStartFrame
     ) {
       return false;
     }
     episodeIds.add(episode.id);
+    episodePaths.add(episode.relativePath);
+    episodePaths.add(episode.timelinePath);
+    episodePaths.add(episode.srtPath);
+    episodeOrdinalKeys.add(ordinalKey);
   }
   return true;
+}
+
+function hasValidEpisodeSrtPath(
+  episode: ProjectManifest["episodes"][number]
+): boolean {
+  const standardPath =
+    `episodes/${episode.id}/subtitles.${episode.srtSha256}`;
+  if (episode.srtPath === `${standardPath}.srt`) {
+    return true;
+  }
+  const recoveryPrefix = `${standardPath}.recovery-`;
+  return (
+    episode.srtPath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.srt$/u.test(
+      episode.srtPath.slice(recoveryPrefix.length)
+    )
+  );
 }
 
 export function projectRevision(serializedProject: string): string {

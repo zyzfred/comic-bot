@@ -17,7 +17,7 @@
     "typecheck": "pnpm schema:types && tsc -b --pretty false",
     "test": "node scripts/run-tests.mjs",
     "test:watch": "vitest",
-    "test:e2e": "pnpm package:mac && playwright test --config=playwright.electron.config.ts",
+    "test:e2e": "pnpm package:mac && node scripts/run-electron-e2e.mjs",
     "smoke:electron": "pnpm package:mac && playwright test --config=playwright.electron.config.ts tests/e2e/launch.spec.ts",
     "schema:check": "vitest run tests/contracts/schema.test.ts",
     "copy:check": "vitest run tests/contracts/copy.test.ts tests/contracts/renderer-copy-literals.test.ts",

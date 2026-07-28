@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "projectId": "project_demo",
   "episodeId": "episode_01",
   "revision": 1,
@@ -7,27 +7,33 @@
   "primaryAspectRatio": "9:16",
   "durationFrames": 9000,
   "manualPaddingFrames": 0,
+  "sourceId": "source_01",
+  "sourceStartFrame": 0,
+  "sourceEndFrame": 9000,
   "narrationMaster": {
-    "artifactId": "artifact_narration_master",
-    "relativePath": "audio/narration-master.wav",
+    "id": "narration_master_01",
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "mediaType": "audio/wav",
+    "spokenTextSha256": "1111111111111111111111111111111111111111111111111111111111111111",
     "durationFrames": 9000,
-    "lockedAt": "2026-07-27T12:00:00Z",
-    "provider": "minimax",
-    "model": "speech-2.8-hd",
-    "voiceId": "Chinese (Mandarin)_Gentleman",
-    "charactersPerMinute": 320
+    "audio": {
+      "path": "sources/narration/source_01.master.wav",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "mediaType": "audio/wav"
+    }
   },
   "narrationSegments": [
     {
       "id": "narration_segment_001",
+      "timingSegmentId": "narration_timing_001",
+      "narrationUnitIds": ["narration_unit_001"],
       "startFrame": 0,
       "endFrame": 150,
-      "text": "夜色压在碎骨崖上。",
-      "speaker": "narrator",
+      "spokenText": "夜色压在碎骨崖上。",
+      "spokenTextSpan": {
+        "startCharacter": 0,
+        "endCharacter": 9
+      },
       "sourceSpan": {
-        "sourceId": "source_01",
         "startCharacter": 0,
         "endCharacter": 9
       }
@@ -38,8 +44,16 @@
       "id": "subtitle_001",
       "startFrame": 0,
       "endFrame": 150,
-      "text": "夜色压在碎骨崖上。",
+      "displayText": "夜色压在碎骨崖上。",
       "narrationSegmentIds": ["narration_segment_001"],
+      "spokenTextSpan": {
+        "startCharacter": 0,
+        "endCharacter": 9
+      },
+      "sourceSpan": {
+        "startCharacter": 0,
+        "endCharacter": 9
+      },
       "edited": false
     }
   ],

@@ -10,7 +10,7 @@ import type {
 } from "../agents/batch-agent-runner";
 import type { NarrationSynthesisRequest } from "../narration/narration-adapter";
 
-export const productionUtilityProtocolVersion = 8 as const;
+export const productionUtilityProtocolVersion = 9 as const;
 
 export type ProductionUtilityRequestBody =
   | {

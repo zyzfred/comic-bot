@@ -231,6 +231,16 @@ Copy:
 - `已降至每分钟 300 字`
 - `仍需人工补足 12.7 秒`
 
+### Episode and subtitle stage
+
+- The Source list exposes whether a locked Narration Master is ready, stale, or still waiting; `生成分集` and `更新分集` are scoped to the selected Source.
+- The workspace lists Episode duration, Source-local frame range, real story boundaries, subtitle blocks, Timeline revision, and any Manual Padding Gap.
+- Selecting a subtitle opens an inspector with read-only spoken text plus editable display text, inclusive start frame, and exclusive end frame. Integer frame controls show a derived 30 fps timecode and prevent negative values, inverted intervals, Episode overflow, and overlap with neighboring subtitles.
+- `保存字幕` commits text and both boundaries together. While saving, use `正在保存…`; on failure, retain the selected Episode and the complete local draft with `字幕尚未保存。修改仍保留在输入框中，请再试一次。` A late response may update only the exact Episode/subtitle revision it was sent for.
+- A stale Episode remains readable, but its subtitle fields are disabled with `旁白已更新。请先更新分集，再修改字幕。` Unsaved drafts are scoped by Narration Master hash, Episode, and subtitle: they survive revisions of the same Master and never cross into a regenerated Master lineage.
+- Display-text changes show `已修改显示文字`; timing changes show `已修改时间边界`. Neither action claims to change the locked narration. `修改旁白` routes back to the explicit Narration invalidation flow.
+- Loading and generation failures are distinct: a read failure offers `重新载入`, while a generation failure asks the user to confirm Script Analysis and Narration Master readiness.
+
 ### Rhythm stage
 
 - local BGM browser with play buttons;
@@ -319,6 +329,7 @@ Secret rows show only `未配置`, `已配置`, `替换`, and `移除`.
 The inspector never duplicates the main workspace. It edits the selected object:
 
 - Episode: duration, source, state, Manual Padding Gap.
+- Subtitle: display text, read-only spoken text, half-open frame boundaries, and 30 fps timecode.
 - Narration segment: text, timing, pronunciation.
 - BGM clip: source range, gain, fades, ducking.
 - Storyboard Shot: time, visual description, identities, ratio, model, prompt, motion.

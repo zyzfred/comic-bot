@@ -47,6 +47,7 @@
         "minimumSeconds": { "const": 300 },
         "preferredCharactersPerMinute": { "type": "integer", "minimum": 300, "maximum": 500, "default": 320 },
         "fallbackCharactersPerMinute": { "const": 300 },
+        "minimumStoryCompleteness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.8 },
         "allowStoryExtension": { "const": true },
         "shortfallPolicy": { "const": "manual_editing" }
       }
@@ -140,6 +141,8 @@
         "narrationOverrideSha256": ["narrationOverridePath"],
         "narrationMasterPath": ["narrationMasterSha256"],
         "narrationMasterSha256": ["narrationMasterPath"],
+        "narrationAlignmentPath": ["narrationAlignmentSha256", "narrationMasterPath", "narrationMasterSha256"],
+        "narrationAlignmentSha256": ["narrationAlignmentPath", "narrationMasterPath", "narrationMasterSha256"],
         "characterDesignsPath": ["characterDesignsSha256"],
         "characterDesignsSha256": ["characterDesignsPath"]
       },
@@ -178,6 +181,12 @@
           "pattern": "^sources/narration/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.master\\.json$"
         },
         "narrationMasterSha256": { "$ref": "#/$defs/sha256" },
+        "narrationAlignmentPath": {
+          "type": "string",
+          "maxLength": 400,
+          "pattern": "^sources/narration/source_[A-Za-z0-9_-]{1,128}\\.[a-f0-9]{64}\\.[a-f0-9]{64}\\.alignment\\.json$"
+        },
+        "narrationAlignmentSha256": { "$ref": "#/$defs/sha256" },
         "characterDesignsPath": {
           "type": "string",
           "maxLength": 328,
@@ -189,16 +198,52 @@
     "episodeRef": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "sourceId", "relativePath", "ordinal", "status"],
+      "required": [
+        "id",
+        "sourceId",
+        "relativePath",
+        "episodeSha256",
+        "timelinePath",
+        "timelineSha256",
+        "srtPath",
+        "srtSha256",
+        "ordinal",
+        "status",
+        "actualDurationFrames",
+        "manualPaddingFrames",
+        "sourceStartFrame",
+        "sourceEndFrame",
+        "timelineRevision"
+      ],
       "properties": {
-        "id": { "type": "string", "pattern": "^episode_[A-Za-z0-9_-]+$" },
-        "sourceId": { "type": "string", "pattern": "^source_[A-Za-z0-9_-]+$" },
-        "relativePath": { "type": "string", "pattern": "^episodes/" },
-        "ordinal": { "type": "integer", "minimum": 1 },
+        "id": { "type": "string", "pattern": "^episode_[A-Za-z0-9_-]{1,160}$" },
+        "sourceId": { "type": "string", "pattern": "^source_[A-Za-z0-9_-]{1,128}$" },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 320,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/episode\\.[a-f0-9]{64}\\.json$"
+        },
+        "episodeSha256": { "$ref": "#/$defs/sha256" },
+        "timelinePath": {
+          "type": "string",
+          "maxLength": 320,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/timeline\\.[a-f0-9]{64}\\.json$"
+        },
+        "timelineSha256": { "$ref": "#/$defs/sha256" },
+        "srtPath": {
+          "type": "string",
+          "maxLength": 320,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/subtitles\\.[a-f0-9]{64}(?:\\.recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\\.srt$"
+        },
+        "srtSha256": { "$ref": "#/$defs/sha256" },
+        "ordinal": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "title": { "type": "string" },
         "status": { "enum": ["draft", "processing", "needs_attention", "ready", "exported"] },
-        "actualDurationFrames": { "type": "integer", "minimum": 0 },
-        "manualPaddingFrames": { "type": "integer", "minimum": 0, "default": 0 }
+        "actualDurationFrames": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "manualPaddingFrames": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 0 },
+        "sourceStartFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "sourceEndFrame": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "timelineRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       }
     }
   }

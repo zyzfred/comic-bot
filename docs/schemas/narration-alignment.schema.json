@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/narration-alignment.schema.json",
+  "title": "Verified Narration Alignment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "sourceId", "bindings", "segments"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "verified_narration_alignment_v1" },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analysisSha256",
+        "spokenTextSha256",
+        "narrationMasterSha256"
+      ],
+      "properties": {
+        "analysisSha256": { "$ref": "#/$defs/sha256" },
+        "spokenTextSha256": { "$ref": "#/$defs/sha256" },
+        "narrationMasterSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50000,
+      "items": { "$ref": "#/$defs/alignmentSegment" }
+    }
+  },
+  "$defs": {
+    "sourceId": {
+      "type": "string",
+      "pattern": "^source_[A-Za-z0-9_-]{1,128}$",
+      "maxLength": 135
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "characterSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startCharacter", "endCharacter"],
+      "properties": {
+        "startCharacter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000000
+        },
+        "endCharacter": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000000
+        }
+      }
+    },
+    "alignmentSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timingSegmentId", "narrationUnitIds", "spokenTextSpan"],
+      "properties": {
+        "timingSegmentId": {
+          "type": "string",
+          "pattern": "^narration_timing_[A-Za-z0-9_-]{1,128}$",
+          "maxLength": 145
+        },
+        "narrationUnitIds": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 50000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^narration_unit_[A-Za-z0-9_-]{1,128}$",
+            "maxLength": 143
+          }
+        },
+        "spokenTextSpan": { "$ref": "#/$defs/characterSpan" },
+        "sourceSpan": { "$ref": "#/$defs/characterSpan" }
+      }
+    }
+  }
+}

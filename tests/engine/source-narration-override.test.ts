@@ -309,9 +309,22 @@ test("narration saves reject stale inputs and mark the related Episode for atten
   manifest.episodes.push({
     id: "episode_narration_guard",
     sourceId: source.id,
-    relativePath: "episodes/episode_narration_guard",
+    relativePath:
+      `episodes/episode_narration_guard/episode.${"1".repeat(64)}.json`,
+    episodeSha256: "1".repeat(64),
+    timelinePath:
+      `episodes/episode_narration_guard/timeline.${"2".repeat(64)}.json`,
+    timelineSha256: "2".repeat(64),
+    srtPath:
+      `episodes/episode_narration_guard/subtitles.${"3".repeat(64)}.srt`,
+    srtSha256: "3".repeat(64),
     ordinal: 1,
     status: "ready",
+    actualDurationFrames: 9_000,
+    manualPaddingFrames: 0,
+    sourceStartFrame: 0,
+    sourceEndFrame: 9_000,
+    timelineRevision: 1,
   });
   await writeFile(
     manifestPath,
@@ -361,13 +374,16 @@ test("narration saves reject stale inputs and mark the related Episode for atten
   const savedManifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
     episodes: Array<{ id: string; status: string }>;
   };
-  expect(savedManifest.episodes).toContainEqual({
-    id: "episode_narration_guard",
-    status: "needs_attention",
-    sourceId: source.id,
-    relativePath: "episodes/episode_narration_guard",
-    ordinal: 1,
-  });
+  expect(savedManifest.episodes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "episode_narration_guard",
+        status: "needs_attention",
+        sourceId: source.id,
+        ordinal: 1,
+      }),
+    ]),
+  );
   await expect(
     engine.execute({
       type: "source.narration.save",

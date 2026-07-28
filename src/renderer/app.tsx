@@ -56,6 +56,11 @@ import {
 } from "./character-design-workspace";
 import { useCharacterDesignWorkspace } from "./character-design-workspace-controller";
 import {
+  EpisodeSubtitleInspector,
+  EpisodeTimelineWorkspace,
+} from "./episode-timeline-workspace";
+import { useEpisodeTimelineWorkspace } from "./episode-timeline-workspace-controller";
+import {
   canReuseNarrationInvalidationConfirmation,
   currentNarrationProjectRevision,
   runDesktopCommandWithNarrationConfirmation,
@@ -2490,7 +2495,7 @@ function ProjectWorkspace({
 }: ProjectWorkspaceProps) {
   const [selectedStage, setSelectedStage] = useState<StageKey>("stage.script");
   const [workspaceView, setWorkspaceView] = useState<
-    "stage" | "characters" | "settings"
+    "stage" | "episodes" | "characters" | "settings"
   >("stage");
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState<number>(
@@ -2515,6 +2520,13 @@ function ProjectWorkspace({
     selectedSource: scriptWorkspace.selectedSource,
     onProjectStateChanged: async () => {
       await scriptWorkspace.reloadSources();
+    },
+  });
+  const episodeWorkspace = useEpisodeTimelineWorkspace({
+    projectRevision: scriptWorkspace.projectRevision,
+    selectedSource: scriptWorkspace.selectedSource,
+    onProjectStateChanged: async () => {
+      return scriptWorkspace.refreshProjectSources();
     },
   });
   const ratioLabel =
@@ -2592,7 +2604,19 @@ function ProjectWorkspace({
             >
               {text("project.current")}
             </li>
-            <li>{text("project.episodes")}</li>
+            <li
+              className={`project-navigation-action${
+                workspaceView === "episodes" ? " is-current" : ""
+              }`}
+            >
+              <button
+                type="button"
+                aria-current={workspaceView === "episodes" ? "page" : undefined}
+                onClick={() => setWorkspaceView("episodes")}
+              >
+                {text("project.episodes")}
+              </button>
+            </li>
             <li
               className={`project-navigation-action${
                 workspaceView === "characters" ? " is-current" : ""
@@ -2676,6 +2700,29 @@ function ProjectWorkspace({
                 characterWorkspace.retryReferencePreviews
               }
               onSelectIdentity={characterWorkspace.selectIdentity}
+            />
+          ) : workspaceView === "episodes" ? (
+            <EpisodeTimelineWorkspace
+              sourceOptions={scriptWorkspace.sources.map((source) => ({
+                id: source.id,
+                label: source.originalFilename,
+              }))}
+              selectedSourceId={scriptWorkspace.selectedSourceId}
+              index={episodeWorkspace.index}
+              review={episodeWorkspace.review}
+              selectedEpisodeId={episodeWorkspace.selectedEpisodeId}
+              selectedSubtitleId={episodeWorkspace.selectedSubtitleId}
+              loading={episodeWorkspace.loading}
+              reviewLoading={episodeWorkspace.reviewLoading}
+              running={episodeWorkspace.running}
+              saving={episodeWorkspace.saving}
+              problemCode={episodeWorkspace.problemCode}
+              problemContext={episodeWorkspace.problemContext}
+              onSelectSource={scriptWorkspace.selectSource}
+              onSelectEpisode={episodeWorkspace.selectEpisode}
+              onSelectSubtitle={episodeWorkspace.selectSubtitle}
+              onGenerate={() => void episodeWorkspace.run()}
+              onReload={() => void episodeWorkspace.reload()}
             />
           ) : selectedStage === "stage.script" ? (
             <ScriptWorkspaceView
@@ -2784,6 +2831,8 @@ function ProjectWorkspace({
                 {text(
                   workspaceView === "characters"
                     ? "characters.inspector.eyebrow"
+                    : workspaceView === "episodes"
+                      ? "episode.inspector.eyebrow"
                     : workspaceView === "stage" &&
                         selectedStage === "stage.script"
                       ? "script.analysis.result"
@@ -2793,6 +2842,8 @@ function ProjectWorkspace({
               <h2>
                 {workspaceView === "characters"
                   ? text("characters.inspector.title")
+                  : workspaceView === "episodes"
+                    ? text("episode.inspector.title")
                   : workspaceView === "stage" &&
                       selectedStage === "stage.script"
                     ? (scriptWorkspace.selectedSource?.originalFilename ??
@@ -2842,6 +2893,29 @@ function ProjectWorkspace({
               snapshot={characterWorkspace.snapshot}
               selectedIdentity={characterWorkspace.selectedIdentity}
               invalidation={characterWorkspace.invalidation}
+            />
+          ) : workspaceView === "episodes" ? (
+            <EpisodeSubtitleInspector
+              review={episodeWorkspace.review}
+              selectedSubtitleId={episodeWorkspace.selectedSubtitleId}
+              draft={episodeWorkspace.subtitleDraft}
+              editable={episodeWorkspace.subtitleEditable}
+              saving={episodeWorkspace.saving}
+              problemCode={episodeWorkspace.subtitleProblemCode}
+              draftProblem={episodeWorkspace.subtitleDraftProblem}
+              onChangeDraft={episodeWorkspace.changeSubtitleDraft}
+              onSave={() => void episodeWorkspace.saveSubtitle()}
+              onEditSpokenText={() => {
+                const sourceId = episodeWorkspace.review?.episode.sourceId;
+                if (
+                  sourceId !== undefined &&
+                  sourceId !== scriptWorkspace.selectedSourceId
+                ) {
+                  scriptWorkspace.selectSource(sourceId);
+                }
+                setSelectedStage("stage.script");
+                setWorkspaceView("stage");
+              }}
             />
           ) : workspaceView === "stage" && selectedStage === "stage.script" ? (
             <ScriptInspectorView
