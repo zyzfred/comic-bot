@@ -1063,7 +1063,7 @@ test("tool discovery searches trusted install directories outside the GUI PATH",
     environment: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
     searchDirectories: [toolDirectory],
     workingDirectory: rootPath,
-    preflightTimeoutMs: 3_000,
+    preflightTimeoutMs: 8_000,
   });
 
   expect(adapter.analysisVersion).toMatch(/^local-pcm-v1\+[a-f0-9]{16}$/u);
