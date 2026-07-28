@@ -1,0 +1,738 @@
+.rhythm-workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 18px;
+}
+
+.rhythm-audio-player {
+  width: min(440px, calc(100% - 8px));
+  height: 30px;
+  flex: 0 0 auto;
+  margin: 10px 4px 0;
+  color-scheme: dark;
+}
+
+.rhythm-workspace-header {
+  min-height: 78px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 4px 4px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rhythm-workspace-header h2,
+.rhythm-workspace-grid h3 {
+  margin: 0;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+}
+
+.rhythm-workspace-header h2 {
+  font-size: 22px;
+}
+
+.rhythm-workspace-header > div:first-child > p:last-child {
+  max-width: 560px;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.rhythm-header-actions {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+}
+
+.rhythm-episode-picker {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.rhythm-episode-picker select {
+  min-width: 106px;
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 5px 26px 5px 8px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.rhythm-setup-state {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 4px 0;
+  border: 1px solid color-mix(in srgb, var(--warning) 48%, var(--line));
+  border-radius: 8px;
+  padding: 11px 12px;
+  background: color-mix(in srgb, var(--warning) 7%, var(--surface));
+}
+
+.rhythm-setup-state.is-problem {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  background: color-mix(in srgb, var(--danger) 6%, var(--surface));
+}
+
+.rhythm-setup-state > span {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--warning);
+  border-radius: 50%;
+  color: var(--warning);
+  font-size: 18px;
+}
+
+.rhythm-setup-state.is-problem > span {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.rhythm-setup-state strong,
+.rhythm-setup-state p {
+  display: block;
+  margin: 0;
+}
+
+.rhythm-setup-state p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.rhythm-loading {
+  display: grid;
+  place-content: center;
+  min-height: 280px;
+  margin: 0;
+  color: var(--active);
+  font-size: 11px;
+}
+
+.rhythm-workspace-grid {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 188px minmax(360px, 1fr);
+  overflow: hidden;
+}
+
+.rhythm-workspace-grid.has-inspector {
+  grid-template-columns: 188px minmax(360px, 1fr) 244px;
+}
+
+.rhythm-library,
+.rhythm-inline-inspector {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 17px 14px 0 4px;
+}
+
+.rhythm-library {
+  border-right: 1px solid var(--line);
+}
+
+.rhythm-library header,
+.rhythm-timeline header,
+.rhythm-clips header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rhythm-library h3,
+.rhythm-timeline h3,
+.rhythm-clips h3 {
+  font-size: 14px;
+}
+
+.rhythm-empty-state {
+  display: grid;
+  gap: 9px;
+  justify-items: start;
+  margin-top: 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  padding: 15px;
+  background: color-mix(in srgb, var(--surface-secondary) 58%, transparent);
+}
+
+.rhythm-empty-state p,
+.rhythm-clips-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.rhythm-rough-mix {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  border: 1px solid color-mix(in srgb, var(--active) 42%, var(--line));
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: color-mix(in srgb, var(--active) 7%, var(--surface));
+}
+
+.rhythm-rough-mix strong,
+.rhythm-rough-mix small {
+  display: block;
+}
+
+.rhythm-rough-mix strong {
+  font-size: 10px;
+}
+
+.rhythm-rough-mix small {
+  margin-top: 3px;
+  color: var(--muted);
+  font: 8px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.rhythm-track-list,
+.rhythm-clip-list {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rhythm-track-list {
+  display: grid;
+  gap: 7px;
+}
+
+.rhythm-track-list li {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--surface-secondary);
+}
+
+.rhythm-track-list strong,
+.rhythm-track-list small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rhythm-track-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.rhythm-track-list strong {
+  font-size: 12px;
+}
+
+.rhythm-track-list small {
+  margin-top: 3px;
+  color: var(--muted);
+  font: 9px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.rhythm-audition-button {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text);
+  background: transparent;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.rhythm-audition-button[aria-pressed="true"] {
+  border-color: var(--active);
+  color: var(--active);
+}
+
+.rhythm-editor {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(230px, 1fr) minmax(150px, 0.66fr);
+  overflow: hidden;
+  padding: 17px 18px 0;
+}
+
+.rhythm-timeline,
+.rhythm-clips {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.rhythm-timeline {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 18px;
+}
+
+.rhythm-timeline header > span {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 8px;
+  color: var(--muted);
+  font: 9px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.rhythm-layer-labels {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 20px;
+  color: var(--muted);
+  font: 8px ui-monospace, "SFMono-Regular", Menlo, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.rhythm-layers {
+  display: grid;
+  gap: 1px;
+  min-height: 164px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0,
+      transparent calc(12.5% - 1px),
+      var(--line) calc(12.5% - 1px),
+      var(--line) 12.5%
+    ),
+    var(--surface-secondary);
+}
+
+.rhythm-track-lane,
+.rhythm-narration-lane {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  min-width: 0;
+  background: color-mix(in srgb, var(--surface-secondary) 94%, transparent);
+}
+
+.rhythm-track-lane + .rhythm-track-lane,
+.rhythm-narration-lane {
+  border-top: 1px solid var(--line);
+}
+
+.rhythm-track-lane.is-selected {
+  background: color-mix(in srgb, var(--active) 5%, var(--surface-secondary));
+}
+
+.rhythm-track-lane-header {
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  padding: 10px;
+}
+
+.rhythm-track-lane-header button {
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: 10px;
+  font-weight: 650;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rhythm-track-lane-header button[aria-pressed="true"] {
+  color: var(--active);
+}
+
+.rhythm-track-lane-header span {
+  color: var(--muted);
+  font: 8px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.rhythm-track-lane-canvas,
+.rhythm-narration-canvas {
+  position: relative;
+  min-width: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent calc(12.5% - 1px),
+    var(--line) calc(12.5% - 1px),
+    var(--line) 12.5%
+  );
+}
+
+.rhythm-track-lane-canvas {
+  min-height: 112px;
+  overflow: hidden;
+}
+
+.rhythm-clip-window {
+  position: absolute;
+  inset-block: 6px;
+  border: 1px solid color-mix(in srgb, var(--active) 42%, var(--line));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--active) 6%, transparent);
+}
+
+.rhythm-fade-region {
+  position: absolute;
+  inset-block: 6px;
+  z-index: 1;
+  min-width: 2px;
+  opacity: 0.36;
+  background: var(--active);
+  pointer-events: none;
+}
+
+.rhythm-fade-region.is-fade-in {
+  clip-path: polygon(0 100%, 100% 0, 100% 100%);
+}
+
+.rhythm-fade-region.is-fade-out {
+  clip-path: polygon(0 0, 100% 100%, 0 100%);
+}
+
+.rhythm-waveform-layer,
+.rhythm-section-layer,
+.rhythm-beat-layer,
+.rhythm-narration-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.rhythm-waveform-layer {
+  top: 12px;
+  height: 58px;
+  display: flex;
+  align-items: center;
+}
+
+.rhythm-waveform-layer::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: var(--line);
+}
+
+.rhythm-waveform-layer i {
+  position: absolute;
+  top: 50%;
+  min-width: 1px;
+  height: max(2px, calc(var(--rhythm-waveform-amplitude) * 100%));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 34%, transparent);
+  transform: translateY(-50%);
+}
+
+.rhythm-section-layer {
+  top: 78px;
+  height: 26px;
+}
+
+.rhythm-section-layer span {
+  position: absolute;
+  height: 22px;
+  overflow: hidden;
+  border-left: 1px solid var(--line-strong);
+  padding: 5px 6px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.rhythm-section-layer span[data-energy-level="low"] {
+  border-left-color: color-mix(in srgb, var(--active) 34%, var(--line));
+  background: color-mix(in srgb, var(--active) 7%, transparent);
+}
+
+.rhythm-section-layer span[data-energy-level="medium"] {
+  border-left-color: color-mix(in srgb, var(--active) 62%, var(--line));
+  background: color-mix(in srgb, var(--active) 13%, transparent);
+}
+
+.rhythm-section-layer span[data-energy-level="high"] {
+  border-left-color: var(--active);
+  background: color-mix(in srgb, var(--active) 20%, transparent);
+  color: var(--text);
+}
+
+.rhythm-beat-layer {
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.rhythm-beat-layer i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--text) 25%, transparent);
+}
+
+.rhythm-beat-layer i.is-downbeat {
+  width: 2px;
+  background: var(--active);
+}
+
+.rhythm-narration-layer {
+  inset-block: 6px;
+}
+
+.rhythm-narration-lane > strong {
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--line);
+  padding: 10px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.rhythm-narration-canvas {
+  min-height: 48px;
+}
+
+.rhythm-narration-layer span {
+  position: absolute;
+  height: 32px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--active) 54%, var(--line));
+  border-radius: 5px;
+  padding: 7px 8px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--active) 14%, var(--surface));
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rhythm-clips {
+  padding-top: 17px;
+}
+
+.rhythm-clips-empty {
+  margin-top: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.rhythm-clip-list {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 18px;
+}
+
+.rhythm-clip-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-secondary);
+}
+
+.rhythm-clip-list li.is-selected {
+  border-color: var(--active);
+  box-shadow: inset 3px 0 0 var(--active);
+}
+
+.rhythm-clip-select {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 9px;
+  border: 0;
+  padding: 10px 11px;
+  color: var(--text);
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+}
+
+.rhythm-clip-select span {
+  color: var(--muted);
+  font: 9px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.rhythm-clip-select strong {
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rhythm-clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 7px;
+}
+
+.rhythm-clip-actions button {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 7px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.rhythm-clip-actions button:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.rhythm-inline-inspector {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+
+.rhythm-inspector-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.rhythm-inspector-form {
+  display: grid;
+  gap: 14px;
+  padding-bottom: 18px;
+}
+
+.rhythm-inspector-identity h3 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rhythm-inspector-form fieldset {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 13px 0 0;
+}
+
+.rhythm-inspector-form legend {
+  padding: 0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rhythm-inspector-form fieldset > p {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.rhythm-control-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rhythm-frame-control,
+.rhythm-inline-control {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.rhythm-frame-control > span:last-child,
+.rhythm-inline-control {
+  position: relative;
+}
+
+.rhythm-frame-control input,
+.rhythm-inline-control input {
+  width: 100%;
+  min-height: 30px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 5px 30px 5px 8px;
+  color: var(--text);
+  background: var(--surface-secondary);
+  font: 10px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.rhythm-frame-control small,
+.rhythm-inline-control small {
+  position: absolute;
+  right: 7px;
+  bottom: 8px;
+  color: var(--muted);
+  font: 8px ui-monospace, "SFMono-Regular", Menlo, monospace;
+  pointer-events: none;
+}
+
+.rhythm-check-control {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+}
+
+.rhythm-check-control input {
+  accent-color: var(--text);
+}
+
+@media (max-width: 1320px) {
+  .rhythm-workspace-grid.has-inspector {
+    grid-template-columns: 170px minmax(340px, 1fr) 220px;
+  }
+
+  .rhythm-editor {
+    padding-inline: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rhythm-audition-button,
+  .rhythm-clip-list li {
+    transition: none;
+  }
+}

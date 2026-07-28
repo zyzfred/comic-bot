@@ -2146,8 +2146,10 @@ test("changing reconciled P70 outputs stales its Episode downstream and clears i
         executor: "local",
         resourceClass: "audio",
         inputHashes: {
+          analysis_version_sha256: "1".repeat(64),
+          narration_master_sha256: "9".repeat(64),
           timeline_sha256: "7".repeat(64),
-          srt_sha256: "8".repeat(64),
+          track_set_sha256: "3".repeat(64),
         },
         cacheKey: "downstream-cache",
         outputs: [

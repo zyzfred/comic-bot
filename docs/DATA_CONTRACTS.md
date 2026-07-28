@@ -39,8 +39,10 @@ ProjectName.staticcomic/
 │       ├── timeline.<sha256>.json
 │       ├── subtitles.<sha256>[.recovery-<uuid>].srt
 │       ├── bgm/
-│       │   ├── beat-map.json
-│       │   └── rough-mix.wav
+│       │   ├── assets/
+│       │   │   └── artifact_bgm_<sha256>.<mp3|wav|flac>
+│       │   ├── beat-map.<sha256>.json
+│       │   └── rough-mix.<sha256>[.recovery-<uuid>].wav
 │       ├── images/
 │       │   └── shot_<id>/
 │       │       ├── candidate_01.png
@@ -80,10 +82,12 @@ flowchart LR
     E --> N["Narration Master"]
     N --> A50["Narration Alignment"]
     A50 --> EP["Episode slices"]
-    EP --> T["Timeline"]
+    EP --> T["Base Timeline (P70)"]
     T --> SRT["SRT"]
+    T --> BM["Beat Map + BGM plan (P80)"]
+    BM --> MIX["Rough mix (P90)"]
     T --> SB["Storyboard Shots"]
-    T --> MIX["BGM mix"]
+    BM --> SB
     SB --> IMG["Candidate Images"]
     IMG --> SEL["Selections"]
     T --> R["Render"]
@@ -96,7 +100,7 @@ flowchart LR
 - Saving a narration override changes the effective spoken text without mutating the immutable Agent analysis. It invalidates narration and every transitive descendant; related Episodes become `needs_attention`.
 - A voice or pause edit invalidates the Narration Master and every transitive descendant.
 - A subtitle display-text or frame-boundary edit creates a new immutable Timeline revision and derived SRT, then invalidates render descendants; it never mutates or invalidates the locked narration. Editing spoken text follows the narration invalidation path instead.
-- A BGM selection edit invalidates Beat Map, rough mix, Storyboard Shots that snapped to beats, Timeline compilation, and render.
+- A BGM selection edit invalidates Beat Map, rough mix, Storyboard Shots that snapped to beats, final Timeline compilation, and render. It never changes the locked Narration Master or P70 base Timeline duration.
 - A Character Design or prompt edit invalidates only affected image jobs, selections, and renders.
 - A Candidate Image selection edit invalidates only affected render nodes.
 - A Primary Aspect Ratio is immutable. A different ratio requires a new Project.
@@ -180,7 +184,17 @@ flowchart LR
 - A preview projection carries the exact normalized voice, preferred/effective rate, pauses, and pronunciation dictionary that produced it. Renderer state presents preview audio only while those settings still match, so a Project refresh cannot relabel stale audio with newly edited settings.
 - Changing effective spoken text, the Source Script, voice, pauses, or rate after lock requires explicit confirmation. For settings, confirmation immediately runs a revision-bound domain command before the new Renderer settings are accepted. The command atomically removes the active master reference, marks related Episodes `needs_attention`, and stales transitive DAG dependants; failure rolls the manifest back and retains both the previous settings and authority. Immutable historical bytes remain available for audit.
 
-## 9. Migration
+## 9. BGM analysis and rough-mix authority
+
+- P80 verifies and copies each explicitly imported MP3, WAV, or FLAC track into the Episode as `artifact_bgm_<audio-sha256>.<ext>`. The immutable Beat Map binds the exact P70 Timeline SHA-256, locked Narration Master SHA-256, analysis version, track set, ordered beats, energy sections, loudness, a uniformly spaced 2–512-point normalized RMS waveform envelope, bounded snap tolerance, and complete editable mix plan.
+- A Beat Map contains at most 32 tracks, 100,000 beats and 10,000 energy sections per track, and 128 clips. Track and clip IDs, content hashes, relative paths, frame ranges, fades, loop duration, section coverage, and media metadata are revalidated on every read; unknown or oversized values fail closed.
+- P90 renders only against that verified lineage. It consumes the Episode's exact half-open Narration Master slice, applies trim/loop/crossfade/gain and speech ducking, and writes a 48 kHz stereo PCM WAV whose duration equals the P70 Timeline. Neither beat snapping nor rough mixing may move, stretch, or rewrite narration frames.
+- A missing, checksum-mismatched, or WAV-metadata-invalid rough mix is a damaged derived artifact, not a loss of P80 authority. Reads return the verified Beat Map and editable plan with `roughMix: null` plus retryable `bgm.mix_invalid`; reopen keeps P80 succeeded and resets P90 to a fresh ready attempt. Regeneration never overwrites or removes the damaged immutable path. When identical output bytes reuse its SHA-256, P90 publishes `rough-mix.<sha256>.recovery-<uuid>.wav` and atomically moves `project.json` authority to that verified recovery artifact. If that recovery artifact later disappears or fails verification while the standard CAS remains damaged, the next regeneration publishes a new recovery UUID rather than retrying the bad standard path.
+- Local P90 admits at most 50,000 speech ranges, 256 Mi scheduled clip-sample work units across its two mix passes, a 512 MiB streamed rough-mix output, and a conservatively estimated 512 MiB aggregate canonical-PCM working set for the Narration Master plus referenced tracks. The estimates include loop-expanded clip duration plus both input-container and 48 kHz stereo decode peaks for WAV, MP3, and FLAC and are checked before reading track bytes; exceeding any limit fails nonretryably as `bgm.resource_limit`, preserves the editable plan, and asks the user to reduce tracks or shorten the Episode.
+- Main projects content-addressed tracks as bounded `bgm_track_nn` IDs. Renderer plan and audition requests use only those IDs; Main resolves them against the current Project and Timeline revisions before the Engine can save or grant media access. Renderer receives no BGM Project path, media checksum, or content-addressed artifact ID.
+- A P80/P90 crash reopens as a retryable `bgm.analysis_interrupted` or `bgm.rough_mix_interrupted` problem. Missing local tools persist a `waiting_for_user` state with actionable Chinese setup copy; no successful artifact is fabricated.
+
+## 10. Migration
 
 The Project Store owns migrations. Opening a newer unsupported schema is read-only and shows a clear upgrade requirement. Opening an older supported schema creates a backup of the affected document, migrates into a temporary file, validates the new version, and then atomically replaces it. Provider Adapters never migrate domain documents.
 

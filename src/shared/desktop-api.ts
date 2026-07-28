@@ -41,6 +41,7 @@ import type {
   ProjectEpisodeIndexSnapshot,
   SaveEpisodeSubtitleInput,
 } from "./episode-timeline-api";
+import type { BgmMediaType, BgmTrackAnalysis } from "./bgm-contract";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 export type {
@@ -60,6 +61,12 @@ export const desktopChannels = {
   episodeTimelineReview: "episode.timeline-review",
   sourceEpisodeTimelinesRun: "source.episode-timelines-run",
   episodeSubtitleSave: "episode.subtitle-save",
+  episodeBgm: "episode.bgm",
+  chooseAndImportEpisodeBgm: "episode.bgm.choose-and-import",
+  episodeBgmPlanSave: "episode.bgm.plan-save",
+  episodeBgmRoughMixGenerate: "episode.bgm.rough-mix-generate",
+  episodeBgmAudio: "episode.bgm.audio",
+  episodeBgmAudioRelease: "episode.bgm.audio-release",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -102,7 +109,7 @@ export interface DesktopProblem {
 }
 
 export type DesktopResult<T> =
-  | { ok: true; value: T }
+  | { ok: true; value: T; notice?: DesktopProblem }
   | { ok: false; problem: DesktopProblem };
 
 export interface CreateProjectRequest {
@@ -130,6 +137,88 @@ export interface SaveSourceNarrationRequest {
 
 export interface EpisodeTimelineReviewRequest {
   episodeId: string;
+}
+
+export interface EpisodeBgmRequest {
+  episodeId: string;
+}
+
+export interface ImportEpisodeBgmRequest extends EpisodeBgmRequest {
+  expectedProjectRevision: string;
+  expectedTimelineRevision: number;
+}
+
+export interface EpisodeBgmWorkspaceTrack extends BgmTrackAnalysis {
+  trackId: string;
+  originalFilename: string;
+  mediaType: BgmMediaType;
+}
+
+export interface EpisodeBgmWorkspaceClip {
+  id: string;
+  trackId: string;
+  timelineStartFrame: number;
+  timelineEndFrame: number;
+  sourceStartFrame: number;
+  sourceEndFrame: number;
+  gainDb: number;
+  loop: boolean;
+  fadeInFrames?: number;
+  fadeOutFrames?: number;
+}
+
+export interface EpisodeBgmMixPlan {
+  snapToleranceFrames: number;
+  ducking: {
+    enabled: true;
+    targetGainDb: number;
+    attackFrames: number;
+    releaseFrames: number;
+  };
+  clips: EpisodeBgmWorkspaceClip[];
+}
+
+export interface EpisodeBgmWorkspaceSnapshot {
+  projectRevision: string;
+  timelineRevision: number;
+  episodeId: string;
+  status: "empty" | "selected" | "ready";
+  fps: 30;
+  snapToleranceFrames: number;
+  ducking: EpisodeBgmMixPlan["ducking"];
+  tracks: EpisodeBgmWorkspaceTrack[];
+  clips: EpisodeBgmWorkspaceClip[];
+  roughMix: null | {
+    mediaType: "audio/wav";
+    durationFrames: number;
+    sampleRateHz: number;
+    channels: number;
+    integratedLoudnessLufs: number;
+  };
+  problem: null | { code: string; retryable: boolean };
+}
+
+export interface SaveEpisodeBgmPlanRequest extends ImportEpisodeBgmRequest {
+  plan: EpisodeBgmMixPlan;
+}
+
+export interface GenerateEpisodeBgmRoughMixRequest
+  extends ImportEpisodeBgmRequest {
+  snapToleranceFrames: number;
+}
+
+export interface EpisodeBgmAudioRequest extends ImportEpisodeBgmRequest {
+  target: { kind: "track"; trackId: string } | { kind: "rough_mix" };
+}
+
+export interface EpisodeBgmAudio {
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  playbackUrl: string;
+  byteLength: number;
+}
+
+export interface ReleaseEpisodeBgmAudioRequest {
+  playbackUrl: string;
 }
 
 export interface RunEpisodeTimelinesRequest {
@@ -286,6 +375,24 @@ export interface StaticComicDesktopApi {
   saveEpisodeSubtitle(
     request: SaveEpisodeSubtitleInput
   ): Promise<DesktopResult<EpisodeTimelineReviewSnapshot>>;
+  getEpisodeBgm(
+    request: EpisodeBgmRequest
+  ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
+  chooseAndImportEpisodeBgm(
+    request: ImportEpisodeBgmRequest
+  ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot | null>>;
+  saveEpisodeBgmPlan(
+    request: SaveEpisodeBgmPlanRequest
+  ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
+  generateEpisodeBgmRoughMix(
+    request: GenerateEpisodeBgmRoughMixRequest
+  ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
+  getEpisodeBgmAudio(
+    request: EpisodeBgmAudioRequest
+  ): Promise<DesktopResult<EpisodeBgmAudio>>;
+  releaseEpisodeBgmAudio(
+    request: ReleaseEpisodeBgmAudioRequest
+  ): Promise<DesktopResult<null>>;
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;

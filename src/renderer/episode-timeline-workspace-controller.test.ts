@@ -8,6 +8,7 @@ import type { StaticComicDesktopApi } from "../shared/desktop-api";
 import {
   episodeTimelineIndexAfterSubtitleSave,
   episodeTimelineReviewAfterSubtitleSave,
+  retainEpisodeReviewWhileRefreshing,
   clearEpisodeSubtitleDraft,
   episodeSubtitleDraftFor,
   runEpisodeTimelineCompilation,
@@ -18,6 +19,23 @@ import {
 
 const projectRevision = "a".repeat(64);
 const sourceSha256 = "b".repeat(64);
+
+test("同一分集刷新期间保留旧 review，切换分集时才清空", () => {
+  const review = reviewFixture({
+    episodeId: "episode_refresh",
+    subtitleId: "subtitle_refresh",
+    displayText: "刷新中的字幕",
+  });
+
+  expect(retainEpisodeReviewWhileRefreshing(
+    review,
+    "episode_refresh",
+  )).toBe(review);
+  expect(retainEpisodeReviewWhileRefreshing(
+    review,
+    "episode_next",
+  )).toBeNull();
+});
 
 test("generation is anchored to the current project revision and Source hash", async () => {
   const value: ProjectEpisodeIndexSnapshot = {

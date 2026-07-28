@@ -9,9 +9,10 @@ import {
 } from "node:fs/promises";
 import { constants } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 import type { CliKind } from "../shared/settings-contract";
+import { executableSearchDirectories } from "../node/executable-search-paths";
 import { runBoundedProcessProbe } from "./bounded-process-probe";
 
 const versionTimeoutMs = 5_000;
@@ -217,19 +218,13 @@ function candidatePaths(
   kind: CliKind,
   options: CliDiscoveryOptions
 ): string[] {
-  const pathDirectories = options.pathValue
-    .split(delimiter)
-    .filter((path) => path.length > 0 && isAbsolute(path));
-  const fixedDirectories = [
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    "/usr/bin",
-    "/bin"
-  ];
-  if (kind === "kimi") {
-    fixedDirectories.unshift(join(options.homePath, ".kimi-code", "bin"));
-  }
-  return [...new Set([...pathDirectories, ...fixedDirectories])].map(
+  const additionalDirectories = kind === "kimi"
+    ? [join(options.homePath, ".kimi-code", "bin")]
+    : [];
+  return executableSearchDirectories(
+    options.pathValue,
+    additionalDirectories
+  ).map(
     (directory) => resolve(directory, kind)
   );
 }
@@ -264,13 +259,7 @@ function discoveryEnvironment(
 ): NodeJS.ProcessEnv {
   const safeDirectories = [
     dirname(executable),
-    ...options.pathValue
-      .split(delimiter)
-      .filter((path) => path.length > 0 && isAbsolute(path)),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    "/usr/bin",
-    "/bin",
+    ...executableSearchDirectories(options.pathValue),
     "/usr/sbin",
     "/sbin"
   ];

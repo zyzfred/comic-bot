@@ -1,8 +1,10 @@
 import { createProductionEngine } from "./engine/create-production-engine";
 import { RemoteBatchAgentRunner } from "./engine/remote-batch-agent-runner";
 import { RemoteNarrationAdapter } from "./narration/remote-narration-adapter";
+import { LocalBgmAdapter } from "./bgm/local-bgm-adapter";
 import {
   ProductionProblem,
+  type ProductionEngine,
   type ProductionEvent
 } from "./engine/production-engine";
 import type {
@@ -26,14 +28,52 @@ const batchAgentRunner = new RemoteBatchAgentRunner((message) =>
 const narrationAdapter = new RemoteNarrationAdapter((message) =>
   parentPort.postMessage(message)
 );
-const engine = createProductionEngine({
-  agentRunner: batchAgentRunner,
-  narrationAdapter
-});
+let engine: ProductionEngine;
+let bgmAdapter: LocalBgmAdapter | null = null;
 let operationQueue = Promise.resolve();
+let shuttingDown = false;
+let shutdownPromise: Promise<void> | null = null;
+const bgmDiscoveryController = new AbortController();
 const eventSubscriptions = new Map<string, AsyncIterator<ProductionEvent>>();
 
-parentPort.on("message", ({ data }: Electron.MessageEvent) => {
+let initializationPromise: Promise<void> = Promise.resolve();
+parentPort.on("message", receiveParentMessage);
+initializationPromise = initializeProductionUtility();
+void initializationPromise;
+
+async function initializeProductionUtility(): Promise<void> {
+  let discoveredAdapter: LocalBgmAdapter;
+  try {
+    discoveredAdapter = await LocalBgmAdapter.discover({
+      preflightTimeoutMs: 3_000,
+      signal: bgmDiscoveryController.signal
+    });
+  } catch {
+    if (shuttingDown) {
+      return;
+    }
+    // PCM WAV remains available without external tools. Compressed inputs
+    // surface bgm.tools_missing through the persisted P80 setup wait.
+    discoveredAdapter = new LocalBgmAdapter();
+  }
+  if (shuttingDown) {
+    discoveredAdapter.cancel();
+    return;
+  }
+  bgmAdapter = discoveredAdapter;
+  engine = createProductionEngine({
+    agentRunner: batchAgentRunner,
+    narrationAdapter,
+    bgmAdapter
+  });
+  const ready: ProductionUtilityMessage = {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion
+  };
+  parentPort.postMessage(ready);
+}
+
+function receiveParentMessage({ data }: Electron.MessageEvent): void {
   if (!isParentMessage(data)) {
     return;
   }
@@ -47,6 +87,13 @@ parentPort.on("message", ({ data }: Electron.MessageEvent) => {
   }
   if (data.kind === "narration-adapter-response") {
     narrationAdapter.receive(data);
+    return;
+  }
+  if (data.kind === "shutdown") {
+    startShutdown(data.id);
+    return;
+  }
+  if (shuttingDown) {
     return;
   }
   if (data.kind === "narration-adapter-close") {
@@ -72,15 +119,46 @@ parentPort.on("message", ({ data }: Electron.MessageEvent) => {
     () => undefined
   );
   void response.then((message) => parentPort.postMessage(message));
-});
+}
 
-const ready: ProductionUtilityMessage = {
-  kind: "ready",
-  protocolVersion: productionUtilityProtocolVersion
-};
-parentPort.postMessage(ready);
+function startShutdown(id: string): void {
+  shuttingDown = true;
+  bgmDiscoveryController.abort();
+  bgmAdapter?.cancel();
+  shutdownPromise ??= completeShutdown();
+  void shutdownPromise.then(() => {
+    try {
+      parentPort.postMessage({
+        kind: "shutdown-complete",
+        protocolVersion: productionUtilityProtocolVersion,
+        id
+      } satisfies ProductionUtilityMessage);
+    } catch {
+      // Parent exit is the final lifecycle boundary.
+    }
+  });
+}
+
+async function completeShutdown(): Promise<void> {
+  await initializationPromise.catch(() => undefined);
+  bgmAdapter?.cancel();
+  await operationQueue.catch(() => undefined);
+  const cancellations: Promise<unknown>[] = [];
+  for (const iterator of eventSubscriptions.values()) {
+    const cancellation = iterator.return?.();
+    if (cancellation !== undefined) {
+      cancellations.push(Promise.resolve(cancellation));
+    }
+  }
+  eventSubscriptions.clear();
+  await Promise.allSettled(cancellations);
+  batchAgentRunner.close();
+  narrationAdapter.close();
+}
 
 process.once("exit", () => {
+  bgmDiscoveryController.abort();
+  bgmAdapter?.cancel();
   batchAgentRunner.close();
   narrationAdapter.close();
 });
@@ -198,6 +276,9 @@ function isParentMessage(
   }
   if (value.kind === "narration-adapter-close") {
     return true;
+  }
+  if (value.kind === "shutdown") {
+    return "id" in value && typeof value.id === "string";
   }
   if (value.kind === "batch-agent-response") {
     return (

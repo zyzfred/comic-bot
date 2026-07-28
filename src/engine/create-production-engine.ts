@@ -47,6 +47,8 @@ import { NarrationCoordinator } from "./narration-coordinator";
 import { CharacterDesignCoordinator } from "../characters/character-design-coordinator";
 import type { CharacterDesignInvalidationAdapter } from "../characters/character-design-invalidation-adapter";
 import { EpisodeTimelineCoordinator } from "./episode-timeline-coordinator";
+import { BgmCoordinator } from "./bgm-coordinator";
+import type { BgmAdapter } from "../bgm/bgm-adapter";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -55,6 +57,7 @@ export interface CreateProductionEngineOptions {
   narrationPollIntervalMs?: number;
   narrationPreviewTimeoutMs?: number;
   characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter;
+  bgmAdapter?: BgmAdapter;
 }
 
 const scriptAnalysisContractId = "script-analysis/v2";
@@ -65,6 +68,7 @@ class LocalProductionEngine implements ProductionEngine {
   private readonly narrationCoordinator: NarrationCoordinator;
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
   private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
+  private readonly bgmCoordinator: BgmCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
@@ -73,6 +77,7 @@ class LocalProductionEngine implements ProductionEngine {
     narrationPollIntervalMs?: number,
     narrationPreviewTimeoutMs?: number,
     characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter,
+    bgmAdapter?: BgmAdapter,
   ) {
     this.narrationCoordinator = new NarrationCoordinator(projectStore, {
       ...(narrationAdapter === undefined ? {} : { adapter: narrationAdapter }),
@@ -92,6 +97,11 @@ class LocalProductionEngine implements ProductionEngine {
     );
     this.episodeTimelineCoordinator = new EpisodeTimelineCoordinator(
       projectStore,
+      (type, sourceId) => this.emit(type, sourceId),
+    );
+    this.bgmCoordinator = new BgmCoordinator(
+      projectStore,
+      bgmAdapter,
       (type, sourceId) => this.emit(type, sourceId),
     );
   }
@@ -174,6 +184,15 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "episode.subtitle.save":
         await this.episodeTimelineCoordinator.saveSubtitle(command.input);
+        break;
+      case "episode.bgm.import":
+        await this.bgmCoordinator.importTrack(command.input);
+        break;
+      case "episode.bgm.rough_mix.generate":
+        await this.bgmCoordinator.generateRoughMix(command.input);
+        break;
+      case "episode.bgm.plan.save":
+        await this.bgmCoordinator.savePlan(command.input);
         break;
       case "source.import":
         {
@@ -324,6 +343,15 @@ class LocalProductionEngine implements ProductionEngine {
       case "episode.timeline_review":
         return this.episodeTimelineCoordinator.inspectEpisode(
           query.input.episodeId,
+        ) as Promise<QueryResult<Q>>;
+      case "episode.bgm":
+        return this.bgmCoordinator.inspect(
+          query.input.episodeId,
+        ) as Promise<QueryResult<Q>>;
+      case "episode.bgm.audio":
+        return this.bgmCoordinator.inspectAudio(
+          query.input.episodeId,
+          query.input.target,
         ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<
@@ -855,6 +883,7 @@ export function createProductionEngine(
     options.narrationPollIntervalMs,
     options.narrationPreviewTimeoutMs,
     options.characterDesignInvalidationAdapter,
+    options.bgmAdapter,
   );
 }
 

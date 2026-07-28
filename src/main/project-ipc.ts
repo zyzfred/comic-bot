@@ -18,10 +18,17 @@ import type {
   CharacterDesignsRequest,
   CharacterReferenceImage,
   CharacterReferenceImageRequest,
+  DesktopProblem,
   DesktopResult,
+  EpisodeBgmAudio,
+  EpisodeBgmAudioRequest,
+  EpisodeBgmRequest,
+  EpisodeBgmWorkspaceSnapshot,
   EpisodeTimelineReviewRequest,
   ImportSourceScriptRequest,
+  ImportEpisodeBgmRequest,
   GenerateNarrationRequest,
+  GenerateEpisodeBgmRoughMixRequest,
   InvalidateNarrationMasterRequest,
   LockNarrationRequest,
   NarrationDraftAudio,
@@ -30,7 +37,9 @@ import type {
   PronunciationLexiconSnapshot,
   ReplaceSourceScriptRequest,
   ReleaseNarrationAudioRequest,
+  ReleaseEpisodeBgmAudioRequest,
   SaveSourceNarrationRequest,
+  SaveEpisodeBgmPlanRequest,
   RunSourceAnalysisRequest,
   RunSourceAnalysisResult,
   RunCharacterDesignsRequest,
@@ -40,6 +49,10 @@ import type {
   SourceNarrationRequest,
   ImportCharacterReferenceRequest
 } from "../shared/desktop-api";
+import type {
+  BgmBeatMapDocument,
+  EpisodeBgmWorkspaceSnapshot as EngineEpisodeBgmWorkspaceSnapshot,
+} from "../shared/bgm-contract";
 import type {
   EpisodeIndexEntry,
   EpisodeSourceIndexEntry,
@@ -60,6 +73,120 @@ import type { NarrationMediaGrantStore } from "./narration-media-grant-store";
 
 interface RecoverableProductionEngine extends ProductionEngine {
   retryRecovery(): Promise<Awaited<ReturnType<typeof inspectProject>> | null>;
+}
+
+async function replaceOpenProject(
+  engine: ProductionEngine,
+  packagePath: string,
+  onClosed: () => void,
+): Promise<{
+  project: Awaited<ReturnType<typeof inspectProject>>;
+  notice?: DesktopProblem;
+}> {
+  let currentProjectIdentity = null;
+  let currentProjectIdentityInvalid = false;
+  try {
+    currentProjectIdentity = await engine.inspect({
+      type: "project.runtime_identity",
+    });
+  } catch (error) {
+    if (
+      error instanceof ProductionProblem &&
+      error.code === "project.root_changed"
+    ) {
+      currentProjectIdentityInvalid = true;
+    } else if (
+      !(error instanceof ProductionProblem) ||
+      error.code !== "project.not_open"
+    ) {
+      throw error;
+    }
+  }
+  if (currentProjectIdentity !== null || currentProjectIdentityInvalid) {
+    let closeFailure: unknown;
+    try {
+      await engine.execute({
+        type: "project.close",
+        commandId: `command_${randomUUID()}`,
+      });
+    } catch (error) {
+      closeFailure = error;
+    }
+    let revokeFailure: unknown;
+    try {
+      onClosed();
+    } catch (error) {
+      revokeFailure = error;
+    }
+    if (closeFailure !== undefined || revokeFailure !== undefined) {
+      throw new ProductionProblem(
+        "project.session_lost",
+        "The current Project session and its media grants could not be closed reliably.",
+        {
+          cause:
+            closeFailure !== undefined && revokeFailure !== undefined
+              ? new AggregateError([closeFailure, revokeFailure])
+              : (closeFailure ?? revokeFailure),
+        },
+      );
+    }
+  }
+  let selectedProjectOpened = false;
+  try {
+    await engine.execute({
+      type: "project.open",
+      commandId: `command_${randomUUID()}`,
+      input: { packagePath },
+    });
+    selectedProjectOpened = true;
+    return { project: await inspectProject(engine) };
+  } catch (openError) {
+    if (selectedProjectOpened) {
+      try {
+        await engine.execute({
+          type: "project.close",
+          commandId: `command_${randomUUID()}`,
+        });
+      } catch (cleanupError) {
+        throw new ProductionProblem(
+          "project.session_lost",
+          "The selected Project could not be validated or closed.",
+          { cause: new AggregateError([openError, cleanupError]) },
+        );
+      }
+    }
+    if (currentProjectIdentity === null) {
+      if (currentProjectIdentityInvalid) {
+        throw new ProductionProblem(
+          "project.session_lost",
+          "The previous Project identity was invalid and the selected Project could not be opened.",
+          { cause: openError },
+        );
+      }
+      throw openError;
+    }
+    try {
+      await engine.execute({
+        type: "project.open",
+        commandId: `command_${randomUUID()}`,
+        input: {
+          packagePath: currentProjectIdentity.packagePath,
+          expectedRuntimeIdentity: currentProjectIdentity,
+        },
+      });
+      const restoredProject = await inspectProject(engine);
+      return {
+        project: restoredProject,
+        notice: desktopProblem(openError, "project.open_failed"),
+      };
+    } catch (restoreError) {
+      throw new ProductionProblem(
+        "project.session_lost",
+        "The selected Project could not be opened and the previous Project could not be restored.",
+        { cause: new AggregateError([openError, restoreError]) },
+      );
+    }
+  }
 }
 
 export function registerProjectIpc(
@@ -139,13 +266,18 @@ export function registerProjectIpc(
         if (packagePath === null) {
           return { ok: true, value: null };
         }
-        await engine.execute({
-          type: "project.open",
-          commandId: `command_${randomUUID()}`,
-          input: { packagePath }
-        });
-        options.narrationMediaGrants?.revokeAll();
-        return { ok: true, value: await inspectProject(engine) };
+        const replacement = await replaceOpenProject(
+          engine,
+          packagePath,
+          () => options.narrationMediaGrants?.revokeAll(),
+        );
+        return {
+          ok: true,
+          value: replacement.project,
+          ...(replacement.notice === undefined
+            ? {}
+            : { notice: replacement.notice }),
+        };
       } catch (error) {
         return problemResult(error, "project.open_failed");
       }
@@ -268,6 +400,219 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "episode_timeline.review_failed");
       }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgm,
+    async (
+      event,
+      request: EpisodeBgmRequest,
+    ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeBgmRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const workspace = await engine.inspect({
+          type: "episode.bgm",
+          input: request,
+        });
+        return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
+      } catch (error) {
+        return problemResult(error, "bgm.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.chooseAndImportEpisodeBgm,
+    async (
+      event,
+      request: ImportEpisodeBgmRequest,
+    ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot | null>> => {
+      if (!isTrustedMainFrame(event) || !isImportEpisodeBgmRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const sourcePath = await showEpisodeBgmDialog();
+        if (sourcePath === null) {
+          return { ok: true, value: null };
+        }
+        await engine.execute({
+          type: "episode.bgm.import",
+          commandId: `command_${randomUUID()}`,
+          input: { ...request, sourcePath },
+        });
+        const workspace = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
+      } catch (error) {
+        return problemResult(error, "bgm.import_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgmPlanSave,
+    async (
+      event,
+      request: SaveEpisodeBgmPlanRequest,
+    ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isSaveEpisodeBgmPlanRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const authority = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        await engine.execute({
+          type: "episode.bgm.plan.save",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            episodeId: request.episodeId,
+            expectedProjectRevision: request.expectedProjectRevision,
+            expectedTimelineRevision: request.expectedTimelineRevision,
+            plan: resolveEpisodeBgmPlan(request, authority),
+          },
+        });
+        const workspace = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
+      } catch (error) {
+        return problemResult(error, "bgm.plan_save_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgmRoughMixGenerate,
+    async (
+      event,
+      request: GenerateEpisodeBgmRoughMixRequest,
+    ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isGenerateEpisodeBgmRoughMixRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.bgm.rough_mix.generate",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        const workspace = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
+      } catch (error) {
+        return problemResult(error, "bgm.rough_mix_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgmAudio,
+    async (
+      event,
+      request: EpisodeBgmAudioRequest,
+    ): Promise<DesktopResult<EpisodeBgmAudio>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeBgmAudioRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        if (options.narrationMediaGrants === undefined) {
+          throw new Error("Project audio protocol is unavailable.");
+        }
+        const identityBefore = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        const authority = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        const identityBeforeTarget = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        if (!sameRuntimeIdentity(identityBefore, identityBeforeTarget)) {
+          throw new Error("Project identity changed before resolving BGM audio.");
+        }
+        assertEpisodeBgmAudioAuthority(request, authority);
+        const target =
+          request.target.kind === "rough_mix"
+            ? request.target
+            : {
+                kind: "track" as const,
+                artifactId: resolveEpisodeBgmTrackArtifact(
+                  request.target.trackId,
+                  authority,
+                ),
+              };
+        const reference = await engine.inspect({
+          type: "episode.bgm.audio",
+          input: { episodeId: request.episodeId, target },
+        });
+        const identityBeforeGrant = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        const authorityBeforeGrant = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        if (!sameRuntimeIdentity(identityBefore, identityBeforeGrant)) {
+          throw new Error("Project identity changed while granting BGM audio.");
+        }
+        assertEpisodeBgmAudioAuthority(request, authorityBeforeGrant);
+        const playback = await options.narrationMediaGrants.grant({
+          projectIdentity: identityBeforeGrant,
+          relativePath: reference.relativePath,
+          sha256: reference.sha256,
+          mediaType: reference.mediaType,
+        });
+        try {
+          const identityAfterGrant = await engine.inspect({
+            type: "project.runtime_identity",
+          });
+          const authorityAfterGrant = await engine.inspect({
+            type: "episode.bgm",
+            input: { episodeId: request.episodeId },
+          });
+          if (!sameRuntimeIdentity(identityBeforeGrant, identityAfterGrant)) {
+            throw new Error("Project identity changed after granting BGM audio.");
+          }
+          assertEpisodeBgmAudioAuthority(request, authorityAfterGrant);
+          return { ok: true, value: playback };
+        } catch (error) {
+          options.narrationMediaGrants.release(playback.playbackUrl);
+          throw error;
+        }
+      } catch (error) {
+        return problemResult(error, "bgm.audio_unavailable");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgmAudioRelease,
+    async (
+      event,
+      request: ReleaseEpisodeBgmAudioRequest,
+    ): Promise<DesktopResult<null>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isReleaseEpisodeBgmAudioRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      options.narrationMediaGrants?.release(request.playbackUrl);
+      return { ok: true, value: null };
     },
   );
 
@@ -929,6 +1274,338 @@ function isEpisodeTimelineReviewRequest(
     typeof value.episodeId === "string" &&
     episodeIdPattern.test(value.episodeId)
   );
+}
+
+function isEpisodeBgmRequest(value: unknown): value is EpisodeBgmRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isImportEpisodeBgmRequest(
+  value: unknown,
+): value is ImportEpisodeBgmRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedTimelineRevision) &&
+    (value.expectedTimelineRevision as number) >= 1
+  );
+}
+
+function isSaveEpisodeBgmPlanRequest(
+  value: unknown,
+): value is SaveEpisodeBgmPlanRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+      "plan",
+    ]) &&
+    isImportEpisodeBgmRequest({
+      episodeId: value.episodeId,
+      expectedProjectRevision: value.expectedProjectRevision,
+      expectedTimelineRevision: value.expectedTimelineRevision,
+    }) &&
+    isEpisodeBgmMixPlan(value.plan)
+  );
+}
+
+function isGenerateEpisodeBgmRoughMixRequest(
+  value: unknown,
+): value is GenerateEpisodeBgmRoughMixRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+      "snapToleranceFrames",
+    ]) &&
+    isImportEpisodeBgmRequest({
+      episodeId: value.episodeId,
+      expectedProjectRevision: value.expectedProjectRevision,
+      expectedTimelineRevision: value.expectedTimelineRevision,
+    }) &&
+    Number.isSafeInteger(value.snapToleranceFrames) &&
+    (value.snapToleranceFrames as number) >= 0 &&
+    (value.snapToleranceFrames as number) <= 90
+  );
+}
+
+function isEpisodeBgmAudioRequest(
+  value: unknown,
+): value is EpisodeBgmAudioRequest {
+  if (
+    !hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+      "target",
+    ]) ||
+    !isImportEpisodeBgmRequest({
+      episodeId: value.episodeId,
+      expectedProjectRevision: value.expectedProjectRevision,
+      expectedTimelineRevision: value.expectedTimelineRevision,
+    }) ||
+    typeof value.target !== "object" ||
+    value.target === null ||
+    !("kind" in value.target)
+  ) {
+    return false;
+  }
+  const target = value.target;
+  if (target.kind === "rough_mix") {
+    return hasExactObjectKeys(target, ["kind"]);
+  }
+  if (
+    target.kind !== "track" ||
+    !hasExactObjectKeys(target, ["kind", "trackId"]) ||
+    !("trackId" in target)
+  ) {
+    return false;
+  }
+  return (
+    typeof target.trackId === "string" &&
+    bgmWorkspaceTrackIdPattern.test(target.trackId)
+  );
+}
+
+function assertEpisodeBgmAudioAuthority(
+  request: EpisodeBgmAudioRequest,
+  authority: EngineEpisodeBgmWorkspaceSnapshot,
+): void {
+  if (authority.projectRevision !== request.expectedProjectRevision) {
+    throw new ProductionProblem(
+      "project.revision_stale",
+      "The Project changed since the BGM playback request was created.",
+    );
+  }
+  if (authority.timelineRevision !== request.expectedTimelineRevision) {
+    throw new ProductionProblem(
+      "episode.timeline_revision_stale",
+      "The Timeline changed since the BGM playback request was created.",
+    );
+  }
+}
+
+function isReleaseEpisodeBgmAudioRequest(
+  value: unknown,
+): value is ReleaseEpisodeBgmAudioRequest {
+  return (
+    hasExactObjectKeys(value, ["playbackUrl"]) &&
+    typeof value.playbackUrl === "string" &&
+    /^static-comic-media:\/\/audio\/[a-f0-9]{32}$/u.test(value.playbackUrl)
+  );
+}
+
+function isEpisodeBgmMixPlan(
+  value: unknown,
+): value is SaveEpisodeBgmPlanRequest["plan"] {
+  if (
+    !hasExactObjectKeys(value, [
+      "clips",
+      "ducking",
+      "snapToleranceFrames",
+    ]) ||
+    !Number.isSafeInteger(value.snapToleranceFrames) ||
+    (value.snapToleranceFrames as number) < 0 ||
+    (value.snapToleranceFrames as number) > 90 ||
+    !isEpisodeBgmDucking(value.ducking) ||
+    !Array.isArray(value.clips) ||
+    value.clips.length > 128
+  ) {
+    return false;
+  }
+  return value.clips.every(isEpisodeBgmClip);
+}
+
+function isEpisodeBgmDucking(
+  value: unknown,
+): value is SaveEpisodeBgmPlanRequest["plan"]["ducking"] {
+  return (
+    hasExactObjectKeys(value, [
+      "attackFrames",
+      "enabled",
+      "releaseFrames",
+      "targetGainDb",
+    ]) &&
+    value.enabled === true &&
+    isFiniteNumberInRange(value.targetGainDb, -60, 0) &&
+    isNonNegativeSafeInteger(value.attackFrames) &&
+    isNonNegativeSafeInteger(value.releaseFrames)
+  );
+}
+
+function isEpisodeBgmClip(
+  value: unknown,
+): value is SaveEpisodeBgmPlanRequest["plan"]["clips"][number] {
+  if (
+    !hasRequiredAllowedKeys(
+      value,
+      [
+        "gainDb",
+        "id",
+        "loop",
+        "sourceEndFrame",
+        "sourceStartFrame",
+        "timelineEndFrame",
+        "timelineStartFrame",
+        "trackId",
+      ],
+      [
+        "fadeInFrames",
+        "fadeOutFrames",
+        "gainDb",
+        "id",
+        "loop",
+        "sourceEndFrame",
+        "sourceStartFrame",
+        "timelineEndFrame",
+        "timelineStartFrame",
+        "trackId",
+      ],
+    ) ||
+    typeof value.id !== "string" ||
+    !bgmClipIdPattern.test(value.id) ||
+    typeof value.trackId !== "string" ||
+    !bgmWorkspaceTrackIdPattern.test(value.trackId) ||
+    !isNonNegativeSafeInteger(value.timelineStartFrame) ||
+    !isPositiveSafeInteger(value.timelineEndFrame) ||
+    (value.timelineEndFrame as number) <= (value.timelineStartFrame as number) ||
+    !isNonNegativeSafeInteger(value.sourceStartFrame) ||
+    !isPositiveSafeInteger(value.sourceEndFrame) ||
+    (value.sourceEndFrame as number) <= (value.sourceStartFrame as number) ||
+    !isFiniteNumberInRange(value.gainDb, -60, 12) ||
+    typeof value.loop !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    (!Object.hasOwn(value, "fadeInFrames") ||
+      isNonNegativeSafeInteger(value.fadeInFrames)) &&
+    (!Object.hasOwn(value, "fadeOutFrames") ||
+      isNonNegativeSafeInteger(value.fadeOutFrames))
+  );
+}
+
+function isFiniteNumberInRange(
+  value: unknown,
+  minimum: number,
+  maximum: number,
+): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= minimum &&
+    value <= maximum
+  );
+}
+
+function projectEpisodeBgmWorkspace(
+  value: EngineEpisodeBgmWorkspaceSnapshot,
+): EpisodeBgmWorkspaceSnapshot {
+  const trackIdsByArtifact = new Map(
+    value.tracks.map((track, index) => [
+      track.artifactId,
+      episodeBgmTrackId(index),
+    ]),
+  );
+  return {
+    projectRevision: value.projectRevision,
+    timelineRevision: value.timelineRevision,
+    episodeId: value.episodeId,
+    status: value.status,
+    fps: value.fps,
+    snapToleranceFrames: value.snapToleranceFrames,
+    ducking: { ...value.ducking },
+    tracks: value.tracks.map((track, index) => ({
+      trackId: episodeBgmTrackId(index),
+      originalFilename: track.originalFilename,
+      mediaType: track.mediaType,
+      durationFrames: track.durationFrames,
+      sampleRateHz: track.sampleRateHz,
+      channels: track.channels,
+      bpm: track.bpm,
+      integratedLoudnessLufs: track.integratedLoudnessLufs,
+      waveform: track.waveform.slice(),
+      beats: track.beats.map((beat) => ({ ...beat })),
+      sections: track.sections.map((section) => ({ ...section })),
+    })),
+    clips: value.clips.map(({ artifactId, ...clip }) => {
+      const trackId = trackIdsByArtifact.get(artifactId);
+      if (trackId === undefined) {
+        throw new Error("BGM clip references an unknown track.");
+      }
+      return { ...clip, trackId };
+    }),
+    roughMix:
+      value.roughMix === null
+        ? null
+        : {
+            mediaType: value.roughMix.mediaType,
+            durationFrames: value.roughMix.durationFrames,
+            sampleRateHz: value.roughMix.sampleRateHz,
+            channels: value.roughMix.channels,
+            integratedLoudnessLufs: value.roughMix.integratedLoudnessLufs,
+          },
+    problem: value.problem === null ? null : { ...value.problem },
+  };
+}
+
+function episodeBgmTrackId(index: number): string {
+  return `bgm_track_${String(index + 1).padStart(2, "0")}`;
+}
+
+function resolveEpisodeBgmPlan(
+  request: SaveEpisodeBgmPlanRequest,
+  authority: EngineEpisodeBgmWorkspaceSnapshot,
+): BgmBeatMapDocument["mixPlan"] {
+  if (authority.projectRevision !== request.expectedProjectRevision) {
+    throw new ProductionProblem(
+      "project.revision_stale",
+      "The Project changed since the BGM workspace was opened.",
+    );
+  }
+  if (authority.timelineRevision !== request.expectedTimelineRevision) {
+    throw new ProductionProblem(
+      "episode.timeline_revision_stale",
+      "The Timeline changed since the BGM workspace was opened.",
+    );
+  }
+  return {
+    snapToleranceFrames: request.plan.snapToleranceFrames,
+    ducking: { ...request.plan.ducking },
+    clips: request.plan.clips.map(({ trackId, ...clip }) => ({
+      ...clip,
+      artifactId: resolveEpisodeBgmTrackArtifact(trackId, authority),
+    })),
+  };
+}
+
+function resolveEpisodeBgmTrackArtifact(
+  trackId: string,
+  authority: EngineEpisodeBgmWorkspaceSnapshot,
+): string {
+  const track = authority.tracks.find(
+    (_candidate, index) => episodeBgmTrackId(index) === trackId,
+  );
+  if (track === undefined) {
+    throw new ProductionProblem(
+      "bgm.track_unavailable",
+      "The selected BGM track is no longer available.",
+    );
+  }
+  return track.artifactId;
 }
 
 function isRunEpisodeTimelinesRequest(
@@ -1967,6 +2644,24 @@ async function showCharacterReferenceDialog(): Promise<string | null> {
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
+async function showEpisodeBgmDialog(): Promise<string | null> {
+  const options: OpenDialogOptions = {
+    properties: ["openFile"],
+    filters: [
+      {
+        name: copy["rhythm.library.title"],
+        extensions: ["mp3", "wav", "flac"],
+      },
+    ],
+  };
+  const focusedWindow = BrowserWindow.getFocusedWindow();
+  const result =
+    focusedWindow === null
+      ? await dialog.showOpenDialog(options)
+      : await dialog.showOpenDialog(focusedWindow, options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
 function characterInvalidationFromReceipt(
   receipt: CharacterDesignCommandReceipt
 ): CharacterIdentityInvalidationImpact {
@@ -1994,18 +2689,27 @@ function problemResult<T>(
 ): DesktopResult<T> {
   return {
     ok: false,
-    problem: {
-      code: error instanceof ProductionProblem ? error.code : fallbackCode,
-      ...(error instanceof ProductionProblem && error.retryable !== undefined
-        ? { retryable: error.retryable }
-        : {})
-    }
+    problem: desktopProblem(error, fallbackCode)
+  };
+}
+
+function desktopProblem(
+  error: unknown,
+  fallbackCode: string
+): DesktopProblem {
+  return {
+    code: error instanceof ProductionProblem ? error.code : fallbackCode,
+    ...(error instanceof ProductionProblem && error.retryable !== undefined
+      ? { retryable: error.retryable }
+      : {})
   };
 }
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;
 const episodeIdPattern = /^episode_[A-Za-z0-9_-]{1,152}$/u;
+const bgmClipIdPattern = /^bgm_clip_[A-Za-z0-9_-]{1,151}$/u;
+const bgmWorkspaceTrackIdPattern = /^bgm_track_(?:0[1-9]|[12][0-9]|3[0-2])$/u;
 const subtitleIdPattern = /^subtitle_[A-Za-z0-9_-]{1,153}$/u;
 const boundaryIdPattern = /^boundary_[A-Za-z0-9_-]{1,153}$/u;
 const narrationSegmentIdPattern =

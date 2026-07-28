@@ -245,8 +245,11 @@ Copy:
 
 - local BGM browser with play buttons;
 - selected-track lanes;
-- waveform, beats, sections, and narration overlay;
+- a bounded RMS waveform, beats, energy sections, and narration overlay;
 - ducking and snap-tolerance inspector;
+- clip frame inputs never exceed the current Episode duration;
+- leaving the stage, changing Source/Episode, reloading, or reopening with an unsaved plan requires explicit discard confirmation;
+- unrelated Project revisions preserve and rebase the local plan; a changed BGM lineage keeps the draft visible and offers an explicit discard-and-reload recovery instead of silently replacing it;
 - primary action: `生成粗剪`.
 
 ### Storyboard stage

@@ -34,8 +34,10 @@ import type {
   SourceScriptProjection,
 } from "../shared/script-analysis-contract";
 import type {
+  DesktopResult,
   DesktopProductionEvent,
   ScriptAnalysisProgressPhase,
+  StaticComicDesktopApi,
 } from "../shared/desktop-api";
 import type {
   CliCapability,
@@ -60,6 +62,8 @@ import {
   EpisodeTimelineWorkspace,
 } from "./episode-timeline-workspace";
 import { useEpisodeTimelineWorkspace } from "./episode-timeline-workspace-controller";
+import { RhythmInspector, RhythmWorkspace } from "./rhythm-workspace";
+import { useRhythmWorkspace } from "./rhythm-workspace-controller";
 import {
   canReuseNarrationInvalidationConfirmation,
   currentNarrationProjectRevision,
@@ -570,9 +574,115 @@ export function projectAgentTerminalEvent(
   }
 }
 
+export async function chooseProjectToOpen(
+  desktop: Pick<StaticComicDesktopApi, "chooseAndOpenProject">,
+  currentProject: ProjectSnapshot | null,
+): Promise<DesktopResult<ProjectSnapshot | null>> {
+  const result = await desktop.chooseAndOpenProject();
+  return result.ok && result.value === null
+    ? { ok: true, value: currentProject }
+    : result;
+}
+
+export function projectOpenTransition(
+  currentProject: ProjectSnapshot | null,
+  result: DesktopResult<ProjectSnapshot | null>,
+): {
+  project: ProjectSnapshot | null;
+  problemCode: string | null;
+  remountWorkspace: boolean;
+} {
+  if (!result.ok) {
+    return {
+      project:
+        result.problem.code === "project.session_lost"
+          ? null
+          : currentProject,
+      problemCode: result.problem.code,
+      remountWorkspace: false,
+    };
+  }
+  const project = result.value ?? currentProject;
+  return {
+    project,
+    problemCode: result.notice?.code ?? null,
+    remountWorkspace: project !== null && project !== currentProject,
+  };
+}
+
+export function episodeReviewProblemForRhythm(
+  problemCode: string | null,
+  problemContext: "load" | "generate" | null,
+): string | null {
+  return problemContext === "load" ? problemCode : null;
+}
+
+export function reloadRhythmWorkspace({
+  episodeProblemCode,
+  reloadEpisode,
+  reloadRhythm,
+}: {
+  episodeProblemCode: string | null;
+  reloadEpisode(): Promise<void>;
+  reloadRhythm(): Promise<void>;
+}): Promise<void> {
+  return episodeProblemCode === null ? reloadRhythm() : reloadEpisode();
+}
+
+export function requestRhythmIdentityChange({
+  planDirty,
+  currentIdentity,
+  nextIdentity,
+  confirmDiscard,
+  discardPlan,
+  changeIdentity,
+}: {
+  planDirty: boolean;
+  currentIdentity: string | null;
+  nextIdentity: string;
+  confirmDiscard(message: string): boolean;
+  discardPlan(): void;
+  changeIdentity(identity: string): void;
+}): boolean {
+  if (currentIdentity === nextIdentity) {
+    return false;
+  }
+  return requestRhythmDraftDiscard({
+    planDirty,
+    confirmDiscard,
+    discardPlan,
+    continueAction: () => changeIdentity(nextIdentity),
+  });
+}
+
+export function requestRhythmDraftDiscard({
+  planDirty,
+  confirmDiscard,
+  discardPlan,
+  continueAction,
+}: {
+  planDirty: boolean;
+  confirmDiscard(message: string): boolean;
+  discardPlan(): void;
+  continueAction(): void;
+}): boolean {
+  if (
+    planDirty &&
+    !confirmDiscard(text("rhythm.plan.discardConfirmation"))
+  ) {
+    return false;
+  }
+  if (planDirty) {
+    discardPlan();
+  }
+  continueAction();
+  return true;
+}
+
 export function App() {
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [project, setProject] = useState<ProjectSnapshot | null>(null);
+  const [projectSession, setProjectSession] = useState(0);
   const [operation, setOperation] = useState<"idle" | "opening">("idle");
   const [problemCode, setProblemCode] = useState<string | null>(null);
   const [engineProblemCode, setEngineProblemCode] = useState<string | null>(
@@ -584,13 +694,12 @@ export function App() {
     setOperation("opening");
     setProblemCode(null);
     try {
-      const result = await window.staticComic.chooseAndOpenProject();
-      if (!result.ok) {
-        setProblemCode(result.problem.code);
-        return;
-      }
-      if (result.value !== null) {
-        setProject(result.value);
+      const result = await chooseProjectToOpen(window.staticComic, project);
+      const transition = projectOpenTransition(project, result);
+      setProblemCode(transition.problemCode);
+      setProject(transition.project);
+      if (transition.remountWorkspace) {
+        setProjectSession((current) => current + 1);
       }
     } catch {
       setProblemCode("project.open_failed");
@@ -655,10 +764,13 @@ export function App() {
   if (project !== null) {
     return (
       <ProjectWorkspace
+        key={`${project.project.id}:${projectSession}`}
         snapshot={project}
+        projectProblemCode={problemCode}
         engineProblemCode={engineProblemCode}
         recoveringEngine={recoveringEngine}
         onRetryEngine={() => void retryEngineRecovery()}
+        onReopenProject={() => void openProject()}
       />
     );
   }
@@ -1800,9 +1912,11 @@ function useNarrationInvalidationConfirmation(): NarrationInvalidationConfirmati
 
 interface ProjectWorkspaceProps {
   snapshot: ProjectSnapshot;
+  projectProblemCode: string | null;
   engineProblemCode: string | null;
   recoveringEngine: boolean;
   onRetryEngine: () => void;
+  onReopenProject: () => void;
 }
 
 interface ScriptWorkspaceController {
@@ -2489,9 +2603,11 @@ export function scriptStageStateFor(input: {
 
 function ProjectWorkspace({
   snapshot,
+  projectProblemCode,
   engineProblemCode,
   recoveringEngine,
   onRetryEngine,
+  onReopenProject,
 }: ProjectWorkspaceProps) {
   const [selectedStage, setSelectedStage] = useState<StageKey>("stage.script");
   const [workspaceView, setWorkspaceView] = useState<
@@ -2529,6 +2645,98 @@ function ProjectWorkspace({
       return scriptWorkspace.refreshProjectSources();
     },
   });
+  const rhythmWorkspace = useRhythmWorkspace({
+    episodeId: episodeWorkspace.review?.episode.id ?? null,
+    projectRevision:
+      episodeWorkspace.review?.projectRevision ??
+      scriptWorkspace.projectRevision,
+    timelineRevision: episodeWorkspace.review?.timelineRevision ?? null,
+    timelineDurationFrames:
+      episodeWorkspace.review?.episode.actualDurationFrames ?? null,
+    onProjectStateChanged: scriptWorkspace.refreshProjectSources,
+  });
+  const episodeProblemCode = episodeReviewProblemForRhythm(
+    episodeWorkspace.problemCode,
+    episodeWorkspace.problemContext,
+  );
+  const rhythmOperationBusy =
+    rhythmWorkspace.importing ||
+    rhythmWorkspace.saving ||
+    rhythmWorkspace.generating;
+  const continueAfterRhythmDraftDiscard = (continueAction: () => void) => {
+    if (rhythmOperationBusy) {
+      return false;
+    }
+    return requestRhythmDraftDiscard({
+      planDirty: rhythmWorkspace.planDirty,
+      confirmDiscard: (message) => window.confirm(message),
+      discardPlan: rhythmWorkspace.discardPlan,
+      continueAction,
+    });
+  };
+  const navigateWorkspaceWithRhythmDraftProtection = (
+    nextView: typeof workspaceView,
+  ) => {
+    if (workspaceView === nextView) {
+      return false;
+    }
+    return continueAfterRhythmDraftDiscard(() => setWorkspaceView(nextView));
+  };
+  const selectStageWithRhythmDraftProtection = (stage: StageKey) => {
+    if (workspaceView === "stage" && selectedStage === stage) {
+      return false;
+    }
+    return continueAfterRhythmDraftDiscard(() => {
+      setSelectedStage(stage);
+      setWorkspaceView("stage");
+    });
+  };
+  const reopenProjectWithRhythmDraftProtection = () => {
+    if (
+      rhythmOperationBusy ||
+      (rhythmWorkspace.planDirty &&
+        !window.confirm(text("rhythm.plan.discardConfirmation")))
+    ) {
+      return;
+    }
+    onReopenProject();
+  };
+  const selectSourceWithRhythmDraftProtection = (sourceId: string) => {
+    if (rhythmOperationBusy) {
+      return;
+    }
+    requestRhythmIdentityChange({
+      planDirty: rhythmWorkspace.planDirty,
+      currentIdentity: scriptWorkspace.selectedSourceId,
+      nextIdentity: sourceId,
+      confirmDiscard: (message) => window.confirm(message),
+      discardPlan: rhythmWorkspace.discardPlan,
+      changeIdentity: scriptWorkspace.selectSource,
+    });
+  };
+  const selectEpisodeWithRhythmDraftProtection = (episodeId: string) => {
+    if (rhythmOperationBusy) {
+      return;
+    }
+    requestRhythmIdentityChange({
+      planDirty: rhythmWorkspace.planDirty,
+      currentIdentity: episodeWorkspace.selectedEpisodeId,
+      nextIdentity: episodeId,
+      confirmDiscard: (message) => window.confirm(message),
+      discardPlan: rhythmWorkspace.discardPlan,
+      changeIdentity: episodeWorkspace.selectEpisode,
+    });
+  };
+  const rhythmEpisodeOptions =
+    episodeWorkspace.index?.sources
+      .find(({ sourceId }) => sourceId === scriptWorkspace.selectedSourceId)
+      ?.episodes.map((episode) => ({
+        id: episode.id,
+        label: text("episode.item").replace(
+          "{ordinal}",
+          String(episode.ordinal).padStart(2, "0"),
+        ),
+      })) ?? [];
   const ratioLabel =
     snapshot.project.primaryAspectRatio === "9:16"
       ? text("project.ratio.vertical")
@@ -2541,7 +2749,7 @@ function ProjectWorkspace({
       }
       if (event.key === ",") {
         event.preventDefault();
-        setWorkspaceView("settings");
+        navigateWorkspaceWithRhythmDraftProtection("settings");
         return;
       }
       const stageIndex = Number(event.key) - 1;
@@ -2550,8 +2758,7 @@ function ProjectWorkspace({
         : undefined;
       if (stage !== undefined) {
         event.preventDefault();
-        setSelectedStage(stage);
-        setWorkspaceView("stage");
+        selectStageWithRhythmDraftProtection(stage);
         return;
       }
       if (event.key.toLowerCase() === "j") {
@@ -2562,7 +2769,13 @@ function ProjectWorkspace({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [
+    rhythmOperationBusy,
+    rhythmWorkspace.discardPlan,
+    rhythmWorkspace.planDirty,
+    selectedStage,
+    workspaceView,
+  ]);
 
   useEffect(() => {
     narrationInvalidation.consume();
@@ -2612,7 +2825,9 @@ function ProjectWorkspace({
               <button
                 type="button"
                 aria-current={workspaceView === "episodes" ? "page" : undefined}
-                onClick={() => setWorkspaceView("episodes")}
+                onClick={() =>
+                  navigateWorkspaceWithRhythmDraftProtection("episodes")
+                }
               >
                 {text("project.episodes")}
               </button>
@@ -2627,7 +2842,9 @@ function ProjectWorkspace({
                 aria-current={
                   workspaceView === "characters" ? "page" : undefined
                 }
-                onClick={() => setWorkspaceView("characters")}
+                onClick={() =>
+                  navigateWorkspaceWithRhythmDraftProtection("characters")
+                }
               >
                 {text("project.assets")}
               </button>
@@ -2641,7 +2858,9 @@ function ProjectWorkspace({
               <button
                 type="button"
                 aria-current={workspaceView === "settings" ? "page" : undefined}
-                onClick={() => setWorkspaceView("settings")}
+                onClick={() =>
+                  navigateWorkspaceWithRhythmDraftProtection("settings")
+                }
               >
                 {text("project.settings")}
               </button>
@@ -2655,12 +2874,19 @@ function ProjectWorkspace({
             {...(scriptWorkspace.stageStates === undefined
               ? {}
               : { stageStates: scriptWorkspace.stageStates })}
-            onSelectStage={(stage) => {
-              setSelectedStage(stage);
-              setWorkspaceView("stage");
-            }}
+            onSelectStage={selectStageWithRhythmDraftProtection}
           />
           <div className="engine-notice-slot">
+            {projectProblemCode !== null ? (
+              <ProblemAlert
+                code={projectProblemCode}
+                context="open"
+                action={{
+                  label: text("action.reopenProject"),
+                  onClick: reopenProjectWithRhythmDraftProtection,
+                }}
+              />
+            ) : null}
             {engineProblemCode !== null ? (
               <EngineProblemAlert
                 code={engineProblemCode}
@@ -2689,7 +2915,7 @@ function ProjectWorkspace({
               invalidation={characterWorkspace.invalidation}
               selectedIdentity={characterWorkspace.selectedIdentity}
               referencePreviews={characterWorkspace.referencePreviews}
-              onSelectSource={scriptWorkspace.selectSource}
+              onSelectSource={selectSourceWithRhythmDraftProtection}
               onGenerate={() => void characterWorkspace.generate()}
               onReload={() => void characterWorkspace.reload()}
               onChange={(change) => void characterWorkspace.change(change)}
@@ -2718,8 +2944,8 @@ function ProjectWorkspace({
               saving={episodeWorkspace.saving}
               problemCode={episodeWorkspace.problemCode}
               problemContext={episodeWorkspace.problemContext}
-              onSelectSource={scriptWorkspace.selectSource}
-              onSelectEpisode={episodeWorkspace.selectEpisode}
+              onSelectSource={selectSourceWithRhythmDraftProtection}
+              onSelectEpisode={selectEpisodeWithRhythmDraftProtection}
               onSelectSubtitle={episodeWorkspace.selectSubtitle}
               onGenerate={() => void episodeWorkspace.run()}
               onReload={() => void episodeWorkspace.reload()}
@@ -2743,10 +2969,12 @@ function ProjectWorkspace({
               onImport={() => void scriptWorkspace.importSource()}
               onRetryLoad={() => void scriptWorkspace.reloadSources()}
               onReplace={() => void scriptWorkspace.replaceSource()}
-              onSelectSource={scriptWorkspace.selectSource}
+              onSelectSource={selectSourceWithRhythmDraftProtection}
               onAnalyze={() => void scriptWorkspace.analyzeSource()}
               onSaveNarration={() => void scriptWorkspace.saveNarration()}
-              onOpenSettings={() => setWorkspaceView("settings")}
+              onOpenSettings={() =>
+                navigateWorkspaceWithRhythmDraftProtection("settings")
+              }
               onChangeNarration={scriptWorkspace.changeNarration}
             />
           ) : selectedStage === "stage.voice" ? (
@@ -2773,8 +3001,10 @@ function ProjectWorkspace({
                 narrationWorkspace.loading ||
                 scriptWorkspace.selectedSource === null
               }
-              onSelectSource={scriptWorkspace.selectSource}
-              onOpenSettings={() => setWorkspaceView("settings")}
+              onSelectSource={selectSourceWithRhythmDraftProtection}
+              onOpenSettings={() =>
+                navigateWorkspaceWithRhythmDraftProtection("settings")
+              }
               onSavePronunciationDictionary={() =>
                 void narrationWorkspace.savePronunciationDictionary()
               }
@@ -2802,6 +3032,62 @@ function ProjectWorkspace({
               onConfirmLockedMasterInvalidation={
                 narrationInvalidation.confirm
               }
+            />
+          ) : selectedStage === "stage.rhythm" ? (
+            <RhythmWorkspace
+              snapshot={rhythmWorkspace.snapshot}
+              episodeOptions={rhythmEpisodeOptions}
+              selectedEpisodeId={episodeWorkspace.selectedEpisodeId}
+              narrationSegments={
+                episodeWorkspace.review?.narrationSegments ?? []
+              }
+              timelineDurationFrames={
+                episodeWorkspace.review?.episode.actualDurationFrames ?? null
+              }
+              selectedClipId={rhythmWorkspace.selectedClipId}
+              auditioningTrackId={rhythmWorkspace.auditioningTrackId}
+              auditioningRoughMix={rhythmWorkspace.auditioningRoughMix}
+              auditionUrl={rhythmWorkspace.auditionUrl}
+              loading={
+                episodeWorkspace.reviewLoading || rhythmWorkspace.loading
+              }
+              importing={rhythmWorkspace.importing}
+              saving={rhythmWorkspace.saving}
+              generating={rhythmWorkspace.generating}
+              planDirty={rhythmWorkspace.planDirty}
+              problemCode={rhythmWorkspace.problemCode}
+              episodeProblemCode={episodeProblemCode}
+              showInspector={false}
+              onImport={() => void rhythmWorkspace.importTrack()}
+              onSelectEpisode={selectEpisodeWithRhythmDraftProtection}
+              onReload={() =>
+                continueAfterRhythmDraftDiscard(() => {
+                  void reloadRhythmWorkspace({
+                    episodeProblemCode,
+                    reloadEpisode: episodeWorkspace.reload,
+                    reloadRhythm: rhythmWorkspace.reload,
+                  });
+                })
+              }
+              onReopenProject={reopenProjectWithRhythmDraftProtection}
+              onSelectClip={rhythmWorkspace.selectClip}
+              onAddTrack={rhythmWorkspace.addTrack}
+              onMoveClip={rhythmWorkspace.moveClip}
+              onRemoveClip={rhythmWorkspace.removeClip}
+              onChangeClip={rhythmWorkspace.changeClip}
+              onChangeDucking={rhythmWorkspace.changeDucking}
+              onChangeSnapTolerance={
+                rhythmWorkspace.changeSnapTolerance
+              }
+              onAudition={(trackId) =>
+                void rhythmWorkspace.auditionTrack(trackId)
+              }
+              onAuditionRoughMix={() =>
+                void rhythmWorkspace.auditionRoughMix()
+              }
+              onStopAudition={rhythmWorkspace.stopAudition}
+              onSavePlan={() => void rhythmWorkspace.savePlan()}
+              onGenerate={() => void rhythmWorkspace.generate()}
             />
           ) : (
             <section
@@ -2836,6 +3122,9 @@ function ProjectWorkspace({
                     : workspaceView === "stage" &&
                         selectedStage === "stage.script"
                       ? "script.analysis.result"
+                      : workspaceView === "stage" &&
+                          selectedStage === "stage.rhythm"
+                        ? "rhythm.inspector.eyebrow"
                       : "project.inspector",
                 )}
               </p>
@@ -2848,6 +3137,9 @@ function ProjectWorkspace({
                       selectedStage === "stage.script"
                     ? (scriptWorkspace.selectedSource?.originalFilename ??
                       text("script.empty.title"))
+                    : workspaceView === "stage" &&
+                        selectedStage === "stage.rhythm"
+                      ? text("rhythm.inspector.title")
                     : text("project.current")}
               </h2>
             </div>
@@ -2907,14 +3199,16 @@ function ProjectWorkspace({
               onSave={() => void episodeWorkspace.saveSubtitle()}
               onEditSpokenText={() => {
                 const sourceId = episodeWorkspace.review?.episode.sourceId;
-                if (
-                  sourceId !== undefined &&
-                  sourceId !== scriptWorkspace.selectedSourceId
-                ) {
-                  scriptWorkspace.selectSource(sourceId);
-                }
-                setSelectedStage("stage.script");
-                setWorkspaceView("stage");
+                continueAfterRhythmDraftDiscard(() => {
+                  if (
+                    sourceId !== undefined &&
+                    sourceId !== scriptWorkspace.selectedSourceId
+                  ) {
+                    scriptWorkspace.selectSource(sourceId);
+                  }
+                  setSelectedStage("stage.script");
+                  setWorkspaceView("stage");
+                });
               }}
             />
           ) : workspaceView === "stage" && selectedStage === "stage.script" ? (
@@ -2925,6 +3219,22 @@ function ProjectWorkspace({
               running={scriptWorkspace.running}
               problemCode={scriptWorkspace.problemCode}
               resultDisposition={scriptWorkspace.resultDisposition}
+            />
+          ) : workspaceView === "stage" &&
+            selectedStage === "stage.rhythm" ? (
+            <RhythmInspector
+              snapshot={rhythmWorkspace.snapshot}
+              selectedClipId={rhythmWorkspace.selectedClipId}
+              timelineDurationFrames={
+                episodeWorkspace.review?.episode.actualDurationFrames ?? null
+              }
+              saving={rhythmWorkspace.saving}
+              problemCode={rhythmWorkspace.problemCode}
+              onChangeClip={rhythmWorkspace.changeClip}
+              onChangeDucking={rhythmWorkspace.changeDucking}
+              onChangeSnapTolerance={
+                rhythmWorkspace.changeSnapTolerance
+              }
             />
           ) : (
             <dl className="project-facts">

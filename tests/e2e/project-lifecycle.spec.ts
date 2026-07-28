@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import { electron } from "./isolated-packaged-app";
 
 const executablePath = join(
   process.cwd(),
@@ -73,7 +75,10 @@ test("a user creates a portable Project and reopens it after an application rest
           ).toBeVisible();
         } else {
           await expect(
-            page.getByRole("heading", { name: stageName, exact: true })
+            page.getByRole("heading", {
+              name: stageName === "节拍" ? "音乐与节拍" : stageName,
+              exact: true
+            })
           ).toBeVisible();
         }
         await expect(

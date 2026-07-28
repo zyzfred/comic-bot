@@ -160,8 +160,8 @@ flowchart TD
     P50 --> P60["P60 Finalize >=5-minute Episode boundaries"]
     P60 --> P70["P70 Compile base Timeline + SRT"]
 
-    P70 --> P80["P80 Select/analyze local BGM"]
-    P80 --> P90["P90 Build narration-led rough mix + Beat Map"]
+    P70 --> P80["P80 Select/analyze local BGM → Beat Map"]
+    P80 --> P90["P90 Build narration-led rough mix"]
 
     P35 --> P100["P100 Generate timed Storyboard Shots"]
     P70 --> P100
@@ -350,11 +350,17 @@ The manifest is the portable artifact authority and `dag/state.json` is the exec
 
 ## 12. BGM and rough audio cut
 
-- Import and index local music files without copying them until the user chooses to make the Project self-contained.
-- Analyze BPM, beat positions, downbeats where available, section energy, duration, and loudness locally.
+- The current explicit **Import** action immediately copies each verified local track into the Episode as a content-addressed Project asset, making the Project self-contained. A future reference-only library mode must remain local until the user explicitly chooses self-containment and must never become the sole delivery copy.
+- Analyze BPM, beat positions, downbeats where available, section energy, duration, loudness, and a bounded normalized RMS waveform envelope locally. Renderer projects that envelope through trim and loop edits without decoding formal audio or deriving a fake waveform from section energy.
 - Let the user audition and order multiple tracks.
 - Compose a rough mix led by narration: trim/loop BGM, crossfade transitions, apply ducking under speech, and cap music loudness.
-- Store the Beat Map and rough mix as artifacts.
+- Store imported tracks, Beat Maps, and rough mixes as immutable content-addressed artifacts. `project.json` publishes only verified relative references. Main replaces media artifact IDs and checksums with bounded `bgm_track_nn` presentation IDs before data reaches Renderer, then resolves save and audition requests back against the current revision. Playback uses revocable opaque media grants rather than Project paths or media hashes.
+- P80 binds its Beat Map and editable plan to the exact P70 base Timeline and locked Narration Master. P90 renders against that lineage and cannot change narration frames; reopening an interrupted P80 or P90 run produces a retryable domain problem instead of fabricating success.
+- Treat a missing, checksum-mismatched, or WAV-metadata-invalid rough mix as a recoverable P90 derivative failure: public inspection preserves the verified P80 Beat Map and plan, reports retryable `bgm.mix_invalid`, and reconciliation resets only P90. Immutable bad files are never overwritten or deleted. If deterministic regeneration has the same SHA-256 as the damaged standard path, publish a verified `rough-mix.<sha256>.recovery-<uuid>.wav` and then move manifest/DAG authority to it.
+- A missing or damaged recovery artifact can itself be recovered repeatedly: a missing standard path may be republished in place, but a retained damaged standard path or any failed recovery authority always receives a fresh recovery UUID.
+- Local decoding keeps PCM16 mono/stereo WAV on a strict fast path and normalizes supported 24-bit, float, multichannel WAV, MP3, and FLAC through preflighted FFmpeg into 48 kHz stereo PCM16. Decoder output is capped at 128 MiB while it is written and rechecked after completion.
+- Local P90 bounds speech ranges, output size, scheduled clip-sample work across both mix passes, and the worst-case aggregate canonical PCM for every referenced format before reading track bytes. It streams fixed-size output chunks, hashes incrementally, and yields between bounded scan/mix chunks for cancellation. A work, memory, or output overflow is the nonretryable `bgm.resource_limit` problem, not a generic retry instruction.
+- Renderer broadcasts both successful and failed P80/P90 terminal states so the global Stage Rail follows the persisted DAG. A dirty Rhythm plan is rebased across an unrelated Project revision only when its Episode, Timeline, tracks, and authoritative BGM plan are unchanged; a true lineage conflict preserves the local draft and requires explicit discard/reload.
 - Storyboard cuts may snap to a nearby beat only inside a configurable tolerance and only if the semantic boundary remains intact.
 
 ## 13. JiMeng Chrome automation

@@ -97,6 +97,45 @@ export interface DagTimelineCompilationInputHashes
   timeline_contract_sha256: string;
 }
 
+export interface DagBgmAnalysisInputHashes extends Record<string, string> {
+  timeline_sha256: string;
+  narration_master_sha256: string;
+  track_set_sha256: string;
+  analysis_version_sha256: string;
+}
+
+export interface DagBgmAnalysisCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  baselineBeatMapSha256: string | null;
+  baselineAnalysisInputHashes: DagBgmAnalysisInputHashes | null;
+}
+
+export interface DagBgmRoughMixInputHashes extends Record<string, string> {
+  timeline_sha256: string;
+  narration_master_sha256: string;
+  beat_map_sha256: string;
+  mix_plan_sha256: string;
+}
+
+export interface DagBgmRoughMixCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  baselineRoughMixSha256: string | null;
+}
+
+export interface DagEpisodeBgmAuthority {
+  analysis: {
+    inputHashes: DagBgmAnalysisInputHashes;
+    mixPlanSha256: string;
+    output: DagArtifactOutput;
+  };
+  roughMix: null | {
+    inputHashes: DagBgmRoughMixInputHashes;
+    output: DagArtifactOutput;
+  };
+}
+
 export interface DagFinalizedEpisode {
   episodeId: string;
   output: DagArtifactOutput;
@@ -271,6 +310,18 @@ const timelineCompilationInputKeys = [
   "narration_master_sha256",
   "primary_aspect_ratio_sha256",
   "timeline_contract_sha256",
+] as const;
+const bgmAnalysisInputKeys = [
+  "analysis_version_sha256",
+  "narration_master_sha256",
+  "timeline_sha256",
+  "track_set_sha256",
+] as const;
+const bgmRoughMixInputKeys = [
+  "beat_map_sha256",
+  "mix_plan_sha256",
+  "narration_master_sha256",
+  "timeline_sha256",
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
@@ -2181,6 +2232,642 @@ export class DagStateStore {
     });
   }
 
+  async reconcileEpisodeBgmAuthority(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    authority: DagEpisodeBgmAuthority | null,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    if (authority !== null) {
+      assertEpisodeBgmAuthority(authority);
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const timeline = document.nodes.find(
+          (node) =>
+            node.id === timelineCompilationNodeId(episodeId) &&
+            node.scope.sourceId === sourceId,
+        );
+        if (timeline === undefined || timeline.status !== "succeeded") {
+          if (authority === null) {
+            return document;
+          }
+          if (timeline === undefined) {
+            throw new DagStateStoreProblem("dag_state.not_found");
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          authority !== null &&
+          !timeline.outputs.some(
+            ({ name, sha256 }) =>
+              name === "base_timeline" &&
+              sha256 === authority.analysis.inputHashes.timeline_sha256,
+          )
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = this.now();
+        const analysisId = bgmAnalysisNodeId(episodeId);
+        const roughMixId = bgmRoughMixNodeId(episodeId);
+        const analysisBase =
+          document.nodes.find(({ id }) => id === analysisId) ??
+          bgmAnalysisNode(projectId, sourceId, episodeId);
+        const roughMixBase =
+          document.nodes.find(({ id }) => id === roughMixId) ??
+          bgmRoughMixNode(projectId, sourceId, episodeId);
+        const desiredAnalysis =
+          authority === null
+            ? resetReconciledNode(analysisBase, "ready")
+            : reconcileSucceededNode(
+                analysisBase,
+                authority.analysis.inputHashes,
+                [authority.analysis.output],
+                finishedAt,
+                true,
+              );
+        const pendingRoughMixInputHashes: DagBgmRoughMixInputHashes | null =
+          authority === null
+            ? null
+            : {
+                timeline_sha256:
+                  authority.analysis.inputHashes.timeline_sha256,
+                narration_master_sha256:
+                  authority.analysis.inputHashes.narration_master_sha256,
+                beat_map_sha256: authority.analysis.output.sha256,
+                mix_plan_sha256: authority.analysis.mixPlanSha256,
+              };
+        const desiredRoughMix =
+          authority?.roughMix !== undefined && authority.roughMix !== null
+            ? reconcileSucceededNode(
+                roughMixBase,
+                authority.roughMix.inputHashes,
+                [authority.roughMix.output],
+                finishedAt,
+                true,
+              )
+            : pendingRoughMixInputHashes === null
+              ? resetReconciledNode(roughMixBase, "pending")
+              : {
+                  ...withoutDerivedExecutionState(roughMixBase),
+                  status: "ready" as const,
+                  attempts: 0,
+                  inputHashes: pendingRoughMixInputHashes,
+                  outputs: [],
+                };
+        const desiredById = new Map<string, DagStateNode>([
+          [analysisId, desiredAnalysis],
+          [roughMixId, desiredRoughMix],
+        ]);
+        const affectedNodeIds = new Set<string>();
+        for (const [nodeId, desired] of desiredById) {
+          const existing = document.nodes.find(({ id }) => id === nodeId);
+          if (existing !== undefined && !equalJson(existing, desired)) {
+            for (const affected of transitiveDependants(document.nodes, nodeId)) {
+              if (!desiredById.has(affected)) {
+                affectedNodeIds.add(affected);
+              }
+            }
+          }
+        }
+        const found = new Set<string>();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const desired = desiredById.get(node.id);
+          if (desired !== undefined) {
+            found.add(node.id);
+            return desired;
+          }
+          return affectedNodeIds.has(node.id)
+            ? staleReconciledNode(node)
+            : node;
+        });
+        for (const [nodeId, desired] of desiredById) {
+          if (!found.has(nodeId)) {
+            nodes.push(desired);
+          }
+        }
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) =>
+            !affectedNodeIds.has(nodeId) && !desiredById.has(nodeId),
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeBgmAnalysisRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagBgmAnalysisInputHashes,
+    checkpoint: DagBgmAnalysisCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertBgmAnalysisInputHashes(inputHashes);
+    assertBgmAnalysisCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const timeline = timelineCompilationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+        );
+        if (
+          timeline.status !== "succeeded" ||
+          !timeline.outputs.some(
+            ({ name, sha256 }) =>
+              name === "base_timeline" &&
+              sha256 === inputHashes.timeline_sha256,
+          )
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const analysisId = bgmAnalysisNodeId(episodeId);
+        const roughMixId = bgmRoughMixNodeId(episodeId);
+        const analysisBase =
+          document.nodes.find(({ id }) => id === analysisId) ??
+          bgmAnalysisNode(projectId, sourceId, episodeId);
+        if (
+          analysisBase.status === "running" &&
+          equalJson(analysisBase.inputHashes, inputHashes) &&
+          equalJson(analysisBase.checkpoint, checkpoint)
+        ) {
+          return document;
+        }
+        const retriesCurrentInput = equalJson(
+          analysisBase.inputHashes,
+          inputHashes,
+        );
+        if (
+          ![
+            "ready",
+            "succeeded",
+            "failed",
+            "stale",
+            "cancelled",
+            "waiting_for_user",
+          ].includes(analysisBase.status) ||
+          (retriesCurrentInput &&
+            analysisBase.attempts >= analysisBase.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const desiredAnalysis: DagStateNode = {
+          ...withoutDerivedExecutionState(analysisBase),
+          status: "running",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical(inputHashes),
+          outputs: [],
+          attempts: retriesCurrentInput ? analysisBase.attempts + 1 : 1,
+          startedAt,
+          checkpoint: structuredClone(checkpoint),
+        };
+        const roughMixBase =
+          document.nodes.find(({ id }) => id === roughMixId) ??
+          bgmRoughMixNode(projectId, sourceId, episodeId);
+        const desiredRoughMix = resetReconciledNode(roughMixBase, "pending");
+        const desiredById = new Map<string, DagStateNode>([
+          [analysisId, desiredAnalysis],
+          [roughMixId, desiredRoughMix],
+        ]);
+        const affectedNodeIds = new Set<string>();
+        for (const nodeId of desiredById.keys()) {
+          for (const affected of transitiveDependants(document.nodes, nodeId)) {
+            if (!desiredById.has(affected)) {
+              affectedNodeIds.add(affected);
+            }
+          }
+        }
+        const found = new Set<string>();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const desired = desiredById.get(node.id);
+          if (desired !== undefined) {
+            found.add(node.id);
+            return desired;
+          }
+          return affectedNodeIds.has(node.id)
+            ? staleReconciledNode(node)
+            : node;
+        });
+        for (const [nodeId, desired] of desiredById) {
+          if (!found.has(nodeId)) {
+            nodes.push(desired);
+          }
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) =>
+              !desiredById.has(nodeId) && !affectedNodeIds.has(nodeId),
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeBgmAnalysisFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagBgmAnalysisInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertBgmAnalysisInputHashes(inputHashes);
+    assertBgmExecutionProblem(
+      problem,
+      "rhythm.problem.analysisFailed.body",
+    );
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          ({ id }) => id === bgmAnalysisNodeId(episodeId),
+        );
+        if (
+          analysis?.status === "failed" &&
+          equalJson(analysis.inputHashes, inputHashes) &&
+          equalJson(analysis.problem, problem)
+        ) {
+          return document;
+        }
+        if (
+          analysis === undefined ||
+          analysis.status !== "running" ||
+          analysis.startedAt === undefined ||
+          !equalJson(analysis.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), analysis.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === analysis.id
+            ? {
+                ...node,
+                status: "failed",
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeBgmRoughMixRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagBgmRoughMixInputHashes,
+    checkpoint: DagBgmRoughMixCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertBgmRoughMixInputHashes(inputHashes);
+    assertBgmRoughMixCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          ({ id }) => id === bgmAnalysisNodeId(episodeId),
+        );
+        const roughMixId = bgmRoughMixNodeId(episodeId);
+        const roughMix =
+          document.nodes.find(({ id }) => id === roughMixId) ??
+          bgmRoughMixNode(projectId, sourceId, episodeId);
+        if (
+          analysis === undefined ||
+          analysis.status !== "succeeded" ||
+          analysis.inputHashes.timeline_sha256 !==
+            inputHashes.timeline_sha256 ||
+          analysis.inputHashes.narration_master_sha256 !==
+            inputHashes.narration_master_sha256 ||
+          !analysis.outputs.some(
+            ({ name, sha256 }) =>
+              name === "beat_map" &&
+              sha256 === inputHashes.beat_map_sha256,
+          ) ||
+          !equalJson(roughMix.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          roughMix.status === "running" &&
+          equalJson(roughMix.inputHashes, inputHashes) &&
+          equalJson(roughMix.checkpoint, checkpoint)
+        ) {
+          return document;
+        }
+        const retriesCurrentInput = equalJson(
+          roughMix.inputHashes,
+          inputHashes,
+        );
+        if (
+          ![
+            "ready",
+            "succeeded",
+            "failed",
+            "stale",
+            "cancelled",
+          ].includes(roughMix.status) ||
+          (retriesCurrentInput && roughMix.attempts >= roughMix.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(roughMix),
+          status: "running",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical(inputHashes),
+          outputs: [],
+          attempts: retriesCurrentInput ? roughMix.attempts + 1 : 1,
+          startedAt,
+          checkpoint: structuredClone(checkpoint),
+        };
+        const affectedNodeIds = transitiveDependants(
+          document.nodes,
+          roughMixId,
+        );
+        affectedNodeIds.delete(roughMixId);
+        let found = false;
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === roughMixId) {
+            found = true;
+            return desired;
+          }
+          return affectedNodeIds.has(node.id)
+            ? staleReconciledNode(node)
+            : node;
+        });
+        if (!found) {
+          nodes.push(desired);
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) =>
+              nodeId !== roughMixId && !affectedNodeIds.has(nodeId),
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeBgmRoughMixFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagBgmRoughMixInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertBgmRoughMixInputHashes(inputHashes);
+    assertBgmExecutionProblem(
+      problem,
+      problem.code === "bgm.resource_limit"
+        ? "rhythm.problem.resourceLimit.body"
+        : "rhythm.problem.roughMixFailed.body",
+    );
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const roughMix = document.nodes.find(
+          ({ id }) => id === bgmRoughMixNodeId(episodeId),
+        );
+        if (
+          roughMix?.status === "failed" &&
+          equalJson(roughMix.inputHashes, inputHashes) &&
+          equalJson(roughMix.problem, problem)
+        ) {
+          return document;
+        }
+        if (
+          roughMix === undefined ||
+          roughMix.status !== "running" ||
+          roughMix.startedAt === undefined ||
+          !equalJson(roughMix.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), roughMix.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode =>
+          node.id === roughMix.id
+            ? {
+                ...node,
+                status: "failed",
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : node,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeBgmAnalysisWaitingForTools(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagBgmAnalysisInputHashes,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertBgmAnalysisInputHashes(inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const timeline = timelineCompilationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+        );
+        if (
+          timeline.status !== "succeeded" ||
+          !timeline.outputs.some(
+            ({ name, sha256 }) =>
+              name === "base_timeline" &&
+              sha256 === inputHashes.timeline_sha256,
+          )
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const analysisId = bgmAnalysisNodeId(episodeId);
+        const roughMixId = bgmRoughMixNodeId(episodeId);
+        const analysisBase =
+          document.nodes.find(({ id }) => id === analysisId) ??
+          bgmAnalysisNode(projectId, sourceId, episodeId);
+        const roughMixBase =
+          document.nodes.find(({ id }) => id === roughMixId) ??
+          bgmRoughMixNode(projectId, sourceId, episodeId);
+        const desiredAnalysis: DagStateNode = {
+          ...withoutDerivedExecutionState(analysisBase),
+          status: "waiting_for_user",
+          inputHashes: { ...inputHashes },
+          outputs: [],
+          problem: {
+            code: "bgm.tools_missing",
+            messageKey: "rhythm.problem.toolsMissing.body",
+            severity: "warning",
+            retryable: false,
+          },
+        };
+        const desiredRoughMix = resetReconciledNode(roughMixBase, "pending");
+        const desiredById = new Map<string, DagStateNode>([
+          [analysisId, desiredAnalysis],
+          [roughMixId, desiredRoughMix],
+        ]);
+        const affectedNodeIds = new Set<string>();
+        for (const nodeId of desiredById.keys()) {
+          for (const affected of transitiveDependants(document.nodes, nodeId)) {
+            if (!desiredById.has(affected)) {
+              affectedNodeIds.add(affected);
+            }
+          }
+        }
+        const found = new Set<string>();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const desired = desiredById.get(node.id);
+          if (desired !== undefined) {
+            found.add(node.id);
+            return desired;
+          }
+          return affectedNodeIds.has(node.id)
+            ? staleReconciledNode(node)
+            : node;
+        });
+        for (const [nodeId, desired] of desiredById) {
+          if (!found.has(nodeId)) {
+            nodes.push(desired);
+          }
+        }
+        const updatedAt = this.now();
+        const pendingInteractions = [
+          ...document.pendingInteractions.filter(
+            ({ nodeId }) =>
+              !desiredById.has(nodeId) && !affectedNodeIds.has(nodeId),
+          ),
+          {
+            id: `interaction_bgm_tools_${episodeId}`,
+            nodeId: analysisId,
+            kind: "missing_configuration" as const,
+            titleKey: "rhythm.problem.toolsMissing.title",
+            messageKey: "rhythm.problem.toolsMissing.body",
+            createdAt: updatedAt,
+            actions: [
+              {
+                id: "open_settings",
+                labelKey: "action.openSettings",
+                role: "default" as const,
+              },
+            ],
+          },
+        ];
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async reconcileNarrationAuthority(
     packagePath: string,
     projectId: string,
@@ -2929,6 +3616,56 @@ function assertNodeExecutionState(node: DagStateNode): void {
       node.inputHashes as DagTimelineCompilationInputHashes,
     );
     assertTimelineCompilationOutputs(node.outputs);
+  } else if (
+    node.type === "bgm.select_and_analyze" &&
+    ["running", "waiting_for_user", "failed", "succeeded"].includes(
+      node.status,
+    )
+  ) {
+    assertBgmAnalysisInputHashes(
+      node.inputHashes as DagBgmAnalysisInputHashes,
+    );
+    if (node.status === "running" || node.status === "failed") {
+      assertBgmAnalysisCheckpoint(node.checkpoint);
+    }
+    if (node.status === "failed") {
+      assertBgmExecutionProblem(
+        node.problem!,
+        "rhythm.problem.analysisFailed.body",
+      );
+    }
+    if (
+      node.status === "succeeded" &&
+      node.outputs.length !== 1 ||
+      (node.status === "succeeded" &&
+        node.outputs[0]!.name !== "beat_map")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  } else if (
+    node.type === "bgm.rough_mix" &&
+    ["ready", "running", "failed", "succeeded"].includes(node.status)
+  ) {
+    assertBgmRoughMixInputHashes(
+      node.inputHashes as DagBgmRoughMixInputHashes,
+    );
+    if (node.status === "running" || node.status === "failed") {
+      assertBgmRoughMixCheckpoint(node.checkpoint);
+    }
+    if (node.status === "failed") {
+      assertBgmExecutionProblem(
+        node.problem!,
+        node.problem!.code === "bgm.resource_limit"
+          ? "rhythm.problem.resourceLimit.body"
+          : "rhythm.problem.roughMixFailed.body",
+      );
+    }
+    if (
+      node.status === "succeeded" &&
+      (node.outputs.length !== 1 || node.outputs[0]!.name !== "rough_mix")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -3021,6 +3758,32 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
         node.dependencies[0] !== episodeFinalizationNodeId(sourceId) ||
         node.executor !== "local" ||
         node.resourceClass !== "project_writer"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "bgm.select_and_analyze") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.id !== bgmAnalysisNodeId(episodeId) ||
+        node.dependencies.length !== 1 ||
+        node.dependencies[0] !== timelineCompilationNodeId(episodeId) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "audio"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "bgm.rough_mix") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.id !== bgmRoughMixNodeId(episodeId) ||
+        node.dependencies.length !== 1 ||
+        node.dependencies[0] !== bgmAnalysisNodeId(episodeId) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "audio"
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
@@ -3219,6 +3982,125 @@ function assertTimelineCompilationInputHashes(
     keys.some((key, index) => key !== timelineCompilationInputKeys[index])
   ) {
     throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertBgmAnalysisInputHashes(
+  value: DagBgmAnalysisInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== bgmAnalysisInputKeys.length ||
+    keys.some((key, index) => key !== bgmAnalysisInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertBgmAnalysisCheckpoint(
+  value: unknown,
+): asserts value is DagBgmAnalysisCheckpoint {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.keys(value).sort(compareCodeUnits).join(",") !==
+      "baselineAnalysisInputHashes,baselineBeatMapSha256,baselineProjectRevision,schemaVersion" ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("baselineProjectRevision" in value) ||
+    typeof value.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineProjectRevision) ||
+    !("baselineBeatMapSha256" in value) ||
+    (value.baselineBeatMapSha256 !== null &&
+      (typeof value.baselineBeatMapSha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(value.baselineBeatMapSha256))) ||
+    !("baselineAnalysisInputHashes" in value)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  if (value.baselineAnalysisInputHashes !== null) {
+    assertBgmAnalysisInputHashes(
+      value.baselineAnalysisInputHashes as DagBgmAnalysisInputHashes,
+    );
+  }
+}
+
+function assertBgmRoughMixInputHashes(
+  value: DagBgmRoughMixInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== bgmRoughMixInputKeys.length ||
+    keys.some((key, index) => key !== bgmRoughMixInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertBgmRoughMixCheckpoint(
+  value: unknown,
+): asserts value is DagBgmRoughMixCheckpoint {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.keys(value).sort(compareCodeUnits).join(",") !==
+      "baselineProjectRevision,baselineRoughMixSha256,schemaVersion" ||
+    !("schemaVersion" in value) ||
+    value.schemaVersion !== 1 ||
+    !("baselineProjectRevision" in value) ||
+    typeof value.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.baselineProjectRevision) ||
+    !("baselineRoughMixSha256" in value) ||
+    (value.baselineRoughMixSha256 !== null &&
+      (typeof value.baselineRoughMixSha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(value.baselineRoughMixSha256)))
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertEpisodeBgmAuthority(authority: DagEpisodeBgmAuthority): void {
+  if (
+    authority === null ||
+    typeof authority !== "object" ||
+    Array.isArray(authority) ||
+    Object.keys(authority).sort(compareCodeUnits).join(",") !==
+      "analysis,roughMix" ||
+    authority.analysis === null ||
+    typeof authority.analysis !== "object" ||
+    Object.keys(authority.analysis).sort(compareCodeUnits).join(",") !==
+      "inputHashes,mixPlanSha256,output"
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertBgmAnalysisInputHashes(authority.analysis.inputHashes);
+  assertSha256(authority.analysis.mixPlanSha256);
+  assertArtifactOutput(authority.analysis.output);
+  if (authority.analysis.output.name !== "beat_map") {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  if (authority.roughMix !== null) {
+    assertBgmRoughMixInputHashes(authority.roughMix.inputHashes);
+    assertArtifactOutput(authority.roughMix.output);
+    if (
+      authority.roughMix.output.name !== "rough_mix" ||
+      authority.roughMix.inputHashes.timeline_sha256 !==
+        authority.analysis.inputHashes.timeline_sha256 ||
+      authority.roughMix.inputHashes.narration_master_sha256 !==
+        authority.analysis.inputHashes.narration_master_sha256 ||
+      authority.roughMix.inputHashes.beat_map_sha256 !==
+        authority.analysis.output.sha256 ||
+      authority.roughMix.inputHashes.mix_plan_sha256 !==
+        authority.analysis.mixPlanSha256
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
   }
 }
 
@@ -3457,6 +4339,34 @@ function assertEpisodeTimelineCompilationProblem(
     typeof problem.code !== "string" ||
     !/^[a-z][a-z0-9_.-]{0,127}$/u.test(problem.code) ||
     problem.messageKey !== "episode_timeline.compile_failed" ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean"
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertBgmExecutionProblem(
+  problem: DagStateProblem,
+  messageKey:
+    | "rhythm.problem.analysisFailed.body"
+    | "rhythm.problem.roughMixFailed.body"
+    | "rhythm.problem.resourceLimit.body",
+): void {
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    !equalJson(Object.keys(problem).sort(compareCodeUnits), [
+      "code",
+      "messageKey",
+      "retryable",
+      "severity",
+    ]) ||
+    typeof problem.code !== "string" ||
+    !/^bgm\.[a-z0-9_]{1,96}$/u.test(problem.code) ||
+    problem.messageKey !== messageKey ||
     problem.severity !== "error" ||
     typeof problem.retryable !== "boolean"
   ) {
@@ -3763,6 +4673,14 @@ function timelineCompilationNodeId(episodeId: string): string {
   return `node_timeline_compile_base_${episodeId}`;
 }
 
+function bgmAnalysisNodeId(episodeId: string): string {
+  return `node_bgm_select_and_analyze_${episodeId}`;
+}
+
+function bgmRoughMixNodeId(episodeId: string): string {
+  return `node_bgm_rough_mix_${episodeId}`;
+}
+
 function narrationAlignmentNode(
   projectId: string,
   sourceId: string,
@@ -3824,6 +4742,48 @@ function timelineCompilationNode(
     executor: "local",
     resourceClass: "project_writer",
     inputHashes: { episode_sha256: episodeSha256 },
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function bgmAnalysisNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  return {
+    id: bgmAnalysisNodeId(episodeId),
+    type: "bgm.select_and_analyze",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [timelineCompilationNodeId(episodeId)],
+    status: "ready",
+    executor: "local",
+    resourceClass: "audio",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function bgmRoughMixNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  return {
+    id: bgmRoughMixNodeId(episodeId),
+    type: "bgm.rough_mix",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [bgmAnalysisNodeId(episodeId)],
+    status: "pending",
+    executor: "local",
+    resourceClass: "audio",
+    inputHashes: {},
     outputs: [],
     attempts: 0,
     maxAttempts: 3,

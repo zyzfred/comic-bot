@@ -147,6 +147,13 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
         `episodes/${episode.id}/episode.${episode.episodeSha256}.json` ||
       episode.timelinePath !==
         `episodes/${episode.id}/timeline.${episode.timelineSha256}.json` ||
+      (episode.bgm !== undefined &&
+        episode.bgm.beatMapPath !==
+          `episodes/${episode.id}/bgm/beat-map.${episode.bgm.beatMapSha256}.json`) ||
+      (episode.bgm?.roughMix !== undefined &&
+        (!hasValidEpisodeBgmRoughMixPath(episode) ||
+          episode.bgm.roughMix.durationFrames !==
+            episode.actualDurationFrames)) ||
       !hasValidEpisodeSrtPath(episode) ||
       episode.sourceEndFrame <= episode.sourceStartFrame ||
       episode.actualDurationFrames !==
@@ -161,6 +168,27 @@ function hasValidProjectSemantics(manifest: ProjectManifest): boolean {
     episodeOrdinalKeys.add(ordinalKey);
   }
   return true;
+}
+
+function hasValidEpisodeBgmRoughMixPath(
+  episode: ProjectManifest["episodes"][number]
+): boolean {
+  const roughMix = episode.bgm?.roughMix;
+  if (roughMix === undefined) {
+    return true;
+  }
+  const standardPath =
+    `episodes/${episode.id}/bgm/rough-mix.${roughMix.sha256}`;
+  if (roughMix.relativePath === `${standardPath}.wav`) {
+    return true;
+  }
+  const recoveryPrefix = `${standardPath}.recovery-`;
+  return (
+    roughMix.relativePath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.wav$/u.test(
+      roughMix.relativePath.slice(recoveryPrefix.length)
+    )
+  );
 }
 
 function hasValidEpisodeSrtPath(

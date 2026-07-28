@@ -114,6 +114,50 @@ const schemaValidNonDefaultProject = {
   defaultBgmAssetIds: ["artifact_contract_bgm"]
 } satisfies ProjectManifest;
 
+const schemaValidBeatMap = {
+  schemaVersion: 1,
+  episodeId: "episode_schema_contract",
+  fps: 30,
+  timelineSha256: "1".repeat(64),
+  narrationMasterSha256: "2".repeat(64),
+  analysisVersion: "schema-contract-v1",
+  tracks: [{
+    artifactId: `artifact_bgm_${"3".repeat(64)}`,
+    originalFilename: "节拍.wav",
+    relativePath:
+      `episodes/episode_schema_contract/bgm/assets/artifact_bgm_${"3".repeat(64)}.wav`,
+    sha256: "3".repeat(64),
+    mediaType: "audio/wav",
+    sampleRateHz: 48_000,
+    channels: 2,
+    durationFrames: 300,
+    bpm: 120,
+    integratedLoudnessLufs: -18,
+    waveform: [0.1, 1],
+    beats: [{ frame: 0, strength: 1, kind: "downbeat" }],
+    sections: [{ startFrame: 0, endFrame: 300, energy: 0.5, label: "平稳" }]
+  }],
+  mixPlan: {
+    snapToleranceFrames: 9,
+    ducking: {
+      enabled: true,
+      targetGainDb: -18,
+      attackFrames: 3,
+      releaseFrames: 12
+    },
+    clips: [{
+      id: "bgm_clip_schema_contract",
+      artifactId: `artifact_bgm_${"3".repeat(64)}`,
+      timelineStartFrame: 0,
+      timelineEndFrame: 300,
+      sourceStartFrame: 0,
+      sourceEndFrame: 300,
+      gainDb: -12,
+      loop: false
+    }]
+  }
+};
+
 test("the delivery DAG preserves every ticket as a two-digit string identifier", async () => {
   const source = await readFile("docs/delivery-dag.yaml", "utf8");
   const deliveryDag = parse(source) as DeliveryDag;
@@ -166,6 +210,25 @@ test("every JSON Schema compiles and the published examples validate", async () 
     expect(validate, example.schemaId).toBeTypeOf("function");
     const value: unknown = JSON.parse(await readFile(example.path, "utf8"));
     expect(validate?.(value), JSON.stringify(validate?.errors)).toBe(true);
+  }
+});
+
+test("the Beat Map Schema accepts only bounded portable clip IDs", async () => {
+  const schema = JSON.parse(
+    await readFile("docs/schemas/beat-map.schema.json", "utf8")
+  ) as object;
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  const validate = ajv.compile(schema);
+
+  expect(validate(schemaValidBeatMap), JSON.stringify(validate.errors)).toBe(true);
+  for (const id of [
+    "bgm_clip_",
+    "bgm_clip_schema/contract",
+    `bgm_clip_${"a".repeat(152)}`
+  ]) {
+    const document = structuredClone(schemaValidBeatMap);
+    document.mixPlan.clips[0]!.id = id;
+    expect(validate(document), id).toBe(false);
   }
 });
 

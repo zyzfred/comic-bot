@@ -27,6 +27,11 @@ import type {
   ProjectEpisodeIndexSnapshot,
   SaveEpisodeSubtitleInput,
 } from "../shared/episode-timeline-api";
+import type {
+  BgmMediaType,
+  EpisodeBgmWorkspaceSnapshot,
+} from "../shared/bgm-contract";
+import type { BgmBeatMapDocument } from "../shared/bgm-contract";
 
 export type {
   AgentProfilesSnapshot,
@@ -167,6 +172,36 @@ export type ProductionCommand =
       input: SaveEpisodeSubtitleInput;
     }
   | {
+      type: "episode.bgm.import";
+      commandId: string;
+      input: {
+        episodeId: string;
+        sourcePath: string;
+        expectedProjectRevision: string;
+        expectedTimelineRevision: number;
+      };
+    }
+  | {
+      type: "episode.bgm.rough_mix.generate";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+        expectedTimelineRevision: number;
+        snapToleranceFrames: number;
+      };
+    }
+  | {
+      type: "episode.bgm.plan.save";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+        expectedTimelineRevision: number;
+        plan: BgmBeatMapDocument["mixPlan"];
+      };
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: {
@@ -211,6 +246,19 @@ export type ProductionQuery =
   | {
       type: "episode.timeline_review";
       input: { episodeId: string };
+    }
+  | {
+      type: "episode.bgm";
+      input: { episodeId: string };
+    }
+  | {
+      type: "episode.bgm.audio";
+      input: {
+        episodeId: string;
+        target:
+          | { kind: "track"; artifactId: string }
+          | { kind: "rough_mix" };
+      };
     };
 
 export interface NarrationPreviewAudio {
@@ -220,6 +268,12 @@ export interface NarrationPreviewAudio {
 
 export interface NarrationDraftAudio {
   mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  relativePath: string;
+  sha256: string;
+}
+
+export interface EpisodeBgmAudioReference {
+  mediaType: BgmMediaType;
   relativePath: string;
   sha256: string;
 }
@@ -289,6 +343,10 @@ export type QueryResult<Q extends ProductionQuery> =
                           ? ProjectEpisodeIndexSnapshot
                           : Q["type"] extends "episode.timeline_review"
                             ? EpisodeTimelineReviewSnapshot
+                            : Q["type"] extends "episode.bgm"
+                              ? EpisodeBgmWorkspaceSnapshot
+                              : Q["type"] extends "episode.bgm.audio"
+                                ? EpisodeBgmAudioReference
                       : never;
 
 export interface ProductionEvent {

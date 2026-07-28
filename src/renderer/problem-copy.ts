@@ -52,6 +52,13 @@ export function problemCopyFor(
     return problemCopyByContext[context];
   }
 
+  if (code === "project.session_lost") {
+    return {
+      title: "project.sessionLost.title",
+      body: "project.sessionLost.body"
+    };
+  }
+
   if (invalidProjectCodes.has(code)) {
     return {
       title: "project.invalid.title",

@@ -10,13 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  _electron as electron,
   expect,
   test,
   type Locator
 } from "@playwright/test";
 
 import type { StaticComicDesktopApi } from "../../src/shared/desktop-api";
+import { electron } from "./isolated-packaged-app";
 
 const executablePath = join(
   process.cwd(),

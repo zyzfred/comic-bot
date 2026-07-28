@@ -105,4 +105,18 @@ export interface EpisodeRef {
   sourceStartFrame: number;
   sourceEndFrame: number;
   timelineRevision: number;
+  bgm?: EpisodeBgmRef;
+}
+export interface EpisodeBgmRef {
+  beatMapPath: string;
+  beatMapSha256: Sha256;
+  roughMix?: {
+    relativePath: string;
+    sha256: Sha256;
+    mediaType: "audio/wav";
+    durationFrames: number;
+    sampleRateHz: 48000;
+    channels: 2;
+    integratedLoudnessLufs: number;
+  };
 }

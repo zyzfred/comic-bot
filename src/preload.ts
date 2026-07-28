@@ -28,6 +28,18 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.sourceEpisodeTimelinesRun, request),
   saveEpisodeSubtitle: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeSubtitleSave, request),
+  getEpisodeBgm: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgm, request),
+  chooseAndImportEpisodeBgm: (request) =>
+    ipcRenderer.invoke(desktopChannels.chooseAndImportEpisodeBgm, request),
+  saveEpisodeBgmPlan: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgmPlanSave, request),
+  generateEpisodeBgmRoughMix: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgmRoughMixGenerate, request),
+  getEpisodeBgmAudio: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgmAudio, request),
+  releaseEpisodeBgmAudio: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgmAudioRelease, request),
   getSourceNarration: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceNarration, request),
   getNarrationPreviewAudio: (request) =>

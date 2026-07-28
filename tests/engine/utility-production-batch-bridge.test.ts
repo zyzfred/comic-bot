@@ -25,13 +25,14 @@ import { UtilityProductionEngine } from "../../src/engine/utility-production-eng
 import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
 import { assertValidCharacterDesignCatalog } from "../../src/shared/character-design-contract";
 
-it("uses utility protocol v9 for Episode Timeline RPC", () => {
-  expect(productionUtilityProtocolVersion).toBe(9);
+it("uses utility protocol v11 for cancellable Episode BGM RPC", () => {
+  expect(productionUtilityProtocolVersion).toBe(11);
 });
 
 class FakeUtilityProcess extends EventEmitter {
   readonly posted: unknown[] = [];
   killed = false;
+  autoAcknowledgeShutdown = true;
   private openPackagePath: string | null = null;
 
   constructor(
@@ -48,6 +49,23 @@ class FakeUtilityProcess extends EventEmitter {
 
   postMessage(message: unknown): void {
     this.posted.push(message);
+    if (
+      this.autoAcknowledgeShutdown &&
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "shutdown" &&
+      "id" in message &&
+      typeof message.id === "string"
+    ) {
+      const id = message.id;
+      queueMicrotask(() => this.emit("message", {
+        kind: "shutdown-complete",
+        protocolVersion: productionUtilityProtocolVersion,
+        id,
+      }));
+      return;
+    }
     if (
       typeof message === "object" &&
       message !== null &&
@@ -177,6 +195,46 @@ class FakeUtilityProcess extends EventEmitter {
 }
 
 beforeEach(() => mocks.fork.mockReset());
+
+it("waits for the Utility shutdown acknowledgement before killing the process", async () => {
+  const child = new FakeUtilityProcess();
+  child.autoAcknowledgeShutdown = false;
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const shutdown = engine.shutdown();
+  await vi.waitFor(() => {
+    expect(child.posted).toContainEqual(expect.objectContaining({
+      kind: "shutdown",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: expect.any(String),
+    }));
+  });
+  expect(child.killed).toBe(false);
+  const close = child.posted.find(
+    (message): message is { kind: "shutdown"; id: string } =>
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "shutdown" &&
+      "id" in message &&
+      typeof message.id === "string",
+  );
+  child.emit("message", {
+    kind: "shutdown-complete",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: close!.id,
+  });
+
+  await shutdown;
+  expect(child.killed).toBe(true);
+});
 
 it("preserves a utility operation problem's retryability", async () => {
   const child = new FakeUtilityProcess();

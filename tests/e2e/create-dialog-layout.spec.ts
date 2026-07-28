@@ -1,6 +1,8 @@
 import { join } from "node:path";
 
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import { launchIsolatedPackagedApp } from "./isolated-packaged-app";
 
 const executablePath = join(
   process.cwd(),
@@ -17,7 +19,8 @@ test("the create Project dialog contains long paths and every action at the mini
     "/Users/qa/制作项目",
     ...Array.from({ length: 12 }, (_, index) => `第${index + 1}层超长目录名称`)
   );
-  const electronApplication = await electron.launch({ executablePath });
+  const { electronApplication, close } =
+    await launchIsolatedPackagedApp(executablePath);
 
   try {
     await electronApplication.evaluate(({ dialog }, selectedPath) => {
@@ -87,6 +90,6 @@ test("the create Project dialog contains long paths and every action at the mini
       );
     }
   } finally {
-    await electronApplication.close();
+    await close();
   }
 });

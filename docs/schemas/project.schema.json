@@ -243,7 +243,39 @@
         "manualPaddingFrames": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 0 },
         "sourceStartFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
         "sourceEndFrame": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-        "timelineRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        "timelineRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "bgm": { "$ref": "#/$defs/episodeBgmRef" }
+      }
+    },
+    "episodeBgmRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["beatMapPath", "beatMapSha256"],
+      "properties": {
+        "beatMapPath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/bgm/beat-map\\.[a-f0-9]{64}\\.json$"
+        },
+        "beatMapSha256": { "$ref": "#/$defs/sha256" },
+        "roughMix": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["relativePath", "sha256", "mediaType", "durationFrames", "sampleRateHz", "channels", "integratedLoudnessLufs"],
+          "properties": {
+            "relativePath": {
+              "type": "string",
+              "maxLength": 512,
+              "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/bgm/rough-mix\\.[a-f0-9]{64}(?:\\.recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\\.wav$"
+            },
+            "sha256": { "$ref": "#/$defs/sha256" },
+            "mediaType": { "const": "audio/wav" },
+            "durationFrames": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "sampleRateHz": { "const": 48000 },
+            "channels": { "const": 2 },
+            "integratedLoudnessLufs": { "type": "number", "minimum": -70, "maximum": 0 }
+          }
+        }
       }
     }
   }

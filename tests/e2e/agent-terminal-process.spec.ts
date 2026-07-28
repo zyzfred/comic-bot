@@ -1,6 +1,8 @@
 import { join } from "node:path";
 
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import { launchIsolatedPackagedApp } from "./isolated-packaged-app";
 
 const executablePath = join(
   process.cwd(),
@@ -15,7 +17,8 @@ const executablePath = join(
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
 test("the packaged Agent terminal utility loads node-pty, redacts output, and recovers after a terminal problem", async () => {
-  const electronApplication = await electron.launch({ executablePath });
+  const { electronApplication, close } =
+    await launchIsolatedPackagedApp(executablePath);
 
   try {
     const result = await electronApplication.evaluate(
@@ -198,6 +201,6 @@ test("the packaged Agent terminal utility loads node-pty, redacts output, and re
     expect(result.secondOutput).toContain("SECOND");
     expect(result.utilityCount).toBe(1);
   } finally {
-    await electronApplication.close();
+    await close();
   }
 });

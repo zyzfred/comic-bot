@@ -39,6 +39,15 @@ describe("Project problem copy", () => {
     );
   });
 
+  test("a lost Project session explains that the package must be opened again", () => {
+    const resolved = problemCopyFor("project.session_lost", "open");
+
+    expect(copy[resolved.title]).toBe("项目会话需要恢复");
+    expect(copy[resolved.body]).toBe(
+      "当前项目状态无法确认。请重新选择项目包后继续。",
+    );
+  });
+
   test("an exhausted restart budget explains that the Production Engine is unavailable", () => {
     const resolved = problemCopyFor(
       "engine.process_unavailable",

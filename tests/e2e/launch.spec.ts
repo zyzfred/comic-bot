@@ -1,6 +1,8 @@
 import { join } from "node:path";
 
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import { launchIsolatedPackagedApp } from "./isolated-packaged-app";
 
 const executablePath = join(
   process.cwd(),
@@ -13,7 +15,8 @@ const executablePath = join(
 );
 
 test("the packaged app shows Chinese welcome and create states in a sandboxed Renderer", async () => {
-  const electronApplication = await electron.launch({ executablePath });
+  const { electronApplication, close } =
+    await launchIsolatedPackagedApp(executablePath);
 
   try {
     const page = await electronApplication.firstWindow();
@@ -49,6 +52,6 @@ test("the packaged app shows Chinese welcome and create states in a sandboxed Re
     await expect(page.getByRole("radio", { name: "横屏 16:9" })).toBeVisible();
     await expect(page.getByText("创建后不可更改")).toBeVisible();
   } finally {
-    await electronApplication.close();
+    await close();
   }
 });

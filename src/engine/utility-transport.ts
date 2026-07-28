@@ -10,7 +10,7 @@ import type {
 } from "../agents/batch-agent-runner";
 import type { NarrationSynthesisRequest } from "../narration/narration-adapter";
 
-export const productionUtilityProtocolVersion = 9 as const;
+export const productionUtilityProtocolVersion = 11 as const;
 
 export type ProductionUtilityRequestBody =
   | {
@@ -180,6 +180,18 @@ export interface ProductionUtilityNarrationAdapterClose {
   protocolVersion: typeof productionUtilityProtocolVersion;
 }
 
+export interface ProductionUtilityShutdown {
+  kind: "shutdown";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+}
+
+export interface ProductionUtilityShutdownComplete {
+  kind: "shutdown-complete";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+}
+
 export type ProductionUtilitySubscriptionEnded =
   | {
       kind: "subscription-ended";
@@ -205,7 +217,8 @@ export type ProductionUtilityParentMessage =
   | ProductionUtilityBatchAgentResponse
   | ProductionUtilityBatchAgentClose
   | ProductionUtilityNarrationAdapterResponse
-  | ProductionUtilityNarrationAdapterClose;
+  | ProductionUtilityNarrationAdapterClose
+  | ProductionUtilityShutdown;
 
 export type ProductionUtilityMessage =
   | ProductionUtilityReady
@@ -216,4 +229,5 @@ export type ProductionUtilityMessage =
   | ProductionUtilityBatchAgentCancel
   | ProductionUtilityNarrationAdapterRequest
   | ProductionUtilityNarrationAdapterCancel
-  | ProductionUtilityNarrationStagedArtifactRelease;
+  | ProductionUtilityNarrationStagedArtifactRelease
+  | ProductionUtilityShutdownComplete;

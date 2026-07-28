@@ -25,6 +25,12 @@ import {
   readBoundedRegularFileUtf8,
 } from "../node/bounded-regular-file";
 import {
+  assertStableDirectoryChain,
+  captureStableDirectoryChain,
+  StableDirectoryChainProblem,
+  type StableDirectoryIdentity,
+} from "../node/stable-directory-chain";
+import {
   createDefaultAgentProfiles,
   defaultAgentSchemaFiles,
   defaultProjectSkillFiles,
@@ -77,6 +83,17 @@ import {
   type SaveEpisodeSubtitleInput,
 } from "../shared/episode-timeline-api";
 import {
+  assertBgmBeatMapDocument,
+  assertBgmRoughMixArtifact,
+  assertBgmTrackAnalysis,
+  DEFAULT_BGM_SNAP_TOLERANCE_FRAMES,
+  type BgmBeatMapDocument,
+  type BgmMediaType,
+  type BgmRoughMixOutput,
+  type BgmTrackAnalysis,
+  type BgmTrackDocument,
+} from "../shared/bgm-contract";
+import {
   applyCharacterDesignCatalogChange,
   assertValidCharacterDesignCatalog,
   assertValidCharacterDesignerOutput,
@@ -103,10 +120,15 @@ import {
   DagStateStore,
   type DagCharacterDesignInputHashes,
   type DagCharacterDesignOutputRepair,
+  type DagBgmAnalysisCheckpoint,
+  type DagBgmAnalysisInputHashes,
+  type DagBgmRoughMixCheckpoint,
+  type DagBgmRoughMixInputHashes,
   type DagEpisodeTimelineCompilationCheckpoint,
   type DagNarrationAlignmentInputHashes,
   type DagNarrationGenerationInputHashes,
   type DagEpisodeTimelineAuthority,
+  type DagEpisodeBgmAuthority,
   type DagStateDocument,
   type DagStateNode,
   type DagStateProblem,
@@ -309,6 +331,73 @@ export interface EpisodeTimelineCompilationDagState {
   problem: { code: string; retryable: boolean } | null;
 }
 
+interface EpisodeBgmArtifactStorageAuthority {
+  readonly projectRootPath: string;
+  readonly directoryChain: readonly StableDirectoryIdentity[];
+}
+
+export interface StagedEpisodeBgmTrack {
+  projectRevision: string;
+  timelineRevision: number;
+  timelineSha256: string;
+  narrationMasterSha256: string;
+  episodeId: string;
+  episodeDurationFrames: number;
+  artifactId: string;
+  originalFilename: string;
+  relativePath: string;
+  absolutePath: string;
+  storageAuthority: EpisodeBgmArtifactStorageAuthority;
+  sha256: string;
+  mediaType: BgmMediaType;
+}
+
+export interface PreparedEpisodeBgmRoughMix {
+  projectRevision: string;
+  timelineRevision: number;
+  episodeId: string;
+  episodeDurationFrames: number;
+  narration: {
+    path: string;
+    sha256: string;
+    sourceStartFrame: number;
+    sourceEndFrame: number;
+    storageAuthority: EpisodeBgmArtifactStorageAuthority;
+  };
+  speechRanges: Array<{ startFrame: number; endFrame: number }>;
+  beatMap: BgmBeatMapDocument;
+  tracks: Array<{
+    artifactId: string;
+    inputPath: string;
+    expectedByteLength: number;
+    expectedSha256: string;
+    expectedMediaType: BgmMediaType;
+    expectedDurationFrames: number;
+    expectedSampleRateHz: number;
+    expectedChannels: number;
+    storageAuthority: EpisodeBgmArtifactStorageAuthority;
+  }>;
+}
+
+export interface StoredEpisodeBgmState {
+  projectRevision: string;
+  timelineRevision: number;
+  episodeId: string;
+  beatMap: BgmBeatMapDocument | null;
+  roughMix:
+    | NonNullable<
+        NonNullable<ProjectManifest["episodes"][number]["bgm"]>["roughMix"]
+      >
+    | null;
+  problem: null | { code: string; retryable: boolean };
+}
+
+export interface StoredEpisodeBgmAudioReference {
+  mediaType: BgmMediaType;
+  relativePath: string;
+  sha256: string;
+}
+
 export interface StoredNarrationState {
   synthesis: DagStateNode;
   lock: DagStateNode | null;
@@ -336,6 +425,17 @@ export interface SourceStorageAccess {
   relativePath: string;
 }
 
+export interface BgmAudioStorageWorkObservation {
+  purpose:
+    | "import_source"
+    | "staged_track"
+    | "narration_master"
+    | "rough_mix_output"
+    | "published_audio";
+  mode: "whole_file_buffer" | "stream_chunk";
+  byteLength: number;
+}
+
 export interface ProjectStoreFileSystemBoundary {
   beforeSourceStorageAccess?(
     access: Readonly<SourceStorageAccess>,
@@ -348,6 +448,27 @@ export interface ProjectStoreFileSystemBoundary {
     operation: "read" | "write";
     relativePath: string;
   }): void | Promise<void>;
+  afterEpisodeStorageAccess?(access: {
+    operation: "read" | "write";
+    relativePath: string;
+  }): void | Promise<void>;
+  beforeBgmAudioPublishLink?(access: {
+    relativePath: string;
+  }): void | Promise<void>;
+  afterBgmAudioPublishLink?(access: {
+    relativePath: string;
+  }): void | Promise<void>;
+  beforeBgmAudioStageClaim?(access: {
+    reused: boolean;
+    stagePath: string;
+  }): void | Promise<void>;
+  beforeBgmAudioStageUnlink?(access: {
+    stagePath: string;
+    reason: "invalid" | "orphan" | "redundant" | "rollback";
+  }): void | Promise<void>;
+  onBgmAudioStorageWork?(
+    observation: Readonly<BgmAudioStorageWorkObservation>,
+  ): void;
   beforeBundledAgentMigrationWrite?(access: {
     phase: "upgrade" | "rollback";
     relativePath: string;
@@ -526,6 +647,8 @@ export class ProjectStore {
         this.fileSystemBoundary,
       );
       await this.reconcileEpisodeTimelineAuthorities();
+      await this.reconcileEpisodeBgmAuthorities();
+      await this.reconcileInterruptedEpisodeBgmRuns();
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       return this.currentProject;
     } catch (error) {
@@ -2501,6 +2624,975 @@ export class ProjectStore {
     };
   }
 
+  async stageEpisodeBgmTrack(input: {
+    episodeId: string;
+    sourcePath: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+  }): Promise<StagedEpisodeBgmTrack> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      input.episodeId,
+      input.expectedProjectRevision,
+      input.expectedTimelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const imported = await readLocalBgmTrack(
+      input.sourcePath,
+      this.fileSystemBoundary,
+    );
+    const trackSha256 = imported.file.sha256;
+    const artifactId = `artifact_bgm_${trackSha256}`;
+    const relativePath =
+      `episodes/${reference.id}/bgm/assets/${artifactId}.` + imported.extension;
+    const absolutePath = join(openProject.packagePath, relativePath);
+    let storageAuthority: EpisodeBgmArtifactStorageAuthority;
+    try {
+      await ensureEpisodeBgmDirectories(openProject.packagePath, reference.id);
+      await this.inspectVerifiedProject();
+      const stored =
+        await createOrVerifyEpisodeBgmStorageFileFromSourceWithAuthority(
+          openProject.packagePath,
+          relativePath,
+          imported.sourcePath,
+          imported.file,
+          maximumBgmAudioBytes,
+          this.fileSystemBoundary,
+          "import_source",
+        );
+      storageAuthority = stored.storageAuthority;
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("bgm.import_failed", error);
+    }
+    return {
+      projectRevision: openProject.revision,
+      timelineRevision: reference.timelineRevision,
+      timelineSha256: reference.timelineSha256,
+      narrationMasterSha256: bundle.timeline.narrationMaster.sha256,
+      episodeId: reference.id,
+      episodeDurationFrames: bundle.timeline.durationFrames,
+      artifactId,
+      originalFilename: imported.originalFilename,
+      relativePath,
+      absolutePath,
+      storageAuthority,
+      sha256: trackSha256,
+      mediaType: imported.mediaType,
+    };
+  }
+
+  async markEpisodeBgmAnalysisWaitingForTools(
+    staged: StagedEpisodeBgmTrack,
+    analysisVersion: string,
+  ): Promise<void> {
+    const { openProject, reference, inputHashes } =
+      await this.prepareEpisodeBgmAnalysisDag(staged, analysisVersion);
+    await this.dagStateStore.markEpisodeBgmAnalysisWaitingForTools(
+      openProject.packagePath,
+      openProject.manifest.id,
+      reference.sourceId,
+      reference.id,
+      inputHashes,
+    );
+  }
+
+  async beginEpisodeBgmAnalysis(
+    staged: StagedEpisodeBgmTrack,
+    analysisVersion: string,
+  ): Promise<void> {
+    const { openProject, reference, inputHashes, checkpoint } =
+      await this.prepareEpisodeBgmAnalysisDag(staged, analysisVersion);
+    await this.dagStateStore.markEpisodeBgmAnalysisRunning(
+      openProject.packagePath,
+      openProject.manifest.id,
+      reference.sourceId,
+      reference.id,
+      inputHashes,
+      checkpoint,
+    );
+  }
+
+  async failEpisodeBgmAnalysis(
+    staged: StagedEpisodeBgmTrack,
+    analysisVersion: string,
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    const { openProject, reference, inputHashes } =
+      await this.prepareEpisodeBgmAnalysisDag(staged, analysisVersion);
+    await this.dagStateStore.markEpisodeBgmAnalysisFailed(
+      openProject.packagePath,
+      openProject.manifest.id,
+      reference.sourceId,
+      reference.id,
+      inputHashes,
+      {
+        code: problem.code,
+        messageKey: "rhythm.problem.analysisFailed.body",
+        severity: "error",
+        retryable: problem.retryable,
+      },
+    );
+  }
+
+  private async prepareEpisodeBgmAnalysisDag(
+    staged: StagedEpisodeBgmTrack,
+    analysisVersion: string,
+  ) {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      staged.episodeId,
+      staged.projectRevision,
+      staged.timelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    if (
+      reference.timelineSha256 !== staged.timelineSha256 ||
+      bundle.timeline.narrationMaster.sha256 !==
+        staged.narrationMasterSha256
+    ) {
+      throw new ProductionProblem(
+        "bgm.input_changed",
+        "The Episode timing authority changed before BGM analysis started.",
+      );
+    }
+    const current = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    const reusableCurrent =
+      current !== null && current.analysisVersion === analysisVersion
+        ? current
+        : null;
+    const selectedTracks = [
+      ...(reusableCurrent?.tracks ?? [])
+        .filter(({ artifactId }) => artifactId !== staged.artifactId)
+        .map(({ artifactId, sha256: trackSha256 }) => ({
+          artifactId,
+          sha256: trackSha256,
+        })),
+      { artifactId: staged.artifactId, sha256: staged.sha256 },
+    ].sort((left, right) => left.artifactId.localeCompare(right.artifactId));
+    const inputHashes = episodeBgmAnalysisInputHashes({
+      timelineSha256: reference.timelineSha256,
+      narrationMasterSha256: bundle.timeline.narrationMaster.sha256,
+      tracks: selectedTracks,
+      analysisVersion,
+    });
+    const checkpoint: DagBgmAnalysisCheckpoint = {
+      schemaVersion: 1,
+      baselineProjectRevision: openProject.revision,
+      baselineBeatMapSha256: reference.bgm?.beatMapSha256 ?? null,
+      baselineAnalysisInputHashes:
+        current === null
+          ? null
+          : episodeBgmDagAuthority(
+              reference,
+              current,
+              bundle.timeline.narrationMaster.sha256,
+            ).analysis.inputHashes,
+    };
+    return { openProject, reference, inputHashes, checkpoint };
+  }
+
+  async persistEpisodeBgmTrackAnalysis(input: {
+    staged: StagedEpisodeBgmTrack;
+    analysisVersion: string;
+    analysis: BgmTrackAnalysis;
+  }): Promise<StoredEpisodeBgmState> {
+    const analysis = assertBgmTrackAnalysis(input.analysis);
+    if (
+      input.analysisVersion.length === 0 ||
+      input.analysisVersion.length > 128 ||
+      /[\u0000-\u001f\u007f]/u.test(input.analysisVersion)
+    ) {
+      throw new ProductionProblem(
+        "bgm.analysis_invalid",
+        "The BGM analysis identity is invalid.",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      input.staged.episodeId,
+      input.staged.projectRevision,
+      input.staged.timelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    assertStagedBgmTrackAuthority(input.staged, openProject, reference, bundle);
+    const stagedFile = await inspectEpisodeBgmStorageAudioWithAuthority(
+      openProject.packagePath,
+      input.staged.relativePath,
+      maximumBgmAudioBytes,
+      this.fileSystemBoundary,
+      {
+        code: "bgm.input_changed",
+        message: "The imported BGM storage changed during analysis.",
+      },
+      "staged_track",
+    );
+    if (stagedFile.result.sha256 !== input.staged.sha256) {
+      throw new ProductionProblem(
+        "bgm.input_changed",
+        "The imported BGM no longer matches its content identity.",
+      );
+    }
+
+    const previous = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    const currentLineage =
+      previous !== null &&
+      previous.timelineSha256 === reference.timelineSha256 &&
+      previous.narrationMasterSha256 === bundle.timeline.narrationMaster.sha256 &&
+      previous.analysisVersion === input.analysisVersion;
+    const previousTracks = currentLineage ? previous.tracks : [];
+    const previousClips = currentLineage ? previous.mixPlan.clips : [];
+    const track = {
+      artifactId: input.staged.artifactId,
+      originalFilename: input.staged.originalFilename,
+      relativePath: input.staged.relativePath,
+      sha256: input.staged.sha256,
+      mediaType: input.staged.mediaType,
+      ...analysis,
+    };
+    const tracks = [
+      ...previousTracks.filter(
+        ({ artifactId }) => artifactId !== input.staged.artifactId,
+      ),
+      track,
+    ];
+    const clipId = `bgm_clip_${input.staged.sha256.slice(0, 32)}`;
+    const clips = previousClips.some(
+      ({ artifactId }) => artifactId === input.staged.artifactId,
+    )
+      ? previousClips
+      : [
+          ...previousClips,
+          {
+            id: clipId,
+            artifactId: input.staged.artifactId,
+            timelineStartFrame: 0,
+            timelineEndFrame: bundle.timeline.durationFrames,
+            sourceStartFrame: 0,
+            sourceEndFrame: analysis.durationFrames,
+            gainDb: -12,
+            loop: analysis.durationFrames < bundle.timeline.durationFrames,
+            fadeInFrames: Math.min(30, bundle.timeline.durationFrames),
+            fadeOutFrames: Math.min(30, bundle.timeline.durationFrames),
+          },
+        ];
+    const beatMap = assertBgmBeatMapDocument(
+      {
+        schemaVersion: 1,
+        episodeId: reference.id,
+        fps: 30,
+        timelineSha256: reference.timelineSha256,
+        narrationMasterSha256: bundle.timeline.narrationMaster.sha256,
+        analysisVersion: input.analysisVersion,
+        tracks,
+        mixPlan: {
+          snapToleranceFrames:
+            currentLineage && previous !== null
+              ? previous.mixPlan.snapToleranceFrames
+              : DEFAULT_BGM_SNAP_TOLERANCE_FRAMES,
+          ducking:
+            currentLineage && previous !== null
+              ? previous.mixPlan.ducking
+              : {
+                  enabled: true,
+                  targetGainDb: -18,
+                  attackFrames: 3,
+                  releaseFrames: 12,
+                },
+          clips,
+        },
+      },
+      bundle.timeline.durationFrames,
+    );
+    const serialized = serializeBgmBeatMap(beatMap);
+    const beatMapSha256 = sha256(serialized);
+    const beatMapPath =
+      `episodes/${reference.id}/bgm/beat-map.${beatMapSha256}.json`;
+    try {
+      await ensureEpisodeBgmDirectories(openProject.packagePath, reference.id);
+      await createOrVerifyEpisodeBgmStorageFile(
+        openProject.packagePath,
+        beatMapPath,
+        serialized,
+        maximumBeatMapBytes,
+        this.fileSystemBoundary,
+      );
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt: new Date().toISOString(),
+        episodes: openProject.manifest.episodes.map((candidate) =>
+          candidate.id === reference.id
+            ? {
+                ...candidate,
+                bgm: { beatMapPath, beatMapSha256 },
+              }
+            : candidate,
+        ),
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        () =>
+          this.dagStateStore.reconcileEpisodeBgmAuthority(
+            openProject.packagePath,
+            openProject.manifest.id,
+            reference.sourceId,
+            reference.id,
+            episodeBgmDagAuthority(
+              findEpisodeReference(manifest, reference.id),
+              beatMap,
+              bundle.timeline.narrationMaster.sha256,
+            ),
+          ),
+      );
+    } catch (error) {
+      throw asProjectProblem("bgm.analysis_save_failed", error);
+    }
+    return this.inspectEpisodeBgmState(reference.id);
+  }
+
+  async prepareEpisodeBgmRoughMix(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+    snapToleranceFrames: number;
+  }): Promise<PreparedEpisodeBgmRoughMix> {
+    if (
+      !Number.isSafeInteger(input.snapToleranceFrames) ||
+      input.snapToleranceFrames < 0 ||
+      input.snapToleranceFrames > 90
+    ) {
+      throw new ProductionProblem(
+        "bgm.plan_invalid",
+        "The visual beat snap tolerance is outside the supported range.",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      input.episodeId,
+      input.expectedProjectRevision,
+      input.expectedTimelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const current = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (
+      current === null ||
+      current.timelineSha256 !== reference.timelineSha256 ||
+      current.narrationMasterSha256 !== bundle.timeline.narrationMaster.sha256
+    ) {
+      throw new ProductionProblem(
+        "bgm.selection_required",
+        "Select and analyze BGM before generating the rough mix.",
+      );
+    }
+    const beatMap =
+      input.snapToleranceFrames === current.mixPlan.snapToleranceFrames
+        ? current
+        : assertBgmBeatMapDocument(
+            {
+              ...current,
+              mixPlan: {
+                ...current.mixPlan,
+                snapToleranceFrames: input.snapToleranceFrames,
+              },
+            },
+            bundle.timeline.durationFrames,
+          );
+    if (beatMap !== current) {
+      await this.persistEpisodeBgmPlanWithinRevision(
+        openProject,
+        reference,
+        beatMap,
+        bundle.timeline.narrationMaster.sha256,
+      );
+      const refreshed = await this.inspectVerifiedProject();
+      return this.prepareEpisodeBgmRoughMix({
+        ...input,
+        expectedProjectRevision: refreshed.revision,
+      });
+    }
+    const referencedArtifactIds = [
+      ...new Set(beatMap.mixPlan.clips.map(({ artifactId }) => artifactId)),
+    ];
+    const tracks: PreparedEpisodeBgmRoughMix["tracks"] = [];
+    for (const artifactId of referencedArtifactIds) {
+      const track = beatMap.tracks.find(
+        (candidate) => candidate.artifactId === artifactId,
+      )!;
+      tracks.push(
+        await verifyEpisodeBgmTrackForRoughMix(
+          openProject.packagePath,
+          track,
+          this.fileSystemBoundary,
+        ),
+      );
+    }
+    const narrationPath = join(
+      openProject.packagePath,
+      bundle.timeline.narrationMaster.audio.path,
+    );
+    const narrationStorageAuthority =
+      await verifyEpisodeBgmNarrationForRoughMix(
+        openProject.packagePath,
+        bundle.timeline.narrationMaster.audio.path,
+        bundle.timeline.narrationMaster.audio.sha256,
+        this.fileSystemBoundary,
+      );
+    return {
+      projectRevision: openProject.revision,
+      timelineRevision: reference.timelineRevision,
+      episodeId: reference.id,
+      episodeDurationFrames: bundle.timeline.durationFrames,
+      narration: {
+        path: narrationPath,
+        sha256: bundle.timeline.narrationMaster.audio.sha256,
+        sourceStartFrame: bundle.timeline.sourceStartFrame,
+        sourceEndFrame: bundle.timeline.sourceEndFrame,
+        storageAuthority: narrationStorageAuthority,
+      },
+      speechRanges: bundle.timeline.narrationSegments.map(
+        ({ startFrame, endFrame }) => ({ startFrame, endFrame }),
+      ),
+      beatMap,
+      tracks,
+    };
+  }
+
+  async beginEpisodeBgmRoughMix(
+    prepared: PreparedEpisodeBgmRoughMix,
+  ): Promise<void> {
+    const { openProject, reference, inputHashes, checkpoint } =
+      await this.prepareEpisodeBgmRoughMixDag(prepared);
+    await this.dagStateStore.markEpisodeBgmRoughMixRunning(
+      openProject.packagePath,
+      openProject.manifest.id,
+      reference.sourceId,
+      reference.id,
+      inputHashes,
+      checkpoint,
+    );
+  }
+
+  async failEpisodeBgmRoughMix(
+    prepared: PreparedEpisodeBgmRoughMix,
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    const { openProject, reference, inputHashes } =
+      await this.prepareEpisodeBgmRoughMixDag(prepared);
+    await this.dagStateStore.markEpisodeBgmRoughMixFailed(
+      openProject.packagePath,
+      openProject.manifest.id,
+      reference.sourceId,
+      reference.id,
+      inputHashes,
+      {
+        code: problem.code,
+        messageKey:
+          problem.code === "bgm.resource_limit"
+            ? "rhythm.problem.resourceLimit.body"
+            : "rhythm.problem.roughMixFailed.body",
+        severity: "error",
+        retryable: problem.retryable,
+      },
+    );
+  }
+
+  private async prepareEpisodeBgmRoughMixDag(
+    prepared: PreparedEpisodeBgmRoughMix,
+  ) {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      prepared.episodeId,
+      prepared.projectRevision,
+      prepared.timelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const current = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (
+      current === null ||
+      reference.bgm === undefined ||
+      serializeBgmBeatMap(current) !== serializeBgmBeatMap(prepared.beatMap)
+    ) {
+      throw new ProductionProblem(
+        "bgm.input_changed",
+        "The BGM plan changed before rough-mix rendering started.",
+      );
+    }
+    const inputHashes: DagBgmRoughMixInputHashes = {
+      timeline_sha256: reference.timelineSha256,
+      narration_master_sha256: current.narrationMasterSha256,
+      beat_map_sha256: reference.bgm.beatMapSha256,
+      mix_plan_sha256: sha256(JSON.stringify(current.mixPlan)),
+    };
+    const checkpoint: DagBgmRoughMixCheckpoint = {
+      schemaVersion: 1,
+      baselineProjectRevision: openProject.revision,
+      baselineRoughMixSha256: reference.bgm.roughMix?.sha256 ?? null,
+    };
+    return { openProject, reference, inputHashes, checkpoint };
+  }
+
+  async saveEpisodeBgmPlan(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+    plan: BgmBeatMapDocument["mixPlan"];
+  }): Promise<StoredEpisodeBgmState> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      input.episodeId,
+      input.expectedProjectRevision,
+      input.expectedTimelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const current = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (
+      current === null ||
+      current.timelineSha256 !== reference.timelineSha256 ||
+      current.narrationMasterSha256 !== bundle.timeline.narrationMaster.sha256
+    ) {
+      throw new ProductionProblem(
+        "bgm.selection_required",
+        "Select and analyze BGM before editing the mix plan.",
+      );
+    }
+    const beatMap = assertBgmBeatMapDocument(
+      { ...current, mixPlan: structuredClone(input.plan) },
+      bundle.timeline.durationFrames,
+    );
+    try {
+      await this.persistEpisodeBgmPlanWithinRevision(
+        openProject,
+        reference,
+        beatMap,
+        bundle.timeline.narrationMaster.sha256,
+      );
+    } catch (error) {
+      throw asProjectProblem("bgm.plan_save_failed", error);
+    }
+    return this.inspectEpisodeBgmState(reference.id);
+  }
+
+  async persistEpisodeBgmRoughMix(input: {
+    prepared: PreparedEpisodeBgmRoughMix;
+    output: BgmRoughMixOutput;
+  }): Promise<StoredEpisodeBgmState> {
+    const output = assertBgmRoughMixArtifact(
+      input.output,
+      input.prepared.episodeDurationFrames,
+      input.output.audioFile.path,
+    );
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      input.prepared.episodeId,
+      input.prepared.projectRevision,
+      input.prepared.timelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const current = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (
+      current === null ||
+      serializeBgmBeatMap(current) !==
+        serializeBgmBeatMap(input.prepared.beatMap) ||
+      input.prepared.episodeDurationFrames !== bundle.timeline.durationFrames
+    ) {
+      throw new ProductionProblem(
+        "bgm.input_changed",
+        "The BGM plan changed before the rough mix could be saved.",
+      );
+    }
+    const outputFile = await inspectBgmAudioFile(
+      output.audioFile.path,
+      maximumBgmAudioBytes,
+      {
+        purpose: "rough_mix_output",
+        boundary: this.fileSystemBoundary,
+        requireSingleLink: true,
+      },
+    );
+    if (
+      outputFile.byteLength !== output.audioFile.byteLength ||
+      outputFile.sha256 !== output.audioFile.sha256
+    ) {
+      throw new ProductionProblem(
+        "bgm.mix_invalid",
+        "The rendered rough mix does not match its output identity.",
+      );
+    }
+    assertPcmWaveMetadata(outputFile.header, outputFile.byteLength, {
+      durationFrames: output.durationFrames,
+      sampleRateHz: output.sampleRateHz,
+      channels: output.channels,
+    });
+    const standardRelativePath =
+      `episodes/${reference.id}/bgm/rough-mix.${output.audioFile.sha256}.wav`;
+    let relativePath = standardRelativePath;
+    const declaredRoughMix = reference.bgm?.roughMix;
+    if (declaredRoughMix?.sha256 === output.audioFile.sha256) {
+      try {
+        await verifyEpisodeBgmRoughMixAuthority(
+          openProject.packagePath,
+          declaredRoughMix,
+          this.fileSystemBoundary,
+        );
+        relativePath = declaredRoughMix.relativePath;
+      } catch (error) {
+        if (!isEpisodeBgmRoughMixInvalidProblem(error)) {
+          throw error;
+        }
+        if (
+          !isMissingEpisodeBgmRoughMixProblem(error) ||
+          declaredRoughMix.relativePath !== standardRelativePath
+        ) {
+          relativePath =
+            `episodes/${reference.id}/bgm/rough-mix.${output.audioFile.sha256}.` +
+            `recovery-${randomUUID()}.wav`;
+        }
+      }
+    }
+    try {
+      await ensureEpisodeBgmDirectories(openProject.packagePath, reference.id);
+      await createOrVerifyEpisodeBgmStorageFileFromSourceWithAuthority(
+        openProject.packagePath,
+        relativePath,
+        output.audioFile.path,
+        outputFile,
+        maximumBgmAudioBytes,
+        this.fileSystemBoundary,
+        "rough_mix_output",
+      );
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt: new Date().toISOString(),
+        episodes: openProject.manifest.episodes.map((candidate) =>
+          candidate.id === reference.id
+            ? {
+                ...candidate,
+                bgm: {
+                  beatMapPath: reference.bgm!.beatMapPath,
+                  beatMapSha256: reference.bgm!.beatMapSha256,
+                  roughMix: {
+                    relativePath,
+                    sha256: output.audioFile.sha256,
+                    mediaType: output.mediaType,
+                    durationFrames: output.durationFrames,
+                    sampleRateHz: 48_000,
+                    channels: 2,
+                    integratedLoudnessLufs:
+                      output.integratedLoudnessLufs,
+                  },
+                },
+              }
+            : candidate,
+        ),
+      };
+      assertProjectDocument(manifest);
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        openProject.revision,
+        () =>
+          this.dagStateStore.reconcileEpisodeBgmAuthority(
+            openProject.packagePath,
+            openProject.manifest.id,
+            reference.sourceId,
+            reference.id,
+            episodeBgmDagAuthority(
+              findEpisodeReference(manifest, reference.id),
+              current,
+              bundle.timeline.narrationMaster.sha256,
+            ),
+          ),
+      );
+    } catch (error) {
+      throw asProjectProblem("bgm.mix_save_failed", error);
+    }
+    return this.inspectEpisodeBgmState(reference.id);
+  }
+
+  async inspectEpisodeBgmState(
+    episodeId: string,
+  ): Promise<StoredEpisodeBgmState> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = findEpisodeReference(openProject.manifest, episodeId);
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const beatMap = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    const declaredRoughMix = reference.bgm?.roughMix ?? null;
+    let roughMix = declaredRoughMix;
+    let roughMixProblem: StoredEpisodeBgmState["problem"] = null;
+    if (declaredRoughMix !== null) {
+      try {
+        await verifyEpisodeBgmRoughMixAuthority(
+          openProject.packagePath,
+          declaredRoughMix,
+          this.fileSystemBoundary,
+        );
+      } catch (error) {
+        if (!isEpisodeBgmRoughMixInvalidProblem(error)) {
+          throw error;
+        }
+        roughMix = null;
+        roughMixProblem = { code: "bgm.mix_invalid", retryable: true };
+      }
+    }
+    const dagState = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const problemNode = dagState.nodes.find(
+      (node) =>
+        node.scope.episodeId === reference.id &&
+        ["bgm.select_and_analyze", "bgm.rough_mix"].includes(node.type) &&
+        ["waiting_for_user", "failed"].includes(node.status) &&
+        node.problem !== undefined,
+    );
+    return {
+      projectRevision: openProject.revision,
+      timelineRevision: reference.timelineRevision,
+      episodeId: reference.id,
+      beatMap,
+      roughMix: roughMix === null ? null : { ...roughMix },
+      problem:
+        roughMixProblem ??
+        (problemNode?.problem === undefined
+          ? null
+          : {
+              code: problemNode.problem.code,
+              retryable: problemNode.problem.retryable,
+            }),
+    };
+  }
+
+  async inspectEpisodeBgmAudioReference(
+    episodeId: string,
+    target:
+      | { kind: "track"; artifactId: string }
+      | { kind: "rough_mix" },
+  ): Promise<StoredEpisodeBgmAudioReference> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = findEpisodeReference(openProject.manifest, episodeId);
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const beatMap = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (target.kind === "track") {
+      const track = beatMap?.tracks.find(
+        ({ artifactId }) => artifactId === target.artifactId,
+      );
+      if (track === undefined) {
+        throw new ProductionProblem(
+          "bgm.audio_not_found",
+          "The selected BGM audio is no longer available.",
+        );
+      }
+      const extension = bgmExtensionForMediaType(track.mediaType);
+      if (
+        track.artifactId !== `artifact_bgm_${track.sha256}` ||
+        track.relativePath !==
+          `episodes/${reference.id}/bgm/assets/${track.artifactId}.${extension}`
+      ) {
+        throw new ProductionProblem(
+          "bgm.audio_invalid",
+          "The selected BGM audio reference is invalid.",
+        );
+      }
+      const verified = await inspectEpisodeBgmStorageAudioWithAuthority(
+        openProject.packagePath,
+        track.relativePath,
+        maximumBgmAudioBytes,
+        this.fileSystemBoundary,
+        {
+          code: "bgm.audio_invalid",
+          message: "The selected BGM audio is unavailable.",
+        },
+        "staged_track",
+      );
+      if (
+        verified.result.sha256 !== track.sha256 ||
+        !hasExpectedAudioSignature(verified.result.header, extension)
+      ) {
+        throw new ProductionProblem(
+          "bgm.audio_invalid",
+          "The selected BGM audio no longer matches its identity.",
+        );
+      }
+      return {
+        mediaType: track.mediaType,
+        relativePath: track.relativePath,
+        sha256: track.sha256,
+      };
+    }
+    const roughMix = reference.bgm?.roughMix;
+    if (roughMix === undefined) {
+      throw new ProductionProblem(
+        "bgm.audio_not_found",
+        "Generate a rough mix before previewing it.",
+      );
+    }
+    const verified = await inspectEpisodeBgmStorageAudioWithAuthority(
+      openProject.packagePath,
+      roughMix.relativePath,
+      maximumBgmAudioBytes,
+      this.fileSystemBoundary,
+      {
+        code: "bgm.audio_invalid",
+        message: "The rough mix audio is unavailable.",
+      },
+      "published_audio",
+    );
+    if (verified.result.sha256 !== roughMix.sha256) {
+      throw new ProductionProblem(
+        "bgm.audio_invalid",
+        "The rough mix no longer matches its identity.",
+      );
+    }
+    assertPcmWaveMetadata(
+      verified.result.header,
+      verified.result.byteLength,
+      roughMix,
+    );
+    return {
+      mediaType: roughMix.mediaType,
+      relativePath: roughMix.relativePath,
+      sha256: roughMix.sha256,
+    };
+  }
+
+  private async persistEpisodeBgmPlanWithinRevision(
+    openProject: OpenProject,
+    reference: ProjectManifest["episodes"][number],
+    beatMap: BgmBeatMapDocument,
+    narrationMasterSha256: string,
+  ): Promise<void> {
+    const serialized = serializeBgmBeatMap(beatMap);
+    const beatMapSha256 = sha256(serialized);
+    const beatMapPath =
+      `episodes/${reference.id}/bgm/beat-map.${beatMapSha256}.json`;
+    await ensureEpisodeBgmDirectories(openProject.packagePath, reference.id);
+    await createOrVerifyEpisodeBgmStorageFile(
+      openProject.packagePath,
+      beatMapPath,
+      serialized,
+      maximumBeatMapBytes,
+      this.fileSystemBoundary,
+    );
+    const manifest: ProjectManifest = {
+      ...openProject.manifest,
+      updatedAt: new Date().toISOString(),
+      episodes: openProject.manifest.episodes.map((candidate) =>
+        candidate.id === reference.id
+          ? { ...candidate, bgm: { beatMapPath, beatMapSha256 } }
+          : candidate,
+      ),
+    };
+    assertProjectDocument(manifest);
+    await this.replaceManifestWithDerivedState(
+      manifest,
+      openProject.revision,
+      () =>
+        this.dagStateStore.reconcileEpisodeBgmAuthority(
+          openProject.packagePath,
+          openProject.manifest.id,
+          reference.sourceId,
+          reference.id,
+          episodeBgmDagAuthority(
+            findEpisodeReference(manifest, reference.id),
+            beatMap,
+            narrationMasterSha256,
+          ),
+        ),
+    );
+  }
+
   async inspectNarrationAlignmentArtifact(
     sourceId: string,
     verifiedMaster?: NarrationMasterDocument | null,
@@ -2625,6 +3717,154 @@ export class ProjectStore {
         openProject.packagePath,
         openProject.manifest.id,
         source.id,
+        authority,
+      );
+    }
+  }
+
+  private async reconcileInterruptedEpisodeBgmRuns(): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    for (const node of state.nodes) {
+      if (
+        node.status !== "running" ||
+        node.scope.sourceId === undefined ||
+        node.scope.episodeId === undefined
+      ) {
+        continue;
+      }
+      if (node.type === "bgm.select_and_analyze") {
+        const inputHashes: DagBgmAnalysisInputHashes = {
+          timeline_sha256: node.inputHashes.timeline_sha256!,
+          narration_master_sha256:
+            node.inputHashes.narration_master_sha256!,
+          track_set_sha256: node.inputHashes.track_set_sha256!,
+          analysis_version_sha256:
+            node.inputHashes.analysis_version_sha256!,
+        };
+        await this.dagStateStore.markEpisodeBgmAnalysisFailed(
+          openProject.packagePath,
+          openProject.manifest.id,
+          node.scope.sourceId,
+          node.scope.episodeId,
+          inputHashes,
+          {
+            code: "bgm.analysis_interrupted",
+            messageKey: "rhythm.problem.analysisFailed.body",
+            severity: "error",
+            retryable: true,
+          },
+        );
+      } else if (node.type === "bgm.rough_mix") {
+        const inputHashes: DagBgmRoughMixInputHashes = {
+          timeline_sha256: node.inputHashes.timeline_sha256!,
+          narration_master_sha256:
+            node.inputHashes.narration_master_sha256!,
+          beat_map_sha256: node.inputHashes.beat_map_sha256!,
+          mix_plan_sha256: node.inputHashes.mix_plan_sha256!,
+        };
+        await this.dagStateStore.markEpisodeBgmRoughMixFailed(
+          openProject.packagePath,
+          openProject.manifest.id,
+          node.scope.sourceId,
+          node.scope.episodeId,
+          inputHashes,
+          {
+            code: "bgm.rough_mix_interrupted",
+            messageKey: "rhythm.problem.roughMixFailed.body",
+            severity: "error",
+            retryable: true,
+          },
+        );
+      }
+    }
+  }
+
+  private async reconcileEpisodeBgmAuthorities(): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    for (const reference of openProject.manifest.episodes) {
+      let authority: DagEpisodeBgmAuthority | null = null;
+      let roughMixInvalid = false;
+      try {
+        const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+          openProject.packagePath,
+          reference,
+        );
+        await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+        const beatMap = await readEpisodeBeatMap(
+          openProject.packagePath,
+          reference,
+          bundle.timeline.durationFrames,
+          bundle.timeline.narrationMaster.sha256,
+          this.fileSystemBoundary,
+        );
+        if (beatMap !== null) {
+          for (const track of beatMap.tracks) {
+            await verifyEpisodeBgmTrackForRoughMix(
+              openProject.packagePath,
+              track,
+              this.fileSystemBoundary,
+            );
+          }
+          authority = episodeBgmDagAuthority(
+            reference,
+            beatMap,
+            bundle.timeline.narrationMaster.sha256,
+          );
+          if (reference.bgm?.roughMix !== undefined) {
+            try {
+              await verifyEpisodeBgmRoughMixAuthority(
+                openProject.packagePath,
+                reference.bgm.roughMix,
+                this.fileSystemBoundary,
+              );
+            } catch (error) {
+              if (!isEpisodeBgmRoughMixInvalidProblem(error)) {
+                throw error;
+              }
+              roughMixInvalid = true;
+              authority = { ...authority, roughMix: null };
+            }
+          }
+        }
+      } catch {
+        authority = null;
+        roughMixInvalid = false;
+      }
+      const analysisNode = state.nodes.find(
+        (node) =>
+          node.type === "bgm.select_and_analyze" &&
+          node.scope.episodeId === reference.id,
+      );
+      const roughMixNode = state.nodes.find(
+        (node) =>
+          node.type === "bgm.rough_mix" &&
+          node.scope.episodeId === reference.id,
+      );
+      if (
+        !roughMixInvalid &&
+        shouldPreserveEpisodeBgmLifecycle(
+          openProject.revision,
+          analysisNode,
+          roughMixNode,
+          authority,
+          reference.bgm !== undefined,
+        )
+      ) {
+        continue;
+      }
+      await this.dagStateStore.reconcileEpisodeBgmAuthority(
+        openProject.packagePath,
+        openProject.manifest.id,
+        reference.sourceId,
+        reference.id,
         authority,
       );
     }
@@ -5759,11 +6999,44 @@ function productionStageStates(
   return {
     "stage.script": script,
     "stage.voice": voice,
-    "stage.rhythm": "notStarted",
+    "stage.rhythm": rhythmStageState(state),
     "stage.storyboard": "notStarted",
     "stage.images": "notStarted",
     "stage.final": "notStarted",
   };
+}
+
+function rhythmStageState(state: DagStateDocument): ProductionStageState {
+  const timelines = state.nodes.filter(
+    (node) =>
+      node.type === "timeline.compile_base" &&
+      node.scope.episodeId !== undefined,
+  );
+  return aggregateStageStates(
+    timelines.map((timeline): ProductionStageState => {
+      if (timeline.status !== "succeeded") {
+        return dagNodeStageState(timeline);
+      }
+      const episodeId = timeline.scope.episodeId!;
+      const analysis = state.nodes.find(
+        (node) =>
+          node.type === "bgm.select_and_analyze" &&
+          node.scope.episodeId === episodeId,
+      );
+      if (analysis === undefined) {
+        return "ready";
+      }
+      if (analysis.status !== "succeeded") {
+        return dagNodeStageState(analysis);
+      }
+      const roughMix = state.nodes.find(
+        (node) =>
+          node.type === "bgm.rough_mix" &&
+          node.scope.episodeId === episodeId,
+      );
+      return roughMix === undefined ? "ready" : dagNodeStageState(roughMix);
+    }),
+  );
 }
 
 function dagNodeStageState(node: DagStateNode): ProductionStageState {
@@ -7303,6 +8576,17 @@ const maximumNarrationAudioBytes = 64 * 1024 * 1024;
 const maximumNarrationTimestampsBytes = 32 * 1024 * 1024;
 const maximumNarrationMasterBytes = 32 * 1024 * 1024;
 const maximumPronunciationLexiconBytes = 256 * 1024;
+const maximumBgmAudioBytes = 512 * 1024 * 1024;
+const maximumBgmAudioStreamChunkBytes = 64 * 1024;
+const maximumBgmAudioHeaderBytes = 1024 * 1024;
+const maximumRetainedBgmAudioStageEntries = 64;
+const maximumScannedBgmAudioStageEntries = 128;
+const bgmAudioStageDirectoryName = ".bgm-audio-stages";
+const bgmAudioStagePrefix = ".bgm-audio-stage-";
+const bgmAudioStageName =
+  /^\.bgm-audio-stage-([a-f0-9]{64})-([a-f0-9]{64})-([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/u;
+const activeBgmAudioStageOwners = new Map<string, symbol>();
+const maximumBeatMapBytes = 32 * 1024 * 1024;
 const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 async function readContentAddressedUtf8(
@@ -7390,6 +8674,35 @@ async function readSourceStorageBytes(
         maximumBytes,
       ),
   );
+}
+
+async function inspectSourceStorageBgmAudioWithAuthority(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<StableEpisodeBgmStorageAccess<VerifiedBgmAudioFile>> {
+  const accessed = await accessStableSourceStorageDirectories(
+    packagePath,
+    { access: "read", relativePath },
+    boundary,
+    () =>
+      inspectBgmAudioFile(join(packagePath, relativePath), maximumBytes, {
+        purpose: "narration_master",
+        boundary,
+        requireSingleLink: true,
+      }),
+  );
+  return {
+    result: accessed.result,
+    storageAuthority: episodeBgmArtifactStorageAuthorityFromChain(
+      accessed.directoryIdentities.map(({ path, dev, ino }) => ({
+        path,
+        device: dev,
+        inode: ino,
+      })),
+    ),
+  };
 }
 
 async function readSourceStorageContentAddressedUtf8(
@@ -7562,12 +8875,17 @@ async function rollbackCreatedSourceStorageFile(
   );
 }
 
-async function withStableSourceStorageDirectories<T>(
+interface StableSourceStorageAccess<T> {
+  result: T;
+  directoryIdentities: readonly SourceStorageDirectoryIdentity[];
+}
+
+async function accessStableSourceStorageDirectories<T>(
   packagePath: string,
   access: Readonly<SourceStorageAccess>,
   boundary: Readonly<ProjectStoreFileSystemBoundary>,
   operation: () => Promise<T>,
-): Promise<T> {
+): Promise<StableSourceStorageAccess<T>> {
   const identities = await captureSourceStorageDirectoryIdentities(
     packagePath,
     access.relativePath,
@@ -7581,7 +8899,23 @@ async function withStableSourceStorageDirectories<T>(
     throw error;
   }
   await assertStorageDirectoryIdentities(identities);
-  return result;
+  return { result, directoryIdentities: identities };
+}
+
+async function withStableSourceStorageDirectories<T>(
+  packagePath: string,
+  access: Readonly<SourceStorageAccess>,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  operation: () => Promise<T>,
+): Promise<T> {
+  return (
+    await accessStableSourceStorageDirectories(
+      packagePath,
+      access,
+      boundary,
+      operation,
+    )
+  ).result;
 }
 
 async function captureSourceStorageDirectoryIdentities(
@@ -8113,6 +9447,86 @@ function isRepairableDerivedSrtProblem(error: unknown): boolean {
     (error.code === "episode_timeline.srt_missing" ||
       error.code === "episode_timeline.srt_corrupt")
   );
+}
+
+function episodeBgmDagAuthority(
+  reference: ProjectManifest["episodes"][number],
+  beatMap: BgmBeatMapDocument,
+  narrationMasterSha256: string,
+): DagEpisodeBgmAuthority {
+  if (
+    reference.bgm === undefined ||
+    reference.bgm.beatMapSha256 !== sha256(serializeBgmBeatMap(beatMap)) ||
+    beatMap.episodeId !== reference.id ||
+    beatMap.timelineSha256 !== reference.timelineSha256 ||
+    beatMap.narrationMasterSha256 !== narrationMasterSha256
+  ) {
+    throw new ProductionProblem(
+      "bgm.beat_map_invalid",
+      "The Beat Map does not match its manifest authority.",
+    );
+  }
+  const mixPlanSha256 = sha256(JSON.stringify(beatMap.mixPlan));
+  const inputHashes = episodeBgmAnalysisInputHashes({
+    timelineSha256: reference.timelineSha256,
+    narrationMasterSha256: beatMap.narrationMasterSha256,
+    tracks: beatMap.tracks,
+    analysisVersion: beatMap.analysisVersion,
+  });
+  const analysis = {
+    inputHashes,
+    mixPlanSha256,
+    output: {
+      name: "beat_map",
+      artifactId: `artifact_beat_map_${reference.id}`,
+      sha256: reference.bgm.beatMapSha256,
+    },
+  };
+  const roughMix = reference.bgm.roughMix;
+  return {
+    analysis,
+    roughMix:
+      roughMix === undefined
+        ? null
+        : {
+            inputHashes: {
+              timeline_sha256: reference.timelineSha256,
+              narration_master_sha256: beatMap.narrationMasterSha256,
+              beat_map_sha256: reference.bgm.beatMapSha256,
+              mix_plan_sha256: mixPlanSha256,
+            },
+            output: {
+              name: "rough_mix",
+              artifactId: `artifact_rough_mix_${reference.id}`,
+              sha256: roughMix.sha256,
+            },
+          },
+  };
+}
+
+function episodeBgmAnalysisInputHashes(input: {
+  timelineSha256: string;
+  narrationMasterSha256: string;
+  tracks: readonly { artifactId: string; sha256: string }[];
+  analysisVersion: string;
+}): DagBgmAnalysisInputHashes {
+  return {
+    timeline_sha256: input.timelineSha256,
+    narration_master_sha256: input.narrationMasterSha256,
+    track_set_sha256: sha256(
+      JSON.stringify(
+        input.tracks
+          .map(({ artifactId, sha256: trackSha256 }) => ({
+            artifactId,
+            sha256: trackSha256,
+          }))
+          .sort((left, right) =>
+            left.artifactId.localeCompare(right.artifactId),
+          ),
+      ),
+    ),
+    analysis_version_sha256: sha256(input.analysisVersion),
+  };
 }
 
 function episodeTimelineDagAuthority(
@@ -8921,6 +10335,1969 @@ async function unlinkIfPresent(path: string): Promise<void> {
     if (!isMissingPathError(error)) {
       throw error;
     }
+  }
+}
+
+function assertEpisodeBgmRequestAuthority(
+  openProject: OpenProject,
+  episodeId: string,
+  expectedProjectRevision: string,
+  expectedTimelineRevision: number,
+): ProjectManifest["episodes"][number] {
+  if (openProject.revision !== expectedProjectRevision) {
+    throw new ProductionProblem(
+      "project.revision_stale",
+      "The Project changed since the BGM workspace was opened.",
+    );
+  }
+  const reference = findEpisodeReference(openProject.manifest, episodeId);
+  if (reference.timelineRevision !== expectedTimelineRevision) {
+    throw new ProductionProblem(
+      "episode.timeline_revision_stale",
+      "The Timeline changed since the BGM workspace was opened.",
+    );
+  }
+  return reference;
+}
+
+function assertStagedBgmTrackAuthority(
+  staged: StagedEpisodeBgmTrack,
+  openProject: OpenProject,
+  reference: ProjectManifest["episodes"][number],
+  bundle: StoredEpisodeBundle,
+): void {
+  if (
+    staged.projectRevision !== openProject.revision ||
+    staged.timelineRevision !== reference.timelineRevision ||
+    staged.timelineSha256 !== reference.timelineSha256 ||
+    staged.narrationMasterSha256 !== bundle.timeline.narrationMaster.sha256 ||
+    staged.episodeId !== reference.id ||
+    staged.episodeDurationFrames !== bundle.timeline.durationFrames ||
+    staged.absolutePath !== join(openProject.packagePath, staged.relativePath) ||
+    staged.artifactId !== `artifact_bgm_${staged.sha256}` ||
+    !staged.relativePath.startsWith(
+      `episodes/${reference.id}/bgm/assets/${staged.artifactId}.`,
+    )
+  ) {
+    throw new ProductionProblem(
+      "bgm.input_changed",
+      "The Episode or imported BGM changed before analysis completed.",
+    );
+  }
+}
+
+interface BgmAudioFileIdentity {
+  readonly device: bigint;
+  readonly inode: bigint;
+  readonly hardLinkCount: bigint;
+  readonly byteLength: number;
+  readonly modifiedAtNanoseconds: bigint;
+  readonly changedAtNanoseconds: bigint;
+}
+
+interface VerifiedBgmAudioFile {
+  readonly byteLength: number;
+  readonly sha256: string;
+  readonly header: Buffer;
+  readonly identity: BgmAudioFileIdentity;
+}
+
+interface InspectBgmAudioFileOptions {
+  readonly purpose: BgmAudioStorageWorkObservation["purpose"];
+  readonly boundary: Readonly<ProjectStoreFileSystemBoundary>;
+  readonly requireSingleLink?: boolean;
+  readonly expectedIdentity?: Readonly<BgmAudioFileIdentity>;
+}
+
+async function inspectBgmAudioFile(
+  path: string,
+  maximumBytes: number,
+  options: Readonly<InspectBgmAudioFileOptions>,
+): Promise<VerifiedBgmAudioFile> {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+    throw new RangeError("maximumBytes must be a non-negative safe integer.");
+  }
+  const handle = await openBgmAudioFileWithoutFollowing(path);
+  let verified: VerifiedBgmAudioFile;
+  try {
+    verified = await inspectOpenedBgmAudioFile(handle, maximumBytes, options);
+  } finally {
+    await handle.close();
+  }
+  await assertBgmAudioPathIdentity(
+    path,
+    verified.identity,
+    options.requireSingleLink === true,
+  );
+  return verified;
+}
+
+async function inspectOpenedBgmAudioFile(
+  handle: FileHandle,
+  maximumBytes: number,
+  options: Readonly<InspectBgmAudioFileOptions>,
+): Promise<VerifiedBgmAudioFile> {
+  const opened = await handle.stat({ bigint: true });
+  if (
+    !opened.isFile() ||
+    (options.requireSingleLink === true && opened.nlink !== 1n) ||
+    opened.size > BigInt(maximumBytes) ||
+    opened.size > BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    throw new BoundedRegularFileProblem(
+      opened.size > BigInt(maximumBytes) ? "too_large" : "not_regular",
+    );
+  }
+  const identity = bgmAudioFileIdentity(opened);
+  if (
+    options.expectedIdentity !== undefined &&
+    !sameBgmAudioFileIdentity(identity, options.expectedIdentity)
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+  const digest = createHash("sha256");
+  const header = Buffer.allocUnsafe(
+    Math.min(identity.byteLength, maximumBgmAudioHeaderBytes),
+  );
+  const chunk = Buffer.allocUnsafe(
+    Math.max(1, Math.min(identity.byteLength, maximumBgmAudioStreamChunkBytes)),
+  );
+  let offset = 0;
+  let headerOffset = 0;
+  while (offset < identity.byteLength) {
+    const requested = Math.min(chunk.byteLength, identity.byteLength - offset);
+    const { bytesRead } = await handle.read(chunk, 0, requested, offset);
+    if (bytesRead === 0) {
+      break;
+    }
+    const contents = chunk.subarray(0, bytesRead);
+    digest.update(contents);
+    const headerBytes = Math.min(bytesRead, header.byteLength - headerOffset);
+    if (headerBytes > 0) {
+      contents.copy(header, headerOffset, 0, headerBytes);
+      headerOffset += headerBytes;
+    }
+    options.boundary.onBgmAudioStorageWork?.(Object.freeze({
+      purpose: options.purpose,
+      mode: "stream_chunk" as const,
+      byteLength: bytesRead,
+    }));
+    offset += bytesRead;
+  }
+  const completed = await handle.stat({ bigint: true });
+  if (
+    offset !== identity.byteLength ||
+    !sameBgmAudioFileIdentity(bgmAudioFileIdentity(completed), identity)
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+  return {
+    byteLength: identity.byteLength,
+    sha256: digest.digest("hex"),
+    header: header.subarray(0, headerOffset),
+    identity,
+  };
+}
+
+async function copyVerifiedBgmAudioFileToHandle(
+  sourcePath: string,
+  source: Readonly<VerifiedBgmAudioFile>,
+  destination: FileHandle,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  sourcePurpose: BgmAudioStorageWorkObservation["purpose"],
+): Promise<void> {
+  const sourceHandle = await openBgmAudioFileWithoutFollowing(sourcePath);
+  try {
+    const sourceMetadata = await sourceHandle.stat({ bigint: true });
+    if (
+      !sourceMetadata.isFile() ||
+      !sameBgmAudioFileIdentity(
+        bgmAudioFileIdentity(sourceMetadata),
+        source.identity,
+      )
+    ) {
+      throw new BoundedRegularFileProblem("changed");
+    }
+    const destinationMetadata = await destination.stat({ bigint: true });
+    if (
+      !destinationMetadata.isFile() ||
+      destinationMetadata.nlink !== 1n ||
+      destinationMetadata.size !== 0n
+    ) {
+      throw new Error("The staged BGM audio file is unsafe.");
+    }
+    const destinationIdentity: CreatedFileIdentity = {
+      created: true,
+      device: destinationMetadata.dev,
+      inode: destinationMetadata.ino,
+    };
+    const digest = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(
+      Math.max(1, Math.min(source.byteLength, maximumBgmAudioStreamChunkBytes)),
+    );
+    let offset = 0;
+    while (offset < source.byteLength) {
+      const requested = Math.min(chunk.byteLength, source.byteLength - offset);
+      const { bytesRead } = await sourceHandle.read(
+        chunk,
+        0,
+        requested,
+        offset,
+      );
+      if (bytesRead === 0) {
+        break;
+      }
+      let written = 0;
+      while (written < bytesRead) {
+        const result = await destination.write(
+          chunk,
+          written,
+          bytesRead - written,
+          offset + written,
+        );
+        if (result.bytesWritten === 0) {
+          throw new Error("The staged BGM audio write made no progress.");
+        }
+        written += result.bytesWritten;
+      }
+      digest.update(chunk.subarray(0, bytesRead));
+      boundary.onBgmAudioStorageWork?.(Object.freeze({
+        purpose: sourcePurpose,
+        mode: "stream_chunk" as const,
+        byteLength: bytesRead,
+      }));
+      offset += bytesRead;
+    }
+    const [completedSource, completedDestination] = await Promise.all([
+      sourceHandle.stat({ bigint: true }),
+      destination.stat({ bigint: true }),
+    ]);
+    if (
+      offset !== source.byteLength ||
+      digest.digest("hex") !== source.sha256 ||
+      !sameBgmAudioFileIdentity(
+        bgmAudioFileIdentity(completedSource),
+        source.identity,
+      ) ||
+      !completedDestination.isFile() ||
+      completedDestination.nlink !== 1n ||
+      completedDestination.dev !== destinationIdentity.device ||
+      completedDestination.ino !== destinationIdentity.inode ||
+      completedDestination.size !== BigInt(source.byteLength)
+    ) {
+      throw new BoundedRegularFileProblem("changed");
+    }
+    await destination.sync();
+  } finally {
+    await sourceHandle.close();
+  }
+  await assertBgmAudioPathIdentity(sourcePath, source.identity, false);
+}
+
+function claimBgmAudioStage(stagePath: string): symbol {
+  if (activeBgmAudioStageOwners.has(stagePath)) {
+    throw bgmAudioRecoveryRequired(
+      new Error("The reusable BGM audio stage already has an owner."),
+    );
+  }
+  const ownerToken = Symbol("bgm-audio-stage-owner");
+  activeBgmAudioStageOwners.set(stagePath, ownerToken);
+  return ownerToken;
+}
+
+function assertBgmAudioStageOwner(
+  stagePath: string,
+  ownerToken: symbol,
+): void {
+  if (activeBgmAudioStageOwners.get(stagePath) !== ownerToken) {
+    throw bgmAudioRecoveryRequired(
+      new Error("The BGM audio stage owner changed before publication."),
+    );
+  }
+}
+
+async function atomicCreateOrVerifyBgmAudioFile(
+  path: string,
+  stageDirectoryPath: string,
+  relativePath: string,
+  sourcePath: string,
+  source: Readonly<VerifiedBgmAudioFile>,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  sourcePurpose: BgmAudioStorageWorkObservation["purpose"],
+  assertStorageAuthority: () => Promise<void>,
+): Promise<CreatedFileIdentity> {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+    throw new RangeError("maximumBytes must be a non-negative safe integer.");
+  }
+  if (source.byteLength > maximumBytes) {
+    throw new BoundedRegularFileProblem("too_large");
+  }
+  await assertBgmAudioPathIdentity(sourcePath, source.identity, false);
+  const existingBeforeStage = await inspectExistingBgmAudioFileForCreate(
+    path,
+    stageDirectoryPath,
+    relativePath,
+    source,
+    maximumBytes,
+    boundary,
+    assertStorageAuthority,
+  );
+  if (existingBeforeStage !== null) {
+    await discardRedundantBgmAudioStages(
+      stageDirectoryPath,
+      path,
+      existingBeforeStage,
+      boundary,
+      assertStorageAuthority,
+    );
+    return {
+      created: false,
+      device: existingBeforeStage.identity.device,
+      inode: existingBeforeStage.identity.inode,
+    };
+  }
+  const reusableStage = await inspectReusableBgmAudioStage(
+    stageDirectoryPath,
+    relativePath,
+    source,
+    maximumBytes,
+    boundary,
+    assertStorageAuthority,
+  );
+  const directory = dirname(path);
+  const temporaryPath =
+    reusableStage?.path ??
+    join(
+      stageDirectoryPath,
+      `${bgmAudioStagePrefix}${sha256(relativePath)}-${source.sha256}-` +
+        randomUUID(),
+    );
+  let temporaryHandle: FileHandle | null = null;
+  let temporaryIdentity: CreatedFileIdentity | null =
+    reusableStage === null
+      ? null
+      : {
+          created: true,
+          device: reusableStage.file.identity.device,
+          inode: reusableStage.file.identity.inode,
+        };
+  let verifiedTemporaryIdentity: BgmAudioFileIdentity | null =
+    reusableStage?.file.identity ?? null;
+  let stageOwnerToken: symbol | null = null;
+  let linkedIdentity: CreatedFileIdentity | null = null;
+  let operationError: unknown;
+  try {
+    await boundary.beforeBgmAudioStageClaim?.({
+      reused: reusableStage !== null,
+      stagePath: temporaryPath,
+    });
+    stageOwnerToken = claimBgmAudioStage(temporaryPath);
+    if (reusableStage !== null) {
+      await assertBgmAudioPathIdentity(
+        temporaryPath,
+        reusableStage.file.identity,
+        true,
+      );
+    }
+    if (reusableStage === null) {
+      await assertStorageAuthority();
+      temporaryHandle = await open(temporaryPath, "wx");
+      const temporaryMetadata = await temporaryHandle.stat({ bigint: true });
+      if (!temporaryMetadata.isFile() || temporaryMetadata.nlink !== 1n) {
+        throw new Error("The staged BGM audio file is unsafe.");
+      }
+      temporaryIdentity = {
+        created: true,
+        device: temporaryMetadata.dev,
+        inode: temporaryMetadata.ino,
+      };
+      await assertStorageAuthority();
+      await copyVerifiedBgmAudioFileToHandle(
+        sourcePath,
+        source,
+        temporaryHandle,
+        boundary,
+        sourcePurpose,
+      );
+      await temporaryHandle.close();
+      temporaryHandle = null;
+    }
+    verifiedTemporaryIdentity = (
+      await assertVerifiedBgmAudioFile(
+        temporaryPath,
+        source,
+        maximumBytes,
+        boundary,
+        true,
+      )
+    ).identity;
+    await assertStorageAuthority();
+    await boundary.beforeBgmAudioPublishLink?.({ relativePath });
+    await assertStorageAuthority();
+    if (verifiedTemporaryIdentity === null) {
+      throw new Error("The staged BGM audio identity is unavailable.");
+    }
+    await assertBgmAudioPathIdentity(
+      temporaryPath,
+      verifiedTemporaryIdentity,
+      true,
+    );
+    assertBgmAudioStageOwner(temporaryPath, stageOwnerToken);
+    try {
+      await assertStorageAuthority();
+      await link(temporaryPath, path);
+      linkedIdentity = temporaryIdentity;
+      await assertStorageAuthority();
+      // The target and stage now live in different directories. Persist the
+      // content-addressed target before removing its recoverable stage alias.
+      await syncDirectory(directory);
+      await assertStorageAuthority();
+      await boundary.afterBgmAudioPublishLink?.({ relativePath });
+      await assertStorageAuthority();
+    } catch (error) {
+      if (linkedIdentity !== null) {
+        throw bgmAudioRecoveryRequired(error);
+      }
+      if (!isExistingPathError(error)) {
+        throw error;
+      }
+      const existing = await inspectExistingBgmAudioFileForCreate(
+        path,
+        stageDirectoryPath,
+        relativePath,
+        source,
+        maximumBytes,
+        boundary,
+        assertStorageAuthority,
+      );
+      if (existing === null) {
+        throw new BoundedRegularFileProblem("changed", { cause: error });
+      }
+      await discardRedundantBgmAudioStages(
+        stageDirectoryPath,
+        path,
+        existing,
+        boundary,
+        assertStorageAuthority,
+      );
+      return {
+        created: false,
+        device: existing.identity.device,
+        inode: existing.identity.inode,
+      };
+    }
+    if (
+      temporaryIdentity === null ||
+      !(await discardPublishedBgmAudioStage(
+        temporaryPath,
+        temporaryIdentity,
+        path,
+        assertStorageAuthority,
+      ))
+    ) {
+      throw new Error("The staged BGM audio file could not be removed safely.");
+    }
+    temporaryIdentity = null;
+    const persisted = await assertVerifiedBgmAudioFile(
+      path,
+      source,
+      maximumBytes,
+      boundary,
+      true,
+    );
+    if (
+      linkedIdentity === null ||
+      persisted.identity.device !== linkedIdentity.device ||
+      persisted.identity.inode !== linkedIdentity.inode
+    ) {
+      throw new Error("The published BGM audio identity changed.");
+    }
+    await syncDirectory(directory);
+    return {
+      created: true,
+      device: persisted.identity.device,
+      inode: persisted.identity.inode,
+    };
+  } catch (error) {
+    operationError = error;
+    if (linkedIdentity !== null) {
+      throw error instanceof ProductionProblem &&
+          error.code === "project.recovery_required"
+        ? error
+        : bgmAudioRecoveryRequired(error);
+    }
+    throw error;
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    try {
+      await temporaryHandle?.close();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    if (
+      temporaryIdentity !== null &&
+      linkedIdentity === null &&
+      stageOwnerToken !== null
+    ) {
+      try {
+        if (
+          !(await discardUnpublishedBgmAudioStage(
+            temporaryPath,
+            temporaryIdentity,
+            boundary,
+            assertStorageAuthority,
+            {
+              activity: "owned_active",
+              allowAlreadyMissing: true,
+              ownerToken: stageOwnerToken,
+              reason: "rollback",
+            },
+          ))
+        ) {
+          throw new Error(
+            `The staged BGM audio is retained at ${temporaryPath}.`,
+          );
+        }
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (
+      stageOwnerToken !== null &&
+      activeBgmAudioStageOwners.get(temporaryPath) === stageOwnerToken
+    ) {
+      activeBgmAudioStageOwners.delete(temporaryPath);
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(
+        operationError === undefined
+          ? cleanupErrors
+          : [operationError, ...cleanupErrors],
+        `The staged BGM audio could not be recovered at ${temporaryPath}.`,
+      );
+    }
+  }
+}
+
+async function inspectExistingBgmAudioFileForCreate(
+  path: string,
+  stageDirectoryPath: string,
+  relativePath: string,
+  source: Readonly<VerifiedBgmAudioFile>,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  assertStorageAuthority: () => Promise<void>,
+): Promise<VerifiedBgmAudioFile | null> {
+  try {
+    return await assertVerifiedBgmAudioFile(
+      path,
+      source,
+      maximumBytes,
+      boundary,
+      true,
+    );
+  } catch (error) {
+    if (
+      error instanceof BoundedRegularFileProblem &&
+      error.reason === "missing"
+    ) {
+      return null;
+    }
+    if (
+      error instanceof BoundedRegularFileProblem &&
+      error.reason === "not_regular"
+    ) {
+      const recovered = await recoverInterruptedBgmAudioPair({
+        path,
+        stageDirectoryPath,
+        relativePath,
+        source,
+        maximumBytes,
+        boundary,
+        assertStorageAuthority,
+      });
+      if (recovered !== null) {
+        return recovered;
+      }
+    }
+    throw error;
+  }
+}
+
+interface ReservedBgmAudioStage {
+  path: string;
+  pathSha256: string;
+  contentSha256: string;
+  identity: BgmAudioFileIdentity;
+}
+
+interface ReservedBgmAudioStageScan {
+  stages: ReservedBgmAudioStage[];
+  truncated: boolean;
+}
+
+async function scanReservedBgmAudioStages(
+  directoryPath: string,
+  assertStorageAuthority: () => Promise<void>,
+): Promise<ReservedBgmAudioStageScan> {
+  try {
+    await assertStorageAuthority();
+    const stages: ReservedBgmAudioStage[] = [];
+    let truncated = false;
+    try {
+      const directory = await opendir(directoryPath);
+      for await (const entry of directory) {
+        if (stages.length >= maximumScannedBgmAudioStageEntries) {
+          truncated = true;
+          break;
+        }
+        const match = bgmAudioStageName.exec(entry.name);
+        if (
+          match === null ||
+          entry.isSymbolicLink() ||
+          !entry.isFile()
+        ) {
+          throw bgmAudioRecoveryRequired(
+            new Error("The reserved BGM audio stage set is invalid."),
+          );
+        }
+        const stagePath = join(directoryPath, entry.name);
+        const metadata = await lstat(stagePath, { bigint: true });
+        if (
+          metadata.isSymbolicLink() ||
+          !metadata.isFile() ||
+          metadata.nlink < 1n
+        ) {
+          throw bgmAudioRecoveryRequired(
+            new Error("A reserved BGM audio stage is invalid."),
+          );
+        }
+        stages.push({
+          path: stagePath,
+          pathSha256: match[1]!,
+          contentSha256: match[2]!,
+          identity: bgmAudioFileIdentity(metadata),
+        });
+      }
+    } finally {
+      await assertStorageAuthority();
+    }
+    return { stages, truncated };
+  } catch (error) {
+    throw error instanceof ProductionProblem &&
+        error.code === "project.recovery_required"
+      ? error
+      : bgmAudioRecoveryRequired(error);
+  }
+}
+
+async function discardRedundantBgmAudioStages(
+  stageDirectoryPath: string,
+  destinationPath: string,
+  destination: Readonly<VerifiedBgmAudioFile>,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  assertStorageAuthority: () => Promise<void>,
+): Promise<void> {
+  try {
+    await convergeReservedBgmAudioStages(
+      stageDirectoryPath,
+      null,
+      "redundant",
+      boundary,
+      assertStorageAuthority,
+    );
+    await assertBgmAudioPathIdentity(
+      destinationPath,
+      destination.identity,
+      true,
+    );
+  } catch (error) {
+    throw error instanceof ProductionProblem &&
+        error.code === "project.recovery_required"
+      ? error
+      : bgmAudioRecoveryRequired(error);
+  }
+}
+
+async function convergeReservedBgmAudioStages(
+  directoryPath: string,
+  preservedPathSha256: string | null,
+  reason: "orphan" | "redundant",
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  assertStorageAuthority: () => Promise<void>,
+): Promise<ReservedBgmAudioStage[]> {
+  const initial = await scanReservedBgmAudioStages(
+    directoryPath,
+    assertStorageAuthority,
+  );
+  let removedStages = 0;
+  for (const stage of initial.stages) {
+    if (
+      stage.pathSha256 === preservedPathSha256 ||
+      stage.identity.hardLinkCount !== 1n ||
+      activeBgmAudioStageOwners.has(stage.path)
+    ) {
+      continue;
+    }
+    try {
+      const removed = await discardUnpublishedBgmAudioStage(
+        stage.path,
+        {
+          created: true,
+          device: stage.identity.device,
+          inode: stage.identity.inode,
+        },
+        boundary,
+        assertStorageAuthority,
+        {
+          activity: "inactive",
+          allowAlreadyMissing: false,
+          expectedFileIdentity: stage.identity,
+          reason,
+        },
+      );
+      if (removed) {
+        removedStages += 1;
+      }
+    } catch (error) {
+      throw bgmAudioRecoveryRequired(error);
+    }
+  }
+  const retained = await scanReservedBgmAudioStages(
+    directoryPath,
+    assertStorageAuthority,
+  );
+  if (retained.truncated) {
+    throw bgmAudioRecoveryRequired(
+      new Error(
+        removedStages > 0
+          ? "A bounded BGM audio stage cleanup batch completed; retry recovery."
+          : "Too many active, linked, or preserved BGM audio stages remain.",
+      ),
+    );
+  }
+  if (retained.stages.length > maximumRetainedBgmAudioStageEntries) {
+    throw bgmAudioRecoveryRequired(
+      new Error("Too many BGM audio stages remain active or linked."),
+    );
+  }
+  return retained.stages;
+}
+
+async function inspectReusableBgmAudioStage(
+  stageDirectoryPath: string,
+  relativePath: string,
+  source: Readonly<VerifiedBgmAudioFile>,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  assertStorageAuthority: () => Promise<void>,
+): Promise<{ path: string; file: VerifiedBgmAudioFile } | null> {
+  const expectedPathSha256 = sha256(relativePath);
+  const matchingPathStages = (
+    await convergeReservedBgmAudioStages(
+      stageDirectoryPath,
+      expectedPathSha256,
+      "orphan",
+      boundary,
+      assertStorageAuthority,
+    )
+  )
+    .filter((stage) => stage.pathSha256 === expectedPathSha256)
+    .sort((left, right) =>
+      left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+    );
+  if (matchingPathStages.length === 0) {
+    return null;
+  }
+  if (matchingPathStages.some(
+    (stage) =>
+      stage.identity.hardLinkCount !== 1n ||
+      activeBgmAudioStageOwners.has(stage.path),
+  )) {
+    throw bgmAudioRecoveryRequired(
+      new Error("The unpublished BGM audio stage is active or linked."),
+    );
+  }
+
+  let reusable: { path: string; file: VerifiedBgmAudioFile } | null = null;
+  for (const stage of matchingPathStages) {
+    let discardReason: "invalid" | "redundant" = "invalid";
+    let discardCause: unknown = new Error(
+      "The unpublished BGM audio stage names different content.",
+    );
+    if (stage.contentSha256 === source.sha256) {
+      try {
+        const file = await inspectBgmAudioFile(stage.path, maximumBytes, {
+          purpose: "published_audio",
+          boundary,
+          requireSingleLink: true,
+          expectedIdentity: stage.identity,
+        });
+        if (
+          file.byteLength === source.byteLength &&
+          file.sha256 === source.sha256
+        ) {
+          if (reusable === null) {
+            reusable = { path: stage.path, file };
+            continue;
+          }
+          discardReason = "redundant";
+          discardCause = new Error(
+            "The unpublished BGM audio stage duplicates the selected stage.",
+          );
+        } else {
+          discardCause = new Error(
+            "The unpublished BGM audio stage contains incomplete content.",
+          );
+        }
+      } catch (error) {
+        if (
+          !(error instanceof BoundedRegularFileProblem) ||
+          error.reason !== "too_large"
+        ) {
+          throw bgmAudioRecoveryRequired(error);
+        }
+        discardCause = error;
+      }
+    }
+
+    try {
+      if (
+        !(await discardUnpublishedBgmAudioStage(
+          stage.path,
+          {
+            created: true,
+            device: stage.identity.device,
+            inode: stage.identity.inode,
+          },
+          boundary,
+          assertStorageAuthority,
+          {
+            activity: "inactive",
+            allowAlreadyMissing: false,
+            expectedFileIdentity: stage.identity,
+            reason: discardReason,
+          },
+        ))
+      ) {
+        throw new Error("The BGM audio stage changed during cleanup.");
+      }
+    } catch (error) {
+      throw bgmAudioRecoveryRequired(
+        new AggregateError(
+          [discardCause, error],
+          "The BGM audio stage could not be removed safely.",
+        ),
+      );
+    }
+  }
+  return reusable;
+}
+
+async function recoverInterruptedBgmAudioPair(input: {
+  path: string;
+  stageDirectoryPath: string;
+  relativePath: string;
+  source: Readonly<VerifiedBgmAudioFile>;
+  maximumBytes: number;
+  boundary: Readonly<ProjectStoreFileSystemBoundary>;
+  assertStorageAuthority: () => Promise<void>;
+}): Promise<VerifiedBgmAudioFile | null> {
+  const targetMetadata = await lstatBigIntIfPresent(input.path);
+  if (
+    targetMetadata === null ||
+    targetMetadata.isSymbolicLink() ||
+    !targetMetadata.isFile() ||
+    targetMetadata.nlink !== 2n
+  ) {
+    return null;
+  }
+  const target = await assertVerifiedBgmAudioFile(
+    input.path,
+    input.source,
+    input.maximumBytes,
+    input.boundary,
+    false,
+  );
+  const expectedPathSha256 = sha256(input.relativePath);
+  const matchingStagePaths = (
+    await convergeReservedBgmAudioStages(
+      input.stageDirectoryPath,
+      expectedPathSha256,
+      "orphan",
+      input.boundary,
+      input.assertStorageAuthority,
+    )
+  )
+    .filter(
+      (stage) =>
+        stage.pathSha256 === expectedPathSha256 &&
+        stage.contentSha256 === input.source.sha256 &&
+        sameBgmAudioFileIdentity(stage.identity, target.identity),
+    )
+    .map(({ path }) => path);
+  if (matchingStagePaths.length === 0) {
+    return null;
+  }
+  if (matchingStagePaths.length !== 1) {
+    throw bgmAudioRecoveryRequired(
+      new Error("The interrupted BGM audio stage is ambiguous."),
+    );
+  }
+  const stagePath = matchingStagePaths[0]!;
+  if (activeBgmAudioStageOwners.has(stagePath)) {
+    throw bgmAudioRecoveryRequired(
+      new Error("The interrupted BGM audio stage is active or ambiguous."),
+    );
+  }
+  await assertVerifiedBgmAudioFile(
+    stagePath,
+    input.source,
+    input.maximumBytes,
+    input.boundary,
+    false,
+  );
+  await input.assertStorageAuthority();
+  await assertBgmAudioPathIdentity(input.path, target.identity, false);
+  await assertBgmAudioPathIdentity(stagePath, target.identity, false);
+  // Make the recovered target entry durable before dropping the stage alias.
+  await syncDirectory(dirname(input.path));
+  await input.assertStorageAuthority();
+  // Node does not expose unlinkat(2). This unlink is limited to one reserved,
+  // inactive stage alias; the content-addressed destination is never removed.
+  await input.assertStorageAuthority();
+  await unlink(stagePath);
+  await input.assertStorageAuthority();
+  await syncDirectory(input.stageDirectoryPath);
+  await input.assertStorageAuthority();
+  if ((await lstatBigIntIfPresent(stagePath)) !== null) {
+    throw bgmAudioRecoveryRequired(
+      new Error("The interrupted BGM audio stage still exists."),
+    );
+  }
+  try {
+    return await assertVerifiedBgmAudioFile(
+      input.path,
+      input.source,
+      input.maximumBytes,
+      input.boundary,
+      true,
+    );
+  } catch (error) {
+    throw bgmAudioRecoveryRequired(error);
+  }
+}
+
+function bgmAudioRecoveryRequired(cause: unknown): ProductionProblem {
+  return new ProductionProblem(
+    "project.recovery_required",
+    "Reopen the Project before BGM audio storage can continue.",
+    { cause },
+  );
+}
+
+async function discardPublishedBgmAudioStage(
+  stagePath: string,
+  expected: Readonly<CreatedFileIdentity>,
+  destinationPath: string,
+  assertStorageAuthority: () => Promise<void>,
+): Promise<boolean> {
+  await assertStorageAuthority();
+  if (!bgmAudioStageName.test(basename(stagePath))) {
+    return false;
+  }
+  const [stage, destination] = await Promise.all([
+    lstatBigIntIfPresent(stagePath),
+    lstatBigIntIfPresent(destinationPath),
+  ]);
+  if (
+    stage === null ||
+    destination === null ||
+    stage.isSymbolicLink() ||
+    destination.isSymbolicLink() ||
+    !stage.isFile() ||
+    !destination.isFile() ||
+    stage.nlink !== 2n ||
+    destination.nlink !== 2n ||
+    stage.dev !== expected.device ||
+    destination.dev !== expected.device ||
+    stage.ino !== expected.inode ||
+    destination.ino !== expected.inode
+  ) {
+    return false;
+  }
+  // Node does not expose unlinkat(2). This final pathname unlink is confined
+  // to the reserved stage alias; the content-addressed destination is never
+  // removed. An interruption before it leaves a recognizable recovery pair.
+  await assertStorageAuthority();
+  await unlink(stagePath);
+  await assertStorageAuthority();
+  await syncDirectory(dirname(stagePath));
+  await assertStorageAuthority();
+  const persisted = await lstatBigIntIfPresent(destinationPath);
+  return (
+    (await lstatBigIntIfPresent(stagePath)) === null &&
+    persisted !== null &&
+    !persisted.isSymbolicLink() &&
+    persisted.isFile() &&
+    persisted.nlink === 1n &&
+    persisted.dev === expected.device &&
+    persisted.ino === expected.inode
+  );
+}
+
+async function assertVerifiedBgmAudioFile(
+  path: string,
+  expected: Readonly<VerifiedBgmAudioFile>,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  requireSingleLink: boolean,
+): Promise<VerifiedBgmAudioFile> {
+  const verified = await inspectBgmAudioFile(path, maximumBytes, {
+    purpose: "published_audio",
+    boundary,
+    requireSingleLink,
+  });
+  if (
+    verified.byteLength !== expected.byteLength ||
+    verified.sha256 !== expected.sha256
+  ) {
+    throw new Error("The BGM audio content identity changed.");
+  }
+  return verified;
+}
+
+async function discardUnpublishedBgmAudioStage(
+  path: string,
+  expected: Readonly<CreatedFileIdentity>,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  assertStorageAuthority: () => Promise<void>,
+  options: Readonly<{
+    activity: "inactive" | "owned_active";
+    allowAlreadyMissing?: boolean;
+    expectedFileIdentity?: Readonly<BgmAudioFileIdentity>;
+    ownerToken?: symbol;
+    reason: "invalid" | "orphan" | "redundant" | "rollback";
+  }>,
+): Promise<boolean> {
+  await assertStorageAuthority();
+  if (!bgmAudioStageName.test(basename(path))) {
+    return false;
+  }
+  const activeOwner = activeBgmAudioStageOwners.get(path);
+  if (
+    (options.activity === "inactive" && activeOwner !== undefined) ||
+    (options.activity === "owned_active" &&
+      (options.ownerToken === undefined ||
+        activeOwner !== options.ownerToken))
+  ) {
+    return false;
+  }
+  const before = await lstatBigIntIfPresent(path);
+  if (before === null) {
+    return options.allowAlreadyMissing !== false;
+  }
+  if (
+    before.isSymbolicLink() ||
+    !before.isFile() ||
+    before.nlink !== 1n ||
+    before.dev !== expected.device ||
+    before.ino !== expected.inode ||
+    (options.expectedFileIdentity !== undefined &&
+      !sameBgmAudioFileIdentity(
+        bgmAudioFileIdentity(before),
+        options.expectedFileIdentity,
+      ))
+  ) {
+    return false;
+  }
+  const beforeIdentity = bgmAudioFileIdentity(before);
+  await boundary.beforeBgmAudioStageUnlink?.({
+    stagePath: path,
+    reason: options.reason,
+  });
+  await assertStorageAuthority();
+  const finalStage = await lstatBigIntIfPresent(path);
+  if (
+    finalStage === null ||
+    finalStage.isSymbolicLink() ||
+    !finalStage.isFile() ||
+    finalStage.nlink !== 1n ||
+    !sameBgmAudioFileIdentity(
+      bgmAudioFileIdentity(finalStage),
+      beforeIdentity,
+    ) ||
+    activeBgmAudioStageOwners.get(path) !== activeOwner
+  ) {
+    return false;
+  }
+  // Node does not expose unlinkat(2). This final pathname unlink is confined
+  // to a recognizable reserved stage alias. An interruption before unlink
+  // leaves it discoverable; an interruption after unlink leaves no alias.
+  await assertStorageAuthority();
+  await unlink(path);
+  await assertStorageAuthority();
+  await syncDirectory(dirname(path));
+  await assertStorageAuthority();
+  return (await lstatBigIntIfPresent(path)) === null;
+}
+
+async function openBgmAudioFileWithoutFollowing(path: string): Promise<FileHandle> {
+  try {
+    return await open(
+      path,
+      fileSystemConstants.O_RDONLY |
+        fileSystemConstants.O_NOFOLLOW |
+        fileSystemConstants.O_NONBLOCK,
+    );
+  } catch (error) {
+    throw new BoundedRegularFileProblem(
+      isMissingPathError(error) ? "missing" : "unavailable",
+      { cause: error },
+    );
+  }
+}
+
+function bgmAudioFileIdentity(metadata: {
+  dev: bigint;
+  ino: bigint;
+  nlink: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}): BgmAudioFileIdentity {
+  return {
+    device: metadata.dev,
+    inode: metadata.ino,
+    hardLinkCount: metadata.nlink,
+    byteLength: Number(metadata.size),
+    modifiedAtNanoseconds: metadata.mtimeNs,
+    changedAtNanoseconds: metadata.ctimeNs,
+  };
+}
+
+function sameBgmAudioFileIdentity(
+  left: Readonly<BgmAudioFileIdentity>,
+  right: Readonly<BgmAudioFileIdentity>,
+): boolean {
+  return (
+    left.device === right.device &&
+    left.inode === right.inode &&
+    left.hardLinkCount === right.hardLinkCount &&
+    left.byteLength === right.byteLength &&
+    left.modifiedAtNanoseconds === right.modifiedAtNanoseconds &&
+    left.changedAtNanoseconds === right.changedAtNanoseconds
+  );
+}
+
+async function assertBgmAudioPathIdentity(
+  path: string,
+  expected: Readonly<BgmAudioFileIdentity>,
+  requireSingleLink: boolean,
+): Promise<void> {
+  const metadata = await lstat(path, { bigint: true });
+  if (
+    metadata.isSymbolicLink() ||
+    !metadata.isFile() ||
+    (requireSingleLink && metadata.nlink !== 1n) ||
+    !sameBgmAudioFileIdentity(bgmAudioFileIdentity(metadata), expected)
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+}
+
+async function readLocalBgmTrack(
+  sourcePath: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<{
+  sourcePath: string;
+  originalFilename: string;
+  extension: "mp3" | "wav" | "flac";
+  mediaType: BgmMediaType;
+  file: VerifiedBgmAudioFile;
+}> {
+  if (
+    typeof sourcePath !== "string" ||
+    sourcePath.length === 0 ||
+    sourcePath.length > 4_096 ||
+    /[\u0000-\u001f\u007f]/u.test(sourcePath)
+  ) {
+    throw new ProductionProblem(
+      "bgm.input_invalid",
+      "Choose a supported local audio file.",
+    );
+  }
+  const originalFilename = basename(sourcePath);
+  if (
+    originalFilename.length === 0 ||
+    originalFilename.length > 255 ||
+    /[/\\\u0000-\u001f\u007f]/u.test(originalFilename)
+  ) {
+    throw new ProductionProblem(
+      "bgm.input_invalid",
+      "The selected BGM filename is not supported.",
+    );
+  }
+  const extension = extname(originalFilename).slice(1).toLowerCase();
+  const mediaTypeByExtension = {
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    flac: "audio/flac",
+  } as const;
+  if (!(extension in mediaTypeByExtension)) {
+    throw new ProductionProblem(
+      "bgm.input_invalid",
+      "Choose an MP3, WAV, or FLAC audio file.",
+    );
+  }
+  let file: VerifiedBgmAudioFile;
+  try {
+    file = await inspectBgmAudioFile(
+      sourcePath,
+      maximumBgmAudioBytes,
+      {
+        purpose: "import_source",
+        boundary,
+      },
+    );
+  } catch (error) {
+    throw asProjectProblem("bgm.input_unavailable", error);
+  }
+  if (
+    file.byteLength === 0 ||
+    !hasExpectedAudioSignature(file.header, extension)
+  ) {
+    throw new ProductionProblem(
+      "bgm.input_invalid",
+      "The selected BGM is not a supported audio file.",
+    );
+  }
+  const typedExtension = extension as keyof typeof mediaTypeByExtension;
+  return {
+    sourcePath,
+    originalFilename,
+    extension: typedExtension,
+    mediaType: mediaTypeByExtension[typedExtension],
+    file,
+  };
+}
+
+function hasExpectedAudioSignature(bytes: Buffer, extension: string): boolean {
+  if (extension === "wav") {
+    return (
+      bytes.byteLength >= 44 &&
+      bytes.toString("ascii", 0, 4) === "RIFF" &&
+      bytes.toString("ascii", 8, 12) === "WAVE"
+    );
+  }
+  if (extension === "flac") {
+    return bytes.byteLength >= 4 && bytes.toString("ascii", 0, 4) === "fLaC";
+  }
+  return (
+    (bytes.byteLength >= 3 && bytes.toString("ascii", 0, 3) === "ID3") ||
+    (bytes.byteLength >= 2 &&
+      bytes[0] === 0xff &&
+      (bytes[1]! & 0xe0) === 0xe0)
+  );
+}
+
+function bgmExtensionForMediaType(
+  mediaType: BgmMediaType,
+): "mp3" | "wav" | "flac" {
+  switch (mediaType) {
+    case "audio/mpeg":
+      return "mp3";
+    case "audio/wav":
+      return "wav";
+    case "audio/flac":
+      return "flac";
+  }
+}
+
+async function ensureEpisodeBgmDirectories(
+  packagePath: string,
+  episodeId: string,
+): Promise<void> {
+  if (!/^episode_[A-Za-z0-9_-]{1,160}$/u.test(episodeId)) {
+    throw new ProductionProblem(
+      "bgm.storage_invalid",
+      "The Episode BGM storage identity is invalid.",
+    );
+  }
+  const directories = [
+    packagePath,
+    join(packagePath, "episodes"),
+    join(packagePath, "episodes", episodeId),
+    join(packagePath, "episodes", episodeId, "bgm"),
+    join(packagePath, "episodes", episodeId, "bgm", "assets"),
+    join(
+      packagePath,
+      "episodes",
+      episodeId,
+      "bgm",
+      bgmAudioStageDirectoryName,
+    ),
+  ];
+  for (const [index, directory] of directories.entries()) {
+    if (index >= 3) {
+      try {
+        await mkdir(directory, { mode: 0o700 });
+      } catch (error) {
+        if (!isExistingPathError(error)) {
+          throw error;
+        }
+      }
+    }
+    const metadata = await lstat(directory, { bigint: true });
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new ProductionProblem(
+        "bgm.storage_invalid",
+        "The Episode BGM storage directory is unavailable.",
+      );
+    }
+  }
+}
+
+interface EpisodeBgmStorageProblem {
+  code: string;
+  message: string;
+}
+
+interface StableEpisodeBgmStorageAccess<T> {
+  result: T;
+  storageAuthority: EpisodeBgmArtifactStorageAuthority;
+}
+
+async function accessStableEpisodeBgmStorage<T>(
+  packagePath: string,
+  relativePath: string,
+  operation: "read" | "write",
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  problem: Readonly<EpisodeBgmStorageProblem>,
+  access: (beforeCreate: () => Promise<void>) => Promise<T>,
+): Promise<StableEpisodeBgmStorageAccess<T>> {
+  const targetPath = join(packagePath, relativePath);
+  let directoryChain: StableDirectoryIdentity[];
+  try {
+    directoryChain = await captureStableDirectoryChain(packagePath, targetPath);
+    await boundary.beforeEpisodeStorageAccess?.({ operation, relativePath });
+    await assertStableDirectoryChain(directoryChain);
+    let result: T;
+    try {
+      result = await access(() => assertStableDirectoryChain(directoryChain));
+    } catch (error) {
+      await assertStableDirectoryChain(directoryChain);
+      throw error;
+    }
+    await assertStableDirectoryChain(directoryChain);
+    await boundary.afterEpisodeStorageAccess?.({ operation, relativePath });
+    return {
+      result,
+      storageAuthority: episodeBgmArtifactStorageAuthorityFromChain(
+        directoryChain,
+      ),
+    };
+  } catch (error) {
+    if (error instanceof StableDirectoryChainProblem) {
+      throw new ProductionProblem(problem.code, problem.message, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
+async function withStableEpisodeBgmStorage<T>(
+  packagePath: string,
+  relativePath: string,
+  operation: "read" | "write",
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  problem: Readonly<EpisodeBgmStorageProblem>,
+  access: (beforeCreate: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return (
+    await accessStableEpisodeBgmStorage(
+      packagePath,
+      relativePath,
+      operation,
+      boundary,
+      problem,
+      access,
+    )
+  ).result;
+}
+
+async function createOrVerifyEpisodeBgmStorageFile(
+  packagePath: string,
+  relativePath: string,
+  contents: string | Buffer,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<CreatedFileIdentity> {
+  return withStableEpisodeBgmStorage(
+    packagePath,
+    relativePath,
+    "write",
+    boundary,
+    {
+      code: "bgm.storage_invalid",
+      message: "The Episode BGM storage changed while it was updated.",
+    },
+    (beforeCreate) =>
+      atomicCreateOrVerifyFile(
+        join(packagePath, relativePath),
+        contents,
+        maximumBytes,
+        beforeCreate,
+      ),
+  );
+}
+
+async function createOrVerifyEpisodeBgmStorageFileWithAuthority(
+  packagePath: string,
+  relativePath: string,
+  contents: string | Buffer,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<StableEpisodeBgmStorageAccess<CreatedFileIdentity>> {
+  return accessStableEpisodeBgmStorage(
+    packagePath,
+    relativePath,
+    "write",
+    boundary,
+    {
+      code: "bgm.storage_invalid",
+      message: "The Episode BGM storage changed while it was updated.",
+    },
+    (beforeCreate) =>
+      atomicCreateOrVerifyFile(
+        join(packagePath, relativePath),
+        contents,
+        maximumBytes,
+        beforeCreate,
+      ),
+  );
+}
+
+async function createOrVerifyEpisodeBgmStorageFileFromSourceWithAuthority(
+  packagePath: string,
+  relativePath: string,
+  sourcePath: string,
+  source: Readonly<VerifiedBgmAudioFile>,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  sourcePurpose: BgmAudioStorageWorkObservation["purpose"],
+): Promise<StableEpisodeBgmStorageAccess<CreatedFileIdentity>> {
+  const relativePathSegments = relativePath.split("/");
+  const episodeId = relativePathSegments[1];
+  if (
+    relativePathSegments[0] !== "episodes" ||
+    episodeId === undefined ||
+    !/^episode_[A-Za-z0-9_-]{1,160}$/u.test(episodeId) ||
+    relativePathSegments[2] !== "bgm"
+  ) {
+    throw new ProductionProblem(
+      "bgm.storage_invalid",
+      "The Episode BGM storage identity is invalid.",
+    );
+  }
+  const stageDirectoryPath = join(
+    packagePath,
+    "episodes",
+    episodeId,
+    "bgm",
+    bgmAudioStageDirectoryName,
+  );
+  let stageDirectoryChain: StableDirectoryIdentity[];
+  try {
+    stageDirectoryChain = await captureStableDirectoryChain(
+      packagePath,
+      join(stageDirectoryPath, ".storage-authority"),
+    );
+  } catch (error) {
+    if (error instanceof StableDirectoryChainProblem) {
+      throw new ProductionProblem(
+        "bgm.storage_invalid",
+        "The Episode BGM storage changed while it was updated.",
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  return accessStableEpisodeBgmStorage(
+    packagePath,
+    relativePath,
+    "write",
+    boundary,
+    {
+      code: "bgm.storage_invalid",
+      message: "The Episode BGM storage changed while it was updated.",
+    },
+    async (beforeCreate) => {
+      const assertStorageAuthority = async (): Promise<void> => {
+        await beforeCreate();
+        await assertStableDirectoryChain(stageDirectoryChain);
+      };
+      await assertStorageAuthority();
+      const result = await atomicCreateOrVerifyBgmAudioFile(
+        join(packagePath, relativePath),
+        stageDirectoryPath,
+        relativePath,
+        sourcePath,
+        source,
+        maximumBytes,
+        boundary,
+        sourcePurpose,
+        assertStorageAuthority,
+      );
+      await assertStorageAuthority();
+      return result;
+    },
+  );
+}
+
+async function readEpisodeBgmStorageBytes(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  problem: Readonly<EpisodeBgmStorageProblem>,
+): Promise<Buffer> {
+  return withStableEpisodeBgmStorage(
+    packagePath,
+    relativePath,
+    "read",
+    boundary,
+    problem,
+    () =>
+      readBoundedRegularFileBytes(join(packagePath, relativePath), maximumBytes, {
+        requireSingleLink: true,
+      }),
+  );
+}
+
+async function inspectEpisodeBgmStorageAudioWithAuthority(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+  problem: Readonly<EpisodeBgmStorageProblem>,
+  purpose: BgmAudioStorageWorkObservation["purpose"],
+): Promise<StableEpisodeBgmStorageAccess<VerifiedBgmAudioFile>> {
+  return accessStableEpisodeBgmStorage(
+    packagePath,
+    relativePath,
+    "read",
+    boundary,
+    problem,
+    () =>
+      inspectBgmAudioFile(join(packagePath, relativePath), maximumBytes, {
+        purpose,
+        boundary,
+        requireSingleLink: true,
+      }),
+  );
+}
+
+function episodeBgmArtifactStorageAuthorityFromChain(
+  captured: readonly StableDirectoryIdentity[],
+): EpisodeBgmArtifactStorageAuthority {
+  const directoryChain = Object.freeze(
+    captured.map((identity) => Object.freeze({ ...identity })),
+  );
+  return Object.freeze({
+    projectRootPath: directoryChain[0]!.path,
+    directoryChain,
+  });
+}
+
+async function verifyEpisodeBgmNarrationForRoughMix(
+  packagePath: string,
+  relativePath: string,
+  expectedSha256: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary>,
+): Promise<EpisodeBgmArtifactStorageAuthority> {
+  try {
+    const verified = await inspectSourceStorageBgmAudioWithAuthority(
+      packagePath,
+      relativePath,
+      maximumNarrationAudioBytes,
+      boundary,
+    );
+    if (
+      verified.result.byteLength === 0 ||
+      verified.result.sha256 !== expectedSha256
+    ) {
+      throw new ProductionProblem(
+        "bgm.input_changed",
+        "The narration audio changed before BGM rendering.",
+      );
+    }
+    return verified.storageAuthority;
+  } catch (error) {
+    if (
+      error instanceof ProductionProblem &&
+      error.code === "bgm.input_changed"
+    ) {
+      throw error;
+    }
+    throw new ProductionProblem(
+      "bgm.input_changed",
+      "The narration audio changed before BGM rendering.",
+      { cause: error },
+    );
+  }
+}
+
+async function verifyEpisodeBgmTrackForRoughMix(
+  packagePath: string,
+  track: BgmTrackDocument,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<PreparedEpisodeBgmRoughMix["tracks"][number]> {
+  const inputPath = join(packagePath, track.relativePath);
+  try {
+    const verifiedStorage = await inspectEpisodeBgmStorageAudioWithAuthority(
+      packagePath,
+      track.relativePath,
+      maximumBgmAudioBytes,
+      boundary,
+      {
+        code: "bgm.input_changed",
+        message: "The selected BGM must be imported again before rendering.",
+      },
+      "staged_track",
+    );
+    const file = verifiedStorage.result;
+    if (
+      file.byteLength === 0 ||
+      file.sha256 !== track.sha256 ||
+      !hasExpectedAudioSignature(
+        file.header,
+        bgmExtensionForMediaType(track.mediaType),
+      )
+    ) {
+      throw new ProductionProblem(
+        "bgm.input_changed",
+        "The selected BGM no longer matches its Beat Map identity.",
+      );
+    }
+    return {
+      artifactId: track.artifactId,
+      inputPath,
+      expectedByteLength: file.byteLength,
+      expectedSha256: track.sha256,
+      expectedMediaType: track.mediaType,
+      expectedDurationFrames: track.durationFrames,
+      expectedSampleRateHz: track.sampleRateHz,
+      expectedChannels: track.channels,
+      storageAuthority: verifiedStorage.storageAuthority,
+    };
+  } catch (error) {
+    if (
+      error instanceof ProductionProblem &&
+      error.code === "bgm.input_changed"
+    ) {
+      throw error;
+    }
+    throw new ProductionProblem(
+      "bgm.input_changed",
+      "The selected BGM must be imported again before rendering.",
+      { cause: error },
+    );
+  }
+}
+
+async function verifyEpisodeBgmRoughMixAuthority(
+  packagePath: string,
+  roughMix: NonNullable<
+    NonNullable<ProjectManifest["episodes"][number]["bgm"]>["roughMix"]
+  >,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<void> {
+  let verified: StableEpisodeBgmStorageAccess<VerifiedBgmAudioFile>;
+  try {
+    verified = await inspectEpisodeBgmStorageAudioWithAuthority(
+      packagePath,
+      roughMix.relativePath,
+      maximumBgmAudioBytes,
+      boundary,
+      {
+        code: "bgm.storage_invalid",
+        message: "The Episode BGM storage changed while it was read.",
+      },
+      "published_audio",
+    );
+  } catch (error) {
+    if (
+      error instanceof BoundedRegularFileProblem &&
+      ["missing", "too_large"].includes(error.reason)
+    ) {
+      throw new ProductionProblem(
+        "bgm.mix_invalid",
+        "The saved rough mix is unavailable.",
+        { cause: error, retryable: true },
+      );
+    }
+    throw error;
+  }
+  if (verified.result.sha256 !== roughMix.sha256) {
+    throw new ProductionProblem(
+      "bgm.mix_invalid",
+      "The saved rough mix no longer matches its checksum.",
+      { retryable: true },
+    );
+  }
+  assertPcmWaveMetadata(
+    verified.result.header,
+    verified.result.byteLength,
+    roughMix,
+  );
+}
+
+function isEpisodeBgmRoughMixInvalidProblem(
+  error: unknown,
+): error is ProductionProblem {
+  return error instanceof ProductionProblem && error.code === "bgm.mix_invalid";
+}
+
+function isMissingEpisodeBgmRoughMixProblem(
+  error: ProductionProblem,
+): boolean {
+  return (
+    error.cause instanceof BoundedRegularFileProblem &&
+    error.cause.reason === "missing"
+  );
+}
+
+function shouldPreserveEpisodeBgmLifecycle(
+  currentProjectRevision: string,
+  analysisNode: DagStateNode | undefined,
+  roughMixNode: DagStateNode | undefined,
+  authority: DagEpisodeBgmAuthority | null,
+  manifestDeclaredAuthority: boolean,
+): boolean {
+  if (authority === null && manifestDeclaredAuthority) {
+    return false;
+  }
+  if (
+    analysisNode !== undefined &&
+    ["running", "waiting_for_user", "failed"].includes(analysisNode.status)
+  ) {
+    if (analysisNode.status !== "running") {
+      return true;
+    }
+    const checkpoint = analysisNode.checkpoint as DagBgmAnalysisCheckpoint;
+    const publishedAnalysisBelongsToAttempt =
+      authority !== null &&
+      currentProjectRevision !== checkpoint.baselineProjectRevision &&
+      authority.analysis.output.sha256 !== checkpoint.baselineBeatMapSha256 &&
+      sameBgmAnalysisInputHashes(
+        analysisNode.inputHashes,
+        authority.analysis.inputHashes,
+      ) &&
+      (checkpoint.baselineAnalysisInputHashes === null ||
+        !sameBgmAnalysisInputHashes(
+          analysisNode.inputHashes,
+          checkpoint.baselineAnalysisInputHashes,
+        ));
+    if (!publishedAnalysisBelongsToAttempt) {
+      return true;
+    }
+  }
+  if (
+    roughMixNode !== undefined &&
+    ["running", "failed"].includes(roughMixNode.status)
+  ) {
+    if (roughMixNode.status !== "running") {
+      return true;
+    }
+    const checkpoint = roughMixNode.checkpoint as DagBgmRoughMixCheckpoint;
+    const publishedRoughMixBelongsToAttempt =
+      authority?.roughMix !== null &&
+      authority?.roughMix !== undefined &&
+      currentProjectRevision !== checkpoint.baselineProjectRevision &&
+      authority.roughMix.output.sha256 !==
+        checkpoint.baselineRoughMixSha256 &&
+      sameBgmRoughMixInputHashes(
+        roughMixNode.inputHashes,
+        authority.roughMix.inputHashes,
+      );
+    if (!publishedRoughMixBelongsToAttempt) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sameBgmAnalysisInputHashes(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<DagBgmAnalysisInputHashes>,
+): boolean {
+  return (
+    left.timeline_sha256 === right.timeline_sha256 &&
+    left.narration_master_sha256 === right.narration_master_sha256 &&
+    left.track_set_sha256 === right.track_set_sha256 &&
+    left.analysis_version_sha256 === right.analysis_version_sha256
+  );
+}
+
+function sameBgmRoughMixInputHashes(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<DagBgmRoughMixInputHashes>,
+): boolean {
+  return (
+    left.timeline_sha256 === right.timeline_sha256 &&
+    left.narration_master_sha256 === right.narration_master_sha256 &&
+    left.beat_map_sha256 === right.beat_map_sha256 &&
+    left.mix_plan_sha256 === right.mix_plan_sha256
+  );
+}
+
+async function readEpisodeBeatMap(
+  packagePath: string,
+  reference: ProjectManifest["episodes"][number],
+  episodeDurationFrames: number,
+  narrationMasterSha256: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<BgmBeatMapDocument | null> {
+  if (reference.bgm === undefined) {
+    return null;
+  }
+  if (
+    reference.bgm.beatMapPath !==
+      `episodes/${reference.id}/bgm/beat-map.${reference.bgm.beatMapSha256}.json`
+  ) {
+    throw new ProductionProblem(
+      "bgm.beat_map_invalid",
+      "The Beat Map reference is invalid.",
+    );
+  }
+  const bytes = await readEpisodeBgmStorageBytes(
+    packagePath,
+    reference.bgm.beatMapPath,
+    maximumBeatMapBytes,
+    boundary,
+    {
+      code: "bgm.beat_map_invalid",
+      message: "The Beat Map storage changed while it was read.",
+    },
+  );
+  if (sha256(bytes) !== reference.bgm.beatMapSha256) {
+    throw new ProductionProblem(
+      "bgm.beat_map_invalid",
+      "The Beat Map no longer matches its checksum.",
+    );
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes.toString("utf8")) as unknown;
+  } catch (error) {
+    throw new ProductionProblem(
+      "bgm.beat_map_invalid",
+      "The Beat Map file is invalid.",
+      { cause: error },
+    );
+  }
+  const beatMap = assertBgmBeatMapDocument(value, episodeDurationFrames);
+  if (
+    beatMap.episodeId !== reference.id ||
+    beatMap.timelineSha256 !== reference.timelineSha256 ||
+    beatMap.narrationMasterSha256 !== narrationMasterSha256 ||
+    beatMap.tracks.some(
+      ({ artifactId, relativePath, sha256 }) =>
+        artifactId !== `artifact_bgm_${sha256}` ||
+        !relativePath.startsWith(
+          `episodes/${reference.id}/bgm/assets/${artifactId}.`,
+        ),
+    )
+  ) {
+    throw new ProductionProblem(
+      "bgm.beat_map_invalid",
+      "The Beat Map does not match its Episode authority.",
+    );
+  }
+  return beatMap;
+}
+
+function serializeBgmBeatMap(value: BgmBeatMapDocument): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function assertPcmWaveMetadata(
+  header: Buffer,
+  totalByteLength: number,
+  expected: {
+    durationFrames: number;
+    sampleRateHz: number;
+    channels: number;
+  },
+): void {
+  try {
+    if (
+      header.byteLength < 12 ||
+      header.toString("ascii", 0, 4) !== "RIFF" ||
+      header.toString("ascii", 8, 12) !== "WAVE" ||
+      header.readUInt32LE(4) + 8 !== totalByteLength
+    ) {
+      throw new Error("Missing RIFF/WAVE signature.");
+    }
+    let offset = 12;
+    let audioFormat: number | undefined;
+    let channels: number | undefined;
+    let sampleRateHz: number | undefined;
+    let bitsPerSample: number | undefined;
+    let blockAlign: number | undefined;
+    let dataBytes: number | undefined;
+    while (offset + 8 <= header.byteLength) {
+      const id = header.toString("ascii", offset, offset + 4);
+      const size = header.readUInt32LE(offset + 4);
+      const payload = offset + 8;
+      const paddedChunkEnd = payload + size + (size % 2);
+      if (paddedChunkEnd > totalByteLength) {
+        throw new Error("A WAV chunk exceeds the file boundary.");
+      }
+      if (id === "fmt " && size >= 16) {
+        if (payload + 16 > header.byteLength) {
+          throw new Error("The WAV format metadata exceeds the header boundary.");
+        }
+        audioFormat = header.readUInt16LE(payload);
+        channels = header.readUInt16LE(payload + 2);
+        sampleRateHz = header.readUInt32LE(payload + 4);
+        blockAlign = header.readUInt16LE(payload + 12);
+        bitsPerSample = header.readUInt16LE(payload + 14);
+      } else if (id === "data") {
+        dataBytes = size;
+        break;
+      }
+      if (paddedChunkEnd > header.byteLength) {
+        throw new Error("The WAV data metadata exceeds the bounded header.");
+      }
+      offset = paddedChunkEnd;
+    }
+    if (
+      audioFormat !== 1 ||
+      bitsPerSample !== 16 ||
+      channels !== expected.channels ||
+      sampleRateHz !== expected.sampleRateHz ||
+      blockAlign !== channels * 2 ||
+      dataBytes === undefined ||
+      dataBytes % blockAlign !== 0
+    ) {
+      throw new Error("The rough mix PCM format does not match its metadata.");
+    }
+    const sampleFrames = dataBytes / blockAlign;
+    if (
+      sampleFrames * 30 !== expected.durationFrames * sampleRateHz
+    ) {
+      throw new Error("The rough mix duration does not match its frame authority.");
+    }
+  } catch (error) {
+    throw new ProductionProblem(
+      "bgm.mix_invalid",
+      "The rough mix WAV metadata is invalid.",
+      { cause: error },
+    );
   }
 }
 

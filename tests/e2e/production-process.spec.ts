@@ -1,5 +1,6 @@
 import {
   access,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -10,9 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 import type { StaticComicDesktopApi } from "../../src/shared/desktop-api";
+import {
+  electron,
+  launchIsolatedPackagedApp,
+} from "./isolated-packaged-app";
 
 const executablePath = join(
   process.cwd(),
@@ -25,7 +30,8 @@ const executablePath = join(
 );
 
 test("the packaged desktop isolates the Production Engine in a utility process", async () => {
-  const electronApplication = await electron.launch({ executablePath });
+  const { electronApplication, close } =
+    await launchIsolatedPackagedApp(executablePath);
 
   try {
     await electronApplication.firstWindow();
@@ -41,7 +47,148 @@ test("the packaged desktop isolates the Production Engine in a utility process",
 
     expect(productionProcesses).toHaveLength(1);
   } finally {
-    await electronApplication.close();
+    await close();
+  }
+});
+
+test("the real Production Utility acknowledges shutdown after cancelling tool discovery", async () => {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "static-comic-bgm-utility-"));
+  const toolDirectory = join(temporaryRoot, "bin");
+  await mkdir(toolDirectory);
+  const processPaths = [
+    join(temporaryRoot, "ffmpeg.pid"),
+    join(temporaryRoot, "ffmpeg-descendant.pid"),
+    join(temporaryRoot, "ffprobe.pid"),
+    join(temporaryRoot, "ffprobe-descendant.pid")
+  ];
+  await installHangingAudioTool(
+    join(toolDirectory, "ffmpeg"),
+    "ffmpeg",
+    processPaths[0]!,
+    processPaths[1]!
+  );
+  await installHangingAudioTool(
+    join(toolDirectory, "ffprobe"),
+    "ffprobe",
+    processPaths[2]!,
+    processPaths[3]!
+  );
+  const { electronApplication, close } =
+    await launchIsolatedPackagedApp(executablePath);
+
+  try {
+    await electronApplication.firstWindow();
+    await electronApplication.evaluate(
+      ({ app, utilityProcess }, options) => {
+        const modulePath = `${app.getAppPath()}/.vite/build/production-utility.js`;
+        const child = utilityProcess.fork(modulePath, [], {
+          env: { PATH: options.toolDirectory },
+          serviceName: "static-comic-bgm-lifecycle-test",
+          stdio: "pipe"
+        });
+        const seenKinds: string[] = [];
+        child.on("message", (message: unknown) => {
+          if (
+            typeof message === "object" &&
+            message !== null &&
+            "kind" in message
+          ) {
+            seenKinds.push(String(message.kind));
+          }
+        });
+        const state = globalThis as typeof globalThis & {
+          staticComicBgmLifecycleTest?: { child: typeof child; seenKinds: string[] };
+        };
+        state.staticComicBgmLifecycleTest = { child, seenKinds };
+      },
+      { toolDirectory }
+    );
+    await expect.poll(
+      async () => {
+        try {
+          await Promise.all(processPaths.map((path) => access(path)));
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 2_000 }
+    ).toBe(true);
+    const result = await electronApplication.evaluate(async () => {
+      const state = globalThis as typeof globalThis & {
+        staticComicBgmLifecycleTest?: {
+          child: {
+            kill(): boolean;
+            postMessage(message: unknown): void;
+            on(event: "message", listener: (message: unknown) => void): void;
+          };
+          seenKinds: string[];
+        };
+      };
+      const lifecycle = state.staticComicBgmLifecycleTest;
+      if (lifecycle === undefined) {
+        throw new Error("BGM lifecycle Utility is unavailable");
+      }
+      const shutdownId = "shutdown_packaged_discovery";
+      const startedAt = Date.now();
+      return new Promise<{ elapsedMs: number; seenKinds: string[] }>(
+        (resolve, reject) => {
+          const timeout = setTimeout(() => {
+            lifecycle.child.kill();
+            reject(
+              new Error(
+                `Utility shutdown timed out after ${lifecycle.seenKinds.join(",")}`
+              )
+            );
+          }, 4_000);
+          lifecycle.child.on("message", (message: unknown) => {
+            if (
+              typeof message === "object" &&
+              message !== null &&
+              "kind" in message &&
+              message.kind === "shutdown-complete" &&
+              "id" in message &&
+              message.id === shutdownId
+            ) {
+              clearTimeout(timeout);
+              lifecycle.child.kill();
+              resolve({
+                elapsedMs: Date.now() - startedAt,
+                seenKinds: lifecycle.seenKinds
+              });
+            }
+          });
+          lifecycle.child.postMessage({
+            kind: "shutdown",
+            protocolVersion: 11,
+            id: shutdownId
+          });
+        }
+      );
+    });
+
+    expect(result.seenKinds).toContain("shutdown-complete");
+    expect(result.seenKinds).not.toContain("ready");
+    expect(result.elapsedMs).toBeLessThan(3_000);
+    await expect.poll(
+      async () => {
+        const pids = await Promise.all(
+          processPaths.map(async (path) => Number(await readFile(path, "utf8")))
+        );
+        return pids.every((pid) => !processIsAlive(pid));
+      },
+      { timeout: 2_000 }
+    ).toBe(true);
+  } finally {
+    await electronApplication.evaluate(() => {
+      const state = globalThis as typeof globalThis & {
+        staticComicBgmLifecycleTest?: { child: { kill(): boolean } };
+      };
+      state.staticComicBgmLifecycleTest?.child.kill();
+      delete state.staticComicBgmLifecycleTest;
+    }).catch(() => undefined);
+    await close();
+    await rm(temporaryRoot, { recursive: true, force: true });
   }
 });
 
@@ -325,4 +472,34 @@ async function stubOpenDialog(
       filePaths: [filePath]
     });
   }, selectedPath);
+}
+
+async function installHangingAudioTool(
+  path: string,
+  name: "ffmpeg" | "ffprobe",
+  processPath: string,
+  descendantProcessPath: string
+): Promise<void> {
+  await writeFile(
+    path,
+    `#!${process.execPath}\n` +
+      `const { spawn } = require("node:child_process");\n` +
+      `const { writeFileSync } = require("node:fs");\n` +
+      `writeFileSync(${JSON.stringify(processPath)}, String(process.pid));\n` +
+      `process.stdout.write(${JSON.stringify(`${name} version hanging-fixture\\n`)});\n` +
+      `spawn(process.execPath, ["-e", ${JSON.stringify(
+        `require("node:fs").writeFileSync(${JSON.stringify(descendantProcessPath)}, String(process.pid)); setInterval(() => {}, 1000);`
+      )}], { stdio: "ignore" });\n` +
+      `setInterval(() => {}, 1000);\n`,
+    { mode: 0o700 }
+  );
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }

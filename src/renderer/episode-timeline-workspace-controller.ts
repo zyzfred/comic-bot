@@ -63,6 +63,13 @@ export interface EpisodeSubtitleDraft {
   endFrame: string;
 }
 
+export function retainEpisodeReviewWhileRefreshing(
+  current: EpisodeTimelineReviewSnapshot | null,
+  selectedEpisodeId: string,
+): EpisodeTimelineReviewSnapshot | null {
+  return current?.episode.id === selectedEpisodeId ? current : null;
+}
+
 export type EpisodeSubtitleDraftProblem =
   | "text"
   | "format"
@@ -442,7 +449,9 @@ export function useEpisodeTimelineWorkspace({
       setReviewLoading(false);
       return;
     }
-    setReview(null);
+    setReview((current) =>
+      retainEpisodeReviewWhileRefreshing(current, selectedEpisodeId),
+    );
     setReviewLoading(true);
     void (async () => {
       try {

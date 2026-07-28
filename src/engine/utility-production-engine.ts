@@ -55,6 +55,7 @@ import { productionUtilityProtocolVersion } from "./utility-transport";
 const startupTimeoutMs = 5_000;
 const queryTimeoutMs = 15_000;
 const shutdownTimeoutMs = 2_000;
+const utilityShutdownAckTimeoutMs = 1_000;
 const maximumConsecutiveRestarts = 3;
 const initialRestartDelayMs = 100;
 const stagedNarrationArtifactTtlMs = 10 * 60 * 1_000;
@@ -201,8 +202,6 @@ export class UtilityProductionEngine implements ProductionEngine {
       );
     }
 
-    this.ready = false;
-    this.child = null;
     const problem = new ProductionProblem(
       "engine.process_stopping",
       "The Production Engine is stopping.",
@@ -232,8 +231,55 @@ export class UtilityProductionEngine implements ProductionEngine {
       } catch {
         // The utility exit is already the lifecycle boundary.
       }
+      await this.closeUtility(child);
     }
+    this.ready = false;
+    this.child = null;
     child?.kill();
+  }
+
+  private closeUtility(child: UtilityProcess): Promise<void> {
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timeout);
+        child.off("message", onMessage);
+        child.off("exit", finish);
+        resolve();
+      };
+      const onMessage = (message: unknown) => {
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "kind" in message &&
+          message.kind === "shutdown-complete" &&
+          "protocolVersion" in message &&
+          message.protocolVersion === productionUtilityProtocolVersion &&
+          "id" in message &&
+          message.id === id
+        ) {
+          finish();
+        }
+      };
+      const timeout = setTimeout(finish, utilityShutdownAckTimeoutMs);
+      timeout.unref?.();
+      child.on("message", onMessage);
+      child.once("exit", finish);
+      try {
+        child.postMessage({
+          kind: "shutdown",
+          protocolVersion: productionUtilityProtocolVersion,
+          id,
+        });
+      } catch {
+        finish();
+      }
+    });
   }
 
   async execute<C extends ProductionCommand>(
