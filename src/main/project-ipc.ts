@@ -54,6 +54,9 @@ import type {
   EpisodeRenderVideoHandle,
   EpisodeRenderVideoRequest,
   EpisodeRenderSnapshot,
+  EpisodeDeliveryRequest,
+  EpisodeDeliverySnapshot,
+  ExportEpisodeDeliveryRequest,
   StartEpisodeRenderRequest,
   CancelEpisodeRenderRequest,
   ReleaseEpisodeRenderVideoRequest,
@@ -103,6 +106,7 @@ import {
   assertValidEpisodeRenderMediaReference,
   assertValidEpisodeRenderSnapshot,
 } from "../shared/render-api";
+import { assertValidEpisodeDeliverySnapshot } from "../shared/delivery-api";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
@@ -1271,6 +1275,54 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.episodeDelivery,
+    async (
+      event,
+      request: EpisodeDeliveryRequest,
+    ): Promise<DesktopResult<EpisodeDeliverySnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeDeliveryRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectEpisodeDelivery(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "delivery.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeDeliveryExport,
+    async (
+      event,
+      request: ExportEpisodeDeliveryRequest,
+    ): Promise<DesktopResult<EpisodeDeliverySnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isExportEpisodeDeliveryRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.delivery.export",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeDelivery(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "delivery.export_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.sourceEpisodeTimelinesRun,
     async (
       event,
@@ -2254,6 +2306,36 @@ function isReleaseEpisodeRenderVideoRequest(
     hasExactObjectKeys(value, ["mediaUrl"]) &&
     typeof value.mediaUrl === "string" &&
     /^static-comic-media:\/\/video\/[a-f0-9]{32}$/u.test(value.mediaUrl)
+  );
+}
+
+function isEpisodeDeliveryRequest(
+  value: unknown,
+): value is EpisodeDeliveryRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isExportEpisodeDeliveryRequest(
+  value: unknown,
+): value is ExportEpisodeDeliveryRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedFinalVideoSha256",
+      "expectedProjectRevision",
+      "expectedTimelineRevision",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isPositiveSafeInteger(value.expectedTimelineRevision) &&
+    typeof value.expectedFinalVideoSha256 === "string" &&
+    sha256Pattern.test(value.expectedFinalVideoSha256)
   );
 }
 
@@ -3269,6 +3351,17 @@ async function inspectEpisodeRender(
     input: { episodeId: request.episodeId },
   });
   return assertValidEpisodeRenderSnapshot(value, request.episodeId);
+}
+
+async function inspectEpisodeDelivery(
+  engine: ProductionEngine,
+  request: EpisodeDeliveryRequest,
+): Promise<EpisodeDeliverySnapshot> {
+  const value = await engine.inspect({
+    type: "episode.delivery",
+    input: { episodeId: request.episodeId },
+  });
+  return assertValidEpisodeDeliverySnapshot(value, request.episodeId);
 }
 
 function candidateImageMediaQueryInput(

@@ -30,6 +30,7 @@ export interface CopyBoundedRegularFileInput {
   expectedBytes?: number;
   maximumBytes: number;
   signal?: AbortSignal;
+  beforeDestinationOpen?: () => void | Promise<void>;
   beforePathVerification?: () => void | Promise<void>;
 }
 
@@ -88,6 +89,8 @@ export async function copyBoundedRegularFile(
         );
       }
 
+      await input.beforeDestinationOpen?.();
+      throwIfAborted(input.signal);
       const destination = await openDestination(input.destinationPath);
       try {
         const destinationCreatedMetadata = await destination.stat({

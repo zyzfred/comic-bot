@@ -1,4 +1,8 @@
 import copy from "../../docs/copy.zh-CN.json";
+import type {
+  EpisodeDeliverySnapshot,
+  EpisodeDeliveryVerification,
+} from "../shared/delivery-api";
 import "./final-workspace.css";
 
 export type FinalRenderTarget = "preview" | "final";
@@ -41,7 +45,11 @@ export interface FinalWorkspaceSnapshot {
   problem: { code: string; retryable: boolean } | null;
 }
 
-export type FinalWorkspaceOperation = FinalRenderTarget | "cancel" | null;
+export type FinalWorkspaceOperation =
+  | FinalRenderTarget
+  | "cancel"
+  | "delivery"
+  | null;
 
 export interface FinalWorkspaceProps {
   snapshot: FinalWorkspaceSnapshot | null;
@@ -51,11 +59,17 @@ export interface FinalWorkspaceProps {
   videoUrl: string | null;
   videoKind: FinalRenderTarget | null;
   safeAreaEnabled: boolean;
+  delivery: EpisodeDeliverySnapshot | null;
+  deliveryLoading: boolean;
+  deliveryProblemCode: string | null;
+  deliveryProblemRetryable: boolean | null;
   onGeneratePreview(): void;
   onRenderFinal(): void;
   onCancel(): void;
   onRetry(): void;
   onReload(): void;
+  onExportDelivery(): void;
+  onReloadDelivery(): void;
   onToggleSafeArea(): void;
 }
 
@@ -83,11 +97,17 @@ export function FinalWorkspace({
   videoUrl,
   videoKind,
   safeAreaEnabled,
+  delivery,
+  deliveryLoading,
+  deliveryProblemCode,
+  deliveryProblemRetryable,
   onGeneratePreview,
   onRenderFinal,
   onCancel,
   onRetry,
   onReload,
+  onExportDelivery,
+  onReloadDelivery,
   onToggleSafeArea,
 }: FinalWorkspaceProps) {
   const phase = snapshot?.status ?? "not_started";
@@ -120,6 +140,30 @@ export function FinalWorkspace({
     snapshot?.retryTarget !== null &&
     snapshot?.retryTarget !== undefined &&
     snapshot.problem?.retryable !== false;
+  const manualPaddingSeconds =
+    delivery?.warning?.seconds ?? snapshot?.manualPaddingSeconds ?? null;
+  const visibleDeliveryProblemCode =
+    deliveryProblemCode ?? delivery?.problem?.code ?? null;
+  const deliveryProblem =
+    visibleDeliveryProblemCode === null
+      ? null
+      : deliveryProblemPresentation(
+          visibleDeliveryProblemCode,
+          deliveryProblemRetryable ?? delivery?.problem?.retryable ?? true,
+        );
+  const deliveryBusy =
+    deliveryLoading ||
+    operation === "delivery" ||
+    delivery?.status === "exporting";
+  const deliveryExporting =
+    operation === "delivery" || delivery?.status === "exporting";
+  const canExportDelivery =
+    phase === "final" &&
+    !deliveryBusy &&
+    (delivery?.status === "ready" ||
+      delivery?.status === "complete" ||
+      (delivery?.status === "failed" &&
+        delivery.problem?.retryable === true));
   return (
     <section
       className="final-workspace"
@@ -178,6 +222,26 @@ export function FinalWorkspace({
             <button type="button" disabled={busy} onClick={onRenderFinal}>
               {copy["action.renderFinal"]}
             </button>
+          ) : phase === "final" ? (
+            <button
+              type="button"
+              disabled={
+                deliveryProblem === null
+                  ? !canExportDelivery
+                  : deliveryBusy
+              }
+              onClick={
+                deliveryProblem?.action === "reload"
+                  ? onReloadDelivery
+                  : onExportDelivery
+              }
+            >
+              {deliveryExporting
+                ? copy["delivery.status.exporting"]
+                : deliveryLoading
+                  ? copy["delivery.status.loading"]
+                : deliveryProblem?.actionLabel ?? copy["action.exportBundle"]}
+            </button>
           ) : null}
         </div>
       </header>
@@ -187,17 +251,21 @@ export function FinalWorkspace({
           <span>{problem.body}</span>
         </aside>
       )}
-      {snapshot?.manualPaddingSeconds === null ||
-      snapshot?.manualPaddingSeconds === undefined ? null : (
+      {manualPaddingSeconds === null ? null : (
         <aside
           className="final-manual-padding"
           data-blocking="false"
           role="status"
         >
           <strong>
-            {formatCopy("episode.manualPadding", {
-              seconds: formatDecimal(snapshot.manualPaddingSeconds),
-            })}
+            {delivery?.warning === null || delivery?.warning === undefined
+              ? formatCopy("episode.manualPadding", {
+                  seconds: formatDecimal(manualPaddingSeconds),
+                })
+              : formatCopy("delivery.manualPadding", {
+                  seconds: formatFrameSeconds(delivery.warning.frames),
+                  frames: delivery.warning.frames,
+                })}
           </strong>
           <span>{copy["episode.manualPaddingHint"]}</span>
         </aside>
@@ -293,6 +361,14 @@ export function FinalWorkspace({
           )}
         </section>
       </div>
+      {phase === "final" ? (
+        <FinalDeliveryPanel
+          delivery={delivery}
+          loading={deliveryLoading}
+          operation={operation}
+          problem={deliveryProblem}
+        />
+      ) : null}
       {phase === "running" && snapshot !== null ? (
         <section className="final-render-progress">
           <div>
@@ -341,6 +417,187 @@ export function FinalWorkspace({
       ) : null}
     </section>
   );
+}
+
+function FinalDeliveryPanel({
+  delivery,
+  loading,
+  operation,
+  problem,
+}: {
+  delivery: EpisodeDeliverySnapshot | null;
+  loading: boolean;
+  operation: FinalWorkspaceOperation;
+  problem: FinalProblemPresentation | null;
+}) {
+  const status = delivery?.status ?? "not_ready";
+  const exporting =
+    loading || operation === "delivery" || status === "exporting";
+  const statusLabel =
+    operation === "delivery" || status === "exporting"
+      ? copy["delivery.status.exporting"]
+      : loading
+        ? copy["delivery.status.loading"]
+        : deliveryStatusLabel(status);
+  const complete =
+    delivery?.status === "complete" && delivery.verification !== null;
+  return (
+    <section
+      className="final-delivery-panel"
+      data-delivery-status={status}
+      aria-label={copy["delivery.title"]}
+      aria-busy={exporting}
+    >
+      <header>
+        <div>
+          <p className="eyebrow">{copy["delivery.eyebrow"]}</p>
+          <h3>{copy["delivery.title"]}</h3>
+        </div>
+        <p role="status">{statusLabel}</p>
+      </header>
+      {problem === null ? null : (
+        <aside className="final-delivery-problem" role="alert">
+          <strong>{problem.title}</strong>
+          <span>{problem.body}</span>
+        </aside>
+      )}
+      {!complete || delivery.verification === null ? null : (
+        <>
+          <div className="final-delivery-result">
+            <strong>
+              {formatCopy("delivery.completeSummary", {
+                count: delivery.fileCount,
+                size: formatBytes(delivery.totalBytes),
+              })}
+            </strong>
+            <span>{delivery.bundleName}</span>
+          </div>
+          <div className="final-delivery-checklists">
+            <DeliveryChecklist
+              title={copy["delivery.contents"]}
+              items={[
+                copy["delivery.contents.videoNarration"],
+                copy["delivery.contents.musicRhythm"],
+                copy["delivery.contents.timelineSubtitles"],
+                copy["delivery.contents.images"],
+                copy["delivery.contents.production"],
+              ]}
+            />
+            <DeliveryVerificationChecklist
+              verification={delivery.verification}
+            />
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function DeliveryChecklist({
+  title,
+  items,
+}: {
+  title: string;
+  items: readonly string[];
+}) {
+  return (
+    <section>
+      <h4>{title}</h4>
+      <ul>
+        {items.map((item) => (
+          <li key={item} data-check="passed">
+            <span aria-hidden="true">✓</span>
+            {item}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DeliveryVerificationChecklist({
+  verification,
+}: {
+  verification: EpisodeDeliveryVerification;
+}) {
+  const items = [
+    [copy["delivery.verification.schemas"], verification.schemasValid],
+    [copy["delivery.verification.files"], verification.filesPresent],
+    [copy["delivery.verification.video"], verification.videoPlayable],
+    [
+      copy["delivery.verification.properties"],
+      verification.videoPropertiesMatch,
+    ],
+    [
+      copy["delivery.verification.secrets"],
+      verification.secretsScanPassed,
+    ],
+  ] as const;
+  return (
+    <section>
+      <h4>{copy["delivery.verification"]}</h4>
+      <ul>
+        {items.map(([label, passed]) => (
+          <li key={label} data-check={passed ? "passed" : "failed"}>
+            <span aria-hidden="true">{passed ? "✓" : "—"}</span>
+            {label}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function deliveryStatusLabel(
+  status: EpisodeDeliverySnapshot["status"],
+): string {
+  const labels = {
+    not_ready: copy["delivery.status.notReady"],
+    ready: copy["delivery.status.ready"],
+    exporting: copy["delivery.status.exporting"],
+    complete: copy["delivery.status.complete"],
+    failed: copy["delivery.status.failed"],
+  } as const satisfies Record<EpisodeDeliverySnapshot["status"], string>;
+  return labels[status];
+}
+
+export function deliveryProblemPresentation(
+  code: string,
+  retryable: boolean,
+): FinalProblemPresentation {
+  if (code === "delivery.not_ready") {
+    return {
+      title: copy["delivery.problem.notReady.title"],
+      body: copy["delivery.problem.notReady.body"],
+      action: "reload",
+      actionLabel: copy["action.reload"],
+    };
+  }
+  if (code === "delivery.authority_changed") {
+    return {
+      title: copy["delivery.problem.authorityChanged.title"],
+      body: copy["delivery.problem.authorityChanged.body"],
+      action: "reload",
+      actionLabel: copy["action.reload"],
+    };
+  }
+  if (
+    code === "delivery.workspace_failed" ||
+    code === "delivery.snapshot_invalid"
+  ) {
+    return {
+      title: copy["delivery.problem.workspace.title"],
+      body: copy["delivery.problem.workspace.body"],
+      action: "reload",
+      actionLabel: copy["action.reload"],
+    };
+  }
+  return {
+    title: copy["delivery.problem.failed.title"],
+    body: copy["delivery.problem.failed.body"],
+    action: retryable ? "retry" : "reload",
+    actionLabel: copy[retryable ? "action.tryAgain" : "action.reload"],
+  };
 }
 
 export function isOpaqueFinalVideoUrl(value: string): boolean {
@@ -429,6 +686,19 @@ function formatCopy(
 
 function formatDecimal(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function formatFrameSeconds(frames: number): string {
+  return (frames / 30).toFixed(2).replace(/\.00$/u, "").replace(/0$/u, "");
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1_024) return `${bytes} B`;
+  if (bytes < 1_024 * 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
+  if (bytes < 1_024 * 1_024 * 1_024) {
+    return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1_024 * 1_024 * 1_024)).toFixed(1)} GB`;
 }
 
 function formatFrameTime(frames: number, fps: number): string {

@@ -13,8 +13,9 @@ import type {
   BrowserImageGenerationCheckpoint,
   BrowserImageGenerationRequest,
 } from "../images/browser-image-generator";
+import type { DeliverySecretScanFileDescriptor } from "../shared/delivery-secret-scan";
 
-export const productionUtilityProtocolVersion = 16 as const;
+export const productionUtilityProtocolVersion = 17 as const;
 
 export type ProductionUtilityRequestBody =
   | {
@@ -244,6 +245,42 @@ export interface ProductionUtilityBrowserImageParentClose {
   protocolVersion: typeof productionUtilityProtocolVersion;
 }
 
+export interface ProductionUtilityDeliverySecretScanRequest {
+  kind: "delivery-secret-scan-request";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+  files: DeliverySecretScanFileDescriptor[];
+}
+
+export interface ProductionUtilityDeliverySecretScanCancel {
+  kind: "delivery-secret-scan-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+}
+
+export type ProductionUtilityDeliverySecretScanResponse =
+  | {
+      kind: "delivery-secret-scan-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: true;
+    }
+  | {
+      kind: "delivery-secret-scan-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: false;
+      problem: {
+        code: "delivery.secret_detected" | "delivery.secret_scan_failed";
+        retryable: boolean;
+      };
+    };
+
+export interface ProductionUtilityDeliverySecretScanParentClose {
+  kind: "delivery-secret-scan-parent-close";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+}
+
 export interface ProductionUtilityShutdown {
   kind: "shutdown";
   protocolVersion: typeof productionUtilityProtocolVersion;
@@ -284,6 +321,8 @@ export type ProductionUtilityParentMessage =
   | ProductionUtilityNarrationAdapterClose
   | ProductionUtilityBrowserImageResponse
   | ProductionUtilityBrowserImageParentClose
+  | ProductionUtilityDeliverySecretScanResponse
+  | ProductionUtilityDeliverySecretScanParentClose
   | ProductionUtilityShutdown;
 
 export type ProductionUtilityMessage =
@@ -299,4 +338,6 @@ export type ProductionUtilityMessage =
   | ProductionUtilityBrowserImageRequest
   | ProductionUtilityBrowserImageCancel
   | ProductionUtilityBrowserImageStagedCandidateRelease
+  | ProductionUtilityDeliverySecretScanRequest
+  | ProductionUtilityDeliverySecretScanCancel
   | ProductionUtilityShutdownComplete;

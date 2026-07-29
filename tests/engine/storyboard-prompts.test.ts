@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -26,9 +35,14 @@ import type {
   RenderAdapter,
   RenderIntermediate,
   RenderOutput,
+  RenderOutputVerificationRequest,
   RenderRequest,
 } from "../../src/render/render-adapter";
 import { assertValidEpisodeCandidateImagesSnapshot } from "../../src/shared/candidate-image-api";
+import {
+  DeliverySecretScanProblem,
+  type DeliverySecretScanFileDescriptor,
+} from "../../src/shared/delivery-secret-scan";
 import { assertValidEpisodeStoryboardSnapshot } from "../../src/shared/storyboard-api";
 
 const temporaryRoots: string[] = [];
@@ -517,7 +531,23 @@ test("Candidate selection defaults to ordinal one and a manual choice changes on
   expect(afterSelections.slice(1)).toEqual(beforeSelections.slice(1));
 });
 
-test("preview rendering crosses the real Project package and DAG boundary and survives reopen", async () => {
+test("final rendering and Delivery Bundle export cross the real Project package and survive reopen without upstream work", async () => {
+  let secretScanFailure:
+    | "delivery.secret_detected"
+    | "delivery.secret_scan_failed"
+    | null = null;
+  let lastSecretScanFiles: readonly DeliverySecretScanFileDescriptor[] = [];
+  const deliverySecretScanner = {
+    async scan(files: readonly DeliverySecretScanFileDescriptor[]) {
+      lastSecretScanFiles = files;
+      if (secretScanFailure !== null) {
+        throw new DeliverySecretScanProblem(
+          secretScanFailure,
+          secretScanFailure === "delivery.secret_scan_failed",
+        );
+      }
+    },
+  };
   const browser = new CandidateFixtureBrowserGenerator();
   browser.humanReady = true;
   browser.requiresShotOneVerification = false;
@@ -527,6 +557,12 @@ test("preview rendering crosses the real Project package and DAG boundary and su
   }
   const renderAdapter = new PackageFixtureRenderAdapter();
   const fixture = await createStoryboardFixture({
+    projectStore: new ProjectStore(
+      {},
+      undefined,
+      deliverySecretScanner,
+      renderAdapter,
+    ),
     browserImageGenerator: browser,
     renderAdapter,
   });
@@ -598,10 +634,288 @@ test("preview rendering crosses the real Project package and DAG boundary and su
   });
 
   await fixture.engine.execute({
+    type: "episode.render.start",
+    commandId: "command_render_real_project_final",
+    input: {
+      episodeId: fixture.episodeId,
+      target: "final",
+      expectedProjectRevision: candidates.projectRevision,
+      expectedTimelineRevision: storyboard.timelineRevision,
+      expectedCandidateManifestRevision: candidates.candidateManifestRevision!,
+      expectedSelectionManifestRevision: candidates.selectionManifestRevision!,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      fixture.engine.inspect({
+        type: "episode.render",
+        input: { episodeId: fixture.episodeId },
+      }),
+    ).resolves.toMatchObject({
+      status: "complete",
+      final: { kind: "final", frameCount: 300 },
+      problem: null,
+    });
+  });
+  const finalMedia = await fixture.engine.inspect({
+    type: "episode.render_media",
+    input: { episodeId: fixture.episodeId, kind: "final" },
+  });
+  await expect(
+    fixture.engine.execute({
+      type: "episode.delivery.export",
+      commandId: "command_reject_previous_same_timeline_final",
+      input: {
+        episodeId: fixture.episodeId,
+        expectedProjectRevision: candidates.projectRevision,
+        expectedTimelineRevision: storyboard.timelineRevision,
+        expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+        expectedFinalVideoSha256: "c".repeat(64),
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "delivery.authority_changed",
+    retryable: true,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({ status: "ready", bundleId: null });
+  await fixture.engine.execute({
+    type: "episode.delivery.export",
+    commandId: "command_export_real_project_delivery",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: candidates.projectRevision,
+      expectedTimelineRevision: storyboard.timelineRevision,
+      expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+      expectedFinalVideoSha256: finalMedia.sha256,
+    },
+  });
+  const delivery = await fixture.engine.inspect({
+    type: "episode.delivery",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(delivery).toMatchObject({
+    status: "complete",
+    episodeId: fixture.episodeId,
+    verification: {
+      schemasValid: true,
+      filesPresent: true,
+      videoPlayable: true,
+      videoPropertiesMatch: true,
+      secretsScanPassed: true,
+    },
+  });
+  expect(renderAdapter.verifyCalls).toBeGreaterThan(0);
+  expect(lastSecretScanFiles).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        relativePath:
+          `delivery/${delivery.bundleName}/delivery-manifest.json`,
+      }),
+      expect.objectContaining({
+        relativePath:
+          `delivery/${delivery.bundleName}/audit/production.jsonl`,
+      }),
+      expect.objectContaining({
+        relativePath: `delivery/${delivery.bundleName}/video/final.mp4`,
+      }),
+    ]),
+  );
+  const deliveryEntries = await readdir(join(fixture.packagePath, "delivery"));
+  expect(deliveryEntries).toEqual([delivery.bundleName]);
+  const deliveryManifestPath = join(
+    fixture.packagePath,
+    "delivery",
+    delivery.bundleName!,
+    "delivery-manifest.json",
+  );
+  const serializedDeliveryManifest = await readFile(
+    deliveryManifestPath,
+    "utf8",
+  );
+  const deliveryManifest = JSON.parse(serializedDeliveryManifest) as {
+    files: Array<{
+      role: string;
+      relativePath: string;
+      sha256: string;
+      mediaType: string;
+      bytes: number;
+    }>;
+  };
+  const roles = new Set(deliveryManifest.files.map(({ role }) => role));
+  expect([...roles]).toEqual(
+    expect.arrayContaining([
+        "final_video",
+        "narration_master",
+        "narration_audio",
+        "bgm_track",
+        "beat_map",
+        "bgm_mix",
+        "srt",
+        "base_timeline",
+        "final_timeline",
+        "storyboard",
+        "prompt_manifest",
+        "candidate_manifest",
+        "candidate_image",
+        "selection_manifest",
+        "render_manifest",
+        "agent_run",
+        "agent_event",
+        "production_log",
+        "delivery_checklist",
+      ],
+    ),
+  );
+  const upstreamBeforeReopen = {
+    browserCalls: browser.generateCalls.length,
+    renderCalls: renderAdapter.renderCalls,
+    storyboardRuns: fixture.agentRunner.storyboardRunCount,
+    promptRuns: fixture.agentRunner.promptCompilationRunCount,
+  };
+
+  await fixture.engine.execute({
     type: "project.close",
     commandId: "command_close_real_render_project",
   });
-  const reopened = createProductionEngine({
+  const scannerlessEngine = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+    renderAdapter,
+  });
+  engines.push(scannerlessEngine);
+  await scannerlessEngine.execute({
+    type: "project.open",
+    commandId: "command_open_delivery_without_secret_scanner",
+    input: { packagePath: fixture.packagePath },
+  });
+  await expect(
+    scannerlessEngine.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "delivery.secret_scan_failed", retryable: true },
+  });
+  const scannerlessRender = await scannerlessEngine.inspect({
+    type: "episode.render",
+    input: { episodeId: fixture.episodeId },
+  });
+  const publishedBundlePath = join(
+    fixture.packagePath,
+    "delivery",
+    delivery.bundleName!,
+  );
+  const heldBundlePath = join(
+    fixture.packagePath,
+    "delivery",
+    `.held-${delivery.bundleId}`,
+  );
+  await rename(publishedBundlePath, heldBundlePath);
+  await expect(
+    scannerlessEngine.execute({
+      type: "episode.delivery.export",
+      commandId: "command_reject_delivery_without_secret_scanner",
+      input: {
+        episodeId: fixture.episodeId,
+        expectedProjectRevision: scannerlessRender.projectRevision,
+        expectedTimelineRevision: scannerlessRender.timelineRevision,
+        expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+        expectedFinalVideoSha256: finalMedia.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "delivery.secret_scan_failed",
+    retryable: true,
+  });
+  expect(await readdir(join(fixture.packagePath, "delivery"))).toEqual([
+    `.held-${delivery.bundleId}`,
+  ]);
+  await scannerlessEngine.execute({
+    type: "project.close",
+    commandId: "command_close_delivery_without_secret_scanner",
+  });
+  await rename(heldBundlePath, publishedBundlePath);
+  const productionLogPath = join(
+    fixture.packagePath,
+    "logs/production.jsonl",
+  );
+  const interruptedProductionEvents = (
+    await readFile(productionLogPath, "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const deliveryCompletedIndex = interruptedProductionEvents.findIndex(
+    (event) =>
+      event.type === "episode.delivery.completed" &&
+      event.episodeId === fixture.episodeId,
+  );
+  expect(deliveryCompletedIndex).toBeGreaterThan(0);
+  const deliveryStartedEvent = interruptedProductionEvents
+    .slice(0, deliveryCompletedIndex)
+    .reverse()
+    .find(
+      (event) =>
+        event.type === "episode.delivery.started" &&
+        event.episodeId === fixture.episodeId,
+    )!;
+  const deliveryOperationId =
+    "operation_1013bed45b9ea2f91ad391a6e052a1f7fe78390cc85d1e01e8fa0ab8f37f508b";
+  expect(deliveryStartedEvent.operationId).toBe(deliveryOperationId);
+  const interruptedTerminalEvent: Record<string, unknown> = {
+    ...interruptedProductionEvents[deliveryCompletedIndex]!,
+    type: "episode.delivery.failed",
+  };
+  delete interruptedTerminalEvent.deliveryId;
+  await writeFile(
+    productionLogPath,
+    `${[
+      ...interruptedProductionEvents.slice(0, deliveryCompletedIndex),
+      interruptedTerminalEvent,
+    ]
+      .map((event) => JSON.stringify(event))
+      .join("\n")}\n`,
+    "utf8",
+  );
+  const interruptedDeliveryDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  const interruptedDeliveryNode = interruptedDeliveryDag.nodes.find(
+    (node) => node.type === "delivery.package",
+  )!;
+  Object.assign(interruptedDeliveryNode, {
+    status: "ready",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+  });
+  for (const field of [
+    "cacheKey",
+    "startedAt",
+    "finishedAt",
+    "checkpoint",
+    "problem",
+  ]) {
+    delete interruptedDeliveryNode[field];
+  }
+  await writeFile(
+    join(fixture.packagePath, "dag/state.json"),
+    `${JSON.stringify(interruptedDeliveryDag, null, 2)}\n`,
+    "utf8",
+  );
+  let reopened = createProductionEngine({
+    projectStore: new ProjectStore(
+      {},
+      undefined,
+      deliverySecretScanner,
+      renderAdapter,
+    ),
     agentRunner: fixture.agentRunner,
     browserImageGenerator: browser,
     renderAdapter,
@@ -618,9 +932,552 @@ test("preview rendering crosses the real Project package and DAG boundary and su
       input: { episodeId: fixture.episodeId },
     }),
   ).resolves.toMatchObject({
-    status: "ready",
+    status: "complete",
     preview: { kind: "preview", frameCount: 300 },
+    final: { kind: "final", frameCount: 300 },
   });
+  const concurrentDeliveryInspections = await Promise.all([
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ]);
+  expect(concurrentDeliveryInspections).toEqual([
+    expect.objectContaining({
+      status: "complete",
+      bundleId: delivery.bundleId,
+      bundleName: delivery.bundleName,
+    }),
+    expect.objectContaining({
+      status: "complete",
+      bundleId: delivery.bundleId,
+      bundleName: delivery.bundleName,
+    }),
+  ]);
+  expect(concurrentDeliveryInspections[0]).toMatchObject({
+    status: "complete",
+    bundleId: delivery.bundleId,
+    bundleName: delivery.bundleName,
+  });
+  const recoveredDeliveryDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  expect(
+    recoveredDeliveryDag.nodes.find(
+      (node) => node.type === "delivery.package",
+    ),
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: expect.arrayContaining([
+      expect.objectContaining({ name: "delivery_bundle" }),
+      expect.objectContaining({ name: "delivery_manifest" }),
+    ]),
+  });
+  const recoveredProductionEvents = (
+    await readFile(productionLogPath, "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(
+    recoveredProductionEvents.filter(
+      (event) =>
+        event.type === "episode.delivery.recovered" &&
+        event.episodeId === fixture.episodeId &&
+        event.deliveryId === delivery.bundleId &&
+        event.operationId === deliveryOperationId,
+    ),
+  ).toHaveLength(1);
+  expect(
+    recoveredProductionEvents.filter(
+      (event) =>
+        event.type === "episode.delivery.failed" &&
+        event.episodeId === fixture.episodeId &&
+        event.operationId === deliveryOperationId,
+    ),
+  ).toHaveLength(1);
+  await reopened.inspect({
+    type: "episode.delivery",
+    input: { episodeId: fixture.episodeId },
+  });
+  const repeatedRecoveryEvents = (
+    await readFile(productionLogPath, "utf8")
+  )
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(
+    repeatedRecoveryEvents.filter(
+      (event) =>
+        event.type === "episode.delivery.recovered" &&
+        event.episodeId === fixture.episodeId &&
+        event.deliveryId === delivery.bundleId &&
+        event.operationId === deliveryOperationId,
+    ),
+  ).toHaveLength(1);
+
+  await reopened.execute({
+    type: "project.close",
+    commandId: "command_close_before_legacy_delivery_recovery",
+  });
+  const beforeLegacyRecovery = (await readFile(productionLogPath, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const legacyProductionEventsWithoutPriorTerminal = beforeLegacyRecovery
+    .filter(
+      (event) =>
+        !(
+          event.type === "episode.delivery.recovered" &&
+          event.episodeId === fixture.episodeId &&
+          event.operationId === deliveryOperationId
+        ),
+    )
+    .map((event) => {
+      const legacyEvent: Record<string, unknown> = {
+        ...event,
+      };
+      if (
+        legacyEvent.episodeId === fixture.episodeId &&
+        (legacyEvent.type === "episode.delivery.started" ||
+          legacyEvent.type === "episode.delivery.failed") &&
+        legacyEvent.operationId === deliveryOperationId
+      ) {
+        delete legacyEvent.operationId;
+      }
+      return legacyEvent;
+    });
+  const legacyStartedIndex = legacyProductionEventsWithoutPriorTerminal.findIndex(
+    (event) =>
+      event.type === "episode.delivery.started" &&
+      event.episodeId === fixture.episodeId,
+  );
+  expect(legacyStartedIndex).toBeGreaterThan(0);
+  const priorLegacyCompleted: Record<string, unknown> = {
+    ...legacyProductionEventsWithoutPriorTerminal[legacyStartedIndex]!,
+    type: "episode.delivery.completed",
+    deliveryId: delivery.bundleId,
+  };
+  const legacyProductionEvents = [
+    ...legacyProductionEventsWithoutPriorTerminal.slice(0, legacyStartedIndex),
+    priorLegacyCompleted,
+    ...legacyProductionEventsWithoutPriorTerminal.slice(legacyStartedIndex),
+  ].map((event, index) => ({ ...event, cursor: index + 1 }));
+  await writeFile(
+    productionLogPath,
+    `${legacyProductionEvents.map((event) => JSON.stringify(event)).join("\n")}\n`,
+    "utf8",
+  );
+  reopened = createProductionEngine({
+    projectStore: new ProjectStore(
+      {},
+      undefined,
+      deliverySecretScanner,
+      renderAdapter,
+    ),
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+    renderAdapter,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_legacy_delivery_events",
+    input: { packagePath: fixture.packagePath },
+  });
+  await Promise.all([
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ]);
+  const legacyRecoveryOperationId = `operation_${createHash("sha256")
+    .update(
+      `delivery-recovery\0${fixture.episodeId}\0${delivery.bundleId}`,
+      "utf8",
+    )
+    .digest("hex")}`;
+  const afterLegacyRecovery = (await readFile(productionLogPath, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(
+    afterLegacyRecovery.filter(
+      (event) =>
+        event.type === "episode.delivery.recovered" &&
+        event.episodeId === fixture.episodeId &&
+        event.deliveryId === delivery.bundleId &&
+        event.operationId === legacyRecoveryOperationId,
+    ),
+  ).toHaveLength(1);
+  await reopened.execute({
+    type: "episode.delivery.export",
+    commandId: "command_repeat_real_project_delivery",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: candidates.projectRevision,
+      expectedTimelineRevision: storyboard.timelineRevision,
+      expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+      expectedFinalVideoSha256: finalMedia.sha256,
+    },
+  });
+  expect(await readdir(join(fixture.packagePath, "delivery"))).toEqual([
+    delivery.bundleName,
+  ]);
+  expect({
+    browserCalls: browser.generateCalls.length,
+    renderCalls: renderAdapter.renderCalls,
+    storyboardRuns: fixture.agentRunner.storyboardRunCount,
+    promptRuns: fixture.agentRunner.promptCompilationRunCount,
+  }).toEqual(upstreamBeforeReopen);
+
+  const validationFailuresBeforeDamage = (await readFile(
+    productionLogPath,
+    "utf8",
+  ))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((event) => event.type === "episode.delivery.failed").length;
+  const removedRepeatedInventoryResults = [];
+  for (const role of ["candidate_image", "agent_output"] as const) {
+    const tamperedManifest = JSON.parse(serializedDeliveryManifest) as {
+      files: typeof deliveryManifest.files;
+    };
+    const matchingIndexes = tamperedManifest.files.flatMap((file, index) =>
+      file.role === role ? [index] : [],
+    );
+    expect(matchingIndexes.length).toBeGreaterThan(1);
+    const [removedFile] = tamperedManifest.files.splice(matchingIndexes[0]!, 1);
+    const removedPath = join(
+      fixture.packagePath,
+      "delivery",
+      delivery.bundleName!,
+      ...removedFile!.relativePath.split("/"),
+    );
+    const removedBytes = await readFile(removedPath);
+    await writeFile(
+      deliveryManifestPath,
+      `${JSON.stringify(tamperedManifest, null, 2)}\n`,
+      "utf8",
+    );
+    await rm(removedPath);
+    if (role === "agent_output") {
+      await rm(dirname(removedPath), { recursive: true });
+    }
+    removedRepeatedInventoryResults.push(
+      await reopened.inspect({
+        type: "episode.delivery",
+        input: { episodeId: fixture.episodeId },
+      }),
+    );
+    if (role === "agent_output") {
+      await mkdir(dirname(removedPath), { recursive: true });
+    }
+    await writeFile(removedPath, removedBytes);
+    await writeFile(deliveryManifestPath, serializedDeliveryManifest, "utf8");
+  }
+  expect(removedRepeatedInventoryResults).toEqual([
+    expect.objectContaining({
+      status: "failed",
+      problem: { code: "delivery.bundle_invalid", retryable: false },
+    }),
+    expect.objectContaining({
+      status: "failed",
+      problem: { code: "delivery.bundle_invalid", retryable: false },
+    }),
+  ]);
+  const damagedBundleDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  expect(
+    damagedBundleDag.nodes.find((node) => node.type === "delivery.package"),
+  ).toMatchObject({
+    status: "failed",
+    problem: {
+      code: "delivery.bundle_invalid",
+      messageKey: "delivery.failed",
+      retryable: false,
+    },
+  });
+  const validationFailuresAfterDamage = (await readFile(
+    productionLogPath,
+    "utf8",
+  ))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((event) => event.type === "episode.delivery.failed").length;
+  expect(validationFailuresAfterDamage).toBeGreaterThan(
+    validationFailuresBeforeDamage,
+  );
+
+  const warninglessManifest = JSON.parse(
+    serializedDeliveryManifest,
+  ) as Record<string, unknown>;
+  warninglessManifest.warnings = [];
+  await writeFile(
+    deliveryManifestPath,
+    `${JSON.stringify(warninglessManifest, null, 2)}\n`,
+    "utf8",
+  );
+  await expect(
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "delivery.bundle_invalid", retryable: false },
+  });
+  await writeFile(
+    deliveryManifestPath,
+    serializedDeliveryManifest,
+    "utf8",
+  );
+
+  const bundledProductionLogFile = deliveryManifest.files.find(
+    ({ role }) => role === "production_log",
+  )!;
+  const bundledProductionLogPath = join(
+    fixture.packagePath,
+    "delivery",
+    delivery.bundleName!,
+    ...bundledProductionLogFile.relativePath.split("/"),
+  );
+  const originalBundledProductionLog = await readFile(
+    bundledProductionLogPath,
+  );
+  const secretBearingBundledProductionLog = Buffer.concat([
+    originalBundledProductionLog,
+    Buffer.from(
+      `${JSON.stringify({
+        note: ["sk", "fixture-delivery-bundle-1234567890"].join("-"),
+      })}\n`,
+      "utf8",
+    ),
+  ]);
+  const secretBearingManifest = JSON.parse(serializedDeliveryManifest) as {
+    files: typeof deliveryManifest.files;
+  };
+  const secretBearingProductionLogFile = secretBearingManifest.files.find(
+    ({ role }) => role === "production_log",
+  )!;
+  secretBearingProductionLogFile.bytes =
+    secretBearingBundledProductionLog.byteLength;
+  secretBearingProductionLogFile.sha256 = createHash("sha256")
+    .update(secretBearingBundledProductionLog)
+    .digest("hex");
+  await writeFile(
+    bundledProductionLogPath,
+    secretBearingBundledProductionLog,
+  );
+  await writeFile(
+    deliveryManifestPath,
+    `${JSON.stringify(secretBearingManifest, null, 2)}\n`,
+    "utf8",
+  );
+  const configuredSecretScanFilesBeforeGenericDetection =
+    lastSecretScanFiles;
+  await expect(
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "delivery.secret_detected", retryable: false },
+  });
+  expect(lastSecretScanFiles).toBe(
+    configuredSecretScanFilesBeforeGenericDetection,
+  );
+  await writeFile(
+    bundledProductionLogPath,
+    originalBundledProductionLog,
+  );
+  await writeFile(
+    deliveryManifestPath,
+    serializedDeliveryManifest,
+    "utf8",
+  );
+
+  const finalMediaPath = join(
+    fixture.packagePath,
+    ...finalMedia.relativePath.split("/"),
+  );
+  const finalMediaBytes = await readFile(finalMediaPath);
+  await writeFile(finalMediaPath, Buffer.from("corrupt-final-media"));
+  await expect(
+    reopened.execute({
+      type: "episode.delivery.export",
+      commandId: "command_reject_corrupt_final_delivery_authority",
+      input: {
+        episodeId: fixture.episodeId,
+        expectedProjectRevision: candidates.projectRevision,
+        expectedTimelineRevision: storyboard.timelineRevision,
+        expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+        expectedFinalVideoSha256: finalMedia.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "delivery.authority_invalid",
+    retryable: true,
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "delivery.authority_invalid", retryable: true },
+  });
+  const corruptFinalDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  expect(
+    corruptFinalDag.nodes.find(
+      (node) => node.type === "delivery.package",
+    ),
+  ).toMatchObject({
+    status: "failed",
+    problem: {
+      code: "delivery.authority_invalid",
+      messageKey: "delivery.failed",
+      retryable: true,
+    },
+  });
+  await writeFile(finalMediaPath, finalMediaBytes);
+  await reopened.execute({
+    type: "episode.delivery.export",
+    commandId: "command_reuse_delivery_after_final_media_restore",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: candidates.projectRevision,
+      expectedTimelineRevision: storyboard.timelineRevision,
+      expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+      expectedFinalVideoSha256: finalMedia.sha256,
+    },
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({ status: "complete", bundleId: delivery.bundleId });
+
+  await rm(
+    join(fixture.packagePath, "delivery", delivery.bundleName!),
+    { recursive: true },
+  );
+  const runFilename = (
+    await readdir(join(fixture.packagePath, "agents/runs"))
+  ).find((filename) => filename.endsWith(".json"))!;
+  const runPath = join(fixture.packagePath, "agents/runs", runFilename);
+  const secretBearingRun = JSON.parse(
+    await readFile(runPath, "utf8"),
+  ) as Record<string, unknown>;
+  secretBearingRun.model = "configured-delivery-secret-sentinel";
+  await writeFile(
+    runPath,
+    `${JSON.stringify(secretBearingRun, null, 2)}\n`,
+    "utf8",
+  );
+  secretScanFailure = "delivery.secret_detected";
+
+  await expect(
+    reopened.execute({
+      type: "episode.delivery.export",
+      commandId: "command_reject_secret_bearing_delivery",
+      input: {
+        episodeId: fixture.episodeId,
+        expectedProjectRevision: candidates.projectRevision,
+        expectedTimelineRevision: storyboard.timelineRevision,
+        expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+        expectedFinalVideoSha256: finalMedia.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "delivery.secret_detected",
+    retryable: false,
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "delivery.secret_detected", retryable: false },
+  });
+  expect(await readdir(join(fixture.packagePath, "delivery"))).toEqual([]);
+  expect(lastSecretScanFiles).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        relativePath: `agents/runs/${runFilename}`,
+      }),
+      expect.objectContaining({
+        relativePath: `episodes/${fixture.episodeId}/renders/final.mp4`,
+      }),
+    ]),
+  );
+  const failedDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  expect(
+    failedDag.nodes.find(
+      (node) =>
+        node.type === "delivery.package" &&
+        (node.scope as Record<string, unknown> | undefined)?.episodeId ===
+          fixture.episodeId,
+    ),
+  ).toMatchObject({
+    status: "failed",
+    problem: {
+      code: "delivery.secret_detected",
+      messageKey: "delivery.failed",
+      retryable: false,
+    },
+  });
+  const productionLog = await readFile(productionLogPath, "utf8");
+  expect(productionLog).toContain('"type":"episode.delivery.failed"');
+  expect(productionLog).not.toContain(secretBearingRun.model as string);
+
+  secretScanFailure = "delivery.secret_scan_failed";
+  await expect(
+    reopened.execute({
+      type: "episode.delivery.export",
+      commandId: "command_fail_closed_when_delivery_scanner_unavailable",
+      input: {
+        episodeId: fixture.episodeId,
+        expectedProjectRevision: candidates.projectRevision,
+        expectedTimelineRevision: storyboard.timelineRevision,
+        expectedRenderManifestRevision: finalMedia.renderManifestRevision,
+        expectedFinalVideoSha256: finalMedia.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "delivery.secret_scan_failed",
+    retryable: true,
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "delivery.secret_scan_failed", retryable: true },
+  });
+  expect(await readdir(join(fixture.packagePath, "delivery"))).toEqual([]);
 });
 
 test("Candidate Image generation persists both paid-submission checkpoints before advancing the browser", async () => {
@@ -3763,6 +4620,25 @@ const candidateFixturePng = Buffer.from(
 class PackageFixtureRenderAdapter implements RenderAdapter {
   readonly renderVersion = "package-fixture-render/v1";
   renderCalls = 0;
+  verifyCalls = 0;
+
+  async verifyOutput(
+    request: RenderOutputVerificationRequest,
+  ): Promise<void> {
+    this.verifyCalls += 1;
+    const expected = Buffer.from("package-render-preview", "utf8");
+    const bytes = Buffer.alloc(expected.byteLength);
+    const bytesRead = readSync(
+      request.fileDescriptor,
+      bytes,
+      0,
+      bytes.byteLength,
+      0,
+    );
+    if (bytesRead !== expected.byteLength || !bytes.equals(expected)) {
+      throw new Error("package fixture media is unavailable");
+    }
+  }
 
   async render(request: RenderRequest): Promise<RenderOutput> {
     this.renderCalls += 1;

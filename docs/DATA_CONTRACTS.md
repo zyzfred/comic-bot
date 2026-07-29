@@ -75,7 +75,15 @@ ProjectName.staticcomic/
 ├── logs/
 │   └── production.jsonl
 └── delivery/
-    └── <timestamp>/
+    └── <episode-title>.delivery_<authority-prefix>.staticcomic-delivery/
+        ├── delivery-manifest.json
+        ├── video/
+        ├── audio/
+        ├── timeline/
+        ├── images/
+        ├── agents/
+        ├── audit/
+        └── checklist/
 ```
 
 ## 3. Authority and derivation
@@ -227,7 +235,18 @@ flowchart LR
 - Cancellation is per run, not adapter lifetime. Verified Shot checkpoints survive cancellation and reopen; a same-input retry reuses them. Manual Padding is an exact, non-blocking gap warning, may exceed the short Source's actual Timeline duration, and never changes the locked narration or Timeline duration.
 - JiMeng browser authentication, cookies, and provider state are P120 concerns and are forbidden from Final Timeline, Render Manifest, DAG render checkpoints, public render snapshots, and local P140/P150 prerequisites.
 
-## 11. Migration
+## 11. Delivery Bundle authority
+
+- `delivery-manifest/v1` inventories every copied file by a closed role, canonical bundle-relative POSIX path, media type, byte count, and lowercase SHA-256. Paths cannot be absolute, contain backslashes, empty or traversal segments, or collide after Unicode normalization and case folding. Root `delivery-manifest.json` never lists itself because doing so would create a circular checksum.
+- `bundleId` is `delivery_` plus the canonical SHA-256 of exactly the Project ID, Episode ID, Final Timeline SHA-256, Render Manifest SHA-256, final-video SHA-256, and Delivery Contract SHA-256. Creation time, logs, checklist contents, and other derived export bytes never affect this identity, so repeating an unchanged export can reuse the same complete Bundle without recomputing production.
+- A public export request binds the expected Project revision, Timeline revision, and final-video SHA-256 visible to the user. Main rejects malformed or extra fields, and ProjectStore compares that SHA-256 with the current verified final output before any Bundle write; a same-Timeline rerender therefore makes an older Final workspace request fail with `delivery.authority_changed`. Paths and Render Manifest revisions remain Main/Utility-only.
+- A complete manifest contains the final MP4, Narration Master metadata and audio, imported BGM tracks, Beat Map and the P90 rough/final mix, SRT, base and Final Timelines, Storyboard, Prompt/Candidate/Selection/Render manifests, every Candidate Image, Agent run and event records, production log, and Chinese checklist. Project metadata, narration timestamps, and each Agent Run's structured output travel as additional explicit roles; neither browser cookies nor external provider credentials are valid roles.
+- Manual Padding is a single `manual_padding_required` warning with its exact positive frame count and `blocking: false`. Warning codes and message keys are closed, and duplicate warning conditions are invalid.
+- A published manifest requires successful Schema, file-presence, playable-video, output-properties, and secret-scan results plus the check time. Any false verification result aborts export and is recorded as a DAG problem/event instead of publishing a Delivery Manifest.
+- `logs/production.jsonl` is replayed without truncating its cursor history. The implementation bounds one log at 64 MiB and 131,072 records, and the compatibility frontier requires 65,536 valid records to reopen with room for the new `project.opened` and `project.closed` events. A persisted Delivery `started` without `completed`, `failed`, or `recovered` is converted to `failed` during Project open, before any UI query.
+- P160 media verification is descriptor-bound: the SHA-256 reads and ffprobe observe one already-opened, single-link regular file. Bundle writes and publication are directory-descriptor-relative macOS operations; failure to load that boundary is a blocking Delivery error and never enables a pathname fallback. Crash and failed-export stages are atomically retained under the reserved `.delivery-bundle-retained-*` prefix rather than recursively deleted during normal Project open.
+
+## 12. Migration
 
 The Project Store owns migrations. Opening a newer unsupported schema is read-only and shows a clear upgrade requirement. Opening an older supported schema creates a backup of the affected document, migrates into a temporary file, validates the new version, and then atomically replaces it. Provider Adapters never migrate domain documents.
 

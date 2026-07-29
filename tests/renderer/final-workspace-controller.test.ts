@@ -366,6 +366,242 @@ test("控制器不会从已完成 authority 重复发起同输入渲染", async 
   expect(client.start).not.toHaveBeenCalled();
 });
 
+test("成片完成后读取交付状态并只在用户操作时导出", async () => {
+  const finalSnapshot = {
+    ...previewSnapshot,
+    status: "final",
+    preview: null,
+    final: {
+      kind: "final",
+      frameCount: 9_000,
+      width: 1_440,
+      height: 2_560,
+    },
+  } satisfies FinalWorkspaceSnapshot;
+  const readyDelivery = deliverySnapshot("ready");
+  const completeDelivery = deliverySnapshot("complete");
+  let finishExport!: (result: {
+    ok: true;
+    value: typeof completeDelivery;
+  }) => void;
+  const client = {
+    load: vi.fn().mockResolvedValue({ ok: true, value: finalSnapshot }),
+    start: vi.fn(),
+    cancel: vi.fn(),
+    loadVideo: vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        mediaUrl:
+          "static-comic-media://video/12121212121212121212121212121212",
+      },
+    }),
+    releaseVideo: vi.fn(),
+    loadDelivery: vi.fn().mockResolvedValue({
+      ok: true,
+      value: readyDelivery,
+    }),
+    exportDelivery: vi.fn().mockReturnValue(
+      new Promise<{ ok: true; value: typeof completeDelivery }>((resolve) => {
+        finishExport = resolve;
+      }),
+    ),
+  } satisfies FinalWorkspaceClient;
+  const controller = new FinalWorkspaceController(client);
+
+  await controller.setEpisode("episode_fixture");
+
+  expect(client.loadDelivery).toHaveBeenCalledWith(finalSnapshot);
+  expect(client.exportDelivery).not.toHaveBeenCalled();
+  expect(controller.state.delivery?.status).toBe("ready");
+
+  const pending = controller.exportDelivery();
+  expect(controller.state.operation).toBe("delivery");
+  finishExport({ ok: true, value: completeDelivery });
+  await pending;
+
+  expect(client.exportDelivery).toHaveBeenCalledWith(finalSnapshot);
+  expect(controller.state).toMatchObject({
+    operation: null,
+    deliveryProblemCode: null,
+    delivery: {
+      status: "complete",
+      fileCount: 18,
+      verification: {
+        schemasValid: true,
+        filesPresent: true,
+        videoPlayable: true,
+        videoPropertiesMatch: true,
+        secretsScanPassed: true,
+      },
+    },
+  });
+});
+
+test("交付复验不阻塞成片授权，离开后丢弃晚到交付状态", async () => {
+  const finalSnapshot = {
+    ...previewSnapshot,
+    status: "final",
+    preview: null,
+    final: {
+      kind: "final",
+      frameCount: 9_000,
+      width: 1_440,
+      height: 2_560,
+    },
+  } satisfies FinalWorkspaceSnapshot;
+  let finishDelivery!: (result: {
+    ok: true;
+    value: ReturnType<typeof deliverySnapshot>;
+  }) => void;
+  const client = {
+    load: vi.fn().mockResolvedValue({ ok: true, value: finalSnapshot }),
+    start: vi.fn(),
+    cancel: vi.fn(),
+    loadVideo: vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        mediaUrl:
+          "static-comic-media://video/34343434343434343434343434343434",
+      },
+    }),
+    releaseVideo: vi.fn(),
+    loadDelivery: vi.fn().mockReturnValue(
+      new Promise<{
+        ok: true;
+        value: ReturnType<typeof deliverySnapshot>;
+      }>((resolve) => {
+        finishDelivery = resolve;
+      }),
+    ),
+    exportDelivery: vi.fn(),
+  } satisfies FinalWorkspaceClient;
+  const controller = new FinalWorkspaceController(client);
+
+  const pending = controller.setEpisode("episode_fixture");
+  await vi.waitFor(() => expect(client.loadDelivery).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(client.loadVideo).toHaveBeenCalledOnce());
+  expect(controller.state.videoUrl).toBe(
+    "static-comic-media://video/34343434343434343434343434343434",
+  );
+  await controller.setEpisode(null);
+  finishDelivery({ ok: true, value: deliverySnapshot("ready") });
+  await pending;
+
+  expect(client.loadVideo).toHaveBeenCalledOnce();
+  expect(client.releaseVideo).toHaveBeenCalledWith(
+    "static-comic-media://video/34343434343434343434343434343434",
+  );
+  expect(client.exportDelivery).not.toHaveBeenCalled();
+  expect(controller.state).toMatchObject({
+    snapshot: null,
+    delivery: null,
+    videoUrl: null,
+  });
+});
+
+test("导出异常只保留稳定问题码，再试后可恢复完成态", async () => {
+  const finalSnapshot = {
+    ...previewSnapshot,
+    status: "final",
+    preview: null,
+    final: {
+      kind: "final",
+      frameCount: 9_000,
+      width: 1_440,
+      height: 2_560,
+    },
+  } satisfies FinalWorkspaceSnapshot;
+  const client = {
+    load: vi.fn().mockResolvedValue({ ok: true, value: finalSnapshot }),
+    start: vi.fn(),
+    cancel: vi.fn(),
+    loadVideo: vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        mediaUrl:
+          "static-comic-media://video/56565656565656565656565656565656",
+      },
+    }),
+    releaseVideo: vi.fn(),
+    loadDelivery: vi.fn().mockResolvedValue({
+      ok: true,
+      value: deliverySnapshot("ready"),
+    }),
+    exportDelivery: vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error("copy failed at /Users/private/fixture.staticcomic"),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        value: deliverySnapshot("complete"),
+      }),
+  } satisfies FinalWorkspaceClient;
+  const controller = new FinalWorkspaceController(client);
+  await controller.setEpisode("episode_fixture");
+
+  await controller.exportDelivery();
+
+  expect(controller.state.deliveryProblemCode).toBe(
+    "delivery.export_failed",
+  );
+  expect(controller.state.deliveryProblemRetryable).toBe(true);
+  expect(JSON.stringify(controller.state)).not.toContain("/Users/");
+
+  await controller.exportDelivery();
+
+  expect(client.exportDelivery).toHaveBeenCalledTimes(2);
+  expect(controller.state).toMatchObject({
+    operation: null,
+    deliveryProblemCode: null,
+    delivery: { status: "complete" },
+  });
+});
+
+test("导出拒绝会保留不可重试语义供界面只提供重新载入", async () => {
+  const finalSnapshot = {
+    ...previewSnapshot,
+    status: "final",
+    preview: null,
+    final: {
+      kind: "final",
+      frameCount: 9_000,
+      width: 1_440,
+      height: 2_560,
+    },
+  } satisfies FinalWorkspaceSnapshot;
+  const client = {
+    load: vi.fn().mockResolvedValue({ ok: true, value: finalSnapshot }),
+    start: vi.fn(),
+    cancel: vi.fn(),
+    loadVideo: vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        mediaUrl:
+          "static-comic-media://video/57575757575757575757575757575757",
+      },
+    }),
+    releaseVideo: vi.fn(),
+    loadDelivery: vi.fn().mockResolvedValue({
+      ok: true,
+      value: deliverySnapshot("ready"),
+    }),
+    exportDelivery: vi.fn().mockResolvedValue({
+      ok: false,
+      problem: { code: "delivery.bundle_invalid", retryable: false },
+    }),
+  } satisfies FinalWorkspaceClient;
+  const controller = new FinalWorkspaceController(client);
+  await controller.setEpisode("episode_fixture");
+
+  await controller.exportDelivery();
+
+  expect(controller.state).toMatchObject({
+    deliveryProblemCode: "delivery.bundle_invalid",
+    deliveryProblemRetryable: false,
+  });
+});
+
 test("字幕安全区只改变本地展示状态且不写入生产边界", async () => {
   const client = {
     load: vi.fn().mockResolvedValue({ ok: true, value: previewSnapshot }),
@@ -597,6 +833,138 @@ test("Desktop 适配层封装渲染权威与不透明视频授权", async () => 
   expect(desktop.releaseEpisodeRenderVideo).toHaveBeenCalledWith({ mediaUrl });
 });
 
+test("Desktop 适配层导出绑定 Project、Timeline 与用户所见成片", async () => {
+  const rawFinal = {
+    projectRevision: "a".repeat(64),
+    timelineRevision: 7,
+    episodeId: "episode_fixture",
+    runId: null,
+    status: "complete",
+    activeTarget: null,
+    retryTarget: null,
+    completedShotCount: 8,
+    totalShotCount: 8,
+    finalTimeline: {
+      revision: 3,
+      durationFrames: 9_000,
+      fps: 30,
+      width: 1_440,
+      height: 2_560,
+      subtitleCount: 32,
+      shotCount: 8,
+    },
+    preview: null,
+    final: {
+      kind: "final",
+      sha256: "b".repeat(64),
+      bytes: 1_024,
+      frameCount: 9_000,
+      fps: 30,
+      width: 1_440,
+      height: 2_560,
+    },
+    warning: null,
+    problem: null,
+  } satisfies EpisodeRenderSnapshot;
+  const ready = deliverySnapshot("ready");
+  const complete = deliverySnapshot("complete");
+  const exportEpisodeDelivery = vi.fn().mockResolvedValue({
+    ok: true,
+    value: complete,
+  });
+  const desktop = {
+    getEpisodeRender: vi.fn().mockResolvedValue({ ok: true, value: rawFinal }),
+    startEpisodeRender: vi.fn(),
+    cancelEpisodeRender: vi.fn(),
+    getEpisodeRenderVideo: vi.fn(),
+    releaseEpisodeRenderVideo: vi.fn(),
+    getEpisodeDelivery: vi.fn().mockResolvedValue({ ok: true, value: ready }),
+    exportEpisodeDelivery,
+  } as unknown as StaticComicDesktopApi;
+  const client = createDesktopFinalWorkspaceClient(desktop, () => ({
+    candidateManifestRevision: 11,
+    selectionManifestRevision: 5,
+  }));
+
+  const loaded = await client.load("episode_fixture");
+  expect(loaded.ok).toBe(true);
+  if (!loaded.ok) return;
+  await client.loadDelivery?.(loaded.value);
+  await client.exportDelivery?.(loaded.value);
+
+  expect(desktop.getEpisodeDelivery).toHaveBeenCalledWith({
+    episodeId: "episode_fixture",
+  });
+  expect(desktop.exportEpisodeDelivery).toHaveBeenCalledWith({
+    episodeId: "episode_fixture",
+    expectedProjectRevision: "a".repeat(64),
+    expectedTimelineRevision: 7,
+    expectedFinalVideoSha256: "b".repeat(64),
+  });
+  expect(JSON.stringify(exportEpisodeDelivery.mock.calls)).not.toMatch(
+    /packagePath|expectedRenderManifestRevision/u,
+  );
+});
+
+test("Desktop 适配层拒绝与当前成片不同 lineage 的交付快照", async () => {
+  const rawFinal = {
+    projectRevision: "a".repeat(64),
+    timelineRevision: 7,
+    episodeId: "episode_fixture",
+    runId: null,
+    status: "complete",
+    activeTarget: null,
+    retryTarget: null,
+    completedShotCount: 1,
+    totalShotCount: 1,
+    finalTimeline: {
+      revision: 3,
+      durationFrames: 9_000,
+      fps: 30,
+      width: 1_440,
+      height: 2_560,
+      subtitleCount: 1,
+      shotCount: 1,
+    },
+    preview: null,
+    final: {
+      kind: "final",
+      sha256: "b".repeat(64),
+      bytes: 1_024,
+      frameCount: 9_000,
+      fps: 30,
+      width: 1_440,
+      height: 2_560,
+    },
+    warning: null,
+    problem: null,
+  } satisfies EpisodeRenderSnapshot;
+  const desktop = {
+    getEpisodeRender: vi.fn().mockResolvedValue({ ok: true, value: rawFinal }),
+    startEpisodeRender: vi.fn(),
+    cancelEpisodeRender: vi.fn(),
+    getEpisodeRenderVideo: vi.fn(),
+    releaseEpisodeRenderVideo: vi.fn(),
+    getEpisodeDelivery: vi.fn().mockResolvedValue({
+      ok: true,
+      value: { ...deliverySnapshot("ready"), timelineRevision: 8 },
+    }),
+    exportEpisodeDelivery: vi.fn(),
+  } as unknown as StaticComicDesktopApi;
+  const client = createDesktopFinalWorkspaceClient(desktop, () => ({
+    candidateManifestRevision: 1,
+    selectionManifestRevision: 1,
+  }));
+  const loaded = await client.load("episode_fixture");
+  expect(loaded.ok).toBe(true);
+  if (!loaded.ok) return;
+
+  await expect(client.loadDelivery?.(loaded.value)).resolves.toEqual({
+    ok: false,
+    problem: { code: "delivery.authority_changed", retryable: true },
+  });
+});
+
 test("生产事件只刷新当前分集的渲染状态", () => {
   const baseEvent = {
     cursor: 8,
@@ -629,6 +997,12 @@ test("生产事件只刷新当前分集的渲染状态", () => {
       "episode_fixture",
     ),
   ).toBe(false);
+  expect(
+    shouldRefreshFinalWorkspaceForProductionEvent(
+      { ...baseEvent, type: "episode.delivery.completed" },
+      "episode_fixture",
+    ),
+  ).toBe(true);
 });
 
 test("高频生产刷新只保留一次在途读取与一次尾随读取", async () => {
@@ -670,3 +1044,36 @@ test("高频生产刷新只保留一次在途读取与一次尾随读取", async
 
   expect(client.load).toHaveBeenCalledTimes(3);
 });
+
+function deliverySnapshot(status: "ready" | "complete") {
+  const complete = status === "complete";
+  const bundleId = `delivery_${"d".repeat(64)}`;
+  return {
+    projectRevision: "a".repeat(64),
+    timelineRevision: 7,
+    episodeId: "episode_fixture",
+    status,
+    bundleId: complete ? bundleId : null,
+    bundleName: complete
+      ? `第 1 集.${bundleId.slice(0, 21)}.staticcomic-delivery`
+      : null,
+    fileCount: complete ? 18 : 0,
+    totalBytes: complete ? 12_345 : 0,
+    verification: complete
+      ? {
+          schemasValid: true,
+          filesPresent: true,
+          videoPlayable: true,
+          videoPropertiesMatch: true,
+          secretsScanPassed: true,
+        }
+      : null,
+    warning: {
+      code: "delivery.manual_padding_required" as const,
+      frames: 90,
+      seconds: 3,
+      blocking: false as const,
+    },
+    problem: null,
+  };
+}

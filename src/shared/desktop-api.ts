@@ -54,6 +54,10 @@ import type {
   EpisodeRenderTarget,
   StartEpisodeRenderInput,
 } from "./render-api";
+import type {
+  EpisodeDeliverySnapshot,
+  ExportEpisodeDeliveryInput,
+} from "./delivery-api";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 export type {
@@ -67,6 +71,7 @@ export type {
 } from "./storyboard-api";
 export type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
 export type { EpisodeRenderSnapshot } from "./render-api";
+export type { EpisodeDeliverySnapshot } from "./delivery-api";
 
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
@@ -106,6 +111,8 @@ export const desktopChannels = {
   episodeRenderCancel: "episode.render.cancel",
   episodeRenderVideo: "episode.render.video",
   episodeRenderVideoRelease: "episode.render.video-release",
+  episodeDelivery: "episode.delivery",
+  episodeDeliveryExport: "episode.delivery.export",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -369,6 +376,15 @@ export interface ReleaseEpisodeRenderVideoRequest {
   mediaUrl: string;
 }
 
+export interface EpisodeDeliveryRequest {
+  episodeId: string;
+}
+
+export type ExportEpisodeDeliveryRequest = Omit<
+  ExportEpisodeDeliveryInput,
+  "expectedRenderManifestRevision"
+>;
+
 export interface RunEpisodeTimelinesRequest {
   sourceId: string;
   expectedProjectRevision: string;
@@ -495,6 +511,8 @@ export interface DesktopProductionEvent {
   occurredAt: string;
   sourceId?: string;
   episodeId?: string;
+  deliveryId?: string;
+  operationId?: string;
   phase?: ScriptAnalysisProgressPhase;
 }
 
@@ -599,6 +617,12 @@ export interface StaticComicDesktopApi {
   releaseEpisodeRenderVideo(
     request: ReleaseEpisodeRenderVideoRequest
   ): Promise<DesktopResult<null>>;
+  getEpisodeDelivery(
+    request: EpisodeDeliveryRequest
+  ): Promise<DesktopResult<EpisodeDeliverySnapshot>>;
+  exportEpisodeDelivery(
+    request: ExportEpisodeDeliveryRequest
+  ): Promise<DesktopResult<EpisodeDeliverySnapshot>>;
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;

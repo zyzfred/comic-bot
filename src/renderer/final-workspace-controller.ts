@@ -18,6 +18,7 @@ import type {
   StaticComicDesktopApi,
 } from "../shared/desktop-api";
 import type { EpisodeRenderSnapshot } from "../shared/render-api";
+import type { EpisodeDeliverySnapshot } from "../shared/delivery-api";
 
 export interface FinalWorkspaceProblem {
   code: string;
@@ -44,6 +45,12 @@ export interface FinalWorkspaceClient {
     target: FinalRenderTarget,
   ): Promise<FinalWorkspaceClientResult<{ mediaUrl: string }>>;
   releaseVideo(mediaUrl: string): void | Promise<void>;
+  loadDelivery?(
+    snapshot: FinalWorkspaceSnapshot,
+  ): Promise<FinalWorkspaceClientResult<EpisodeDeliverySnapshot>>;
+  exportDelivery?(
+    snapshot: FinalWorkspaceSnapshot,
+  ): Promise<FinalWorkspaceClientResult<EpisodeDeliverySnapshot>>;
 }
 
 export interface FinalRenderSelectionAuthority {
@@ -57,7 +64,8 @@ export function shouldRefreshFinalWorkspaceForProductionEvent(
 ): boolean {
   if (
     selectedEpisodeId === null ||
-    !event.type.startsWith("episode.render.")
+    (!event.type.startsWith("episode.render.") &&
+      !event.type.startsWith("episode.delivery."))
   ) {
     return false;
   }
@@ -71,6 +79,8 @@ type FinalRenderDesktopBoundary = Pick<
   | "cancelEpisodeRender"
   | "getEpisodeRenderVideo"
   | "releaseEpisodeRenderVideo"
+  | "getEpisodeDelivery"
+  | "exportEpisodeDelivery"
   | "onProductionEvent"
 >;
 
@@ -147,6 +157,35 @@ export function createDesktopFinalWorkspaceClient(
     },
     releaseVideo: async (mediaUrl) => {
       await desktop.releaseEpisodeRenderVideo({ mediaUrl });
+    },
+    loadDelivery: async (snapshot) => {
+      const raw = rawSnapshots.get(snapshot.episodeId);
+      const result = await desktop.getEpisodeDelivery({
+        episodeId: snapshot.episodeId,
+      });
+      if (!result.ok) return finalClientFailure(result.problem);
+      return raw !== undefined && sameDeliveryAuthority(raw, result.value)
+        ? { ok: true, value: result.value }
+        : changedDeliveryAuthority();
+    },
+    exportDelivery: async (snapshot) => {
+      const raw = rawSnapshots.get(snapshot.episodeId);
+      if (raw === undefined || raw.final === null) {
+        return {
+          ok: false,
+          problem: { code: "delivery.not_ready", retryable: true },
+        };
+      }
+      const result = await desktop.exportEpisodeDelivery({
+        episodeId: snapshot.episodeId,
+        expectedProjectRevision: raw.projectRevision,
+        expectedTimelineRevision: raw.timelineRevision,
+        expectedFinalVideoSha256: raw.final.sha256,
+      });
+      if (!result.ok) return finalClientFailure(result.problem);
+      return sameDeliveryAuthority(raw, result.value)
+        ? { ok: true, value: result.value }
+        : changedDeliveryAuthority();
     },
   };
 }
@@ -227,6 +266,27 @@ function missingRenderInputs(): FinalWorkspaceClientResult<FinalWorkspaceSnapsho
   };
 }
 
+function changedDeliveryAuthority(): {
+  ok: false;
+  problem: FinalWorkspaceProblem;
+} {
+  return {
+    ok: false,
+    problem: { code: "delivery.authority_changed", retryable: true },
+  };
+}
+
+function sameDeliveryAuthority(
+  render: EpisodeRenderSnapshot,
+  delivery: EpisodeDeliverySnapshot,
+): boolean {
+  return (
+    delivery.episodeId === render.episodeId &&
+    delivery.projectRevision === render.projectRevision &&
+    delivery.timelineRevision === render.timelineRevision
+  );
+}
+
 function finalClientFailure(
   problem: DesktopProblem,
 ): { ok: false; problem: FinalWorkspaceProblem } {
@@ -247,6 +307,10 @@ export interface FinalWorkspaceControllerState {
   videoUrl: string | null;
   videoKind: FinalRenderTarget | null;
   safeAreaEnabled: boolean;
+  delivery: EpisodeDeliverySnapshot | null;
+  deliveryLoading: boolean;
+  deliveryProblemCode: string | null;
+  deliveryProblemRetryable: boolean | null;
 }
 
 export interface FinalWorkspaceViewController
@@ -256,6 +320,8 @@ export interface FinalWorkspaceViewController
   renderFinal(): Promise<void>;
   retry(): Promise<void>;
   cancel(): Promise<void>;
+  reloadDelivery(): Promise<void>;
+  exportDelivery(): Promise<void>;
   toggleSafeArea(): void;
 }
 
@@ -278,6 +344,10 @@ const initialFinalWorkspaceState: FinalWorkspaceControllerState = {
   videoUrl: null,
   videoKind: null,
   safeAreaEnabled: true,
+  delivery: null,
+  deliveryLoading: false,
+  deliveryProblemCode: null,
+  deliveryProblemRetryable: null,
 };
 
 export class FinalWorkspaceController {
@@ -288,6 +358,7 @@ export class FinalWorkspaceController {
   #loadRequestId = 0;
   #mutationRequestId = 0;
   #adoptionRequestId = 0;
+  #deliveryRequestId = 0;
   #disposed = false;
   #reloadInFlight: Promise<void> | null = null;
   #reloadQueued = false;
@@ -312,6 +383,7 @@ export class FinalWorkspaceController {
     this.#loadRequestId += 1;
     this.#mutationRequestId += 1;
     this.#adoptionRequestId += 1;
+    this.#deliveryRequestId += 1;
     this.#episodeId = episodeId;
     this.#releaseActiveVideo();
     this.#replaceState({
@@ -449,6 +521,77 @@ export class FinalWorkspaceController {
     }
   }
 
+  async reloadDelivery(): Promise<void> {
+    const snapshot = this.#state.snapshot;
+    const episodeId = this.#episodeId;
+    if (
+      this.#disposed ||
+      snapshot === null ||
+      episodeId === null ||
+      snapshot.status !== "final"
+    ) {
+      return;
+    }
+    const workspaceRequestId = this.#workspaceRequestId;
+    await this.#loadDelivery(snapshot, () =>
+      this.#isCurrentWorkspace(workspaceRequestId, episodeId),
+    );
+  }
+
+  async exportDelivery(): Promise<void> {
+    const snapshot = this.#state.snapshot;
+    const episodeId = this.#episodeId;
+    if (
+      this.#disposed ||
+      snapshot === null ||
+      episodeId === null ||
+      snapshot.status !== "final" ||
+      this.#state.operation !== null ||
+      this.#client.exportDelivery === undefined
+    ) {
+      return;
+    }
+    const workspaceRequestId = this.#workspaceRequestId;
+    const mutationRequestId = ++this.#mutationRequestId;
+    ++this.#deliveryRequestId;
+    const isCurrent = () =>
+      this.#isCurrentMutation(
+        workspaceRequestId,
+        mutationRequestId,
+        episodeId,
+      );
+    this.#patchState({
+      operation: "delivery",
+      deliveryProblemCode: null,
+      deliveryProblemRetryable: null,
+    });
+    try {
+      const result = await this.#client.exportDelivery(snapshot);
+      if (!isCurrent()) return;
+      if (!result.ok) {
+        this.#patchState({
+          deliveryProblemCode: result.problem.code,
+          deliveryProblemRetryable: result.problem.retryable,
+        });
+        return;
+      }
+      this.#patchState({
+        delivery: result.value,
+        deliveryProblemCode: result.value.problem?.code ?? null,
+        deliveryProblemRetryable: result.value.problem?.retryable ?? null,
+      });
+    } catch {
+      if (isCurrent()) {
+        this.#patchState({
+          deliveryProblemCode: "delivery.export_failed",
+          deliveryProblemRetryable: true,
+        });
+      }
+    } finally {
+      if (isCurrent()) this.#patchState({ operation: null });
+    }
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -456,6 +599,7 @@ export class FinalWorkspaceController {
     this.#loadRequestId += 1;
     this.#mutationRequestId += 1;
     this.#adoptionRequestId += 1;
+    this.#deliveryRequestId += 1;
     this.#reloadQueued = false;
     this.#releaseActiveVideo();
     this.#listeners.clear();
@@ -528,64 +672,122 @@ export class FinalWorkspaceController {
     const ownsAdoption = () =>
       isCurrentRequest() && adoptionRequestId === this.#adoptionRequestId;
     this.#patchState({ snapshot, problemCode: snapshot.problem?.code ?? null });
-    if (
-      this.#state.videoUrl !== null &&
-      (snapshot.status === "running" || snapshot.status === "cancelled")
-    ) {
-      return;
+    const deliveryLoad =
+      snapshot.status === "final"
+        ? this.#loadDelivery(snapshot, ownsAdoption)
+        : Promise.resolve();
+    if (snapshot.status !== "final" && ownsAdoption()) {
+      ++this.#deliveryRequestId;
+      this.#patchState({
+        delivery: null,
+        deliveryLoading: false,
+        deliveryProblemCode: null,
+        deliveryProblemRetryable: null,
+      });
     }
-    const videoKind = preferredVideoKind(snapshot);
-    if (videoKind === null) {
-      this.#releaseActiveVideo();
-      this.#patchState({ videoUrl: null, videoKind: null });
-      return;
-    }
-    let result: FinalWorkspaceClientResult<{ mediaUrl: string }>;
     try {
-      result = await this.#client.loadVideo(snapshot, videoKind);
-    } catch {
-      if (ownsAdoption()) {
+      if (!ownsAdoption()) return;
+      if (
+        this.#state.videoUrl !== null &&
+        (snapshot.status === "running" || snapshot.status === "cancelled")
+      ) {
+        return;
+      }
+      const videoKind = preferredVideoKind(snapshot);
+      if (videoKind === null) {
         this.#releaseActiveVideo();
-        this.#patchState({
-          videoUrl: null,
-          videoKind: null,
-          problemCode: "render.video_unavailable",
-        });
+        this.#patchState({ videoUrl: null, videoKind: null });
+        return;
       }
-      return;
-    }
-    if (!result.ok) {
-      if (ownsAdoption()) {
+      let result: FinalWorkspaceClientResult<{ mediaUrl: string }>;
+      try {
+        result = await this.#client.loadVideo(snapshot, videoKind);
+      } catch {
+        if (ownsAdoption()) {
+          this.#releaseActiveVideo();
+          this.#patchState({
+            videoUrl: null,
+            videoKind: null,
+            problemCode: "render.video_unavailable",
+          });
+        }
+        return;
+      }
+      if (!result.ok) {
+        if (ownsAdoption()) {
+          this.#releaseActiveVideo();
+          this.#patchState({
+            videoUrl: null,
+            videoKind: null,
+            problemCode: result.problem.code,
+          });
+        }
+        return;
+      }
+      if (
+        !ownsAdoption() ||
+        !isOpaqueFinalVideoUrl(result.value.mediaUrl)
+      ) {
+        this.#release(result.value.mediaUrl);
+        if (ownsAdoption()) {
+          this.#patchState({
+            videoUrl: null,
+            videoKind: null,
+            problemCode: "render.video_unavailable",
+          });
+        }
+        return;
+      }
+      if (this.#state.videoUrl !== result.value.mediaUrl) {
         this.#releaseActiveVideo();
-        this.#patchState({
-          videoUrl: null,
-          videoKind: null,
-          problemCode: result.problem.code,
-        });
       }
-      return;
+      this.#patchState({
+        videoUrl: result.value.mediaUrl,
+        videoKind,
+      });
+    } finally {
+      await deliveryLoad;
     }
-    if (
-      !ownsAdoption() ||
-      !isOpaqueFinalVideoUrl(result.value.mediaUrl)
-    ) {
-      this.#release(result.value.mediaUrl);
-      if (ownsAdoption()) {
-        this.#patchState({
-          videoUrl: null,
-          videoKind: null,
-          problemCode: "render.video_unavailable",
-        });
-      }
-      return;
-    }
-    if (this.#state.videoUrl !== result.value.mediaUrl) {
-      this.#releaseActiveVideo();
-    }
+  }
+
+  async #loadDelivery(
+    snapshot: FinalWorkspaceSnapshot,
+    isCurrentRequest: () => boolean,
+  ): Promise<void> {
+    if (this.#client.loadDelivery === undefined || !isCurrentRequest()) return;
+    const deliveryRequestId = ++this.#deliveryRequestId;
+    const isCurrent = () =>
+      isCurrentRequest() && deliveryRequestId === this.#deliveryRequestId;
     this.#patchState({
-      videoUrl: result.value.mediaUrl,
-      videoKind,
+      deliveryLoading: true,
+      deliveryProblemCode: null,
+      deliveryProblemRetryable: null,
     });
+    try {
+      const result = await this.#client.loadDelivery(snapshot);
+      if (!isCurrent()) return;
+      if (!result.ok) {
+        this.#patchState({
+          deliveryProblemCode: result.problem.code,
+          deliveryProblemRetryable: result.problem.retryable,
+        });
+        return;
+      }
+      this.#patchState({
+        delivery: result.value,
+        deliveryProblemCode: result.value.problem?.code ?? null,
+        deliveryProblemRetryable: result.value.problem?.retryable ?? null,
+      });
+    } catch {
+      if (isCurrent()) {
+        this.#patchState({
+          deliveryProblemCode: "delivery.workspace_failed",
+          deliveryProblemRetryable: true,
+        });
+      }
+    } finally {
+      if (isCurrent()) this.#patchState({ deliveryLoading: false });
+    }
   }
 
   #isCurrentWorkspace(
@@ -698,7 +900,11 @@ export function useFinalWorkspace({
         if (
           shouldRefreshFinalWorkspaceForProductionEvent(event, episodeId)
         ) {
-          void controller.reload();
+          if (event.type.startsWith("episode.delivery.")) {
+            void controller.reloadDelivery();
+          } else {
+            void controller.reload();
+          }
         }
       }),
     [controller, desktop, episodeId],
@@ -733,6 +939,8 @@ export function useFinalWorkspace({
     renderFinal: () => mutate(() => controller.renderFinal()),
     retry: () => mutate(() => controller.retry()),
     cancel: () => mutate(() => controller.cancel()),
+    reloadDelivery: () => controller.reloadDelivery(),
+    exportDelivery: () => mutate(() => controller.exportDelivery()),
     toggleSafeArea: () => controller.toggleSafeArea(),
   };
 }

@@ -105,9 +105,32 @@ export interface RenderOutput {
   readonly intermediates: readonly RenderIntermediate[];
 }
 
+export interface RenderOutputVerificationRequest {
+  /**
+   * A read-only descriptor for the already-opened and independently verified
+   * render authority. The verifier must never resolve the Project path again.
+   */
+  readonly fileDescriptor: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: 30;
+  readonly durationFrames: number;
+}
+
+export interface RenderOutputVerifier {
+  verifyOutput(
+    request: Readonly<RenderOutputVerificationRequest>,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
 export interface RenderAdapter {
   readonly renderVersion: string;
   render(request: RenderRequest, signal?: AbortSignal): Promise<RenderOutput>;
+  verifyOutput?(
+    request: Readonly<RenderOutputVerificationRequest>,
+    signal?: AbortSignal,
+  ): Promise<void>;
   cancel(): void;
 }
 

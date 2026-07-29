@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -98,10 +98,112 @@ test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles"
     expect(output.bytes).toBeGreaterThan(0);
     expect(output.sha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(output.intermediates).toHaveLength(4);
+    const verifiedOutput = await open(
+      join(stagingDirectory, output.relativePath),
+      "r",
+    );
+    const wrongDimensionsOutput = await open(
+      join(stagingDirectory, output.relativePath),
+      "r",
+    );
+    try {
+      await rename(
+        join(stagingDirectory, output.relativePath),
+        join(stagingDirectory, "opened-final.mp4"),
+      );
+      await writeFile(
+        join(stagingDirectory, output.relativePath),
+        Buffer.from("the authority path was replaced after the file was opened"),
+      );
+
+      await expect(
+        adapter.verifyOutput({
+          fileDescriptor: verifiedOutput.fd,
+          width: 2_560,
+          height: 1_440,
+          fps: 30,
+          durationFrames: 30,
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        adapter.verifyOutput({
+          fileDescriptor: wrongDimensionsOutput.fd,
+          width: 1_440,
+          height: 2_560,
+          fps: 30,
+          durationFrames: 30,
+        }),
+      ).rejects.toMatchObject({ code: "render.output_invalid" });
+    } finally {
+      await wrongDimensionsOutput.close();
+      await verifiedOutput.close();
+    }
   } finally {
     await rm(stagingDirectory, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("verification rejects an opened render changed through the inherited descriptor", async () => {
+  const fixtureDirectory = await mkdtemp(
+    join(tmpdir(), "static-comic-render-fd-stability-"),
+  );
+  const ffmpegPath = join(fixtureDirectory, "ffmpeg");
+  const ffprobePath = join(fixtureDirectory, "ffprobe");
+  const renderPath = join(fixtureDirectory, "final.mp4");
+  const validProbe = JSON.stringify({
+    streams: [
+      {
+        codec_name: "h264",
+        codec_type: "video",
+        width: 2_560,
+        height: 1_440,
+        avg_frame_rate: "30/1",
+        r_frame_rate: "30/1",
+        nb_read_frames: "30",
+        duration: "1",
+      },
+      {
+        codec_name: "aac",
+        codec_type: "audio",
+        sample_rate: "48000",
+        channels: 2,
+      },
+      { codec_name: "mov_text", codec_type: "subtitle" },
+    ],
+    format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", duration: "1" },
+  });
+  await writeFile(
+    ffmpegPath,
+    `#!${process.execPath}\nprocess.stdout.write("ffmpeg version fixture-fd-stability\\n");\n`,
+  );
+  await writeFile(
+    ffprobePath,
+    `#!${process.execPath}\nif (process.argv[2] === "-version") {\n  process.stdout.write("ffprobe version fixture-fd-stability\\n");\n} else {\n  require("node:fs").writeSync(3, Buffer.from("X"), 0, 1, 0);\n  process.stdout.write(${JSON.stringify(`${validProbe}\n`)});\n}\n`,
+  );
+  await Promise.all([chmod(ffmpegPath, 0o755), chmod(ffprobePath, 0o755)]);
+  await writeFile(renderPath, Buffer.from("opened-render-authority", "utf8"));
+  const openedRender = await open(renderPath, "r+");
+
+  try {
+    const adapter = await LocalFfmpegRenderAdapter.discover({
+      environment: { PATH: fixtureDirectory },
+      searchDirectories: [fixtureDirectory],
+      operationTimeoutMs: 3_000,
+    });
+    await expect(
+      adapter.verifyOutput({
+        fileDescriptor: openedRender.fd,
+        width: 2_560,
+        height: 1_440,
+        fps: 30,
+        durationFrames: 30,
+      }),
+    ).rejects.toMatchObject({ code: "render.output_invalid" });
+  } finally {
+    await openedRender.close();
+    await rm(fixtureDirectory, { recursive: true, force: true });
+  }
+});
 
 test("an aborted render resumes from its verified Shot intermediate", async () => {
   const stagingDirectory = await mkdtemp(

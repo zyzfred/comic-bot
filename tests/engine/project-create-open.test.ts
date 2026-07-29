@@ -56,6 +56,12 @@ describe("portable Project lifecycle", () => {
       type: "project.close",
       commandId: "command_close_created_project",
     });
+    const orphanDeliveryStage = join(
+      packagePath,
+      "delivery/.delivery-bundle-stage-00000000-0000-4000-8000-000000000013",
+    );
+    await mkdir(join(orphanDeliveryStage, "partial"), { recursive: true });
+    await writeFile(join(orphanDeliveryStage, "partial/material.bin"), "partial");
 
     const restartedProcess = createProductionEngine();
     const openReceipt = await restartedProcess.execute({
@@ -72,7 +78,11 @@ describe("portable Project lifecycle", () => {
 
     expect(createReceipt.status).toBe("accepted");
     expect(openReceipt.status).toBe("accepted");
-    expect(reopened).toEqual(created);
+    expect(reopened).toEqual({
+      ...created,
+      eventCursor: reopened.eventCursor,
+    });
+    expect(reopened.eventCursor).toBeGreaterThan(created.eventCursor);
     expect(createdRuntimeIdentity).toEqual({
       projectId: created.project.id,
       packagePath: created.project.packagePath,
@@ -80,6 +90,9 @@ describe("portable Project lifecycle", () => {
       inode: packageMetadata.ino.toString(),
     });
     expect(reopenedRuntimeIdentity).toEqual(createdRuntimeIdentity);
+    await expect(lstat(orphanDeliveryStage)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     expect(reopened.project).toMatchObject({
       title: "凡人静态漫",
       primaryAspectRatio: "9:16",

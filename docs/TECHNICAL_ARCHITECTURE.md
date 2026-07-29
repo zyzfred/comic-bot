@@ -420,7 +420,15 @@ If preparation fails before a durable DAG `begin`, or if a render terminal-state
 
 JiMeng browser authentication belongs exclusively to P120 Candidate generation. P140/P150 are local operations over already committed Project artifacts and never require a browser session, cookie, or provider credential.
 
-## 15. Secret and permission model
+## 15. Restart and Delivery boundary
+
+`logs/production.jsonl` is the durable, append-only event cursor authority. Opening a Project validates and replays the complete bounded log, then terminalizes every persisted Delivery `started` operation that lacks a terminal event before `project.open` returns. A same-command concurrent retry shares one in-process Promise, while an already terminal operation is a no-op. The initial implementation accepts up to 64 MiB and 131,072 records, which leaves lifecycle headroom after recovering the explicitly tested 65,536-event frontier.
+
+P160 derives one content-addressed Bundle from the current Final Timeline, Render Manifest, final-video SHA-256, and Delivery Contract. It probes the final MP4 through the exact read-only file descriptor that ProjectStore opened and hashed; ffprobe inherits that descriptor as `pipe:3`, and ProjectStore hashes and stats the same open file again before checking that the authority path still names it. A pathname replacement therefore cannot make validation observe one video while export copies another.
+
+Bundle creation and publication are rooted in already-opened Project and `delivery/` directory descriptors. A small packaged macOS helper performs `openat`/`mkdirat` and `renameatx_np(RENAME_EXCL)` without following parent symlinks; directories created for one file are remembered by device/inode and must match before a later file can reuse them. TypeScript never falls back to pathname writes when that helper is missing. Recovery and export are serialized per `delivery/` root. A failed or crash-orphaned stage is atomically renamed to a hidden `.delivery-bundle-retained-*` evidence directory and is never recursively deleted during Project open, because pathname or `unlinkat` traversal cannot provide inode-conditional deletion under concurrent renames. Both new export and reopen recovery keep the directory descriptor open for the whole operation, and every source or destination is a validated relative path. General high-confidence credential patterns are scanned from the Manifest and all textual Bundle entries on every inspection; configured SecretStore values add a second exact-match scan rather than enabling the baseline scan.
+
+## 16. Secret and permission model
 
 - Secrets live outside Project packages in an encrypted application settings file protected through Electron `safeStorage` on macOS.
 - Project documents may store only Secret Slot IDs as credential requirements. Configured/unconfigured status is an application-local projection, not Project authority.
@@ -430,8 +438,9 @@ JiMeng browser authentication belongs exclusively to P120 Candidate generation. 
 - The Renderer never receives a secret value after submission.
 - Chrome login cookies remain inside the dedicated Chrome profile.
 - Batch Agent workspaces contain only bounded task input, verified Skill copies, and the output Schema named by a validated execution plan; they do not receive the global Project tree.
+- The macOS account is the local trust boundary. Storage guards reject malformed packages, symlinks, stale identities, and races between application operations; they do not claim to sandbox an arbitrary hostile process already running as the same user, which could directly read or mutate that user's Project and browser profile without using this application.
 
-## 16. UI architecture
+## 17. UI architecture
 
 - Renderer state is a projection of Production Engine snapshots plus ordered events.
 - Script Analysis events travel Utility → Main → narrow preload subscription → Renderer. The Renderer filters them by selected Source ID and never renders provider JSONL or raw exceptions.
@@ -443,7 +452,7 @@ JiMeng browser authentication belongs exclusively to P120 Candidate generation. 
 - A changed snapshot scope triggers targeted re-query rather than replacing a giant global object.
 - The Agent console and Chrome takeover are secondary surfaces; the six-stage production path remains visually primary.
 
-## 17. Verification strategy
+## 18. Verification strategy
 
 ### Highest test seam
 
@@ -461,6 +470,6 @@ Most behavior is tested through `ProductionEngine.execute`, `inspect`, and `even
 
 A Playwright Electron test creates a Project, configures fixture providers, imports a tiny script, runs the full DAG, accepts default candidate one, renders a short MP4, closes the app, reopens the Project, and verifies the completed state remains.
 
-## 18. Packaging boundary
+## 19. Packaging boundary
 
-The first prototype is runnable from source and can be packaged as an unsigned local macOS application. Signing, notarization, auto-update, and App Store constraints are intentionally deferred. Runtime discovery preflights Chrome, Codex, Kimi, FFmpeg, and required API configuration before starting a production run.
+The first prototype is runnable from source and can be packaged as an unsigned local macOS application. The package build compiles and embeds the macOS Delivery file-system helper as a non-ASAR resource; startup and P160 fail closed if that executable is absent or not executable. Signing, notarization, auto-update, and App Store constraints are intentionally deferred. Runtime discovery preflights Chrome, Codex, Kimi, FFmpeg, and required API configuration before starting a production run.

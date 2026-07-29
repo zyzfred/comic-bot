@@ -59,6 +59,11 @@ import type {
   QueryResult,
 } from "./production-engine";
 import { ProductionProblem } from "./production-engine";
+import {
+  assertValidDeliverySecretScanFiles,
+  DeliverySecretScanProblem,
+  type MainDeliverySecretScannerAuthority,
+} from "../shared/delivery-secret-scan";
 import type {
   ProductionUtilityEventMessage,
   ProductionUtilityBatchAgentRequest,
@@ -68,6 +73,8 @@ import type {
   ProductionUtilityNarrationAdapterResponse,
   ProductionUtilityBrowserImageRequest,
   ProductionUtilityBrowserImageResponse,
+  ProductionUtilityDeliverySecretScanRequest,
+  ProductionUtilityDeliverySecretScanResponse,
   ProductionUtilityRequest,
   ProductionUtilityRequestBody,
   ProductionUtilityResponse,
@@ -122,6 +129,11 @@ type PendingBrowserImageRequest = {
   controller: AbortController;
 };
 
+type PendingDeliverySecretScanRequest = {
+  child: UtilityProcess;
+  controller: AbortController;
+};
+
 type StagedBrowserImageCandidateLease = {
   child: UtilityProcess;
   automation: JimengBrowserAutomation;
@@ -162,6 +174,10 @@ export class UtilityProductionEngine implements ProductionEngine {
     string,
     PendingBrowserImageRequest
   >();
+  private readonly pendingDeliverySecretScanRequests = new Map<
+    string,
+    PendingDeliverySecretScanRequest
+  >();
   private readonly stagedBrowserImageCandidates = new Map<
     string,
     StagedBrowserImageCandidateLease
@@ -189,6 +205,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     private readonly batchAgentRunner?: BatchAgentRunner,
     private readonly narrationAdapter?: NarrationAdapter,
     private readonly browserImageAutomationFactory?: JimengBrowserAutomationFactory,
+    private readonly deliverySecretScanner?: MainDeliverySecretScannerAuthority,
   ) {}
 
   async start(): Promise<void> {
@@ -271,6 +288,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     this.cancelBatchAgentRequests(child);
     this.cancelNarrationAdapterRequests(child);
     this.cancelBrowserImageRequests(child);
+    this.cancelDeliverySecretScanRequests(child);
     if (child !== null) {
       this.releaseNarrationStagedArtifacts(child);
       this.releaseBrowserImageCandidates(child);
@@ -296,6 +314,14 @@ export class UtilityProductionEngine implements ProductionEngine {
       try {
         child.postMessage({
           kind: "browser-image-parent-close",
+          protocolVersion: productionUtilityProtocolVersion,
+        });
+      } catch {
+        // The utility exit is already the lifecycle boundary.
+      }
+      try {
+        child.postMessage({
+          kind: "delivery-secret-scan-parent-close",
           protocolVersion: productionUtilityProtocolVersion,
         });
       } catch {
@@ -875,6 +901,14 @@ export class UtilityProductionEngine implements ProductionEngine {
       this.releaseBrowserImageCandidate(child, message.stagingToken);
       return;
     }
+    if (isDeliverySecretScanRequest(message)) {
+      this.handleDeliverySecretScanRequest(child, message);
+      return;
+    }
+    if (isDeliverySecretScanCancel(message)) {
+      this.cancelDeliverySecretScanRequest(child, message.id);
+      return;
+    }
     if (isResponseMessage(message)) {
       const pending = this.pending.get(message.id);
       if (pending === undefined) {
@@ -953,6 +987,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     this.cancelBatchAgentRequests(child);
     this.cancelNarrationAdapterRequests(child);
     this.cancelBrowserImageRequests(child);
+    this.cancelDeliverySecretScanRequests(child);
     this.releaseNarrationStagedArtifacts(child);
     this.releaseBrowserImageCandidates(child);
     void this.closeBrowserImageAutomation(child);
@@ -991,6 +1026,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     this.cancelBatchAgentRequests(child);
     this.cancelNarrationAdapterRequests(child);
     this.cancelBrowserImageRequests(child);
+    this.cancelDeliverySecretScanRequests(child);
     this.releaseNarrationStagedArtifacts(child);
     this.releaseBrowserImageCandidates(child);
     void this.closeBrowserImageAutomation(child);
@@ -1126,6 +1162,103 @@ export class UtilityProductionEngine implements ProductionEngine {
         // Dropping the response still closes this transport request safely.
       }
     }
+  }
+
+  private handleDeliverySecretScanRequest(
+    child: UtilityProcess,
+    request: ProductionUtilityDeliverySecretScanRequest,
+  ): void {
+    if (this.pendingDeliverySecretScanRequests.has(request.id)) {
+      return;
+    }
+    const controller = new AbortController();
+    this.pendingDeliverySecretScanRequests.set(request.id, {
+      child,
+      controller,
+    });
+    const operation = this.waitForProjectAuthorization(child).then(
+      async (authorized) => {
+        const projectIdentity = this.recoveryProjectIdentity;
+        if (
+          !authorized ||
+          projectIdentity === null ||
+          this.child !== child ||
+          this.deliverySecretScanner === undefined
+        ) {
+          throw new DeliverySecretScanProblem(
+            "delivery.secret_scan_failed",
+            true,
+          );
+        }
+        await this.deliverySecretScanner.scan(
+          projectIdentity.packagePath,
+          request.files,
+          controller.signal,
+        );
+      },
+    );
+    void operation.then(
+      () =>
+        this.completeDeliverySecretScanRequest(child, request.id, {
+          kind: "delivery-secret-scan-response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: request.id,
+          ok: true,
+        }),
+      (error: unknown) => {
+        const problem = asDeliverySecretScanProblem(error);
+        this.completeDeliverySecretScanRequest(child, request.id, {
+          kind: "delivery-secret-scan-response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: request.id,
+          ok: false,
+          problem: {
+            code: problem.code,
+            retryable: problem.retryable,
+          },
+        });
+      },
+    );
+  }
+
+  private completeDeliverySecretScanRequest(
+    child: UtilityProcess,
+    id: string,
+    response: ProductionUtilityDeliverySecretScanResponse,
+  ): void {
+    if (
+      this.child !== child ||
+      this.pendingDeliverySecretScanRequests.get(id)?.child !== child
+    ) {
+      return;
+    }
+    this.pendingDeliverySecretScanRequests.delete(id);
+    try {
+      child.postMessage(response);
+    } catch {
+      // A process exit makes this completion obsolete.
+    }
+  }
+
+  private cancelDeliverySecretScanRequests(
+    child: UtilityProcess | null,
+  ): void {
+    if (child === null) return;
+    for (const [id, pending] of this.pendingDeliverySecretScanRequests) {
+      if (pending.child === child) {
+        this.cancelDeliverySecretScanRequest(child, id);
+      }
+    }
+  }
+
+  private cancelDeliverySecretScanRequest(
+    child: UtilityProcess,
+    id: string,
+  ): void {
+    const pending = this.pendingDeliverySecretScanRequests.get(id);
+    if (pending?.child !== child) return;
+    this.pendingDeliverySecretScanRequests.delete(id);
+    pending.controller.abort();
   }
 
   private handleNarrationAdapterRequest(
@@ -2022,6 +2155,45 @@ function isBatchAgentCancel(value: unknown): value is {
     value.protocolVersion === productionUtilityProtocolVersion &&
     "id" in value &&
     typeof value.id === "string"
+  );
+}
+
+function isDeliverySecretScanRequest(
+  value: unknown,
+): value is ProductionUtilityDeliverySecretScanRequest {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "kind",
+      "protocolVersion",
+      "id",
+      "files",
+    ]) ||
+    value.kind !== "delivery-secret-scan-request" ||
+    value.protocolVersion !== productionUtilityProtocolVersion ||
+    !isTransportIdentifier(value.id)
+  ) {
+    return false;
+  }
+  try {
+    assertValidDeliverySecretScanFiles(value.files);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isDeliverySecretScanCancel(value: unknown): value is {
+  kind: "delivery-secret-scan-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+} {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["kind", "protocolVersion", "id"]) &&
+    value.kind === "delivery-secret-scan-cancel" &&
+    value.protocolVersion === productionUtilityProtocolVersion &&
+    isTransportIdentifier(value.id)
   );
 }
 
@@ -2990,6 +3162,18 @@ function browserReferenceProblem(cause?: unknown): BrowserImageGeneratorProblem 
     false,
     cause === undefined ? undefined : { cause },
   );
+}
+
+function asDeliverySecretScanProblem(
+  error: unknown,
+): DeliverySecretScanProblem {
+  return error instanceof DeliverySecretScanProblem
+    ? error
+    : new DeliverySecretScanProblem(
+        "delivery.secret_scan_failed",
+        true,
+        { cause: error },
+      );
 }
 
 function asBrowserImageProblem(error: unknown): {

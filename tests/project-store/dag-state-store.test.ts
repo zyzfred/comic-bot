@@ -602,13 +602,11 @@ test("invalidateSource transitively marks descendants stale and preserves attemp
       draft: {
         durationFrames: 8_700,
         audio: {
-          path:
-            "sources/narration/narration_generation_fixture.audio.mp3",
+          path: "sources/narration/narration_generation_fixture.audio.mp3",
           sha256: "e".repeat(64),
         },
         timestamps: {
-          path:
-            "sources/narration/narration_generation_fixture.timestamps.json",
+          path: "sources/narration/narration_generation_fixture.timestamps.json",
           sha256: "f".repeat(64),
         },
       },
@@ -1398,13 +1396,11 @@ test("a narration task checkpoints provider identity, downloads artifacts, and w
     draft: {
       durationFrames: 8_700,
       audio: {
-        path:
-          "sources/narration/narration_generation_fixture.audio.mp3",
+        path: "sources/narration/narration_generation_fixture.audio.mp3",
         sha256: "e".repeat(64),
       },
       timestamps: {
-        path:
-          "sources/narration/narration_generation_fixture.timestamps.json",
+        path: "sources/narration/narration_generation_fixture.timestamps.json",
         sha256: "f".repeat(64),
       },
     },
@@ -1429,9 +1425,7 @@ test("a narration task checkpoints provider identity, downloads artifacts, and w
     ],
   );
   expect(
-    downloadedState.nodes.find(
-      ({ type }) => type === "narration.synthesize",
-    ),
+    downloadedState.nodes.find(({ type }) => type === "narration.synthesize"),
   ).toMatchObject({ status: "succeeded", checkpoint: downloaded });
   expect(
     downloadedState.nodes.find(({ type }) => type === "narration.lock"),
@@ -1480,10 +1474,7 @@ test("locked Narration authority advances P50, P60, and per-Episode P70 in depen
   ).toMatchObject({
     type: "episodes.finalize",
     status: "pending",
-    dependencies: [
-      `node_script_analyze_${sourceId}`,
-      alignmentNodeId,
-    ],
+    dependencies: [`node_script_analyze_${sourceId}`, alignmentNodeId],
     executor: "local",
     resourceClass: "project_writer",
   });
@@ -1552,17 +1543,17 @@ test("locked Narration authority advances P50, P60, and per-Episode P70 in depen
     inputHashes: finalizationInputHashes,
     outputs: [{ sha256: episodeSha256 }],
   });
-  expect(
-    finalized.nodes.find(({ id }) => id === timelineNodeId),
-  ).toMatchObject({
-    type: "timeline.compile_base",
-    scope: { projectId, sourceId, episodeId },
-    dependencies: [finalizationNodeId],
-    status: "ready",
-    inputHashes: { episode_sha256: episodeSha256 },
-    executor: "local",
-    resourceClass: "project_writer",
-  });
+  expect(finalized.nodes.find(({ id }) => id === timelineNodeId)).toMatchObject(
+    {
+      type: "timeline.compile_base",
+      scope: { projectId, sourceId, episodeId },
+      dependencies: [finalizationNodeId],
+      status: "ready",
+      inputHashes: { episode_sha256: episodeSha256 },
+      executor: "local",
+      resourceClass: "project_writer",
+    },
+  );
 
   const timelineInputHashes = {
     episode_sha256: episodeSha256,
@@ -1738,16 +1729,11 @@ test("P50 retry budget resets for a new Narration Master fingerprint", async () 
     ),
   ).rejects.toMatchObject({ code: "dag_state.conflict" });
 
-  await store.reconcileNarrationAuthority(
-    packagePath,
-    projectId,
-    sourceId,
-    {
-      name: "narration_master",
-      artifactId: "artifact_narration_master_replacement",
-      sha256: "8".repeat(64),
-    },
-  );
+  await store.reconcileNarrationAuthority(packagePath, projectId, sourceId, {
+    name: "narration_master",
+    artifactId: "artifact_narration_master_replacement",
+    sha256: "8".repeat(64),
+  });
   const nextInput: DagNarrationAlignmentInputHashes = {
     ...firstInput,
     narration_master_sha256: "8".repeat(64),
@@ -1929,14 +1915,8 @@ test("reconciling an existing P45 authority idempotently adds the missing P50 an
 
 test("manifest Episode authority atomically repairs P50 through P70 and can rewind to the locked frontier", async () => {
   const fixture = await createLockedNarrationDag();
-  const {
-    packagePath,
-    projectId,
-    sourceId,
-    sourceHash,
-    analysisHash,
-    store,
-  } = fixture;
+  const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =
+    fixture;
   const episodeId = "episode_reconciled_001";
   const episodeSha256 = "6".repeat(64);
   const alignmentSha256 = "5".repeat(64);
@@ -2005,10 +1985,16 @@ test("manifest Episode authority atomically repairs P50 through P70 and can rewi
   );
   expect(
     reconciled.nodes.find(({ type }) => type === "narration.align"),
-  ).toMatchObject({ status: "succeeded", outputs: [{ sha256: alignmentSha256 }] });
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [{ sha256: alignmentSha256 }],
+  });
   expect(
     reconciled.nodes.find(({ type }) => type === "episodes.finalize"),
-  ).toMatchObject({ status: "succeeded", outputs: [{ sha256: episodeSha256 }] });
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [{ sha256: episodeSha256 }],
+  });
   expect(
     reconciled.nodes.find(({ type }) => type === "timeline.compile_base"),
   ).toMatchObject({
@@ -2061,14 +2047,8 @@ test("manifest Episode authority atomically repairs P50 through P70 and can rewi
 
 test("changing reconciled P70 outputs stales its Episode downstream and clears its pending interaction", async () => {
   const fixture = await createLockedNarrationDag();
-  const {
-    packagePath,
-    projectId,
-    sourceId,
-    sourceHash,
-    analysisHash,
-    store,
-  } = fixture;
+  const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =
+    fixture;
   const episodeId = "episode_downstream_invalidation_001";
   const episodeSha256 = "6".repeat(64);
   const alignmentSha256 = "5".repeat(64);
@@ -2217,9 +2197,7 @@ test("changing reconciled P70 outputs stales its Episode downstream and clears i
     changed,
   );
 
-  expect(
-    updated.nodes.find(({ id }) => id === timelineNode.id),
-  ).toMatchObject({
+  expect(updated.nodes.find(({ id }) => id === timelineNode.id)).toMatchObject({
     status: "succeeded",
     outputs: [{ sha256: "d".repeat(64) }, { sha256: "e".repeat(64) }],
   });
@@ -2370,10 +2348,7 @@ test("one indexed Character reconcile handles every Source at the 128-Source Pro
     { length: 128 },
     (_, index) => `source_character_limit_${index + 1}`,
   );
-  const inputHashesBySource = new Map<
-    string,
-    DagCharacterDesignInputHashes
-  >();
+  const inputHashesBySource = new Map<string, DagCharacterDesignInputHashes>();
   const document: DagStateDocument = {
     schemaVersion: 1,
     graphVersion: "static-comic-production-v1",
@@ -2386,10 +2361,7 @@ test("one indexed Character reconcile handles every Source at the 128-Source Pro
       const analysisHash = (index + sourceIds.length)
         .toString(16)
         .padStart(64, "0");
-      const inputHashes = characterDesignInputHashes(
-        sourceHash,
-        analysisHash,
-      );
+      const inputHashes = characterDesignInputHashes(sourceHash, analysisHash);
       inputHashesBySource.set(sourceId, inputHashes);
       const analysisId = `node_script_analyze_${sourceId}`;
       const characterId = `node_characters_extract_${sourceId}`;
@@ -2636,8 +2608,7 @@ test("P100, optional P105 approval, and P110 persist one episode-scoped storyboa
   const store = new DagStateStore({
     now: (() => {
       let minute = 0;
-      return () =>
-        `2026-07-29T01:${String(minute++).padStart(2, "0")}:00.000Z`;
+      return () => `2026-07-29T01:${String(minute++).padStart(2, "0")}:00.000Z`;
     })(),
   });
   await writeFile(
@@ -2759,8 +2730,7 @@ test("P120 checkpoints one browser takeover and retries only the failed Shot", a
   const store = new DagStateStore({
     now: (() => {
       let minute = 0;
-      return () =>
-        `2026-07-29T08:${String(minute++).padStart(2, "0")}:00.000Z`;
+      return () => `2026-07-29T08:${String(minute++).padStart(2, "0")}:00.000Z`;
     })(),
   });
   await writeFile(
@@ -3010,8 +2980,7 @@ test("P130 changes only one Shot selection and stales render descendants", async
   const store = new DagStateStore({
     now: (() => {
       let minute = 0;
-      return () =>
-        `2026-07-29T09:${String(minute++).padStart(2, "0")}:00.000Z`;
+      return () => `2026-07-29T09:${String(minute++).padStart(2, "0")}:00.000Z`;
     })(),
   });
   await writeFile(
@@ -3264,18 +3233,18 @@ test("P130 changes only one Shot selection and stales render descendants", async
         type === "images.select_default" && scope.shotId === "shot_002",
     ),
   ).toEqual(secondSelectionBefore);
-  expect(changed.nodes.filter(({ type }) => type === "images.generate")).toEqual(
-    generationNodesBefore,
-  );
+  expect(
+    changed.nodes.filter(({ type }) => type === "images.generate"),
+  ).toEqual(generationNodesBefore);
   expect(changed.nodes.find(({ type }) => type === "prompts.compile")).toEqual(
     promptBefore,
   );
   expect(
     changed.nodes.find(({ type }) => type === "timeline.compile_final"),
   ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
-  expect(changed.nodes.find(({ type }) => type === "video.render")).toMatchObject(
-    { status: "stale", inputHashes: {}, outputs: [] },
-  );
+  expect(
+    changed.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
 
   const candidatesChanged = await store.reconcileEpisodeImageGenerationNodes(
     packagePath,
@@ -3346,12 +3315,8 @@ test("P130 reconciles a large Shot set with one node index and linear lookups", 
   for (let index = 0; index < shotCount; index += 1) {
     const suffix = String(index + 1).padStart(4, "0");
     const shotId = `shot_scale_${suffix}`;
-    const generationInputSha256 = (index + 1)
-      .toString(16)
-      .padStart(64, "0");
-    const firstSha256 = (shotCount + index + 1)
-      .toString(16)
-      .padStart(64, "0");
+    const generationInputSha256 = (index + 1).toString(16).padStart(64, "0");
+    const firstSha256 = (shotCount + index + 1).toString(16).padStart(64, "0");
     const alternateSha256 = (shotCount * 2 + index + 1)
       .toString(16)
       .padStart(64, "0");
@@ -3521,14 +3486,16 @@ test("P140 waits for every Episode selection and reconciles one verified final T
     outputs: [],
     attempts: 0,
   });
-  expect(ready.nodes.find(({ type }) => type === "video.render")).toMatchObject({
-    id: `node_video_render_${episodeId}`,
-    dependencies: [`node_timeline_compile_final_${episodeId}`],
-    status: "pending",
-    inputHashes: {},
-    outputs: [],
-    attempts: 0,
-  });
+  expect(ready.nodes.find(({ type }) => type === "video.render")).toMatchObject(
+    {
+      id: `node_video_render_${episodeId}`,
+      dependencies: [`node_timeline_compile_final_${episodeId}`],
+      status: "pending",
+      inputHashes: {},
+      outputs: [],
+      attempts: 0,
+    },
+  );
 
   const output = {
     name: "final_timeline",
@@ -3554,7 +3521,12 @@ test("P140 waits for every Episode selection and reconciles one verified final T
   });
   expect(
     reconciled.nodes.find(({ type }) => type === "video.render"),
-  ).toMatchObject({ status: "ready", inputHashes: {}, outputs: [], attempts: 0 });
+  ).toMatchObject({
+    status: "ready",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+  });
 });
 
 test("P140 stays pending until every Episode P130 selection is succeeded", async () => {
@@ -3599,9 +3571,9 @@ test("P140 stays pending until every Episode P130 selection is succeeded", async
     dependencies: selections.map(({ id }) => id),
     inputHashes,
   });
-  expect(pending.nodes.find(({ type }) => type === "video.render")).toMatchObject(
-    { status: "pending", inputHashes: {}, outputs: [] },
-  );
+  expect(
+    pending.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "pending", inputHashes: {}, outputs: [] });
   await expect(
     store.reconcileEpisodeFinalTimelineNode(
       packagePath,
@@ -3643,11 +3615,13 @@ test("P150 starts from its exact render inputs and advances a bounded resumable 
     inputHashes,
     [],
   );
-  expect(ready.nodes.find(({ type }) => type === "video.render")).toMatchObject({
-    status: "ready",
-    inputHashes,
-    attempts: 0,
-  });
+  expect(ready.nodes.find(({ type }) => type === "video.render")).toMatchObject(
+    {
+      status: "ready",
+      inputHashes,
+      attempts: 0,
+    },
+  );
 
   const running = await store.markEpisodeVideoRenderRunning(
     packagePath,
@@ -3832,6 +3806,133 @@ test("P150 exposes preview artifacts as ready work and only final output succeed
   expect(succeededNode).not.toHaveProperty("checkpoint");
 });
 
+test("P160 becomes ready only after a final render and records an idempotent Delivery Bundle authority", async () => {
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    finalTimelineOutput,
+  } = await createFinalTimelineDagFixture();
+  const renderInputHashes = videoRenderInputHashes(finalTimelineOutput.sha256);
+  await store.reconcileEpisodeVideoRenderNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    renderInputHashes,
+    [],
+  );
+  await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    renderInputHashes,
+    {
+      schemaVersion: 1,
+      baselineProjectRevision: "a".repeat(64),
+      target: "final",
+      completedShotIntermediates: [],
+    },
+  );
+  const renderOutputs = [
+    {
+      name: "render_manifest",
+      artifactId: `artifact_render_manifest_${episodeId}`,
+      sha256: "b".repeat(64),
+    },
+    {
+      name: "final_mp4",
+      artifactId: `artifact_final_video_${episodeId}`,
+      sha256: "c".repeat(64),
+    },
+  ] as const;
+  const rendered = await store.markEpisodeVideoRenderSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    renderInputHashes,
+    renderOutputs,
+  );
+  expect(
+    rendered.nodes.find(({ type }) => type === "delivery.package"),
+  ).toMatchObject({
+    status: "ready",
+    dependencies: [`node_video_render_${episodeId}`],
+    attempts: 0,
+  });
+
+  const deliveryInputHashes = {
+    final_video_sha256: "c".repeat(64),
+    render_manifest_sha256: "b".repeat(64),
+    delivery_contract_sha256: "d".repeat(64),
+  };
+  const deliveryOutputs = [
+    {
+      name: "delivery_bundle",
+      artifactId: `artifact_delivery_${episodeId}`,
+      sha256: "e".repeat(64),
+    },
+    {
+      name: "delivery_manifest",
+      artifactId: `artifact_delivery_manifest_${episodeId}`,
+      sha256: "f".repeat(64),
+    },
+  ] as const;
+  const deliveryFailure = {
+    code: "delivery.secret_detected",
+    messageKey: "delivery.failed",
+    severity: "error",
+    retryable: false,
+  } as const;
+  const failedDelivery = await store.markEpisodeDeliveryFailed(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    deliveryInputHashes,
+    deliveryFailure,
+  );
+  expect(
+    failedDelivery.nodes.find(({ type }) => type === "delivery.package"),
+  ).toMatchObject({
+    status: "failed",
+    inputHashes: deliveryInputHashes,
+    outputs: [],
+    attempts: 1,
+    problem: deliveryFailure,
+  });
+  const delivered = await store.markEpisodeDeliverySucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    deliveryInputHashes,
+    deliveryOutputs,
+  );
+  expect(
+    delivered.nodes.find(({ type }) => type === "delivery.package"),
+  ).toMatchObject({
+    status: "succeeded",
+    inputHashes: deliveryInputHashes,
+    outputs: deliveryOutputs,
+    attempts: 2,
+  });
+
+  const repeated = await store.markEpisodeDeliverySucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    deliveryInputHashes,
+    deliveryOutputs,
+  );
+  expect(repeated.revision).toBe(delivered.revision);
+});
+
 test("P150 preserves resumable failures and cancellations while a changed input resets attempts and stales descendants", async () => {
   const {
     packagePath,
@@ -3884,7 +3985,9 @@ test("P150 preserves resumable failures and cancellations while a changed input 
     inputHashes,
     failure,
   );
-  expect(failed.nodes.find(({ type }) => type === "video.render")).toMatchObject({
+  expect(
+    failed.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({
     status: "failed",
     attempts: 1,
     checkpoint,
@@ -4063,8 +4166,7 @@ test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate c
   const store = new DagStateStore({
     now: (() => {
       let minute = 0;
-      return () =>
-        `2026-07-29T02:${String(minute++).padStart(2, "0")}:00.000Z`;
+      return () => `2026-07-29T02:${String(minute++).padStart(2, "0")}:00.000Z`;
     })(),
   });
   await writeFile(
@@ -4468,8 +4570,7 @@ async function createImageSelectedDagFixture() {
   const store = new DagStateStore({
     now: (() => {
       let minute = 0;
-      return () =>
-        `2026-07-29T11:${String(minute++).padStart(2, "0")}:00.000Z`;
+      return () => `2026-07-29T11:${String(minute++).padStart(2, "0")}:00.000Z`;
     })(),
   });
   await writeFile(
@@ -4628,11 +4729,13 @@ function storyboardReadyDag(
         executor: "agent",
         resourceClass: "agent",
         inputHashes: characterDesignInputHashes("1".repeat(64), "2".repeat(64)),
-        outputs: [{
-          name: "character_designs",
-          artifactId: `artifact_character_designs_${sourceId}`,
-          sha256: "6".repeat(64),
-        }],
+        outputs: [
+          {
+            name: "character_designs",
+            artifactId: `artifact_character_designs_${sourceId}`,
+            sha256: "6".repeat(64),
+          },
+        ],
         attempts: 1,
         maxAttempts: 3,
         finishedAt,
@@ -4713,8 +4816,16 @@ function storyboardReadyDag(
           timeline_contract_sha256: "b".repeat(64),
         },
         outputs: [
-          { name: "base_timeline", artifactId: `artifact_timeline_${episodeId}`, sha256: "7".repeat(64) },
-          { name: "srt", artifactId: `artifact_srt_${episodeId}`, sha256: "c".repeat(64) },
+          {
+            name: "base_timeline",
+            artifactId: `artifact_timeline_${episodeId}`,
+            sha256: "7".repeat(64),
+          },
+          {
+            name: "srt",
+            artifactId: `artifact_srt_${episodeId}`,
+            sha256: "c".repeat(64),
+          },
         ],
         attempts: 1,
         maxAttempts: 3,
@@ -4735,7 +4846,13 @@ function storyboardReadyDag(
           track_set_sha256: "d".repeat(64),
           analysis_version_sha256: "e".repeat(64),
         },
-        outputs: [{ name: "beat_map", artifactId: `artifact_beat_map_${episodeId}`, sha256: "8".repeat(64) }],
+        outputs: [
+          {
+            name: "beat_map",
+            artifactId: `artifact_beat_map_${episodeId}`,
+            sha256: "8".repeat(64),
+          },
+        ],
         attempts: 1,
         maxAttempts: 3,
         finishedAt,
@@ -4755,7 +4872,13 @@ function storyboardReadyDag(
           beat_map_sha256: "8".repeat(64),
           mix_plan_sha256: "f".repeat(64),
         },
-        outputs: [{ name: "rough_mix", artifactId: `artifact_rough_mix_${episodeId}`, sha256: "9".repeat(64) }],
+        outputs: [
+          {
+            name: "rough_mix",
+            artifactId: `artifact_rough_mix_${episodeId}`,
+            sha256: "9".repeat(64),
+          },
+        ],
         attempts: 1,
         maxAttempts: 3,
         finishedAt,
@@ -4764,9 +4887,7 @@ function storyboardReadyDag(
   };
 }
 
-function storyboardAuthority(
-  episodeId: string,
-): DagEpisodeStoryboardAuthority {
+function storyboardAuthority(episodeId: string): DagEpisodeStoryboardAuthority {
   return {
     storyboard: {
       inputHashes: {
@@ -4845,8 +4966,7 @@ async function createLockedNarrationDag(): Promise<{
   const analysisHash = "b".repeat(64);
   let tick = 0;
   const store = new DagStateStore({
-    now: () =>
-      new Date(Date.UTC(2026, 6, 28, 2, tick++, 0)).toISOString(),
+    now: () => new Date(Date.UTC(2026, 6, 28, 2, tick++, 0)).toISOString(),
   });
   await store.create(packagePath, projectId);
   await store.registerSource(packagePath, projectId, sourceId, sourceHash);

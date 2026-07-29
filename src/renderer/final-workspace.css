@@ -291,6 +291,147 @@
   font-size: 9px;
 }
 
+.final-delivery-panel {
+  margin: 16px 2px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.final-delivery-panel > header {
+  min-height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.final-delivery-panel h3,
+.final-delivery-panel h4,
+.final-delivery-panel p {
+  margin: 0;
+}
+
+.final-delivery-panel h3 {
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 620;
+}
+
+.final-delivery-panel > header [role="status"] {
+  color: var(--muted);
+  font: 10px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.final-delivery-panel[data-delivery-status="complete"]
+  > header
+  [role="status"] {
+  color: var(--text);
+}
+
+.final-delivery-panel[data-delivery-status="failed"]
+  > header
+  [role="status"] {
+  color: var(--danger);
+}
+
+.final-delivery-result {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 10px;
+}
+
+.final-delivery-result span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font: 9px ui-monospace, "SFMono-Regular", Menlo, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.final-delivery-checklists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.final-delivery-checklists > section {
+  min-width: 0;
+  padding: 14px;
+}
+
+.final-delivery-checklists > section + section {
+  border-left: 1px solid var(--line);
+}
+
+.final-delivery-checklists h4 {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 560;
+  letter-spacing: 0.08em;
+}
+
+.final-delivery-checklists ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 7px 12px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.final-delivery-checklists li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.final-delivery-checklists li > span {
+  width: 15px;
+  height: 15px;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.final-delivery-checklists li[data-check="passed"] {
+  color: var(--text);
+}
+
+.final-delivery-checklists li[data-check="passed"] > span {
+  border-color: var(--text);
+  color: var(--canvas);
+  background: var(--text);
+}
+
+.final-delivery-problem {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 14px;
+  border-left: 2px solid var(--danger);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--danger) 6%, var(--surface));
+  font-size: 10px;
+}
+
+.final-delivery-problem strong {
+  color: var(--text);
+  white-space: nowrap;
+}
+
 .final-render-progress {
   padding: 14px 2px 0;
 }
@@ -352,6 +493,15 @@
   }
 
   .final-timeline-summary {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .final-delivery-checklists {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .final-delivery-checklists > section + section {
     border-top: 1px solid var(--line);
     border-left: 0;
   }

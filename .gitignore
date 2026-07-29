@@ -2,6 +2,7 @@
 node_modules/
 .pnpm-store/
 .vite/
+.native-build/
 dist/
 out/
 release/

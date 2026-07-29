@@ -35,6 +35,7 @@ import {
 import { ProjectBatchAgentRuntimeResolver } from "./main/project-batch-agent-runtime-resolver";
 import { registerProductionEventIpc } from "./main/production-event-ipc";
 import { registerSettingsIpc } from "./main/settings-ipc";
+import { MainDeliverySecretScanner } from "./main/delivery-secret-scanner";
 import { shutdownApplicationServices } from "./main/shutdown-application-services";
 import { SecretStore } from "./settings/secret-store";
 import { desktopChannels } from "./shared/desktop-api";
@@ -160,7 +161,8 @@ void app.whenReady().then(async () => {
       createProductionJimengBrowserImageGenerator({
         applicationSupportDirectory: app.getPath("userData"),
         trustedChromeExecutablePath: await discoverTrustedChromeExecutable()
-      })
+      }),
+    new MainDeliverySecretScanner(secretStore),
   );
   utilityEngine.onProblem((problem) => {
     for (const window of BrowserWindow.getAllWindows()) {

@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+
 const config = {
   // node-pty 1.1.0 ships a Node-API prebuild compatible with Electron 43.
   // Rebuilding would discard that verified artifact and require a compiler at
@@ -6,6 +8,7 @@ const config = {
     onlyModules: []
   },
   packagerConfig: {
+    extraResource: [".native-build/static-comic-safe-delivery-fs"],
     asar: {
       unpack: "**/node_modules/node-pty/prebuilds/**/*"
     },
@@ -22,6 +25,31 @@ const config = {
     executableName: "静态漫工作台",
     appBundleId: "com.staticcomic.studio",
     appCategoryType: "public.app-category.video"
+  },
+  hooks: {
+    async generateAssets() {
+      await new Promise<void>((resolveBuild, rejectBuild) => {
+        const child = spawn(
+          process.execPath,
+          ["scripts/build-safe-delivery-fs.mjs"],
+          { cwd: process.cwd(), stdio: "inherit" },
+        );
+        child.once("error", rejectBuild);
+        child.once("exit", (code, signal) => {
+          if (code === 0) {
+            resolveBuild();
+            return;
+          }
+          rejectBuild(
+            new Error(
+              `Delivery file-system helper build failed (${String(
+                signal ?? code,
+              )}).`,
+            ),
+          );
+        });
+      });
+    },
   },
   makers: [
     {

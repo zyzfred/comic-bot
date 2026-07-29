@@ -53,8 +53,16 @@ import { StoryboardCoordinator } from "../storyboard/storyboard-coordinator";
 import type { BrowserImageGenerator } from "../images/browser-image-generator";
 import { CandidateImageCoordinator } from "./candidate-image-coordinator";
 import { CandidateSelectionCoordinator } from "./candidate-selection-coordinator";
-import type { RenderAdapter } from "../render/render-adapter";
+import type {
+  RenderAdapter,
+  RenderOutputVerifier,
+} from "../render/render-adapter";
 import { RenderCoordinator } from "./render-coordinator";
+import {
+  ProductionEventStore,
+  type PendingProductionEvent,
+} from "../project-store/production-event-store";
+import type { DeliverySecretScanner } from "../shared/delivery-secret-scan";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -66,13 +74,17 @@ export interface CreateProductionEngineOptions {
   bgmAdapter?: BgmAdapter;
   browserImageGenerator?: BrowserImageGenerator;
   renderAdapter?: RenderAdapter;
+  productionEventStore?: ProductionEventStore;
+  deliverySecretScanner?: DeliverySecretScanner;
 }
 
 const scriptAnalysisContractId = "script-analysis/v2";
 const scriptAnalysisContractHash = sha256Text(scriptAnalysisContractId);
 
 class LocalProductionEngine implements ProductionEngine {
-  private readonly eventLog = new ProductionEventLog();
+  private readonly eventLog: ProductionEventLog;
+  private readonly activeDeliveryExecutions = new Map<string, Promise<void>>();
+  private readonly activeDeliveryOperations = new Set<string>();
   private readonly narrationCoordinator: NarrationCoordinator;
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
   private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
@@ -92,7 +104,9 @@ class LocalProductionEngine implements ProductionEngine {
     bgmAdapter?: BgmAdapter,
     browserImageGenerator?: BrowserImageGenerator,
     renderAdapter?: RenderAdapter,
+    productionEventStore = new ProductionEventStore(),
   ) {
+    this.eventLog = new ProductionEventLog(productionEventStore);
     this.narrationCoordinator = new NarrationCoordinator(projectStore, {
       ...(narrationAdapter === undefined ? {} : { adapter: narrationAdapter }),
       ...(narrationPollIntervalMs === undefined
@@ -147,13 +161,26 @@ class LocalProductionEngine implements ProductionEngine {
     let characterDesignInvalidation: CommandReceipt["characterDesignInvalidation"];
     switch (command.type) {
       case "project.create":
-        await this.projectStore.create(command.input);
+        {
+          const created = await this.projectStore.create(command.input);
+          try {
+            await this.eventLog.open(
+              created.packagePath,
+              created.manifest.id,
+            );
+            this.emit("project.created");
+          } catch (error) {
+            await this.projectStore.close().catch(() => undefined);
+            throw error;
+          }
+        }
         break;
       case "project.open":
         {
           let openedByThisCommand = false;
+          let eventLogOpened = false;
           try {
-            await this.projectStore.open(
+            const opened = await this.projectStore.open(
               command.input.packagePath,
               command.input.expectedRuntimeIdentity,
               this.agentRunner === undefined
@@ -161,6 +188,22 @@ class LocalProductionEngine implements ProductionEngine {
                 : (request) => this.agentRunner!.resolve(request),
             );
             openedByThisCommand = true;
+            await this.eventLog.open(opened.packagePath, opened.manifest.id);
+            eventLogOpened = true;
+            this.emit("project.opened");
+            let terminalizedInterruptedDelivery = false;
+            for (const { episodeId, operationId } of
+              this.eventLog.unterminatedDeliveryOperationStarts()) {
+              this.emitDelivery(
+                "episode.delivery.failed",
+                episodeId,
+                operationId,
+              );
+              terminalizedInterruptedDelivery = true;
+            }
+            if (terminalizedInterruptedDelivery) {
+              await this.eventLog.flush();
+            }
             await this.narrationCoordinator.resume();
             await this.episodeTimelineCoordinator.resume();
             await this.candidateImageCoordinator.resume();
@@ -168,6 +211,13 @@ class LocalProductionEngine implements ProductionEngine {
             await this.renderCoordinator.resume();
           } catch (error) {
             if (openedByThisCommand) {
+              if (eventLogOpened) {
+                try {
+                  await this.eventLog.close();
+                } catch {
+                  // Preserve the failure that caused this open to roll back.
+                }
+              }
               try {
                 await this.narrationCoordinator.stop();
               } catch {
@@ -210,6 +260,21 @@ class LocalProductionEngine implements ProductionEngine {
           }
           try {
             await this.renderCoordinator.stop();
+          } catch (error) {
+            if (stopFailure === undefined) {
+              stopFailure = error;
+            }
+          }
+          try {
+            try {
+              await this.projectStore.inspectRuntimeIdentity();
+              this.emit("project.closed");
+            } catch {
+              // A Project that already requires recovery cannot safely
+              // authorize another persisted event. Closing must still release
+              // the event log and writer lock.
+            }
+            await this.eventLog.close();
           } catch (error) {
             if (stopFailure === undefined) {
               stopFailure = error;
@@ -288,6 +353,107 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "episode.render.cancel":
         await this.renderCoordinator.cancel(command.input);
+        break;
+      case "episode.delivery.export":
+        {
+          const operationId = createDeliveryOperationId(command.commandId);
+          const operationKey = deliveryOperationKey(
+            command.input.episodeId,
+            operationId,
+          );
+          const activeExecution =
+            this.activeDeliveryExecutions.get(operationKey);
+          if (activeExecution !== undefined) {
+            await activeExecution;
+            break;
+          }
+          if (
+            this.eventLog.deliveryOperationTerminal(
+              command.input.episodeId,
+              operationId,
+            ) !== null
+          ) {
+            break;
+          }
+          this.activeDeliveryOperations.add(operationKey);
+          const execution = (async () => {
+            try {
+              let terminalizedInterruptedOperation = false;
+              for (const interruptedOperationId of
+                this.eventLog.unterminatedDeliveryOperations(
+                  command.input.episodeId,
+                )) {
+                if (
+                  interruptedOperationId === operationId ||
+                  this.activeDeliveryOperations.has(
+                    deliveryOperationKey(
+                      command.input.episodeId,
+                      interruptedOperationId,
+                    ),
+                  )
+                ) {
+                  continue;
+                }
+                this.emitDelivery(
+                  "episode.delivery.failed",
+                  command.input.episodeId,
+                  interruptedOperationId,
+                );
+                terminalizedInterruptedOperation = true;
+              }
+              if (
+                !this.eventLog.deliveryOperationWasStarted(
+                  command.input.episodeId,
+                  operationId,
+                )
+              ) {
+                this.emitDelivery(
+                  "episode.delivery.started",
+                  command.input.episodeId,
+                  operationId,
+                );
+                await this.eventLog.flush();
+              } else if (terminalizedInterruptedOperation) {
+                await this.eventLog.flush();
+              }
+              const delivery = await this.projectStore.exportEpisodeDelivery(
+                command.input,
+              );
+              if (delivery.bundleId === null) {
+                throw new ProductionProblem(
+                  "delivery.state_failed",
+                  "素材包已生成，但完成状态无效。请重新打开项目后再试。",
+                  { retryable: true },
+                );
+              }
+              this.emitDelivery(
+                "episode.delivery.completed",
+                command.input.episodeId,
+                operationId,
+                delivery.bundleId,
+              );
+              await this.eventLog.flush();
+            } catch (error) {
+              this.emitDelivery(
+                "episode.delivery.failed",
+                command.input.episodeId,
+                operationId,
+              );
+              await this.eventLog.flush();
+              throw error;
+            } finally {
+              this.activeDeliveryOperations.delete(operationKey);
+            }
+          })();
+          this.activeDeliveryExecutions.set(operationKey, execution);
+          try {
+            await execution;
+          } finally {
+            if (this.activeDeliveryExecutions.get(operationKey) === execution) {
+              this.activeDeliveryExecutions.delete(operationKey);
+            }
+          }
+        }
         break;
       case "source.import":
         {
@@ -401,6 +567,9 @@ class LocalProductionEngine implements ProductionEngine {
         return assertNever(command);
     }
 
+    if (command.type !== "project.close") {
+      await this.eventLog.flush();
+    }
     return {
       commandId: command.commandId,
       status: "accepted",
@@ -487,6 +656,72 @@ class LocalProductionEngine implements ProductionEngine {
           query.input.episodeId,
           query.input.kind,
         ) as Promise<QueryResult<Q>>;
+      case "episode.delivery": {
+        const delivery = await this.projectStore.inspectEpisodeDelivery(
+          query.input.episodeId,
+        );
+        const recoveryOperationId =
+          delivery.status === "complete" && delivery.bundleId !== null
+            ? this.eventLog.findDeliveryRecoveryOperation(
+                query.input.episodeId,
+                delivery.bundleId,
+              )
+            : null;
+        if (recoveryOperationId !== null && delivery.bundleId !== null) {
+          this.emitDelivery(
+            "episode.delivery.recovered",
+            query.input.episodeId,
+            recoveryOperationId,
+            delivery.bundleId,
+          );
+          await this.eventLog.flush();
+        }
+        if (delivery.status !== "complete") {
+          let emittedFailure = false;
+          for (const operationId of
+            this.eventLog.unterminatedDeliveryOperations(
+              query.input.episodeId,
+            )) {
+            if (
+              this.activeDeliveryOperations.has(
+                deliveryOperationKey(query.input.episodeId, operationId),
+              )
+            ) {
+              continue;
+            }
+            this.emitDelivery(
+              "episode.delivery.failed",
+              query.input.episodeId,
+              operationId,
+            );
+            emittedFailure = true;
+          }
+          if (delivery.status === "failed" && delivery.problem !== null) {
+            const validationOperationId =
+              createDeliveryValidationOperationId(
+                query.input.episodeId,
+                delivery.projectRevision,
+                delivery.timelineRevision,
+                delivery.problem.code,
+              );
+            if (
+              this.eventLog.deliveryOperationTerminal(
+                query.input.episodeId,
+                validationOperationId,
+              ) === null
+            ) {
+              this.emitDelivery(
+                "episode.delivery.failed",
+                query.input.episodeId,
+                validationOperationId,
+              );
+              emittedFailure = true;
+            }
+          }
+          if (emittedFailure) await this.eventLog.flush();
+        }
+        return delivery as QueryResult<Q>;
+      }
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<
           QueryResult<Q>
@@ -1037,13 +1272,43 @@ class LocalProductionEngine implements ProductionEngine {
       ...(sourceId === undefined ? {} : { sourceId }),
     });
   }
+
+  private emitDelivery(
+    type: string,
+    episodeId: string,
+    operationId: string,
+    deliveryId?: string,
+  ): void {
+    const projectId = this.projectStore.inspect().manifest.id;
+    this.eventLog.emit({
+      type,
+      projectId,
+      episodeId,
+      operationId,
+      occurredAt: new Date().toISOString(),
+      ...(deliveryId === undefined ? {} : { deliveryId }),
+    });
+  }
 }
 
 export function createProductionEngine(
   options: CreateProductionEngineOptions = {},
 ): ProductionEngine {
+  const deliveryVideoVerifier: RenderOutputVerifier | undefined =
+    options.renderAdapter?.verifyOutput === undefined
+      ? undefined
+      : {
+          verifyOutput: (request, signal) =>
+            options.renderAdapter!.verifyOutput!(request, signal),
+        };
   return new LocalProductionEngine(
-    options.projectStore ?? new ProjectStore(),
+    options.projectStore ??
+      new ProjectStore(
+        {},
+        undefined,
+        options.deliverySecretScanner,
+        deliveryVideoVerifier,
+      ),
     options.agentRunner,
     options.narrationAdapter,
     options.narrationPollIntervalMs,
@@ -1052,6 +1317,7 @@ export function createProductionEngine(
     options.bgmAdapter,
     options.browserImageGenerator,
     options.renderAdapter,
+    options.productionEventStore,
   );
 }
 
@@ -1151,6 +1417,34 @@ function aggregateSourceAnalysisStatuses(
 
 function sha256Text(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function createDeliveryOperationId(commandId: string): string {
+  return `operation_${sha256Text(`delivery-operation\0${commandId}`)}`;
+}
+
+function createDeliveryValidationOperationId(
+  episodeId: string,
+  projectRevision: string,
+  timelineRevision: number,
+  problemCode: string,
+): string {
+  return `operation_${sha256Text(
+    `delivery-validation\0${episodeId}\0${projectRevision}\0${timelineRevision}\0${problemCode}`,
+  )}`;
+}
+
+function createLegacyDeliveryRecoveryOperationId(
+  episodeId: string,
+  deliveryId: string,
+): string {
+  return `operation_${sha256Text(
+    `delivery-recovery\0${episodeId}\0${deliveryId}`,
+  )}`;
+}
+
+function deliveryOperationKey(episodeId: string, operationId: string): string {
+  return `${episodeId}:${operationId}`;
 }
 
 function terminalTimestamp(startedAt: string): string {
@@ -1295,22 +1589,49 @@ function analysisProductionProblem(error: unknown): ProductionProblem {
   );
 }
 
-interface PendingProductionEvent extends Omit<ProductionEvent, "cursor"> {}
-
 class ProductionEventLog {
   private readonly history: ProductionEvent[] = [];
   private readonly subscriptions = new Set<ProductionEventSubscription>();
+  private readonly latestDeliveryStarted = new Map<
+    string,
+    { cursor: number; operationId: string | null }
+  >();
+  private readonly positiveDeliveryTerminalCursors = new Map<string, number>();
+  private readonly deliveryTerminals = new Map<
+    string,
+    "completed" | "failed" | "recovered"
+  >();
+  private readonly deliveryStarts = new Map<
+    string,
+    { cursor: number; episodeId: string; operationId: string }
+  >();
+  private packagePath: string | null = null;
   cursor = 0;
 
-  emit(event: PendingProductionEvent): void {
-    const sequenced: ProductionEvent = {
-      ...event,
-      cursor: (this.cursor += 1),
-    };
-    this.history.push(sequenced);
-    if (this.history.length > 4_096) {
-      this.history.shift();
+  constructor(private readonly store: ProductionEventStore) {}
+
+  async open(packagePath: string, projectId: string): Promise<void> {
+    const snapshot = await this.store.open(packagePath, projectId);
+    this.packagePath = packagePath;
+    this.cursor = snapshot.cursor;
+    this.latestDeliveryStarted.clear();
+    this.positiveDeliveryTerminalCursors.clear();
+    this.deliveryTerminals.clear();
+    this.deliveryStarts.clear();
+    for (const event of snapshot.events) {
+      this.rememberDeliveryLifecycle(event);
     }
+    this.history.splice(0, this.history.length, ...snapshot.events);
+  }
+
+  emit(event: PendingProductionEvent): void {
+    const sequenced: ProductionEvent =
+      this.packagePath === null
+        ? { ...event, cursor: (this.cursor += 1) }
+        : this.store.append(this.packagePath, event);
+    this.cursor = sequenced.cursor;
+    this.rememberDeliveryLifecycle(sequenced);
+    this.history.push(sequenced);
     for (const subscription of this.subscriptions) {
       subscription.pushIfMatches(sequenced);
     }
@@ -1325,6 +1646,134 @@ class ProductionEventLog {
     }
     this.subscriptions.add(subscription);
     return subscription;
+  }
+
+  findDeliveryRecoveryOperation(
+    episodeId: string,
+    deliveryId: string,
+  ): string | null {
+    const latestStarted = this.latestDeliveryStarted.get(episodeId);
+    if (latestStarted === undefined) {
+      return null;
+    }
+    const operationId =
+      latestStarted.operationId ??
+      createLegacyDeliveryRecoveryOperationId(episodeId, deliveryId);
+    const positiveTerminalCursor = this.positiveDeliveryTerminalCursors.get(
+      deliveryOperationKey(episodeId, operationId),
+    );
+    return positiveTerminalCursor !== undefined &&
+      positiveTerminalCursor > latestStarted.cursor
+      ? null
+      : operationId;
+  }
+
+  deliveryOperationWasStarted(episodeId: string, operationId: string): boolean {
+    return this.deliveryStarts.has(deliveryOperationKey(episodeId, operationId));
+  }
+
+  unterminatedDeliveryOperations(episodeId: string): string[] {
+    return [...this.deliveryStarts.values()]
+      .filter(
+        (started) =>
+          started.episodeId === episodeId &&
+          !this.deliveryTerminals.has(
+            deliveryOperationKey(episodeId, started.operationId),
+          ),
+      )
+      .sort((left, right) => left.cursor - right.cursor)
+      .map(({ operationId }) => operationId);
+  }
+
+  unterminatedDeliveryOperationStarts(): Array<{
+    episodeId: string;
+    operationId: string;
+  }> {
+    return [...this.deliveryStarts.values()]
+      .filter(
+        ({ episodeId, operationId }) =>
+          !this.deliveryTerminals.has(
+            deliveryOperationKey(episodeId, operationId),
+          ),
+      )
+      .sort((left, right) => left.cursor - right.cursor)
+      .map(({ episodeId, operationId }) => ({ episodeId, operationId }));
+  }
+
+  deliveryOperationTerminal(
+    episodeId: string,
+    operationId: string,
+  ): "completed" | "failed" | "recovered" | null {
+    return (
+      this.deliveryTerminals.get(
+        deliveryOperationKey(episodeId, operationId),
+      ) ?? null
+    );
+  }
+
+  async flush(): Promise<void> {
+    if (this.packagePath !== null) {
+      await this.store.flush(this.packagePath);
+    }
+  }
+
+  async close(): Promise<void> {
+    const packagePath = this.packagePath;
+    if (packagePath === null) return;
+    this.packagePath = null;
+    await this.store.close(packagePath);
+  }
+
+  private rememberDeliveryLifecycle(event: Readonly<ProductionEvent>): void {
+    if (
+      event.type === "episode.delivery.started" &&
+      event.episodeId !== undefined
+    ) {
+      this.latestDeliveryStarted.set(
+        event.episodeId,
+        { cursor: event.cursor, operationId: event.operationId ?? null },
+      );
+      if (event.operationId !== undefined) {
+        this.deliveryStarts.set(
+          deliveryOperationKey(event.episodeId, event.operationId),
+          {
+            cursor: event.cursor,
+            episodeId: event.episodeId,
+            operationId: event.operationId,
+          },
+        );
+      }
+    }
+    if (
+      (event.type === "episode.delivery.completed" ||
+        event.type === "episode.delivery.recovered" ||
+        event.type === "episode.delivery.failed") &&
+      event.episodeId !== undefined
+    ) {
+      const operationId =
+        event.operationId ??
+        (event.deliveryId === undefined
+          ? null
+          : createLegacyDeliveryRecoveryOperationId(
+              event.episodeId,
+              event.deliveryId,
+            ));
+      if (operationId !== null) {
+        this.deliveryTerminals.set(
+          deliveryOperationKey(event.episodeId, operationId),
+          event.type === "episode.delivery.completed"
+            ? "completed"
+            : event.type === "episode.delivery.recovered"
+              ? "recovered"
+              : "failed",
+        );
+        if (event.type === "episode.delivery.failed") return;
+        this.positiveDeliveryTerminalCursors.set(
+          deliveryOperationKey(event.episodeId, operationId),
+          event.cursor,
+        );
+      }
+    }
   }
 }
 

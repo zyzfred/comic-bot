@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 
 import {
   FinalWorkspace,
+  deliveryProblemPresentation,
   finalProblemPresentation,
   type FinalWorkspaceProps,
   type FinalWorkspaceSnapshot,
@@ -34,11 +35,17 @@ function renderFinalWorkspace(
       videoUrl: null,
       videoKind: null,
       safeAreaEnabled: true,
+      delivery: null,
+      deliveryLoading: false,
+      deliveryProblemCode: null,
+      deliveryProblemRetryable: null,
       onGeneratePreview: vi.fn(),
       onRenderFinal: vi.fn(),
       onCancel: vi.fn(),
       onRetry: vi.fn(),
       onReload: vi.fn(),
+      onExportDelivery: vi.fn(),
+      onReloadDelivery: vi.fn(),
       onToggleSafeArea: vi.fn(),
       ...overrides,
     }),
@@ -217,6 +224,210 @@ test("已完成 authority 只展示下一步动作，避免重复提交同输入
   expect(previewMarkup).not.toContain(">生成预览<");
   expect(finalMarkup).not.toContain(">生成预览<");
   expect(finalMarkup).not.toContain(">渲染成片<");
+});
+
+test("成片完成后展示素材包动作、完成清单与五项验证", () => {
+  const bundleId = `delivery_${"d".repeat(64)}`;
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 8,
+      totalShotCount: 8,
+      timeline: {
+        durationFrames: 9_000,
+        fps: 30,
+        width: 1_440,
+        height: 2_560,
+        shotCount: 8,
+        subtitleCount: 32,
+      },
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 9_000,
+        width: 1_440,
+        height: 2_560,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+    delivery: {
+      projectRevision: "a".repeat(64),
+      timelineRevision: 7,
+      episodeId: "episode_fixture",
+      status: "complete",
+      bundleId,
+      bundleName: `第 1 集.${bundleId.slice(0, 21)}.staticcomic-delivery`,
+      fileCount: 18,
+      totalBytes: 12_345,
+      verification: {
+        schemasValid: true,
+        filesPresent: true,
+        videoPlayable: true,
+        videoPropertiesMatch: true,
+        secretsScanPassed: true,
+      },
+      warning: {
+        code: "delivery.manual_padding_required",
+        frames: 45,
+        seconds: 1.5,
+        blocking: false,
+      },
+      problem: null,
+    },
+  });
+
+  expect(markup).toContain(">导出素材包<");
+  expect(markup).toContain("交付素材包");
+  expect(markup).toContain("已导出 18 个文件");
+  expect(markup).toContain("成片与旁白");
+  expect(markup).toContain("音乐与节拍");
+  expect(markup).toContain("Timeline 与字幕");
+  expect(markup).toContain("生图记录");
+  expect(markup).toContain("生产记录");
+  for (const verification of [
+    "Schema 校验通过",
+    "文件齐全",
+    "视频可播放",
+    "成片参数一致",
+    "密钥扫描通过",
+  ]) {
+    expect(markup).toContain(verification);
+  }
+  expect(markup).toContain("需人工补足 1.5 秒");
+  expect(markup).toContain('data-blocking="false"');
+  expect(markup).not.toContain("packagePath");
+  expect(markup).not.toContain("/Users/");
+});
+
+test("交付警告以秒和帧保留 Manual Padding 的精确缺口", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 1,
+      totalShotCount: 1,
+      timeline: {
+        durationFrames: 8_999,
+        fps: 30,
+        width: 1_440,
+        height: 2_560,
+        shotCount: 1,
+        subtitleCount: 1,
+      },
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 8_999,
+        width: 1_440,
+        height: 2_560,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+    delivery: {
+      projectRevision: "a".repeat(64),
+      timelineRevision: 7,
+      episodeId: "episode_fixture",
+      status: "ready",
+      bundleId: null,
+      bundleName: null,
+      fileCount: 0,
+      totalBytes: 0,
+      verification: null,
+      warning: {
+        code: "delivery.manual_padding_required",
+        frames: 1,
+        seconds: 1 / 30,
+        blocking: false,
+      },
+      problem: null,
+    },
+  });
+
+  expect(markup).toContain("需人工补足 0.03 秒（1 帧）");
+  expect(markup).toContain('data-blocking="false"');
+});
+
+test("导出失败只显示中文恢复行动，不显示问题码或工程路径", () => {
+  const retryable = deliveryProblemPresentation(
+    "delivery.secret_scan_failed",
+    true,
+  );
+  const changed = deliveryProblemPresentation(
+    "delivery.authority_changed",
+    true,
+  );
+  const workspace = deliveryProblemPresentation(
+    "delivery.workspace_failed",
+    true,
+  );
+  const invalidBundle = deliveryProblemPresentation(
+    "delivery.bundle_invalid",
+    false,
+  );
+
+  expect(retryable).toEqual({
+    title: "无法导出素材包",
+    body: "请确认成片仍然有效，然后再试一次。",
+    action: "retry",
+    actionLabel: "再试一次",
+  });
+  expect(changed).toEqual({
+    title: "素材包需要更新",
+    body: "成片或项目内容已变化。重新载入后再导出。",
+    action: "reload",
+    actionLabel: "重新载入",
+  });
+  expect(workspace).toEqual({
+    title: "无法读取素材包状态",
+    body: "请重新载入。若问题仍然存在，请重新启动应用。",
+    action: "reload",
+    actionLabel: "重新载入",
+  });
+  expect(invalidBundle.action).toBe("reload");
+  expect(invalidBundle.actionLabel).toBe("重新载入");
+  expect(
+    JSON.stringify({ retryable, changed, workspace, invalidBundle }),
+  ).not.toMatch(
+    /delivery\.|packagePath|\/Users\//u,
+  );
+});
+
+test("读取交付状态与真正导出使用不同的进度文案", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 1,
+      totalShotCount: 1,
+      timeline: null,
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 9_000,
+        width: 1_440,
+        height: 2_560,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+    delivery: null,
+    deliveryLoading: true,
+  });
+
+  expect(markup).toContain("正在准备素材包…");
+  expect(markup).not.toContain("正在导出…");
 });
 
 test("稳定渲染问题码映射到最短的中文恢复行动", () => {

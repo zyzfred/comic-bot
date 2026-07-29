@@ -246,11 +246,17 @@ function ActiveFinalWorkspaceStage({
       videoUrl={finalWorkspace.videoUrl}
       videoKind={finalWorkspace.videoKind}
       safeAreaEnabled={finalWorkspace.safeAreaEnabled}
+      delivery={finalWorkspace.delivery}
+      deliveryLoading={finalWorkspace.deliveryLoading}
+      deliveryProblemCode={finalWorkspace.deliveryProblemCode}
+      deliveryProblemRetryable={finalWorkspace.deliveryProblemRetryable}
       onGeneratePreview={() => void finalWorkspace.generatePreview()}
       onRenderFinal={() => void finalWorkspace.renderFinal()}
       onCancel={() => void finalWorkspace.cancel()}
       onRetry={() => void finalWorkspace.retry()}
       onReload={() => void finalWorkspace.reload()}
+      onExportDelivery={() => void finalWorkspace.exportDelivery()}
+      onReloadDelivery={() => void finalWorkspace.reloadDelivery()}
       onToggleSafeArea={finalWorkspace.toggleSafeArea}
     />
   );

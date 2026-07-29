@@ -45,7 +45,7 @@ interface EncryptedSecretDocument {
 
 export class SecretStore {
   // Only ciphertext is retained between calls. Plaintext exists solely while a
-  // caller submits or resolves one slot for an invocation.
+  // caller submits or resolves a point-in-time snapshot for an invocation.
   private readonly slots = new Map<BuiltInSecretSlotId, string>();
   private loaded = false;
   private operationQueue: Promise<void> = Promise.resolve();
@@ -132,6 +132,43 @@ export class SecretStore {
           await this.reEncryptSlot(slotId, ciphertextBase64, plaintext);
         }
         return plaintext;
+      } catch (error) {
+        throw asSecretProblem("secret.protection_failed", error);
+      }
+    });
+  }
+
+  resolveConfiguredSecrets(): Promise<string[]> {
+    return this.exclusive(async () => {
+      await this.load();
+      if (this.slots.size === 0) {
+        return [];
+      }
+      await this.assertProtectionAvailable();
+      const plaintexts: string[] = [];
+      try {
+        for (const [slotId, ciphertextBase64] of [...this.slots.entries()].sort(
+          ([left], [right]) => left.localeCompare(right)
+        )) {
+          const decrypted = await this.options.protection.decryptString(
+            Buffer.from(ciphertextBase64, "base64")
+          );
+          const plaintext = decrypted.value;
+          if (
+            plaintext.length === 0 ||
+            plaintext.length > maximumSecretLength
+          ) {
+            throw new SecretProblem(
+              "secret.store_invalid",
+              "The decrypted secret value is invalid."
+            );
+          }
+          if (decrypted.shouldReEncrypt) {
+            await this.reEncryptSlot(slotId, ciphertextBase64, plaintext);
+          }
+          plaintexts.push(plaintext);
+        }
+        return plaintexts;
       } catch (error) {
         throw asSecretProblem("secret.protection_failed", error);
       }

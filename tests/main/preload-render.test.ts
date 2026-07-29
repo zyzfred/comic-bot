@@ -64,3 +64,30 @@ test("the preload exposes provider-neutral Episode render and opaque video chann
     [desktopChannels.episodeRenderVideoRelease, release],
   ]);
 });
+
+test("the preload exposes path-free Delivery query and export channels", async () => {
+  const api = electronBoundary.exposeInMainWorld.mock.calls[0]?.[1] as
+    | StaticComicDesktopApi
+    | undefined;
+  expect(api).toBeDefined();
+  electronBoundary.invoke.mockClear();
+  const episode = { episodeId: "episode_fixture_001" };
+  const exportRequest = {
+    ...episode,
+    expectedProjectRevision: "a".repeat(64),
+    expectedTimelineRevision: 2,
+    expectedFinalVideoSha256: "b".repeat(64),
+  };
+
+  await api!.getEpisodeDelivery(episode);
+  await api!.exportEpisodeDelivery(exportRequest);
+
+  expect(electronBoundary.invoke.mock.calls).toEqual([
+    [desktopChannels.episodeDelivery, episode],
+    [desktopChannels.episodeDeliveryExport, exportRequest],
+  ]);
+  expect(JSON.stringify(exportRequest)).not.toContain("packagePath");
+  expect(JSON.stringify(exportRequest)).not.toContain(
+    "expectedRenderManifestRevision",
+  );
+});

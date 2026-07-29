@@ -2,51 +2,168 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://staticcomic.local/schemas/delivery-manifest.schema.json",
   "title": "Delivery Bundle Manifest",
+  "$comment": "bundleId binds projectId, episodeId, and the SHA-256 values of the singleton final_timeline, render_manifest, and final_video files together with this canonical contract hash.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "projectId", "episodeId", "createdAt", "primaryAspectRatio", "fps", "files", "warnings", "verification"],
+  "required": [
+    "schemaVersion",
+    "bundleId",
+    "projectId",
+    "episodeId",
+    "createdAt",
+    "primaryAspectRatio",
+    "width",
+    "height",
+    "fps",
+    "durationFrames",
+    "files",
+    "warnings",
+    "verification"
+  ],
   "properties": {
     "schemaVersion": { "const": 1 },
-    "projectId": { "type": "string", "pattern": "^project_" },
-    "episodeId": { "type": "string", "pattern": "^episode_" },
+    "bundleId": {
+      "type": "string",
+      "pattern": "^delivery_[a-f0-9]{64}$"
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^project_[a-z0-9][a-z0-9_-]{0,127}$"
+    },
+    "episodeId": {
+      "type": "string",
+      "pattern": "^episode_[a-z0-9][a-z0-9_-]{0,127}$"
+    },
     "createdAt": { "type": "string", "format": "date-time" },
     "primaryAspectRatio": { "enum": ["9:16", "16:9"] },
+    "width": { "enum": [1440, 2560] },
+    "height": { "enum": [1440, 2560] },
     "fps": { "const": 30 },
-    "durationFrames": { "type": "integer", "minimum": 1 },
+    "durationFrames": { "type": "integer", "minimum": 1, "maximum": 1296000 },
     "files": {
       "type": "array",
       "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["role", "relativePath", "sha256", "mediaType", "bytes"],
-        "properties": {
-          "role": { "enum": ["final_video", "preview_video", "narration", "bgm_mix", "srt", "timeline", "prompt_manifest", "candidate_image", "selected_image", "agent_run", "production_log", "other"] },
-          "relativePath": { "type": "string", "minLength": 1 },
-          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "mediaType": { "type": "string" },
-          "bytes": { "type": "integer", "minimum": 0 }
-        }
-      }
+      "maxItems": 100000,
+      "items": { "$ref": "#/$defs/file" }
     },
     "warnings": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["code", "messageKey", "blocking"],
-        "properties": {
-          "code": { "enum": ["manual_padding_required", "missing_optional_candidate", "provider_warning", "other"] },
-          "messageKey": { "type": "string" },
-          "blocking": { "type": "boolean" },
-          "valueFrames": { "type": "integer", "minimum": 0 }
-        }
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/warning" }
+    },
+    "verification": { "$ref": "#/$defs/verification" }
+  },
+  "$defs": {
+    "fileRole": {
+      "enum": [
+        "final_video",
+        "preview_video",
+        "project_manifest",
+        "source_script",
+        "script_analysis",
+        "narration_master",
+        "narration_audio",
+        "narration_timestamps",
+        "pronunciation_lexicon",
+        "episode",
+        "bgm_track",
+        "beat_map",
+        "bgm_mix",
+        "srt",
+        "base_timeline",
+        "final_timeline",
+        "character_designs",
+        "local_reference",
+        "storyboard",
+        "prompt_manifest",
+        "candidate_manifest",
+        "candidate_image",
+        "selection_manifest",
+        "selected_image",
+        "render_manifest",
+        "agent_profile",
+        "agent_skill",
+        "agent_run",
+        "agent_event",
+        "agent_output",
+        "dag_snapshot",
+        "production_log",
+        "delivery_checklist"
+      ]
+    },
+    "portableRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?!/)(?![A-Za-z]:/)(?!.*\\\\)(?!.*//)(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))[^/\\u0000-\\u001f\\u007f]+(?:/[^/\\u0000-\\u001f\\u007f]+)*$"
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "relativePath", "sha256", "mediaType", "bytes"],
+      "properties": {
+        "role": { "$ref": "#/$defs/fileRole" },
+        "relativePath": { "$ref": "#/$defs/portableRelativePath" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "mediaType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 127,
+          "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*(?:; ?[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$"
+        },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 137438953472 }
       }
+    },
+    "warning": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "messageKey", "blocking", "valueFrames"],
+          "properties": {
+            "code": { "const": "manual_padding_required" },
+            "messageKey": { "const": "delivery.warning.manualPadding" },
+            "blocking": { "const": false },
+            "valueFrames": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1296000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "messageKey", "blocking"],
+          "properties": {
+            "code": { "const": "missing_optional_candidate" },
+            "messageKey": { "const": "delivery.warning.missingOptionalCandidate" },
+            "blocking": { "const": false }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "messageKey", "blocking"],
+          "properties": {
+            "code": { "const": "provider_warning" },
+            "messageKey": { "const": "delivery.warning.provider" },
+            "blocking": { "const": false }
+          }
+        }
+      ]
     },
     "verification": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schemasValid", "filesPresent", "videoPlayable", "videoPropertiesMatch", "secretsScanPassed"],
+      "required": [
+        "schemasValid",
+        "filesPresent",
+        "videoPlayable",
+        "videoPropertiesMatch",
+        "secretsScanPassed",
+        "checkedAt"
+      ],
       "properties": {
         "schemasValid": { "type": "boolean" },
         "filesPresent": { "type": "boolean" },

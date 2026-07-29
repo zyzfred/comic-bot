@@ -2,6 +2,7 @@ import {
   RenderAdapterProblem,
   type RenderAdapter,
   type RenderOutput,
+  type RenderOutputVerificationRequest,
   type RenderRequest,
 } from "./render-adapter";
 
@@ -43,6 +44,19 @@ export class RefreshableRenderAdapter implements RenderAdapter {
       );
     }
     return adapter.render(request, signal);
+  }
+
+  verifyOutput(
+    request: Readonly<RenderOutputVerificationRequest>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const adapter = this.#current;
+    if (adapter?.verifyOutput === undefined) {
+      return Promise.reject(
+        new RenderAdapterProblem("render.tools_missing", true),
+      );
+    }
+    return adapter.verifyOutput(request, signal);
   }
 
   cancel(): void {

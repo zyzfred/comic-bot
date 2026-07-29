@@ -303,7 +303,10 @@ Verification state:
 - video playback authorization is requested only while the Final stage is visible and is released when the user leaves it;
 - initial workspace read failure hides generation actions and offers only `重新载入`;
 - missing local video tools offer `再试一次`; that action re-runs tool discovery and the same render target without restarting the application;
-- Delivery Bundle checklist.
+- after a final render completes, show `导出素材包`; opening or leaving the Final stage never starts export by itself;
+- the Delivery Bundle panel shows `尚未就绪`、`可以导出`、`正在导出…`、`已导出`或可恢复失败状态, plus a five-group content checklist and exactly five verification results: Schema, file presence, video playback, output properties, and secret scan;
+- completed Delivery UI may show the safe bundle name, file count, and total size, but never a Project or bundle filesystem path, raw exception, secret, cookie, or browser session detail;
+- a Delivery Manual Padding warning remains non-blocking and reports both seconds and the exact frame count.
 
 Local preview and final rendering never ask for JiMeng login. Browser authentication appears only when Candidate generation needs the dedicated JiMeng session: the app checks readiness, opens the dedicated browser for login or verification, and resumes after the user confirms completion. Cookies and credentials remain browser-owned and never appear in Project state or Final-stage requests.
 

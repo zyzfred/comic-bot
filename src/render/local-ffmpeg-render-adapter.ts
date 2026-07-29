@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { constants as fileSystemConstants, type BigIntStats } from "node:fs";
+import {
+  constants as fileSystemConstants,
+  fstatSync,
+  type BigIntStats,
+} from "node:fs";
 import {
   access,
   link,
@@ -26,6 +30,7 @@ import {
   type RenderMotion,
   type RenderNormalizedCrop,
   type RenderOutput,
+  type RenderOutputVerificationRequest,
   type RenderRequest,
   type RenderShotInput,
 } from "./render-adapter";
@@ -175,6 +180,33 @@ export class LocalFfmpegRenderAdapter implements RenderAdapter {
 
   cancel(): void {
     this.#lifetimeController.abort();
+  }
+
+  async verifyOutput(
+    request: Readonly<RenderOutputVerificationRequest>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const operationSignal = this.#operationSignal(signal);
+    try {
+      operationSignal.throwIfAborted();
+      validateOutputVerificationRequest(request);
+      const before = inspectOpenRenderFile(request.fileDescriptor);
+      const probe = await this.#probeOpenedFile(
+        request.fileDescriptor,
+        true,
+        operationSignal,
+      );
+      const after = inspectOpenRenderFile(request.fileDescriptor);
+      if (
+        !sameFileIdentity(before, after) ||
+        !sameFileSnapshot(before, after)
+      ) {
+        throw new RenderAdapterProblem("render.output_invalid", false);
+      }
+      assertFinalMetadata(probe, request, false);
+    } catch (error) {
+      throw mapRenderProblem(error, operationSignal);
+    }
   }
 
   async render(
@@ -595,39 +627,42 @@ export class LocalFfmpegRenderAdapter implements RenderAdapter {
   async #assertFinalMetadata(
     root: string,
     relativePath: string,
-    request: RenderRequest,
+    request: Readonly<
+      Pick<
+        RenderOutputVerificationRequest,
+        "width" | "height" | "fps" | "durationFrames"
+      >
+    >,
     signal: AbortSignal,
   ): Promise<void> {
     const probe = await this.#probe(root, relativePath, true, signal);
-    const videos = probe.streams.filter(({ codec_type }) => codec_type === "video");
-    const audios = probe.streams.filter(({ codec_type }) => codec_type === "audio");
-    const subtitles = probe.streams.filter(
-      ({ codec_type }) => codec_type === "subtitle",
-    );
-    if (
-      probe.streams.length !== 3 ||
-      videos.length !== 1 ||
-      audios.length !== 1 ||
-      subtitles.length !== 1
-    ) {
-      throw new RenderAdapterProblem("render.output_invalid", false);
-    }
-    assertVideoStream(
-      videos[0],
-      request.width,
-      request.height,
-      request.fps,
-      request.durationFrames,
-    );
-    if (
-      audios[0]?.codec_name !== "aac" ||
-      parsePositiveInteger(audios[0].sample_rate) !== 48_000 ||
-      parsePositiveInteger(audios[0].channels) !== 2 ||
-      subtitles[0]?.codec_name !== "mov_text"
-    ) {
-      throw new RenderAdapterProblem("render.output_invalid", false);
-    }
-    assertFormatDuration(probe, request.durationFrames, request.fps);
+    assertFinalMetadata(probe, request, true);
+  }
+
+  async #probeOpenedFile(
+    fileDescriptor: number,
+    countFrames: boolean,
+    signal: AbortSignal,
+  ): Promise<ProbeDocument> {
+    const output = await runSuccessfulProcess({
+      executable: this.#tools.ffprobePath,
+      args: [
+        "-v",
+        "error",
+        ...(countFrames ? ["-count_frames"] : []),
+        "-show_entries",
+        "stream=codec_name,codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,nb_read_frames,duration,duration_ts,time_base,sample_rate,channels:format=format_name,duration,size",
+        "-of",
+        "json",
+        "pipe:3",
+      ],
+      environment: this.#environment,
+      timeoutMs: this.#operationTimeoutMs,
+      outputLimitBytes: processOutputLimitBytes,
+      signal,
+      inheritedFileDescriptor: fileDescriptor,
+    });
+    return parseProbeDocument(output);
   }
 
   async #probe(
@@ -672,6 +707,52 @@ export class LocalFfmpegRenderAdapter implements RenderAdapter {
       signal,
     });
   }
+}
+
+function assertFinalMetadata(
+  probe: ProbeDocument,
+  request: Readonly<
+    Pick<
+      RenderOutputVerificationRequest,
+      "width" | "height" | "fps" | "durationFrames"
+    >
+  >,
+  requireReportedFileSize: boolean,
+): void {
+  const videos = probe.streams.filter(({ codec_type }) => codec_type === "video");
+  const audios = probe.streams.filter(({ codec_type }) => codec_type === "audio");
+  const subtitles = probe.streams.filter(
+    ({ codec_type }) => codec_type === "subtitle",
+  );
+  if (
+    probe.streams.length !== 3 ||
+    videos.length !== 1 ||
+    audios.length !== 1 ||
+    subtitles.length !== 1
+  ) {
+    throw new RenderAdapterProblem("render.output_invalid", false);
+  }
+  assertVideoStream(
+    videos[0],
+    request.width,
+    request.height,
+    request.fps,
+    request.durationFrames,
+  );
+  if (
+    audios[0]?.codec_name !== "aac" ||
+    parsePositiveInteger(audios[0].sample_rate) !== 48_000 ||
+    parsePositiveInteger(audios[0].channels) !== 2 ||
+    subtitles[0]?.codec_name !== "mov_text"
+  ) {
+    throw new RenderAdapterProblem("render.output_invalid", false);
+  }
+  assertFormatDuration(
+    probe,
+    request.durationFrames,
+    request.fps,
+    requireReportedFileSize,
+  );
 }
 
 function validateRenderRequest(request: RenderRequest): void {
@@ -746,6 +827,24 @@ function validateRenderRequest(request: RenderRequest): void {
     }
     validatePortableRelativePath(artifact.relativePath);
     reusableIdentities.add(artifact.inputIdentity);
+  }
+}
+
+function validateOutputVerificationRequest(
+  request: Readonly<RenderOutputVerificationRequest>,
+): void {
+  const dimensionsAreValid =
+    (request.width === 2_560 && request.height === 1_440) ||
+    (request.width === 1_440 && request.height === 2_560);
+  if (
+    !Number.isSafeInteger(request.fileDescriptor) ||
+    request.fileDescriptor < 0 ||
+    !dimensionsAreValid ||
+    request.fps !== 30 ||
+    !Number.isSafeInteger(request.durationFrames) ||
+    request.durationFrames <= 0
+  ) {
+    throw new RenderAdapterProblem("render.request_invalid", false);
   }
 }
 
@@ -1215,6 +1314,27 @@ function sameFileSnapshot(left: BigIntStats, right: BigIntStats): boolean {
   );
 }
 
+function inspectOpenRenderFile(fileDescriptor: number): BigIntStats {
+  try {
+    const metadata = fstatSync(fileDescriptor, { bigint: true });
+    if (
+      !metadata.isFile() ||
+      metadata.size < 1n ||
+      metadata.size > BigInt(maximumRenderedBytes)
+    ) {
+      throw new RenderAdapterProblem("render.output_invalid", false);
+    }
+    return metadata;
+  } catch (error) {
+    if (error instanceof RenderAdapterProblem) {
+      throw error;
+    }
+    throw new RenderAdapterProblem("render.output_invalid", false, {
+      cause: error,
+    });
+  }
+}
+
 function parseProbeDocument(output: string): ProbeDocument {
   let value: unknown;
   try {
@@ -1272,6 +1392,7 @@ function assertFormatDuration(
   probe: ProbeDocument,
   durationFrames: number,
   fps: 30,
+  requireReportedFileSize = true,
 ): void {
   const formatName = probe.format.format_name;
   const duration = parseFiniteNumber(probe.format.duration);
@@ -1281,7 +1402,7 @@ function assertFormatDuration(
     !formatName.split(",").includes("mp4") ||
     duration === undefined ||
     Math.abs(duration - durationFrames / fps) > 1 / (fps * 1_000) ||
-    size === undefined
+    (requireReportedFileSize && size === undefined)
   ) {
     throw new RenderAdapterProblem("render.output_invalid", false);
   }
@@ -1466,10 +1587,11 @@ interface RenderToolProcessOptions {
   readonly executable: string;
   readonly args: readonly string[];
   readonly environment: NodeJS.ProcessEnv;
-  readonly workingDirectory: string;
+  readonly workingDirectory?: string;
   readonly timeoutMs: number;
   readonly outputLimitBytes: number;
   readonly signal: AbortSignal | undefined;
+  readonly inheritedFileDescriptor?: number;
 }
 
 function runSuccessfulProcess(options: RenderToolProcessOptions): Promise<string> {
@@ -1486,7 +1608,10 @@ function runSuccessfulProcess(options: RenderToolProcessOptions): Promise<string
         detached: ownsProcessGroup,
         env: options.environment,
         shell: false,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio:
+          options.inheritedFileDescriptor === undefined
+            ? ["ignore", "pipe", "pipe"]
+            : ["ignore", "pipe", "pipe", options.inheritedFileDescriptor],
         windowsHide: true,
       });
     } catch {

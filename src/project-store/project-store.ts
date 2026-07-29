@@ -38,6 +38,7 @@ import {
 import type {
   RenderIntermediate,
   RenderOutput,
+  RenderOutputVerifier,
   RenderRequest,
 } from "../render/render-adapter";
 import { inspectCandidateImage } from "../images/candidate-image-file";
@@ -168,6 +169,26 @@ import {
   type RenderOutputMetadata,
 } from "../shared/render-contract";
 import {
+  DELIVERY_CONTRACT_SHA256,
+  DELIVERY_MANIFEST_FILENAME,
+  DeliveryContractProblem,
+  assertValidDeliveryManifestDocument,
+  deliveryBundleId,
+  type DeliveryManifestDocument,
+  type DeliveryManifestFile,
+  type DeliveryManifestFileRole,
+  type DeliveryManifestWarning,
+} from "../shared/delivery-contract";
+import type {
+  EpisodeDeliverySnapshot,
+  ExportEpisodeDeliveryInput,
+} from "../shared/delivery-api";
+import {
+  DeliverySecretScanProblem,
+  type DeliverySecretScanner,
+  type DeliverySecretScanFileDescriptor,
+} from "../shared/delivery-secret-scan";
+import {
   readLocalReferenceCandidate,
   maximumLocalReferenceBytes,
 } from "../characters/local-reference-import";
@@ -203,11 +224,18 @@ import {
   type DagFinalTimelineInputHashes,
   type DagVideoRenderCheckpoint,
   type DagVideoRenderInputHashes,
+  type DagDeliveryInputHashes,
   type DagPendingInteraction,
   type DagStateDocument,
   type DagStateNode,
   type DagStateProblem,
 } from "./dag-state-store";
+import {
+  DeliveryBundleStore,
+  DeliveryBundleStoreProblem,
+  inspectDeliverySourceFile,
+  type DeliveryBundleEntry,
+} from "./delivery-bundle-store";
 import {
   assertProjectDocument,
   projectRevision,
@@ -508,11 +536,9 @@ export interface StoredEpisodeBgmState {
   timelineRevision: number;
   episodeId: string;
   beatMap: BgmBeatMapDocument | null;
-  roughMix:
-    | NonNullable<
-        NonNullable<ProjectManifest["episodes"][number]["bgm"]>["roughMix"]
-      >
-    | null;
+  roughMix: NonNullable<
+    NonNullable<ProjectManifest["episodes"][number]["bgm"]>["roughMix"]
+  > | null;
   problem: null | { code: string; retryable: boolean };
 }
 
@@ -562,7 +588,8 @@ export type ProjectStorageArtifactPurpose =
   | "final_timeline"
   | "render_manifest"
   | "render_intermediate"
-  | "render_output";
+  | "render_output"
+  | "delivery_checklist";
 
 export interface StagedCandidateImageDescriptor {
   stagingToken: string;
@@ -584,11 +611,10 @@ export interface PersistStagedCandidateImageArtifactInput {
   fileSystemBoundary?: Readonly<ProjectStoreFileSystemBoundary>;
 }
 
-export interface PersistStagedCandidateImageInput
-  extends Omit<
-    PersistStagedCandidateImageArtifactInput,
-    "packagePath" | "fileSystemBoundary"
-  > {
+export interface PersistStagedCandidateImageInput extends Omit<
+  PersistStagedCandidateImageArtifactInput,
+  "packagePath" | "fileSystemBoundary"
+> {
   expectedProjectRevision: string;
 }
 
@@ -622,8 +648,7 @@ export interface EpisodeCandidateImageMediaReference {
 }
 
 type CandidateImageArtifactVerification =
-  | { kind: "all" }
-  | { kind: "metadata_only" };
+  { kind: "all" } | { kind: "metadata_only" };
 
 export interface PreparedEpisodeCandidateSelection {
   projectId: string;
@@ -692,12 +717,7 @@ export interface StoredEpisodeRenderState {
   timelineRevision: number;
   episodeId: string;
   status:
-    | "not_started"
-    | "ready"
-    | "running"
-    | "failed"
-    | "cancelled"
-    | "complete";
+    "not_started" | "ready" | "running" | "failed" | "cancelled" | "complete";
   activeTarget: "preview" | "final" | null;
   retryTarget: "preview" | "final" | null;
   completedShotCount: number;
@@ -706,6 +726,18 @@ export interface StoredEpisodeRenderState {
   final: StoredEpisodeRenderOutput | null;
   problem: null | { code: string; retryable: boolean };
   warning: EpisodeRenderWarning | null;
+}
+
+interface PreparedEpisodeDeliveryAuthority {
+  openProject: OpenProject;
+  episode: ProjectManifest["episodes"][number];
+  dag: DagStateDocument;
+  finalTimeline: StoredFinalTimelineArtifact;
+  renderManifest: StoredStoryboardArtifact<RenderManifestDocument>;
+  finalOutput: StoredEpisodeRenderOutput;
+  bundleId: string;
+  bundleName: string;
+  bundleRelativePath: string;
 }
 
 export interface PreparedEpisodeCandidateGeneration {
@@ -724,10 +756,7 @@ export interface PreparedEpisodeCandidateGeneration {
     shotId: string;
     inputHashes: CandidateGenerationInputHashes;
   }>;
-  referenceArtifactsById: Record<
-    string,
-    CandidateReferenceArtifact
-  >;
+  referenceArtifactsById: Record<string, CandidateReferenceArtifact>;
   candidateManifest: StoredCandidateManifestArtifact | null;
 }
 
@@ -820,6 +849,7 @@ export class ProjectStore {
   private readonly agentRunStore: AgentRunStore;
   private readonly dagStateStore: DagStateStore;
   private readonly episodeTimelineStore: EpisodeTimelineStore;
+  private readonly deliveryBundleStore = new DeliveryBundleStore();
   private readonly candidateImageArtifactVerifier: CandidateImageArtifactVerifier;
   private readonly candidateSelectionAuthorityInspectionCache = new Map<
     string,
@@ -837,6 +867,8 @@ export class ProjectStore {
   constructor(
     private readonly fileSystemBoundary: Readonly<ProjectStoreFileSystemBoundary> = {},
     dagStateStore: DagStateStore = new DagStateStore(),
+    private readonly deliverySecretScanner?: DeliverySecretScanner,
+    private readonly deliveryVideoVerifier?: RenderOutputVerifier,
   ) {
     this.agentRunStore = new AgentRunStore({
       onOperation: (operation, count) =>
@@ -933,6 +965,7 @@ export class ProjectStore {
       }
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       await assertSourceStorageDirectories(canonicalPackagePath);
+      await this.deliveryBundleStore.recoverOrphanStages(canonicalPackagePath);
       await assertCharacterStorageDirectories(canonicalPackagePath);
       await ensureDefaultAgentProfiles(
         canonicalPackagePath,
@@ -2701,8 +2734,7 @@ export class ProjectStore {
     );
     const roughMixNode = dagState.nodes.find(
       (node) =>
-        node.type === "bgm.rough_mix" &&
-        node.scope.episodeId === reference.id,
+        node.type === "bgm.rough_mix" && node.scope.episodeId === reference.id,
     );
     if (
       roughMixNode?.status !== "succeeded" ||
@@ -2733,7 +2765,9 @@ export class ProjectStore {
         "The Project changed while Storyboard inputs were prepared.",
       );
     }
-    const imageGeneration = structuredClone(openProject.manifest.imageGeneration);
+    const imageGeneration = structuredClone(
+      openProject.manifest.imageGeneration,
+    );
     const allowedSourceRatios = storyboardSourceRatiosForPrimaryAspectRatio(
       openProject.manifest.primaryAspectRatio,
       openProject.manifest.imageGeneration.allowedSourceRatios,
@@ -2754,8 +2788,7 @@ export class ProjectStore {
       storyboard !== null &&
       storyboard.document.timelineSha256 === reference.timelineSha256 &&
       storyboard.document.beatMapSha256 === reference.bgm.beatMapSha256 &&
-      storyboard.document.characterDesignsSha256 ===
-        characterDesignsSha256 &&
+      storyboard.document.characterDesignsSha256 === characterDesignsSha256 &&
       storyboard.document.primaryAspectRatio ===
         openProject.manifest.primaryAspectRatio &&
       JSON.stringify(storyboard.document.allowedSourceRatios) ===
@@ -2817,8 +2850,7 @@ export class ProjectStore {
         storyboardSha256: prepared.storyboard.sha256,
         characterDesignsSha256: prepared.characterDesignsSha256,
         imageGenerationConfigurationSha256:
-          prepared.promptManifest.document
-            .imageGenerationConfigurationSha256,
+          prepared.promptManifest.document.imageGenerationConfigurationSha256,
         storyboard: prepared.storyboard.document,
         characterCatalog: prepared.characterCatalog,
         defaultImageModel: prepared.imageGeneration.model,
@@ -2865,8 +2897,7 @@ export class ProjectStore {
         document.episodeId !== episode.id ||
         document.timelineSha256 !== reference.timelineSha256 ||
         document.beatMapSha256 !== reference.beatMapSha256 ||
-        document.characterDesignsSha256 !==
-          reference.characterDesignsSha256 ||
+        document.characterDesignsSha256 !== reference.characterDesignsSha256 ||
         document.revision !== reference.revision ||
         document.approvalStatus !== reference.approvalStatus
       ) {
@@ -2876,7 +2907,11 @@ export class ProjectStore {
         );
       }
       await this.inspectVerifiedProject();
-      return { document, relativePath: reference.relativePath, sha256: reference.sha256 };
+      return {
+        document,
+        relativePath: reference.relativePath,
+        sha256: reference.sha256,
+      };
     } catch (error) {
       throw asProjectProblem("storyboard.invalid", error);
     }
@@ -2918,8 +2953,7 @@ export class ProjectStore {
         document.sourceId !== episode.sourceId ||
         document.episodeId !== episode.id ||
         document.storyboardSha256 !== reference.storyboardSha256 ||
-        document.characterDesignsSha256 !==
-          reference.characterDesignsSha256 ||
+        document.characterDesignsSha256 !== reference.characterDesignsSha256 ||
         document.imageGenerationConfigurationSha256 !==
           reference.imageGenerationConfigurationSha256 ||
         document.revision !== reference.revision
@@ -2930,7 +2964,11 @@ export class ProjectStore {
         );
       }
       await this.inspectVerifiedProject();
-      return { document, relativePath: reference.relativePath, sha256: reference.sha256 };
+      return {
+        document,
+        relativePath: reference.relativePath,
+        sha256: reference.sha256,
+      };
     } catch (error) {
       throw asProjectProblem("prompt_manifest.invalid", error);
     }
@@ -2956,7 +2994,10 @@ export class ProjectStore {
       staged: input.staged,
       fileSystemBoundary: this.fileSystemBoundary,
     });
-    if ((await this.inspectVerifiedProject()).revision !== input.expectedProjectRevision) {
+    if (
+      (await this.inspectVerifiedProject()).revision !==
+      input.expectedProjectRevision
+    ) {
       throw new ProductionProblem(
         "project.revision_stale",
         "The Project changed while the Candidate Image was saved.",
@@ -3077,13 +3118,16 @@ export class ProjectStore {
         "No Project is currently open.",
       );
     }
-    const candidateManifest = await this.readEpisodeCandidateManifestWithAuthority(
-      openProject,
-      episode,
-      shotGenerationInputs,
-      artifactVerification,
-    );
-    if ((await this.inspectVerifiedProject()).revision !== expectedProjectRevision) {
+    const candidateManifest =
+      await this.readEpisodeCandidateManifestWithAuthority(
+        openProject,
+        episode,
+        shotGenerationInputs,
+        artifactVerification,
+      );
+    if (
+      (await this.inspectVerifiedProject()).revision !== expectedProjectRevision
+    ) {
       throw new ProductionProblem(
         "project.revision_stale",
         "The Project changed while Candidate Image inputs were prepared.",
@@ -3137,12 +3181,11 @@ export class ProjectStore {
         "Candidate Image preview is not available.",
       );
     }
-    const prepared =
-      await this.inspectEpisodeCandidateSelectionAuthority(
-        episodeId,
-        openProject.revision,
-        candidateReference.revision,
-      );
+    const prepared = await this.inspectEpisodeCandidateSelectionAuthority(
+      episodeId,
+      openProject.revision,
+      candidateReference.revision,
+    );
     const candidateManifest = prepared.candidateManifest;
     const current = await this.inspectVerifiedProject();
     const currentEpisode = findEpisodeReference(current.manifest, episodeId);
@@ -3160,9 +3203,7 @@ export class ProjectStore {
     const shot = candidateManifest.document.shots.find(
       (candidateShot) => candidateShot.shotId === shotId,
     );
-    const candidate = shot?.candidates.find(
-      (item) => item.id === candidateId,
-    );
+    const candidate = shot?.candidates.find((item) => item.id === candidateId);
     if (candidate === undefined) {
       throw new ProductionProblem(
         "candidate_image.preview_unavailable",
@@ -3246,7 +3287,8 @@ export class ProjectStore {
       reference.revision,
       reference.sha256,
     ]);
-    const cached = this.candidateSelectionAuthorityInspectionCache.get(cacheKey);
+    const cached =
+      this.candidateSelectionAuthorityInspectionCache.get(cacheKey);
     if (cached !== undefined) {
       this.candidateSelectionAuthorityInspectionCache.delete(cacheKey);
       this.candidateSelectionAuthorityInspectionCache.set(cacheKey, cached);
@@ -3259,7 +3301,8 @@ export class ProjectStore {
       { kind: "metadata_only" },
     );
     while (this.candidateSelectionAuthorityInspectionCache.size >= 16) {
-      const oldest = this.candidateSelectionAuthorityInspectionCache.keys()
+      const oldest = this.candidateSelectionAuthorityInspectionCache
+        .keys()
         .next().value;
       if (oldest === undefined) break;
       this.candidateSelectionAuthorityInspectionCache.delete(oldest);
@@ -3520,8 +3563,7 @@ export class ProjectStore {
         srt_sha256: episode.srtSha256,
         rough_mix_sha256: roughMix.sha256,
         storyboard_sha256: storyboard.sha256,
-        candidate_manifest_sha256:
-          candidatePrepared.candidateManifest.sha256,
+        candidate_manifest_sha256: candidatePrepared.candidateManifest.sha256,
         selection_manifest_sha256: selectionManifest.sha256,
         final_timeline_contract_sha256: sha256Canonical({
           schemaId: FINAL_TIMELINE_SCHEMA_ID,
@@ -3571,10 +3613,7 @@ export class ProjectStore {
       "render.configuration_invalid",
     );
     if (input.target !== "preview" && input.target !== "final") {
-      throw new ProductionProblem(
-        "render.request_invalid",
-        "渲染目标无效。",
-      );
+      throw new ProductionProblem("render.request_invalid", "渲染目标无效。");
     }
     const { openProject, episode } =
       await this.assertPreparedEpisodeRenderAuthority(input.prepared);
@@ -3659,8 +3698,7 @@ export class ProjectStore {
       for (const [index, shot] of finalTimeline.shots.entries()) {
         const extension =
           shot.selectedImage.mediaType === "image/png" ? "png" : "jpg";
-        const stagedRelativePath =
-          `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`;
+        const stagedRelativePath = `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`;
         await copyBoundedRegularFile({
           sourcePath: join(
             openProject.packagePath,
@@ -3700,8 +3738,7 @@ export class ProjectStore {
           startFrame: shot.startFrame,
           endFrame: shot.endFrame,
           image: {
-            relativePath:
-              `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`,
+            relativePath: `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`,
             sha256: shot.selectedImage.sha256,
             mediaType: shot.selectedImage.mediaType,
             width: shot.selectedImage.width,
@@ -3716,12 +3753,11 @@ export class ProjectStore {
       render_configuration_sha256: input.renderConfigurationSha256,
       render_adapter_sha256: input.adapterFingerprintSha256,
     };
-    const previousRenderManifest =
-      await this.readCurrentEpisodeRenderManifest(
-        openProject,
-        episode,
-        input.prepared.finalTimeline,
-      );
+    const previousRenderManifest = await this.readCurrentEpisodeRenderManifest(
+      openProject,
+      episode,
+      input.prepared.finalTimeline,
+    );
     const retainedRenderOutputs =
       input.target === "final" && previousRenderManifest !== null
         ? await this.readRetainedEpisodePreviewMetadata(
@@ -3837,10 +3873,7 @@ export class ProjectStore {
     const expectedRelativePath =
       shot === undefined
         ? ""
-        : renderAdapterIntermediateRelativePath(
-            shotIndex,
-            shot.inputIdentity,
-          );
+        : renderAdapterIntermediateRelativePath(shotIndex, shot.inputIdentity);
     if (
       artifact.kind !== "shot" ||
       shot === undefined ||
@@ -3895,9 +3928,7 @@ export class ProjectStore {
         ...staged.checkpoint,
         completedShotIntermediates: completed,
       };
-      if (
-        JSON.stringify(checkpoint) !== JSON.stringify(staged.checkpoint)
-      ) {
+      if (JSON.stringify(checkpoint) !== JSON.stringify(staged.checkpoint)) {
         await this.dagStateStore.updateEpisodeVideoRenderCheckpoint(
           openProject.packagePath,
           openProject.manifest.id,
@@ -3973,10 +4004,7 @@ export class ProjectStore {
         height: intermediate.height as 1_440 | 2_560,
         videoCodec: intermediate.videoCodec,
       })),
-      outputs: [
-        ...retainedRenderOutputs,
-        renderOutputMetadata(output),
-      ],
+      outputs: [...retainedRenderOutputs, renderOutputMetadata(output)],
     });
     const serializedManifest = serializeBoundedEpisodeAgentDocument(
       manifest,
@@ -3987,17 +4015,13 @@ export class ProjectStore {
     const manifestRelativePath =
       `episodes/${episode.id}/renders/` +
       `render-manifest.${manifestSha256}.json`;
-    const outputRelativePath =
-      `episodes/${episode.id}/renders/${staged.target}.mp4`;
+    const outputRelativePath = `episodes/${episode.id}/renders/${staged.target}.mp4`;
     const outputs: DagArtifactOutput[] = [
-      ...retainedRenderOutputs.map(
-        (retained): DagArtifactOutput => ({
-          name:
-            retained.kind === "preview" ? "preview_mp4" : "final_mp4",
-          artifactId: `artifact_${retained.kind}_mp4_${retained.sha256}`,
-          sha256: retained.sha256,
-        }),
-      ),
+      ...retainedRenderOutputs.map((retained): DagArtifactOutput => ({
+        name: retained.kind === "preview" ? "preview_mp4" : "final_mp4",
+        artifactId: `artifact_${retained.kind}_mp4_${retained.sha256}`,
+        sha256: retained.sha256,
+      })),
       {
         name: staged.target === "preview" ? "preview_mp4" : "final_mp4",
         artifactId: `artifact_${staged.target}_mp4_${output.sha256}`,
@@ -4193,10 +4217,7 @@ export class ProjectStore {
     bytes: number;
   }> {
     if (kind !== "preview" && kind !== "final") {
-      throw new ProductionProblem(
-        "render.media_not_found",
-        "成片媒体不存在。",
-      );
+      throw new ProductionProblem("render.media_not_found", "成片媒体不存在。");
     }
     const openProject = await this.inspectVerifiedProject();
     const episode = findEpisodeReference(openProject.manifest, episodeId);
@@ -4219,9 +4240,7 @@ export class ProjectStore {
     if (namedOutput === undefined || finalTimeline === null) {
       throw new ProductionProblem(
         "render.media_not_found",
-        kind === "preview"
-          ? "预览尚未生成。"
-          : "成片尚未生成。",
+        kind === "preview" ? "预览尚未生成。" : "成片尚未生成。",
       );
     }
     const manifest = await this.readCurrentEpisodeRenderManifest(
@@ -4240,8 +4259,7 @@ export class ProjectStore {
         { retryable: true },
       );
     }
-    const expectedRelativePath =
-      `episodes/${episode.id}/renders/${kind}.mp4`;
+    const expectedRelativePath = `episodes/${episode.id}/renders/${kind}.mp4`;
     try {
       if (
         output.relativePath !== expectedRelativePath ||
@@ -4286,6 +4304,1194 @@ export class ProjectStore {
     }
   }
 
+  async inspectEpisodeDelivery(
+    episodeId: string,
+  ): Promise<EpisodeDeliverySnapshot> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const warning = deliveryWarningFor(episode.manualPaddingFrames);
+    let authority: PreparedEpisodeDeliveryAuthority;
+    try {
+      authority = await this.prepareEpisodeDeliveryAuthority(episode.id);
+    } catch (error) {
+      if (
+        error instanceof ProductionProblem &&
+        ["delivery.not_ready", "render.media_not_found"].includes(error.code)
+      ) {
+        return emptyEpisodeDeliverySnapshot(
+          openProject.revision,
+          episode,
+          "not_ready",
+          warning,
+          null,
+        );
+      }
+      return emptyEpisodeDeliverySnapshot(
+        openProject.revision,
+        episode,
+        "failed",
+        warning,
+        { code: "delivery.authority_invalid", retryable: true },
+      );
+    }
+    let manifest: DeliveryManifestDocument | null;
+    try {
+      await this.assertEpisodeDeliveryFinalMedia(authority);
+    } catch (error) {
+      const problem = new ProductionProblem(
+        "delivery.authority_invalid",
+        "成片校验未通过。请重新渲染后再试。",
+        { cause: error, retryable: true },
+      );
+      try {
+        await this.markEpisodeDeliveryDagFailed(authority, problem);
+      } catch {
+        return emptyEpisodeDeliverySnapshot(
+          authority.openProject.revision,
+          authority.episode,
+          "failed",
+          warning,
+          { code: "delivery.state_failed", retryable: true },
+        );
+      }
+      return emptyEpisodeDeliverySnapshot(
+        authority.openProject.revision,
+        authority.episode,
+        "failed",
+        warning,
+        { code: "delivery.authority_invalid", retryable: true },
+      );
+    }
+    try {
+      manifest = await this.readExistingEpisodeDeliveryManifest(authority);
+      if (manifest === null) {
+        const failedNode = authority.dag.nodes.find(
+          (node) =>
+            node.type === "delivery.package" &&
+            node.scope.episodeId === authority.episode.id &&
+            node.status === "failed",
+        );
+        if (failedNode?.problem !== undefined) {
+          return emptyEpisodeDeliverySnapshot(
+            authority.openProject.revision,
+            authority.episode,
+            "failed",
+            warning,
+            {
+              code: failedNode.problem.code,
+              retryable: failedNode.problem.retryable,
+            },
+          );
+        }
+        return emptyEpisodeDeliverySnapshot(
+          authority.openProject.revision,
+          authority.episode,
+          "ready",
+          warning,
+          null,
+        );
+      }
+      if (
+        !(await this.deliveryBundleStore.inspectBundle({
+          packagePath: authority.openProject.packagePath,
+          bundleRelativePath: authority.bundleRelativePath,
+          manifest,
+        }))
+      ) {
+        throw new Error("Delivery Bundle files no longer match the manifest.");
+      }
+      await this.scanExistingEpisodeDeliveryBundle(authority, manifest);
+      await this.markEpisodeDeliveryDag(authority, manifest);
+    } catch (error) {
+      const problem = asEpisodeDeliveryProblem(error);
+      const isSecretScanProblem =
+        problem.code === "delivery.secret_detected" ||
+        problem.code === "delivery.secret_scan_failed";
+      const recordedProblem = isSecretScanProblem
+        ? problem
+        : new ProductionProblem(
+            "delivery.bundle_invalid",
+            "现有素材包已损坏。请移走后重试。",
+            { cause: error, retryable: false },
+          );
+      try {
+        await this.markEpisodeDeliveryDagFailed(authority, recordedProblem);
+      } catch {
+        return emptyEpisodeDeliverySnapshot(
+          authority.openProject.revision,
+          authority.episode,
+          "failed",
+          warning,
+          { code: "delivery.state_failed", retryable: true },
+        );
+      }
+      return emptyEpisodeDeliverySnapshot(
+        authority.openProject.revision,
+        authority.episode,
+        "failed",
+        warning,
+        isSecretScanProblem
+          ? { code: recordedProblem.code, retryable: recordedProblem.retryable === true }
+          : { code: "delivery.bundle_invalid", retryable: false },
+      );
+    }
+    return completedEpisodeDeliverySnapshot(
+      authority.openProject.revision,
+      authority.episode,
+      authority.bundleName,
+      manifest,
+    );
+  }
+
+  async exportEpisodeDelivery(
+    input: Readonly<ExportEpisodeDeliveryInput>,
+  ): Promise<EpisodeDeliverySnapshot> {
+    const authority = await this.prepareEpisodeDeliveryAuthority(
+      input.episodeId,
+    );
+    if (
+      authority.openProject.revision !== input.expectedProjectRevision ||
+      authority.episode.timelineRevision !== input.expectedTimelineRevision ||
+      authority.finalOutput.sha256 !== input.expectedFinalVideoSha256 ||
+      (input.expectedRenderManifestRevision !== undefined &&
+        authority.renderManifest.document.revision !==
+          input.expectedRenderManifestRevision)
+    ) {
+      throw new ProductionProblem(
+        "delivery.authority_changed",
+        "交付内容已更新。请重新载入后再试。",
+        { retryable: true },
+      );
+    }
+    try {
+      await this.assertEpisodeDeliveryFinalMedia(authority);
+      let existing: DeliveryManifestDocument | null;
+      try {
+        existing = await this.readExistingEpisodeDeliveryManifest(authority);
+      } catch (error) {
+        throw asEpisodeDeliveryProblem(error);
+      }
+      if (existing !== null) {
+        if (
+          !(await this.deliveryBundleStore.inspectBundle({
+            packagePath: authority.openProject.packagePath,
+            bundleRelativePath: authority.bundleRelativePath,
+            manifest: existing,
+          }))
+        ) {
+          throw new ProductionProblem(
+            "delivery.bundle_invalid",
+            "现有素材包已损坏。请移走后重试。",
+            { retryable: false },
+          );
+        }
+        await this.scanExistingEpisodeDeliveryBundle(authority, existing);
+        await this.markEpisodeDeliveryDag(authority, existing);
+        return completedEpisodeDeliverySnapshot(
+          authority.openProject.revision,
+          authority.episode,
+          authority.bundleName,
+          existing,
+        );
+      }
+
+      let entries: DeliveryBundleEntry[];
+      try {
+        const deliverySecretScanner = this.requireDeliverySecretScanner();
+        entries = await this.buildEpisodeDeliveryEntries(authority);
+        await deliverySecretScanner.scan(
+          deliverySecretScanFilesForEntries(entries),
+        );
+      } catch (error) {
+        throw asEpisodeDeliveryProblem(error);
+      }
+      const now = new Date().toISOString();
+      const files = entries.map(({ file }) => file);
+      const candidateManifest =
+        await this.readEpisodeCandidateManifestForSelectionAuthority(
+          authority.openProject,
+          authority.episode,
+        );
+      const warnings: DeliveryManifestWarning[] = [
+        ...(authority.episode.manualPaddingFrames > 0
+          ? [
+              {
+                code: "manual_padding_required" as const,
+                messageKey: "delivery.warning.manualPadding" as const,
+                blocking: false as const,
+                valueFrames: authority.episode.manualPaddingFrames,
+              },
+            ]
+          : []),
+        ...(candidateManifest.document.shots.some(
+          ({ candidates }) => candidates.length < 4,
+        )
+          ? [
+              {
+                code: "missing_optional_candidate" as const,
+                messageKey:
+                  "delivery.warning.missingOptionalCandidate" as const,
+                blocking: false as const,
+              },
+            ]
+          : []),
+      ];
+      const manifest = assertValidDeliveryManifestDocument({
+        schemaVersion: 1,
+        bundleId: authority.bundleId,
+        projectId: authority.openProject.manifest.id,
+        episodeId: authority.episode.id,
+        createdAt: now,
+        primaryAspectRatio: authority.openProject.manifest.primaryAspectRatio,
+        width: authority.finalTimeline.document.width,
+        height: authority.finalTimeline.document.height,
+        fps: 30,
+        durationFrames: authority.finalTimeline.document.durationFrames,
+        files,
+        warnings,
+        verification: {
+          schemasValid: true,
+          filesPresent: true,
+          videoPlayable: true,
+          videoPropertiesMatch: true,
+          secretsScanPassed: true,
+          checkedAt: now,
+        },
+      });
+      assertDeliveryValueContainsNoSecrets(manifest);
+      if (containsHighConfidenceSecret(JSON.stringify(manifest))) {
+        throw deliverySecretDetectedProblem();
+      }
+      try {
+        await this.deliveryBundleStore.exportBundle({
+          packagePath: authority.openProject.packagePath,
+          bundleRelativePath: authority.bundleRelativePath,
+          manifest,
+          entries,
+        });
+        if (
+          !(await this.deliveryBundleStore.inspectBundle({
+            packagePath: authority.openProject.packagePath,
+            bundleRelativePath: authority.bundleRelativePath,
+            manifest,
+          }))
+        ) {
+          throw new Error("Published Delivery Bundle could not be verified.");
+        }
+        await this.markEpisodeDeliveryDag(authority, manifest);
+      } catch (error) {
+        throw asEpisodeDeliveryProblem(error);
+      }
+      return completedEpisodeDeliverySnapshot(
+        authority.openProject.revision,
+        authority.episode,
+        authority.bundleName,
+        manifest,
+      );
+    } catch (error) {
+      const problem = asEpisodeDeliveryProblem(error);
+      try {
+        await this.markEpisodeDeliveryDagFailed(authority, problem);
+      } catch (stateError) {
+        throw new ProductionProblem(
+          "delivery.state_failed",
+          "导出失败，且恢复状态未能保存。请重新打开项目后再试。",
+          {
+            cause: new AggregateError([problem, stateError]),
+            retryable: true,
+          },
+        );
+      }
+      throw problem;
+    }
+  }
+
+  private async prepareEpisodeDeliveryAuthority(
+    episodeId: string,
+  ): Promise<PreparedEpisodeDeliveryAuthority> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const dag = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const finalTimeline = await this.readCurrentEpisodeFinalTimeline(
+      openProject,
+      episode,
+      dag,
+    );
+    if (finalTimeline === null) {
+      throw new ProductionProblem("delivery.not_ready", "请先渲染成片。", {
+        retryable: true,
+      });
+    }
+    const renderManifest = await this.readCurrentEpisodeRenderManifest(
+      openProject,
+      episode,
+      finalTimeline,
+      dag,
+    );
+    const final = renderManifest?.document.outputs.find(
+      ({ kind }) => kind === "final",
+    );
+    if (renderManifest === null || final === undefined) {
+      throw new ProductionProblem("delivery.not_ready", "请先渲染成片。", {
+        retryable: true,
+      });
+    }
+    const id = deliveryBundleId({
+      projectId: openProject.manifest.id,
+      episodeId: episode.id,
+      finalTimelineSha256: finalTimeline.sha256,
+      renderManifestSha256: renderManifest.sha256,
+      finalVideoSha256: final.sha256,
+      deliveryContractSha256: DELIVERY_CONTRACT_SHA256,
+    });
+    const bundleName = episodeDeliveryBundleName(episode, id);
+    return {
+      openProject,
+      episode,
+      dag,
+      finalTimeline,
+      renderManifest,
+      finalOutput: {
+        kind: "final",
+        relativePath: final.relativePath,
+        sha256: final.sha256,
+        bytes: final.bytes,
+        frameCount: final.frameCount,
+        width: final.width,
+        height: final.height,
+        fps: final.fps,
+      },
+      bundleId: id,
+      bundleName,
+      bundleRelativePath: `delivery/${bundleName}`,
+    };
+  }
+
+  private async assertEpisodeDeliveryFinalMedia(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+  ): Promise<void> {
+    const media = await this.inspectEpisodeRenderMedia(
+      authority.episode.id,
+      "final",
+    );
+    const final = authority.renderManifest.document.outputs.find(
+      ({ kind }) => kind === "final",
+    );
+    if (
+      final === undefined ||
+      media.projectRevision !== authority.openProject.revision ||
+      media.timelineRevision !== authority.episode.timelineRevision ||
+      media.renderManifestRevision !== authority.renderManifest.document.revision ||
+      media.sha256 !== authority.finalOutput.sha256 ||
+      media.bytes !== authority.finalOutput.bytes ||
+      final.frameCount !== authority.finalTimeline.document.durationFrames ||
+      final.width !== authority.finalTimeline.document.width ||
+      final.height !== authority.finalTimeline.document.height ||
+      final.fps !== 30 ||
+      !final.audio.present ||
+      !final.subtitles.present
+    ) {
+      throw new ProductionProblem(
+        "delivery.authority_invalid",
+        "成片校验未通过。请重新渲染后再试。",
+        { retryable: true },
+      );
+    }
+    if (this.deliveryVideoVerifier === undefined) {
+      throw new ProductionProblem(
+        "delivery.video_verification_failed",
+        "无法验证成片是否可播放。请重新载入后再试。",
+        { retryable: true },
+      );
+    }
+    let openedMedia: OpenedVerifiedProjectRenderFile | null = null;
+    try {
+      openedMedia = await openVerifiedProjectRenderRegularFile(
+        authority.openProject.packagePath,
+        media.relativePath,
+        media.sha256,
+        RENDER_CONTRACT_LIMITS.outputBytes,
+      );
+      if (openedMedia.bytes !== media.bytes) {
+        throw new Error("final media size changed before delivery verification");
+      }
+      await this.deliveryVideoVerifier.verifyOutput(
+        {
+          fileDescriptor: openedMedia.handle.fd,
+          width: authority.finalTimeline.document.width,
+          height: authority.finalTimeline.document.height,
+          fps: 30,
+          durationFrames: authority.finalTimeline.document.durationFrames,
+        },
+      );
+      const verifiedAgain = await inspectOpenedBgmAudioFile(
+        openedMedia.handle,
+        RENDER_CONTRACT_LIMITS.outputBytes,
+        {
+          purpose: "published_audio",
+          boundary: {},
+          requireSingleLink: true,
+          expectedIdentity: openedMedia.identity,
+        },
+      );
+      if (
+        verifiedAgain.sha256 !== media.sha256 ||
+        verifiedAgain.byteLength !== media.bytes
+      ) {
+        throw new Error("final media changed during delivery verification");
+      }
+      await assertStorageDirectoryIdentities(
+        openedMedia.directoryIdentities,
+      );
+      await assertBgmAudioPathIdentity(
+        openedMedia.absolutePath,
+        openedMedia.identity,
+        true,
+      );
+    } catch (error) {
+      if (
+        error instanceof ProductionProblem &&
+        error.code === "delivery.video_verification_failed"
+      ) {
+        throw error;
+      }
+      throw new ProductionProblem(
+        "delivery.video_verification_failed",
+        "成片无法播放或参数不一致。请重新渲染后再试。",
+        { cause: error, retryable: true },
+      );
+    } finally {
+      await openedMedia?.handle.close();
+    }
+  }
+
+  private async readExistingEpisodeDeliveryManifest(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+  ): Promise<DeliveryManifestDocument | null> {
+    const relativePath = `${authority.bundleRelativePath}/${DELIVERY_MANIFEST_FILENAME}`;
+    let serialized: string;
+    try {
+      serialized = await readBoundedRegularFileUtf8(
+        join(authority.openProject.packagePath, relativePath),
+        maximumDeliveryManifestBytes,
+        { requireSingleLink: true },
+      );
+    } catch (error) {
+      if (
+        error instanceof BoundedRegularFileProblem &&
+        error.reason === "missing"
+      ) {
+        return null;
+      }
+      throw error;
+    }
+    const manifest = assertValidDeliveryManifestDocument(
+      JSON.parse(serialized) as unknown,
+    );
+    if (
+      manifest.bundleId !== authority.bundleId ||
+      manifest.projectId !== authority.openProject.manifest.id ||
+      manifest.episodeId !== authority.episode.id ||
+      manifest.primaryAspectRatio !==
+        authority.openProject.manifest.primaryAspectRatio ||
+      manifest.width !== authority.finalTimeline.document.width ||
+      manifest.height !== authority.finalTimeline.document.height ||
+      manifest.durationFrames !==
+        authority.finalTimeline.document.durationFrames
+    ) {
+      throw new ProductionProblem(
+        "delivery.bundle_invalid",
+        "现有素材包与当前成片不一致。",
+        { retryable: false },
+      );
+    }
+    const manualPaddingWarning = manifest.warnings.find(
+      (warning) => warning.code === "manual_padding_required",
+    );
+    if (
+      (authority.episode.manualPaddingFrames > 0 &&
+        (manualPaddingWarning?.code !== "manual_padding_required" ||
+          manualPaddingWarning.valueFrames !==
+            authority.episode.manualPaddingFrames)) ||
+      (authority.episode.manualPaddingFrames === 0 &&
+        manualPaddingWarning !== undefined)
+    ) {
+      throw new ProductionProblem(
+        "delivery.bundle_invalid",
+        "现有素材包的时长缺口提示与当前分集不一致。",
+        { retryable: false },
+      );
+    }
+    await this.assertExistingEpisodeDeliveryInventory(authority, manifest);
+    return manifest;
+  }
+
+  private async scanExistingEpisodeDeliveryBundle(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+    manifest: Readonly<DeliveryManifestDocument>,
+  ): Promise<void> {
+    const manifestRelativePath =
+      `${authority.bundleRelativePath}/${DELIVERY_MANIFEST_FILENAME}`;
+    await assertDeliveryTextContainsNoSecrets(
+      authority.openProject.packagePath,
+      manifestRelativePath,
+      maximumDeliveryManifestBytes,
+      "application/json",
+    );
+    for (const file of manifest.files) {
+      if (!isDeliveryTextScanMediaType(file.mediaType)) continue;
+      await assertDeliveryTextContainsNoSecrets(
+        authority.openProject.packagePath,
+        `${authority.bundleRelativePath}/${file.relativePath}`,
+        Math.min(file.bytes, maximumDeliveryTextScanBytes),
+        file.mediaType,
+      );
+    }
+
+    const deliverySecretScanner = this.requireDeliverySecretScanner();
+    let serialized: string;
+    try {
+      serialized = await readBoundedRegularFileUtf8(
+        join(authority.openProject.packagePath, manifestRelativePath),
+        maximumDeliveryManifestBytes,
+        { requireSingleLink: true },
+      );
+    } catch (error) {
+      throw new DeliverySecretScanProblem(
+        "delivery.secret_scan_failed",
+        true,
+        { cause: error },
+      );
+    }
+    const descriptors: DeliverySecretScanFileDescriptor[] = [
+      {
+        relativePath: manifestRelativePath,
+        bytes: Buffer.byteLength(serialized, "utf8"),
+        sha256: sha256(serialized),
+      },
+      ...manifest.files.map((file) => ({
+        relativePath: `${authority.bundleRelativePath}/${file.relativePath}`,
+        bytes: file.bytes,
+        sha256: file.sha256,
+      })),
+    ];
+    await deliverySecretScanner.scan(descriptors);
+  }
+
+  private requireDeliverySecretScanner(): DeliverySecretScanner {
+    if (this.deliverySecretScanner === undefined) {
+      throw new DeliverySecretScanProblem(
+        "delivery.secret_scan_failed",
+        true,
+      );
+    }
+    return this.deliverySecretScanner;
+  }
+
+  private async assertExistingEpisodeDeliveryInventory(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+    manifest: Readonly<DeliveryManifestDocument>,
+  ): Promise<void> {
+    const expectedEntries = await this.buildEpisodeDeliveryEntries(authority, {
+      includeAuditSnapshots: false,
+    });
+    const expectedFilesByPath = new Map(
+      expectedEntries.map(({ file }) => [file.relativePath, file]),
+    );
+    const auditSnapshotsByPath = new Map<
+      string,
+      Pick<DeliveryManifestFile, "role" | "relativePath" | "mediaType">
+    >([
+      [
+        "audit/dag-state.json",
+        {
+          role: "dag_snapshot",
+          relativePath: "audit/dag-state.json",
+          mediaType: "application/json",
+        },
+      ],
+      [
+        "audit/production.jsonl",
+        {
+          role: "production_log",
+          relativePath: "audit/production.jsonl",
+          mediaType: "application/x-ndjson",
+        },
+      ],
+    ]);
+    if (
+      manifest.files.length !==
+      expectedFilesByPath.size + auditSnapshotsByPath.size
+    ) {
+      throw episodeDeliveryInventoryInvalidProblem();
+    }
+    for (const observed of manifest.files) {
+      const expected = expectedFilesByPath.get(observed.relativePath);
+      if (expected !== undefined) {
+        if (!sameEpisodeDeliveryManifestFile(observed, expected)) {
+          throw episodeDeliveryInventoryInvalidProblem();
+        }
+        expectedFilesByPath.delete(observed.relativePath);
+        continue;
+      }
+      const snapshot = auditSnapshotsByPath.get(observed.relativePath);
+      if (
+        snapshot === undefined ||
+        observed.role !== snapshot.role ||
+        observed.mediaType !== snapshot.mediaType
+      ) {
+        throw episodeDeliveryInventoryInvalidProblem();
+      }
+      auditSnapshotsByPath.delete(observed.relativePath);
+    }
+    if (expectedFilesByPath.size > 0 || auditSnapshotsByPath.size > 0) {
+      throw episodeDeliveryInventoryInvalidProblem();
+    }
+  }
+
+  private async markEpisodeDeliveryDag(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+    manifest: Readonly<DeliveryManifestDocument>,
+  ): Promise<void> {
+    const inputHashes: DagDeliveryInputHashes = {
+      final_video_sha256: authority.finalOutput.sha256,
+      render_manifest_sha256: authority.renderManifest.sha256,
+      delivery_contract_sha256: DELIVERY_CONTRACT_SHA256,
+    };
+    const canonicalManifest: DeliveryManifestDocument = {
+      ...manifest,
+      files: [...manifest.files].sort((left, right) =>
+        compareCodeUnits(left.relativePath, right.relativePath),
+      ),
+    };
+    const manifestSha256 = sha256(
+      `${JSON.stringify(canonicalManifest, null, 2)}\n`,
+    );
+    await this.dagStateStore.markEpisodeDeliverySucceeded(
+      authority.openProject.packagePath,
+      authority.openProject.manifest.id,
+      authority.episode.sourceId,
+      authority.episode.id,
+      inputHashes,
+      [
+        {
+          name: "delivery_bundle",
+          artifactId: `artifact_${authority.bundleId}`,
+          sha256: authority.bundleId.slice("delivery_".length),
+        },
+        {
+          name: "delivery_manifest",
+          artifactId:
+            `artifact_delivery_manifest_` +
+            authority.bundleId.slice("delivery_".length, 25),
+          sha256: manifestSha256,
+        },
+      ],
+    );
+  }
+
+  private async markEpisodeDeliveryDagFailed(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+    problem: Readonly<ProductionProblem>,
+  ): Promise<void> {
+    const inputHashes: DagDeliveryInputHashes = {
+      final_video_sha256: authority.finalOutput.sha256,
+      render_manifest_sha256: authority.renderManifest.sha256,
+      delivery_contract_sha256: DELIVERY_CONTRACT_SHA256,
+    };
+    await this.dagStateStore.markEpisodeDeliveryFailed(
+      authority.openProject.packagePath,
+      authority.openProject.manifest.id,
+      authority.episode.sourceId,
+      authority.episode.id,
+      inputHashes,
+      {
+        code: problem.code.startsWith("delivery.")
+          ? problem.code
+          : "delivery.export_failed",
+        messageKey: "delivery.failed",
+        severity: "error",
+        retryable: problem.retryable !== false,
+      },
+    );
+  }
+
+  private async buildEpisodeDeliveryEntries(
+    authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+    options: Readonly<{ includeAuditSnapshots?: boolean }> = {},
+  ): Promise<DeliveryBundleEntry[]> {
+    const { openProject, episode } = authority;
+    const source = findSourceReference(openProject.manifest, episode.sourceId);
+    const [
+      timelineBundle,
+      narration,
+      bgm,
+      storyboard,
+      promptManifest,
+      selection,
+      characterCatalog,
+      runs,
+      _agentProfiles,
+    ] = await Promise.all([
+      this.episodeTimelineStore.readEpisodeBundle(
+        openProject.packagePath,
+        episode,
+      ),
+      this.inspectNarrationState(source.id),
+      this.inspectEpisodeBgmState(episode.id),
+      this.readEpisodeStoryboard(episode.id),
+      this.readEpisodePromptManifest(episode.id),
+      this.inspectEpisodeCandidateSelectionAuthority(
+        episode.id,
+        openProject.revision,
+        episode.candidateManifest?.revision ?? -1,
+      ),
+      this.readCharacterDesignCatalog(source.id),
+      this.agentRunStore.inspectAll(
+        openProject.packagePath,
+        openProject.manifest.id,
+      ),
+      this.inspectAgentProfiles(),
+    ]);
+    await this.assertEpisodeTimelineBundleAuthority(
+      openProject,
+      timelineBundle,
+    );
+    const master = narration.master;
+    const beatMap = bgm.beatMap;
+    const roughMix = bgm.roughMix;
+    if (
+      master === null ||
+      source.narrationMasterPath === undefined ||
+      source.narrationMasterSha256 === undefined ||
+      beatMap === null ||
+      roughMix === null ||
+      storyboard === null ||
+      promptManifest === null ||
+      selection.selectionManifest === null
+    ) {
+      throw new ProductionProblem(
+        "delivery.inputs_missing",
+        "交付材料不完整。请先完成所有生产步骤。",
+        { retryable: true },
+      );
+    }
+    const candidateManifest = selection.candidateManifest;
+    const entries: DeliveryBundleEntry[] = [];
+    const destinationPaths = new Set<string>();
+    const add = async (input: {
+      sourceRelativePath: string;
+      relativePath: string;
+      role: DeliveryManifestFileRole;
+      mediaType: string;
+      maximumBytes: number;
+      expectedSha256?: string;
+      expectedBytes?: number;
+      alreadyVerified?: boolean;
+      scanText?: boolean;
+    }): Promise<void> => {
+      if (destinationPaths.has(input.relativePath)) return;
+      let inspected: { sha256: string; bytes: number };
+      if (
+        input.alreadyVerified === true &&
+        input.expectedSha256 !== undefined &&
+        input.expectedBytes !== undefined
+      ) {
+        inspected = {
+          sha256: input.expectedSha256,
+          bytes: input.expectedBytes,
+        };
+      } else {
+        inspected = await inspectDeliverySourceFile({
+          packagePath: openProject.packagePath,
+          sourceRelativePath: input.sourceRelativePath,
+          maximumBytes: input.maximumBytes,
+          ...(input.expectedSha256 === undefined
+            ? {}
+            : { expectedSha256: input.expectedSha256 }),
+        });
+        if (
+          input.expectedBytes !== undefined &&
+          inspected.bytes !== input.expectedBytes
+        ) {
+          throw new ProductionProblem(
+            "delivery.input_changed",
+            "交付材料已发生变化。请重新载入后再试。",
+            { retryable: true },
+          );
+        }
+      }
+      if (inspected.bytes < 1) {
+        throw new ProductionProblem(
+          "delivery.input_invalid",
+          "交付材料包含空文件。请检查后重试。",
+          { retryable: true },
+        );
+      }
+      if (input.scanText === true) {
+        await assertDeliveryTextContainsNoSecrets(
+          openProject.packagePath,
+          input.sourceRelativePath,
+          Math.min(input.maximumBytes, maximumDeliveryTextScanBytes),
+          input.mediaType,
+        );
+      }
+      const file: DeliveryManifestFile = {
+        role: input.role,
+        relativePath: input.relativePath,
+        sha256: inspected.sha256,
+        mediaType: input.mediaType,
+        bytes: inspected.bytes,
+      };
+      destinationPaths.add(input.relativePath);
+      entries.push({ sourceRelativePath: input.sourceRelativePath, file });
+    };
+
+    await add({
+      sourceRelativePath: "project.json",
+      relativePath: "metadata/project.json",
+      role: "project_manifest",
+      mediaType: "application/json",
+      maximumBytes: maximumProjectDocumentBytes,
+      expectedSha256: openProject.revision,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: source.relativePath,
+      relativePath: "source/source.txt",
+      role: "source_script",
+      mediaType: "text/plain; charset=utf-8",
+      maximumBytes: maximumSourceScriptBytes,
+      expectedSha256: source.sha256,
+      scanText: true,
+    });
+    if (source.analysisPath !== undefined) {
+      await add({
+        sourceRelativePath: source.analysisPath,
+        relativePath: "source/script-analysis.json",
+        role: "script_analysis",
+        mediaType: "application/json",
+        maximumBytes: maximumAnalysisBytes,
+        expectedSha256: analysisContentSha256(source.analysisPath),
+        scanText: true,
+      });
+    }
+    await add({
+      sourceRelativePath: source.narrationMasterPath,
+      relativePath: "audio/narration-master.json",
+      role: "narration_master",
+      mediaType: "application/json",
+      maximumBytes: maximumNarrationMasterBytes,
+      expectedSha256: source.narrationMasterSha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: master.audio.path,
+      relativePath: `audio/narration.${master.audio.format}`,
+      role: "narration_audio",
+      mediaType: master.audio.mediaType,
+      maximumBytes: maximumNarrationAudioBytes,
+      expectedSha256: master.audio.sha256,
+    });
+    await add({
+      sourceRelativePath: master.timestamps.path,
+      relativePath: "audio/narration-timestamps.json",
+      role: "narration_timestamps",
+      mediaType: "application/json",
+      maximumBytes: maximumNarrationTimestampsBytes,
+      expectedSha256: master.timestamps.sha256,
+      scanText: true,
+    });
+    if (openProject.manifest.narration.pronunciationLexiconPath !== undefined) {
+      await add({
+        sourceRelativePath:
+          openProject.manifest.narration.pronunciationLexiconPath,
+        relativePath: "audio/pronunciation-lexicon.json",
+        role: "pronunciation_lexicon",
+        mediaType: "application/json",
+        maximumBytes: maximumPronunciationLexiconBytes,
+        scanText: true,
+      });
+    }
+    await add({
+      sourceRelativePath: episode.relativePath,
+      relativePath: "timeline/episode.json",
+      role: "episode",
+      mediaType: "application/json",
+      maximumBytes: maximumEpisodeDocumentBytes,
+      expectedSha256: episode.episodeSha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: episode.timelinePath,
+      relativePath: "timeline/base-timeline.json",
+      role: "base_timeline",
+      mediaType: "application/json",
+      maximumBytes: maximumBaseTimelineBytes,
+      expectedSha256: episode.timelineSha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: episode.srtPath,
+      relativePath: "subtitles/subtitles.srt",
+      role: "srt",
+      mediaType: "application/x-subrip",
+      maximumBytes: maximumEpisodeSrtBytes,
+      expectedSha256: episode.srtSha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: episode.bgm!.beatMapPath,
+      relativePath: "audio/bgm/beat-map.json",
+      role: "beat_map",
+      mediaType: "application/json",
+      maximumBytes: maximumBeatMapBytes,
+      expectedSha256: episode.bgm!.beatMapSha256,
+      scanText: true,
+    });
+    for (const [index, track] of beatMap.tracks.entries()) {
+      await add({
+        sourceRelativePath: track.relativePath,
+        relativePath:
+          `audio/bgm/tracks/${String(index + 1).padStart(2, "0")}.` +
+          bgmExtensionForMediaType(track.mediaType),
+        role: "bgm_track",
+        mediaType: track.mediaType,
+        maximumBytes: maximumBgmAudioBytes,
+        expectedSha256: track.sha256,
+      });
+    }
+    await add({
+      sourceRelativePath: roughMix.relativePath,
+      relativePath: "audio/bgm/final-mix.wav",
+      role: "bgm_mix",
+      mediaType: roughMix.mediaType,
+      maximumBytes: maximumBgmAudioBytes,
+      expectedSha256: roughMix.sha256,
+    });
+    if (
+      source.characterDesignsPath !== undefined &&
+      source.characterDesignsSha256 !== undefined &&
+      characterCatalog !== null
+    ) {
+      await add({
+        sourceRelativePath: source.characterDesignsPath,
+        relativePath: "characters/character-designs.json",
+        role: "character_designs",
+        mediaType: "application/json",
+        maximumBytes: maximumCharacterDesignCatalogBytes,
+        expectedSha256: source.characterDesignsSha256,
+        scanText: true,
+      });
+      for (const design of characterCatalog.characterDesigns) {
+        for (const reference of design.localReferences) {
+          await add({
+            sourceRelativePath: reference.relativePath,
+            relativePath:
+              `characters/references/${design.id}/` +
+              `${reference.id}${extname(reference.relativePath)}`,
+            role: "local_reference",
+            mediaType: reference.mediaType,
+            maximumBytes: maximumLocalReferenceBytes,
+            expectedSha256: reference.sha256,
+          });
+        }
+      }
+    }
+    await add({
+      sourceRelativePath: storyboard.relativePath,
+      relativePath: "storyboard/storyboard.json",
+      role: "storyboard",
+      mediaType: "application/json",
+      maximumBytes: maximumStoryboardDocumentBytes,
+      expectedSha256: storyboard.sha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: promptManifest.relativePath,
+      relativePath: "storyboard/prompt-manifest.json",
+      role: "prompt_manifest",
+      mediaType: "application/json",
+      maximumBytes: maximumPromptManifestBytes,
+      expectedSha256: promptManifest.sha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: candidateManifest.relativePath,
+      relativePath: "images/candidate-manifest.json",
+      role: "candidate_manifest",
+      mediaType: "application/json",
+      maximumBytes: maximumCandidateManifestBytes,
+      expectedSha256: candidateManifest.sha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: selection.selectionManifest.relativePath,
+      relativePath: "images/selection-manifest.json",
+      role: "selection_manifest",
+      mediaType: "application/json",
+      maximumBytes: maximumSelectionManifestBytes,
+      expectedSha256: selection.selectionManifest.sha256,
+      scanText: true,
+    });
+    for (const shot of candidateManifest.document.shots) {
+      for (const candidate of shot.candidates) {
+        const extension =
+          candidate.artifact.mediaType === "image/png" ? "png" : "jpg";
+        await add({
+          sourceRelativePath: candidate.artifact.relativePath,
+          relativePath:
+            `images/candidates/${shot.shotId}/candidate-` +
+            `${String(candidate.ordinal).padStart(2, "0")}.${extension}`,
+          role: "candidate_image",
+          mediaType: candidate.artifact.mediaType,
+          maximumBytes: CANDIDATE_IMAGE_CONTRACT_LIMITS.artifactBytes,
+          expectedSha256: candidate.artifact.sha256,
+          expectedBytes: candidate.artifact.bytes,
+          alreadyVerified: true,
+        });
+      }
+    }
+    await add({
+      sourceRelativePath: authority.finalTimeline.relativePath,
+      relativePath: "timeline/final-timeline.json",
+      role: "final_timeline",
+      mediaType: "application/json",
+      maximumBytes: maximumFinalTimelineBytes,
+      expectedSha256: authority.finalTimeline.sha256,
+      scanText: true,
+    });
+    await add({
+      sourceRelativePath: authority.renderManifest.relativePath,
+      relativePath: "render/render-manifest.json",
+      role: "render_manifest",
+      mediaType: "application/json",
+      maximumBytes: maximumRenderManifestBytes,
+      expectedSha256: authority.renderManifest.sha256,
+      scanText: true,
+    });
+    const preview = authority.renderManifest.document.outputs.find(
+      ({ kind }) => kind === "preview",
+    );
+    if (preview !== undefined) {
+      await add({
+        sourceRelativePath: preview.relativePath,
+        relativePath: "video/preview.mp4",
+        role: "preview_video",
+        mediaType: "video/mp4",
+        maximumBytes: RENDER_CONTRACT_LIMITS.outputBytes,
+        expectedSha256: preview.sha256,
+        expectedBytes: preview.bytes,
+        alreadyVerified: true,
+      });
+    }
+    await add({
+      sourceRelativePath: authority.finalOutput.relativePath,
+      relativePath: "video/final.mp4",
+      role: "final_video",
+      mediaType: "video/mp4",
+      maximumBytes: RENDER_CONTRACT_LIMITS.outputBytes,
+      expectedSha256: authority.finalOutput.sha256,
+      expectedBytes: authority.finalOutput.bytes,
+      alreadyVerified: true,
+    });
+    await add({
+      sourceRelativePath: "agents/profiles.json",
+      relativePath: "agents/profiles.json",
+      role: "agent_profile",
+      mediaType: "application/json",
+      maximumBytes: maximumAgentProfilesBytes,
+      scanText: true,
+    });
+    const relevantRuns = runs
+      .filter((run) => run.sourceId === undefined || run.sourceId === source.id)
+      .sort((left, right) => compareCodeUnits(left.id, right.id));
+    for (const run of relevantRuns) {
+      await add({
+        sourceRelativePath: `agents/runs/${run.id}.json`,
+        relativePath: `agents/runs/${run.id}.json`,
+        role: "agent_run",
+        mediaType: "application/json",
+        maximumBytes: maximumDeliveryAgentRecordBytes,
+        scanText: true,
+      });
+      await add({
+        sourceRelativePath: run.eventsPath,
+        relativePath: `agents/runs/${run.id}.events.jsonl`,
+        role: "agent_event",
+        mediaType: "application/x-ndjson",
+        maximumBytes: maximumDeliveryAgentEventsBytes,
+        scanText: true,
+      });
+      if (run.output !== undefined) {
+        await add({
+          sourceRelativePath: run.output.relativePath,
+          relativePath:
+            `agents/outputs/${run.id}/` + basename(run.output.relativePath),
+          role: "agent_output",
+          mediaType: "application/json",
+          maximumBytes: maximumDeliveryAgentOutputBytes,
+          expectedSha256: run.output.sha256,
+          scanText: true,
+        });
+      }
+    }
+    if (options.includeAuditSnapshots !== false) {
+      await add({
+        sourceRelativePath: "dag/state.json",
+        relativePath: "audit/dag-state.json",
+        role: "dag_snapshot",
+        mediaType: "application/json",
+        maximumBytes: maximumDeliveryDagBytes,
+        scanText: true,
+      });
+      await add({
+        sourceRelativePath: "logs/production.jsonl",
+        relativePath: "audit/production.jsonl",
+        role: "production_log",
+        mediaType: "application/x-ndjson",
+        maximumBytes: maximumDeliveryProductionLogBytes,
+        scanText: true,
+      });
+    }
+
+    const checklist = episodeDeliveryChecklist(
+      authority,
+      candidateManifest.document.shots.reduce(
+        (count, shot) => count + shot.candidates.length,
+        0,
+      ),
+      relevantRuns.length,
+    );
+    const checklistSha256 = sha256(checklist);
+    const checklistRelativePath = `artifacts/delivery-checklist.${checklistSha256}.md`;
+    await createOrVerifyProjectStorageFile(
+      openProject.packagePath,
+      checklistRelativePath,
+      checklist,
+      maximumDeliveryChecklistBytes,
+      "delivery_checklist",
+      this.fileSystemBoundary,
+    );
+    await add({
+      sourceRelativePath: checklistRelativePath,
+      relativePath: "checklist/交付检查单.md",
+      role: "delivery_checklist",
+      mediaType: "text/markdown; charset=utf-8",
+      maximumBytes: maximumDeliveryChecklistBytes,
+      expectedSha256: checklistSha256,
+      scanText: true,
+    });
+
+    entries.sort((left, right) =>
+      compareCodeUnits(left.file.relativePath, right.file.relativePath),
+    );
+    return entries;
+  }
+
   private async assertPreparedEpisodeRenderAuthority(
     prepared: Pick<
       PreparedEpisodeFinalTimeline,
@@ -4313,8 +5519,7 @@ export class ProjectStore {
       episode.timelineRevision !== prepared.timelineRevision ||
       episode.candidateManifest?.revision !==
         prepared.candidateManifestRevision ||
-      episode.selectionManifest?.revision !==
-        prepared.selectionManifestRevision
+      episode.selectionManifest?.revision !== prepared.selectionManifestRevision
     ) {
       throw new ProductionProblem(
         "render.inputs_changed",
@@ -4350,7 +5555,8 @@ export class ProjectStore {
         timeline.bindings.candidateManifest.sha256 ||
       episode.selectionManifest?.sha256 !==
         timeline.bindings.selectionManifest.sha256 ||
-      staged.inputHashes.final_timeline_sha256 !== staged.finalTimeline.sha256 ||
+      staged.inputHashes.final_timeline_sha256 !==
+        staged.finalTimeline.sha256 ||
       staged.inputHashes.render_configuration_sha256 !==
         staged.renderConfigurationSha256 ||
       staged.inputHashes.render_adapter_sha256 !==
@@ -4490,8 +5696,7 @@ export class ProjectStore {
           ? node.outputs.find(({ name }) => name === "final_timeline")
           : undefined;
       if (output === undefined) return null;
-      const relativePath =
-        `episodes/${episode.id}/renders/final-timeline.${output.sha256}.json`;
+      const relativePath = `episodes/${episode.id}/renders/final-timeline.${output.sha256}.json`;
       const serialized = await readProjectStorageContentAddressedUtf8(
         openProject.packagePath,
         relativePath,
@@ -4684,10 +5889,7 @@ export class ProjectStore {
         input.signal?.throwIfAborted();
         const copied = await copyBoundedRegularFile({
           sourcePath: join(input.openProject.packagePath, packageRelativePath),
-          destinationPath: join(
-            input.stagingDirectory,
-            stagingRelativePath,
-          ),
+          destinationPath: join(input.stagingDirectory, stagingRelativePath),
           expectedSha256: sha256,
           ...(manifestItem === undefined
             ? {}
@@ -4759,8 +5961,7 @@ export class ProjectStore {
         ({ name }) => name === "render_manifest",
       );
       if (output === undefined) return null;
-      const relativePath =
-        `episodes/${episode.id}/renders/render-manifest.${output.sha256}.json`;
+      const relativePath = `episodes/${episode.id}/renders/render-manifest.${output.sha256}.json`;
       const serialized = await readProjectStorageContentAddressedUtf8(
         openProject.packagePath,
         relativePath,
@@ -4773,8 +5974,7 @@ export class ProjectStore {
       const parsed = await assertValidRenderManifestDocument(
         JSON.parse(serialized),
       );
-      const adapterFingerprintSha256 =
-        node?.inputHashes.render_adapter_sha256;
+      const adapterFingerprintSha256 = node?.inputHashes.render_adapter_sha256;
       const renderConfigurationSha256 =
         node?.inputHashes.render_configuration_sha256;
       if (
@@ -5143,7 +6343,9 @@ export class ProjectStore {
         this.fileSystemBoundary,
       );
       if (serialized === null) throw candidateManifestInvalidProblem();
-      const value = JSON.parse(serialized) as Partial<CandidateManifestDocument>;
+      const value = JSON.parse(
+        serialized,
+      ) as Partial<CandidateManifestDocument>;
       const shotGenerationInputs = Array.isArray(value.shots)
         ? value.shots.map((shot) => ({
             shotId: shot.shotId,
@@ -5460,12 +6662,15 @@ export class ProjectStore {
   ): Promise<{ relativePath: string; sha256: string }> {
     const openProject = await this.inspectVerifiedProject();
     findEpisodeReference(openProject.manifest, episodeId);
-    const episodeDirectory = join(openProject.packagePath, "episodes", episodeId);
+    const episodeDirectory = join(
+      openProject.packagePath,
+      "episodes",
+      episodeId,
+    );
     await assertRealDirectory(episodeDirectory);
     await createOrVerifyRealDirectory(join(episodeDirectory, "images"));
     const artifactSha256 = sha256(serialized);
-    const base =
-      `episodes/${episodeId}/images/candidate-manifest.${artifactSha256}`;
+    const base = `episodes/${episodeId}/images/candidate-manifest.${artifactSha256}`;
     const standardPath = `${base}.json`;
     try {
       await createOrVerifyProjectStorageFile(
@@ -5573,8 +6778,7 @@ export class ProjectStore {
                   revision: validated.revision,
                   candidateManifestRevision:
                     validated.candidateManifestRevision,
-                  candidateManifestSha256:
-                    validated.candidateManifestSha256,
+                  candidateManifestSha256: validated.candidateManifestSha256,
                 },
               }
             : episode,
@@ -5599,12 +6803,15 @@ export class ProjectStore {
   ): Promise<{ relativePath: string; sha256: string }> {
     const openProject = await this.inspectVerifiedProject();
     findEpisodeReference(openProject.manifest, episodeId);
-    const episodeDirectory = join(openProject.packagePath, "episodes", episodeId);
+    const episodeDirectory = join(
+      openProject.packagePath,
+      "episodes",
+      episodeId,
+    );
     await assertRealDirectory(episodeDirectory);
     await createOrVerifyRealDirectory(join(episodeDirectory, "images"));
     const artifactSha256 = sha256(serialized);
-    const base =
-      `episodes/${episodeId}/images/selection-manifest.${artifactSha256}`;
+    const base = `episodes/${episodeId}/images/selection-manifest.${artifactSha256}`;
     const standardPath = `${base}.json`;
     try {
       await createOrVerifyProjectStorageFile(
@@ -5920,7 +7127,10 @@ export class ProjectStore {
     expectedAgentRunId: string,
   ): Promise<{ relativePath: string; sha256: string }> {
     const openProject = await this.inspectVerifiedProject();
-    const episode = findEpisodeReference(openProject.manifest, output.episodeId);
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      output.episodeId,
+    );
     const prepared = await this.prepareEpisodeStoryboardGeneration(
       episode.id,
       openProject.revision,
@@ -5936,8 +7146,7 @@ export class ProjectStore {
       "storyboard_director.resource_limit",
     );
     const outputSha256 = sha256(serialized);
-    const relativePath =
-      `agents/outputs/${outputSha256}.storyboard-director-output.json`;
+    const relativePath = `agents/outputs/${outputSha256}.storyboard-director-output.json`;
     try {
       await assertAgentOutputStorageDirectories(openProject.packagePath);
       await createOrVerifyProjectStorageFile(
@@ -5959,7 +7168,10 @@ export class ProjectStore {
     relativePath: string,
     expectedSha256: string,
   ): Promise<StoryboardDirectorOutputDocument | null> {
-    const match = /^agents\/outputs\/([a-f0-9]{64})\.storyboard-director-output\.json$/u.exec(relativePath);
+    const match =
+      /^agents\/outputs\/([a-f0-9]{64})\.storyboard-director-output\.json$/u.exec(
+        relativePath,
+      );
     if (match?.[1] !== expectedSha256) {
       return null;
     }
@@ -5975,7 +7187,10 @@ export class ProjectStore {
       );
       if (serialized === null) return null;
       const value = JSON.parse(serialized) as StoryboardDirectorOutputDocument;
-      const episode = findEpisodeReference(openProject.manifest, value.episodeId);
+      const episode = findEpisodeReference(
+        openProject.manifest,
+        value.episodeId,
+      );
       const prepared = await this.prepareEpisodeStoryboardGeneration(
         episode.id,
         openProject.revision,
@@ -5986,7 +7201,10 @@ export class ProjectStore {
         storyboardValidationExpectations(prepared, value.agentRunId),
       );
     } catch (error) {
-      if (error instanceof SyntaxError || error instanceof StoryboardContractProblem) {
+      if (
+        error instanceof SyntaxError ||
+        error instanceof StoryboardContractProblem
+      ) {
         return null;
       }
       throw asProjectProblem("storyboard.invalid", error);
@@ -6047,9 +7265,7 @@ export class ProjectStore {
             ...(candidateRebaseSource === undefined
               ? {}
               : {
-                  candidateRebaseSource: structuredClone(
-                    candidateRebaseSource,
-                  ),
+                  candidateRebaseSource: structuredClone(candidateRebaseSource),
                   ...(_staleSelectionManifest === undefined
                     ? {}
                     : {
@@ -6093,7 +7309,10 @@ export class ProjectStore {
     expectedAgentRunId: string,
   ): Promise<{ relativePath: string; sha256: string }> {
     const openProject = await this.inspectVerifiedProject();
-    const episode = findEpisodeReference(openProject.manifest, output.episodeId);
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      output.episodeId,
+    );
     const prepared = await this.prepareEpisodeStoryboardGeneration(
       episode.id,
       openProject.revision,
@@ -6122,8 +7341,7 @@ export class ProjectStore {
       "prompt_writer.resource_limit",
     );
     const outputSha256 = sha256(serialized);
-    const relativePath =
-      `agents/outputs/${outputSha256}.prompt-writer-output.json`;
+    const relativePath = `agents/outputs/${outputSha256}.prompt-writer-output.json`;
     try {
       await assertAgentOutputStorageDirectories(openProject.packagePath);
       await createOrVerifyProjectStorageFile(
@@ -6145,7 +7363,10 @@ export class ProjectStore {
     relativePath: string,
     expectedSha256: string,
   ): Promise<PromptWriterOutputDocument | null> {
-    const match = /^agents\/outputs\/([a-f0-9]{64})\.prompt-writer-output\.json$/u.exec(relativePath);
+    const match =
+      /^agents\/outputs\/([a-f0-9]{64})\.prompt-writer-output\.json$/u.exec(
+        relativePath,
+      );
     if (match?.[1] !== expectedSha256) return null;
     const openProject = await this.inspectVerifiedProject();
     try {
@@ -6159,7 +7380,10 @@ export class ProjectStore {
       );
       if (serialized === null) return null;
       const value = JSON.parse(serialized) as PromptWriterOutputDocument;
-      const episode = findEpisodeReference(openProject.manifest, value.episodeId);
+      const episode = findEpisodeReference(
+        openProject.manifest,
+        value.episodeId,
+      );
       const prepared = await this.prepareEpisodeStoryboardGeneration(
         episode.id,
         openProject.revision,
@@ -6178,7 +7402,11 @@ export class ProjectStore {
         storyboard: prepared.storyboard.document,
       });
     } catch (error) {
-      if (error instanceof SyntaxError || error instanceof StoryboardContractProblem) return null;
+      if (
+        error instanceof SyntaxError ||
+        error instanceof StoryboardContractProblem
+      )
+        return null;
       throw asProjectProblem("prompt_manifest.invalid", error);
     }
   }
@@ -6191,7 +7419,10 @@ export class ProjectStore {
     previousCandidateManifest: StoredCandidateManifestArtifact | null = null,
   ): Promise<StoredStoryboardArtifact<PromptManifestDocument>> {
     const openProject = await this.inspectVerifiedProject();
-    const episode = findEpisodeReference(openProject.manifest, document.episodeId);
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      document.episodeId,
+    );
     const prepared = await this.prepareEpisodeStoryboardGeneration(
       episode.id,
       expectedProjectRevision,
@@ -6248,7 +7479,10 @@ export class ProjectStore {
         ? previousCandidateManifest
         : durableCandidateRebaseSource;
     let selectionRebaseSource: StoredSelectionManifestArtifact | null = null;
-    if (candidateRebaseSource !== null && episode.selectionManifest !== undefined) {
+    if (
+      candidateRebaseSource !== null &&
+      episode.selectionManifest !== undefined
+    ) {
       try {
         selectionRebaseSource =
           await this.readEpisodeSelectionManifestWithAuthority(
@@ -6289,8 +7523,8 @@ export class ProjectStore {
       let rebasedSelectionManifest: StoredSelectionManifestArtifact | null =
         null;
       let rebasedShotGenerationInputs:
-        | PreparedEpisodeCandidateGeneration["shotGenerationInputs"]
-        | null = null;
+        PreparedEpisodeCandidateGeneration["shotGenerationInputs"] | null =
+        null;
       if (candidateRebaseSource !== null) {
         try {
           const rebased = await this.persistRebasedEpisodeCandidateManifest(
@@ -6469,9 +7703,14 @@ export class ProjectStore {
       }
     }
     const usedReferenceIds = new Set(
-      promptManifest.prompts.flatMap(({ localReferenceIds }) => localReferenceIds),
+      promptManifest.prompts.flatMap(
+        ({ localReferenceIds }) => localReferenceIds,
+      ),
     );
-    const referenceArtifactsById = new Map<string, CandidateReferenceArtifact>();
+    const referenceArtifactsById = new Map<
+      string,
+      CandidateReferenceArtifact
+    >();
     for (const referenceId of usedReferenceIds) {
       const reference = allReferences.get(referenceId);
       if (reference === undefined) throw candidateManifestInvalidProblem();
@@ -6488,8 +7727,8 @@ export class ProjectStore {
         shotId: promptItem.shotId,
         inputHashes: await candidateGenerationInputHashes({
           promptItem,
-          referenceArtifacts: promptItem.localReferenceIds.map(
-            (referenceId) => referenceArtifactsById.get(referenceId)!,
+          referenceArtifacts: promptItem.localReferenceIds.map((referenceId) =>
+            referenceArtifactsById.get(referenceId)!,
           ),
           imageGenerationConfigurationSha256:
             prepared.imageGenerationConfigurationSha256,
@@ -6533,10 +7772,12 @@ export class ProjectStore {
       promptManifestSha256,
       imageGenerationConfigurationSha256:
         prepared.imageGenerationConfigurationSha256,
-      shotGenerationInputs: shotGenerationInputs.map(({ shotId, inputHashes }) => ({
-        shotId,
-        generationInputSha256: inputHashes.generation_input_sha256,
-      })),
+      shotGenerationInputs: shotGenerationInputs.map(
+        ({ shotId, inputHashes }) => ({
+          shotId,
+          generationInputSha256: inputHashes.generation_input_sha256,
+        }),
+      ),
     });
     await this.verifyCandidateManifestArtifacts(
       prepared.packagePath,
@@ -6565,7 +7806,11 @@ export class ProjectStore {
   ): Promise<{ relativePath: string; sha256: string }> {
     const openProject = await this.inspectVerifiedProject();
     findEpisodeReference(openProject.manifest, episodeId);
-    const episodeDirectory = join(openProject.packagePath, "episodes", episodeId);
+    const episodeDirectory = join(
+      openProject.packagePath,
+      "episodes",
+      episodeId,
+    );
     await assertRealDirectory(episodeDirectory);
     await createOrVerifyRealDirectory(join(episodeDirectory, "storyboard"));
     const artifactSha256 = sha256(serialized);
@@ -6582,7 +7827,13 @@ export class ProjectStore {
       );
       return { relativePath: standardPath, sha256: artifactSha256 };
     } catch (error) {
-      if (!(await isRetainedDamagedRegularFile(join(openProject.packagePath, standardPath), maximumBytes, artifactSha256))) {
+      if (
+        !(await isRetainedDamagedRegularFile(
+          join(openProject.packagePath, standardPath),
+          maximumBytes,
+          artifactSha256,
+        ))
+      ) {
         throw error;
       }
       const recoveryPath = `${base}.recovery-${randomUUID()}.json`;
@@ -6619,10 +7870,7 @@ export class ProjectStore {
         "The Project changed before the previous Storyboard could be restored.",
       );
     }
-    const episode = findEpisodeReference(
-      openProject.manifest,
-      input.episodeId,
-    );
+    const episode = findEpisodeReference(openProject.manifest, input.episodeId);
     if (
       (input.imageGenerationDagState !== null &&
         input.promptManifest === null) ||
@@ -6690,47 +7938,46 @@ export class ProjectStore {
         serializedPromptManifest,
         serializedCandidateManifest,
         serializedSelectionManifest,
-      ] =
-        await Promise.all([
-          readProjectStorageContentAddressedUtf8(
-            openProject.packagePath,
-            input.storyboard.relativePath,
-            maximumStoryboardDocumentBytes,
-            input.storyboard.sha256,
-            "storyboard",
-            this.fileSystemBoundary,
-          ),
-          input.promptManifest === null
-            ? Promise.resolve(null)
-            : readProjectStorageContentAddressedUtf8(
-                openProject.packagePath,
-                input.promptManifest.relativePath,
-                maximumPromptManifestBytes,
-                input.promptManifest.sha256,
-                "prompt_manifest",
-                this.fileSystemBoundary,
-              ),
-          input.candidateManifest === null
-            ? Promise.resolve(null)
-            : readProjectStorageContentAddressedUtf8(
-                openProject.packagePath,
-                input.candidateManifest.relativePath,
-                maximumCandidateManifestBytes,
-                input.candidateManifest.sha256,
-                "candidate_manifest",
-                this.fileSystemBoundary,
-              ),
-          input.selectionManifest === null
-            ? Promise.resolve(null)
-            : readProjectStorageContentAddressedUtf8(
-                openProject.packagePath,
-                input.selectionManifest.relativePath,
-                maximumSelectionManifestBytes,
-                input.selectionManifest.sha256,
-                "selection_manifest",
-                this.fileSystemBoundary,
-              ),
-        ]);
+      ] = await Promise.all([
+        readProjectStorageContentAddressedUtf8(
+          openProject.packagePath,
+          input.storyboard.relativePath,
+          maximumStoryboardDocumentBytes,
+          input.storyboard.sha256,
+          "storyboard",
+          this.fileSystemBoundary,
+        ),
+        input.promptManifest === null
+          ? Promise.resolve(null)
+          : readProjectStorageContentAddressedUtf8(
+              openProject.packagePath,
+              input.promptManifest.relativePath,
+              maximumPromptManifestBytes,
+              input.promptManifest.sha256,
+              "prompt_manifest",
+              this.fileSystemBoundary,
+            ),
+        input.candidateManifest === null
+          ? Promise.resolve(null)
+          : readProjectStorageContentAddressedUtf8(
+              openProject.packagePath,
+              input.candidateManifest.relativePath,
+              maximumCandidateManifestBytes,
+              input.candidateManifest.sha256,
+              "candidate_manifest",
+              this.fileSystemBoundary,
+            ),
+        input.selectionManifest === null
+          ? Promise.resolve(null)
+          : readProjectStorageContentAddressedUtf8(
+              openProject.packagePath,
+              input.selectionManifest.relativePath,
+              maximumSelectionManifestBytes,
+              input.selectionManifest.sha256,
+              "selection_manifest",
+              this.fileSystemBoundary,
+            ),
+      ]);
       if (
         serializedStoryboard === null ||
         (input.promptManifest !== null && serializedPromptManifest === null) ||
@@ -6801,11 +8048,9 @@ export class ProjectStore {
       storyboard.sourceId !== episode.sourceId ||
       storyboard.episodeId !== episode.id ||
       storyboard.timelineSha256 !== episode.timelineSha256 ||
-      input.dagAuthority.storyboard.output.sha256 !==
-        input.storyboard.sha256 ||
+      input.dagAuthority.storyboard.output.sha256 !== input.storyboard.sha256 ||
       (input.promptManifest === null
-        ? promptManifest !== null ||
-          input.dagAuthority.promptManifest !== null
+        ? promptManifest !== null || input.dagAuthority.promptManifest !== null
         : promptManifest === null ||
           promptManifest.projectId !== openProject.manifest.id ||
           promptManifest.sourceId !== episode.sourceId ||
@@ -6867,8 +8112,7 @@ export class ProjectStore {
                   sha256: input.promptManifest.sha256,
                   revision: promptManifest.revision,
                   storyboardSha256: promptManifest.storyboardSha256,
-                  characterDesignsSha256:
-                    promptManifest.characterDesignsSha256,
+                  characterDesignsSha256: promptManifest.characterDesignsSha256,
                   imageGenerationConfigurationSha256:
                     promptManifest.imageGenerationConfigurationSha256,
                 },
@@ -6882,8 +8126,7 @@ export class ProjectStore {
                   revision: candidateManifest.revision,
                   promptManifestRevision:
                     candidateManifest.promptManifestRevision,
-                  promptManifestSha256:
-                    candidateManifest.promptManifestSha256,
+                  promptManifestSha256: candidateManifest.promptManifestSha256,
                   imageGenerationConfigurationSha256:
                     candidateManifest.imageGenerationConfigurationSha256,
                 },
@@ -7058,8 +8301,7 @@ export class ProjectStore {
     );
     const findNode = (type: string): DagStateNode | null =>
       state.nodes.find(
-        (node) =>
-          node.type === type && node.scope.episodeId === episodeId,
+        (node) => node.type === type && node.scope.episodeId === episodeId,
       ) ?? null;
     return {
       storyboard: findNode("storyboard.generate"),
@@ -7271,11 +8513,10 @@ export class ProjectStore {
         {
           schemaVersion: 1,
           baselineProjectRevision: openProject.revision,
-          baselineAuthoritySha256:
-            episodeTimelineManifestAuthoritySha256(
-              openProject.manifest,
-              source.id,
-            ),
+          baselineAuthoritySha256: episodeTimelineManifestAuthoritySha256(
+            openProject.manifest,
+            source.id,
+          ),
         },
       );
       await this.inspectVerifiedProject();
@@ -7341,9 +8582,11 @@ export class ProjectStore {
     const relevant = state.nodes.filter(
       (node) =>
         node.scope.sourceId === source.id &&
-        ["narration.align", "episodes.finalize", "timeline.compile_base"].includes(
-          node.type,
-        ) &&
+        [
+          "narration.align",
+          "episodes.finalize",
+          "timeline.compile_base",
+        ].includes(node.type) &&
         ["running", "failed"].includes(node.status) &&
         episodeTimelineLifecycleNodeMatchesCurrentAuthority(
           node,
@@ -7639,8 +8882,7 @@ export class ProjectStore {
     await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
     if (
       reference.timelineSha256 !== staged.timelineSha256 ||
-      bundle.timeline.narrationMaster.sha256 !==
-        staged.narrationMasterSha256
+      bundle.timeline.narrationMaster.sha256 !== staged.narrationMasterSha256
     ) {
       throw new ProductionProblem(
         "bgm.input_changed",
@@ -7746,7 +8988,8 @@ export class ProjectStore {
     const currentLineage =
       previous !== null &&
       previous.timelineSha256 === reference.timelineSha256 &&
-      previous.narrationMasterSha256 === bundle.timeline.narrationMaster.sha256 &&
+      previous.narrationMasterSha256 ===
+        bundle.timeline.narrationMaster.sha256 &&
       previous.analysisVersion === input.analysisVersion;
     const previousTracks = currentLineage ? previous.tracks : [];
     const previousClips = currentLineage ? previous.mixPlan.clips : [];
@@ -7814,8 +9057,7 @@ export class ProjectStore {
     );
     const serialized = serializeBgmBeatMap(beatMap);
     const beatMapSha256 = sha256(serialized);
-    const beatMapPath =
-      `episodes/${reference.id}/bgm/beat-map.${beatMapSha256}.json`;
+    const beatMapPath = `episodes/${reference.id}/bgm/beat-map.${beatMapSha256}.json`;
     try {
       await ensureEpisodeBgmDirectories(openProject.packagePath, reference.id);
       await createOrVerifyEpisodeBgmStorageFile(
@@ -8178,8 +9420,7 @@ export class ProjectStore {
       sampleRateHz: output.sampleRateHz,
       channels: output.channels,
     });
-    const standardRelativePath =
-      `episodes/${reference.id}/bgm/rough-mix.${output.audioFile.sha256}.wav`;
+    const standardRelativePath = `episodes/${reference.id}/bgm/rough-mix.${output.audioFile.sha256}.wav`;
     let relativePath = standardRelativePath;
     const declaredRoughMix = reference.bgm?.roughMix;
     if (declaredRoughMix?.sha256 === output.audioFile.sha256) {
@@ -8232,8 +9473,7 @@ export class ProjectStore {
                     durationFrames: output.durationFrames,
                     sampleRateHz: 48_000,
                     channels: 2,
-                    integratedLoudnessLufs:
-                      output.integratedLoudnessLufs,
+                    integratedLoudnessLufs: output.integratedLoudnessLufs,
                   },
                 },
               }
@@ -8328,9 +9568,7 @@ export class ProjectStore {
 
   async inspectEpisodeBgmAudioReference(
     episodeId: string,
-    target:
-      | { kind: "track"; artifactId: string }
-      | { kind: "rough_mix" },
+    target: { kind: "track"; artifactId: string } | { kind: "rough_mix" },
   ): Promise<StoredEpisodeBgmAudioReference> {
     const openProject = await this.inspectVerifiedProject();
     const reference = findEpisodeReference(openProject.manifest, episodeId);
@@ -8437,8 +9675,7 @@ export class ProjectStore {
   ): Promise<void> {
     const serialized = serializeBgmBeatMap(beatMap);
     const beatMapSha256 = sha256(serialized);
-    const beatMapPath =
-      `episodes/${reference.id}/bgm/beat-map.${beatMapSha256}.json`;
+    const beatMapPath = `episodes/${reference.id}/bgm/beat-map.${beatMapSha256}.json`;
     await ensureEpisodeBgmDirectories(openProject.packagePath, reference.id);
     await createOrVerifyEpisodeBgmStorageFile(
       openProject.packagePath,
@@ -8557,11 +9794,10 @@ export class ProjectStore {
               })
             : null;
         const checkpoint = episodeTimelineCompilationCheckpoint(lifecycleNode);
-        const currentAuthoritySha256 =
-          episodeTimelineManifestAuthoritySha256(
-            openProject.manifest,
-            source.id,
-          );
+        const currentAuthoritySha256 = episodeTimelineManifestAuthoritySha256(
+          openProject.manifest,
+          source.id,
+        );
         const lifecycleMatchesCurrentAuthority =
           currentInputHashes !== null &&
           lifecycleNode !== undefined &&
@@ -8625,11 +9861,9 @@ export class ProjectStore {
       if (node.type === "bgm.select_and_analyze") {
         const inputHashes: DagBgmAnalysisInputHashes = {
           timeline_sha256: node.inputHashes.timeline_sha256!,
-          narration_master_sha256:
-            node.inputHashes.narration_master_sha256!,
+          narration_master_sha256: node.inputHashes.narration_master_sha256!,
           track_set_sha256: node.inputHashes.track_set_sha256!,
-          analysis_version_sha256:
-            node.inputHashes.analysis_version_sha256!,
+          analysis_version_sha256: node.inputHashes.analysis_version_sha256!,
         };
         await this.dagStateStore.markEpisodeBgmAnalysisFailed(
           openProject.packagePath,
@@ -8647,8 +9881,7 @@ export class ProjectStore {
       } else if (node.type === "bgm.rough_mix") {
         const inputHashes: DagBgmRoughMixInputHashes = {
           timeline_sha256: node.inputHashes.timeline_sha256!,
-          narration_master_sha256:
-            node.inputHashes.narration_master_sha256!,
+          narration_master_sha256: node.inputHashes.narration_master_sha256!,
           beat_map_sha256: node.inputHashes.beat_map_sha256!,
           mix_plan_sha256: node.inputHashes.mix_plan_sha256!,
         };
@@ -8763,10 +9996,7 @@ export class ProjectStore {
       openProject.manifest.id,
     );
     for (const node of state.nodes) {
-      if (
-        node.status !== "running" ||
-        node.scope.episodeId === undefined
-      ) {
+      if (node.status !== "running" || node.scope.episodeId === undefined) {
         continue;
       }
       if (node.type === "storyboard.generate") {
@@ -12229,8 +13459,7 @@ function finalStageState(state: DagStateDocument): ProductionStageState {
       state.nodes
         .filter(
           ({ type, scope }) =>
-            type === "images.select_default" &&
-            scope.episodeId !== undefined,
+            type === "images.select_default" && scope.episodeId !== undefined,
         )
         .map(({ scope }) => scope.episodeId!),
     ),
@@ -12239,16 +13468,14 @@ function finalStageState(state: DagStateDocument): ProductionStageState {
     episodeIds.map((episodeId): ProductionStageState => {
       const selections = state.nodes.filter(
         ({ type, scope }) =>
-          type === "images.select_default" &&
-          scope.episodeId === episodeId,
+          type === "images.select_default" && scope.episodeId === episodeId,
       );
       if (!selections.every(({ status }) => status === "succeeded")) {
         return aggregateStageStates(selections.map(dagNodeStageState));
       }
       const finalTimeline = state.nodes.find(
         ({ type, scope }) =>
-          type === "timeline.compile_final" &&
-          scope.episodeId === episodeId,
+          type === "timeline.compile_final" && scope.episodeId === episodeId,
       );
       if (finalTimeline === undefined) return "ready";
       if (finalTimeline.status !== "succeeded") {
@@ -12288,8 +13515,7 @@ function rhythmStageState(state: DagStateDocument): ProductionStageState {
       }
       const roughMix = state.nodes.find(
         (node) =>
-          node.type === "bgm.rough_mix" &&
-          node.scope.episodeId === episodeId,
+          node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
       );
       return roughMix === undefined ? "ready" : dagNodeStageState(roughMix);
     }),
@@ -12308,8 +13534,7 @@ function storyboardStageState(state: DagStateDocument): ProductionStageState {
       const episodeId = timeline.scope.episodeId!;
       const prompt = state.nodes.find(
         (node) =>
-          node.type === "prompts.compile" &&
-          node.scope.episodeId === episodeId,
+          node.type === "prompts.compile" && node.scope.episodeId === episodeId,
       );
       if (prompt !== undefined) return dagNodeStageState(prompt);
       const storyboard = state.nodes.find(
@@ -12318,9 +13543,7 @@ function storyboardStageState(state: DagStateDocument): ProductionStageState {
           node.scope.episodeId === episodeId,
       );
       if (storyboard !== undefined) return dagNodeStageState(storyboard);
-      return rhythmEpisodeIsComplete(state, episodeId)
-        ? "ready"
-        : "notStarted";
+      return rhythmEpisodeIsComplete(state, episodeId) ? "ready" : "notStarted";
     }),
   );
 }
@@ -12342,8 +13565,7 @@ function imageGenerationStageState(
       const episodeId = prompt.scope.episodeId!;
       const shots = state.nodes.filter(
         (node) =>
-          node.type === "images.generate" &&
-          node.scope.episodeId === episodeId,
+          node.type === "images.generate" && node.scope.episodeId === episodeId,
       );
       return shots.length === 0
         ? "ready"
@@ -13890,6 +15112,9 @@ async function readAgentProfilesDocument(
 
 const maximumAgentProfilesBytes = 1024 * 1024;
 const maximumAgentOutputSchemaBytes = 8 * 1024 * 1024;
+const maximumProjectDocumentBytes = 16 * 1024 * 1024;
+const maximumEpisodeDocumentBytes = 1024 * 1024;
+const maximumBaseTimelineBytes = 32 * 1024 * 1024;
 const maximumSourceScriptBytes = 4 * 1024 * 1024;
 const maximumAnalysisBytes = 8 * 1024 * 1024;
 const maximumCharacterDesignerOutputBytes = 16 * 1024 * 1024;
@@ -13903,6 +15128,14 @@ const maximumSelectionManifestBytes = 32 * 1024 * 1024;
 const maximumEpisodeSrtBytes = 32 * 1024 * 1024;
 const maximumFinalTimelineBytes = 32 * 1024 * 1024;
 const maximumRenderManifestBytes = 32 * 1024 * 1024;
+const maximumDeliveryManifestBytes = 64 * 1024 * 1024;
+const maximumDeliveryTextScanBytes = 64 * 1024 * 1024;
+const maximumDeliveryAgentRecordBytes = 2 * 1024 * 1024;
+const maximumDeliveryAgentEventsBytes = 8 * 1024 * 1024;
+const maximumDeliveryAgentOutputBytes = 32 * 1024 * 1024;
+const maximumDeliveryDagBytes = 4 * 1024 * 1024;
+const maximumDeliveryProductionLogBytes = 8 * 1024 * 1024;
+const maximumDeliveryChecklistBytes = 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
 const maximumNarrationOverrideCharacters = 2_000_000;
 const maximumNarrationAudioBytes = 64 * 1024 * 1024;
@@ -13969,11 +15202,10 @@ function asEpisodeRenderInputProblem(error: unknown): ProductionProblem {
     error instanceof CopyBoundedRegularFileProblem &&
     error.code === "copy_bounded.aborted"
   ) {
-    return new ProductionProblem(
-      "render.cancelled",
-      "已取消渲染。",
-      { cause: error, retryable: true },
-    );
+    return new ProductionProblem("render.cancelled", "已取消渲染。", {
+      cause: error,
+      retryable: true,
+    });
   }
   if (
     error instanceof ProductionProblem &&
@@ -14023,6 +15255,393 @@ function renderWarningFor(
     : null;
 }
 
+function deliveryWarningFor(
+  manualPaddingFrames: number,
+): EpisodeDeliverySnapshot["warning"] {
+  return manualPaddingFrames > 0
+    ? {
+        code: "delivery.manual_padding_required",
+        frames: manualPaddingFrames,
+        seconds: manualPaddingFrames / 30,
+        blocking: false,
+      }
+    : null;
+}
+
+function sameEpisodeDeliveryManifestFile(
+  observed: Readonly<DeliveryManifestFile>,
+  expected: Readonly<DeliveryManifestFile>,
+): boolean {
+  return (
+    observed.role === expected.role &&
+    observed.relativePath === expected.relativePath &&
+    observed.sha256 === expected.sha256 &&
+    observed.mediaType === expected.mediaType &&
+    observed.bytes === expected.bytes
+  );
+}
+
+function episodeDeliveryInventoryInvalidProblem(): ProductionProblem {
+  return new ProductionProblem(
+    "delivery.bundle_invalid",
+    "现有素材包清单与当前成片材料不一致。",
+    { retryable: false },
+  );
+}
+
+function emptyEpisodeDeliverySnapshot(
+  projectRevision: string,
+  episode: ProjectManifest["episodes"][number],
+  status: "not_ready" | "ready" | "failed",
+  warning: EpisodeDeliverySnapshot["warning"],
+  problem: EpisodeDeliverySnapshot["problem"],
+): EpisodeDeliverySnapshot {
+  return {
+    projectRevision,
+    timelineRevision: episode.timelineRevision,
+    episodeId: episode.id,
+    status,
+    bundleId: null,
+    bundleName: null,
+    fileCount: 0,
+    totalBytes: 0,
+    verification: null,
+    warning,
+    problem,
+  };
+}
+
+function completedEpisodeDeliverySnapshot(
+  projectRevision: string,
+  episode: ProjectManifest["episodes"][number],
+  bundleName: string,
+  manifest: Readonly<DeliveryManifestDocument>,
+): EpisodeDeliverySnapshot {
+  const manualPadding = manifest.warnings.find(
+    (warning) => warning.code === "manual_padding_required",
+  );
+  return {
+    projectRevision,
+    timelineRevision: episode.timelineRevision,
+    episodeId: episode.id,
+    status: "complete",
+    bundleId: manifest.bundleId,
+    bundleName,
+    fileCount: manifest.files.length,
+    totalBytes: manifest.files.reduce((total, file) => total + file.bytes, 0),
+    verification: {
+      schemasValid: manifest.verification.schemasValid,
+      filesPresent: manifest.verification.filesPresent,
+      videoPlayable: manifest.verification.videoPlayable,
+      videoPropertiesMatch: manifest.verification.videoPropertiesMatch,
+      secretsScanPassed: manifest.verification.secretsScanPassed,
+    },
+    warning:
+      manualPadding?.code === "manual_padding_required"
+        ? deliveryWarningFor(manualPadding.valueFrames)
+        : null,
+    problem: null,
+  };
+}
+
+function episodeDeliveryBundleName(
+  episode: ProjectManifest["episodes"][number],
+  bundleId: string,
+): string {
+  const suffix = `.${bundleId.slice(0, 21)}.staticcomic-delivery`;
+  const fallback = `第 ${episode.ordinal} 集`;
+  const cleaned =
+    (episode.title?.trim() || fallback)
+      .normalize("NFC")
+      .replace(/[\\/:\u0000-\u001f\u007f]/gu, "-")
+      .replace(/\s+/gu, " ")
+      .replace(/^[. ]+|[. ]+$/gu, "") || fallback;
+  const maximumBaseBytes = 240 - Buffer.byteLength(suffix, "utf8");
+  let base = "";
+  for (const scalar of cleaned) {
+    if (Buffer.byteLength(base + scalar, "utf8") > maximumBaseBytes) break;
+    base += scalar;
+  }
+  base = base.replace(/[. ]+$/gu, "") || fallback;
+  return `${base}${suffix}`;
+}
+
+function episodeDeliveryChecklist(
+  authority: Readonly<PreparedEpisodeDeliveryAuthority>,
+  candidateCount: number,
+  agentRunCount: number,
+): string {
+  const paddingFrames = authority.episode.manualPaddingFrames;
+  const paddingLine =
+    paddingFrames > 0
+      ? `- [ ] 手动补齐缺口：${paddingFrames} 帧（${(
+          paddingFrames / 30
+        ).toFixed(3)} 秒，30 fps；以帧数为准）`
+      : "- [x] 无需手动补齐时长";
+  return [
+    "# 静态漫画交付检查单",
+    "",
+    `- 项目：${authority.openProject.manifest.title}`,
+    `- 分集：${authority.episode.title ?? `第 ${authority.episode.ordinal} 集`}`,
+    `- 分集 ID：${authority.episode.id}`,
+    `- 交付 ID：${authority.bundleId}`,
+    `- 画面：${authority.finalTimeline.document.width} × ${authority.finalTimeline.document.height}，30 fps`,
+    `- 时长：${authority.finalTimeline.document.durationFrames} 帧`,
+    `- 候选图：${candidateCount} 张`,
+    `- Agent 运行记录：${agentRunCount} 条`,
+    "",
+    "## 自动校验",
+    "",
+    "- [x] 数据结构有效",
+    "- [x] 文件齐全且校验和一致",
+    "- [x] 成片可播放，规格与项目一致",
+    "- [x] 未发现凭据或浏览器认证数据",
+    "",
+    "## 人工交付",
+    "",
+    paddingLine,
+    "- [ ] 抽查字幕、配音、背景音乐与画面同步",
+    "- [ ] 确认发布平台标题、封面和版权信息",
+    "",
+  ].join("\n");
+}
+
+function deliverySecretScanFilesForEntries(
+  entries: readonly Readonly<DeliveryBundleEntry>[],
+): DeliverySecretScanFileDescriptor[] {
+  const bySourcePath = new Map<string, DeliverySecretScanFileDescriptor>();
+  for (const { sourceRelativePath, file } of entries) {
+    const descriptor = {
+      relativePath: sourceRelativePath,
+      bytes: file.bytes,
+      sha256: file.sha256,
+    };
+    const previous = bySourcePath.get(sourceRelativePath);
+    if (
+      previous !== undefined &&
+      (previous.bytes !== descriptor.bytes ||
+        previous.sha256 !== descriptor.sha256)
+    ) {
+      throw new DeliverySecretScanProblem(
+        "delivery.secret_scan_failed",
+        true,
+      );
+    }
+    bySourcePath.set(sourceRelativePath, descriptor);
+  }
+  return [...bySourcePath.values()].sort((left, right) =>
+    compareCodeUnits(left.relativePath, right.relativePath),
+  );
+}
+
+function isDeliveryTextScanMediaType(mediaType: string): boolean {
+  return (
+    mediaType === "application/json" ||
+    mediaType === "application/x-ndjson" ||
+    mediaType === "application/x-subrip" ||
+    mediaType === "text/plain; charset=utf-8" ||
+    mediaType === "text/markdown; charset=utf-8"
+  );
+}
+
+async function assertDeliveryTextContainsNoSecrets(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  mediaType: string,
+): Promise<void> {
+  let serialized: string;
+  try {
+    serialized = await readBoundedRegularFileUtf8(
+      join(packagePath, relativePath),
+      maximumBytes,
+      { requireSingleLink: true },
+    );
+  } catch (error) {
+    throw new ProductionProblem(
+      "delivery.secret_scan_failed",
+      "无法安全检查交付材料。请重新载入后再试。",
+      { cause: error, retryable: true },
+    );
+  }
+  if (containsHighConfidenceSecret(serialized)) {
+    throw deliverySecretDetectedProblem();
+  }
+  try {
+    if (mediaType === "application/json") {
+      assertDeliveryValueContainsNoSecrets(JSON.parse(serialized) as unknown);
+    } else if (mediaType === "application/x-ndjson") {
+      for (const line of serialized.split(/\r?\n/u)) {
+        if (line.trim().length === 0) continue;
+        assertDeliveryValueContainsNoSecrets(JSON.parse(line) as unknown);
+      }
+    }
+  } catch (error) {
+    if (
+      error instanceof ProductionProblem &&
+      error.code === "delivery.secret_detected"
+    ) {
+      throw error;
+    }
+    throw new ProductionProblem(
+      "delivery.secret_scan_failed",
+      "交付材料无法完成安全检查。请重新生成相关材料。",
+      { cause: error, retryable: true },
+    );
+  }
+}
+
+function assertDeliveryValueContainsNoSecrets(value: unknown): void {
+  const pending: Array<{ value: unknown; depth: number }> = [
+    { value, depth: 0 },
+  ];
+  let visited = 0;
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    visited += 1;
+    if (visited > 1_000_000 || current.depth > 64) {
+      throw new ProductionProblem(
+        "delivery.secret_scan_failed",
+        "交付材料过于复杂，无法完成安全检查。",
+        { retryable: false },
+      );
+    }
+    if (typeof current.value === "string") {
+      if (containsHighConfidenceSecret(current.value)) {
+        throw deliverySecretDetectedProblem();
+      }
+      continue;
+    }
+    if (Array.isArray(current.value)) {
+      for (const child of current.value) {
+        pending.push({ value: child, depth: current.depth + 1 });
+      }
+      continue;
+    }
+    if (current.value === null || typeof current.value !== "object") continue;
+    for (const [key, child] of Object.entries(
+      current.value as Record<string, unknown>,
+    )) {
+      if (isDeliverySensitiveFieldName(key)) {
+        throw deliverySecretDetectedProblem();
+      }
+      pending.push({ value: child, depth: current.depth + 1 });
+    }
+  }
+}
+
+function isDeliverySensitiveFieldName(key: string): boolean {
+  const normalized = key.replace(/[-_\s]/gu, "").toLowerCase();
+  if (
+    [
+      "secretslotid",
+      "secretslotids",
+      "secretsscanpassed",
+      "inputtokens",
+      "cachedinputtokens",
+      "outputtokens",
+      "tokenusage",
+    ].includes(normalized)
+  ) {
+    return false;
+  }
+  return /(?:authorization|cookie|credential|password|passphrase|secret|apikey|accesstoken|refreshtoken|sessiontoken)/u.test(
+    normalized,
+  );
+}
+
+function containsHighConfidenceSecret(value: string): boolean {
+  return [
+    /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/u,
+    /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/iu,
+    /\bsk-[A-Za-z0-9_-]{16,}\b/u,
+    /\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{16,}\b/u,
+    /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/u,
+    /\bAKIA[A-Z0-9]{16}\b/u,
+    /\bAIza[0-9A-Za-z_-]{30,}\b/u,
+    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/u,
+  ].some((pattern) => pattern.test(value));
+}
+
+function deliverySecretDetectedProblem(): ProductionProblem {
+  return new ProductionProblem(
+    "delivery.secret_detected",
+    "交付材料中发现疑似凭据。请移除后再导出。",
+    { retryable: false },
+  );
+}
+
+function asEpisodeDeliveryProblem(error: unknown): ProductionProblem {
+  if (error instanceof DeliverySecretScanProblem) {
+    return new ProductionProblem(
+      error.code,
+      error.code === "delivery.secret_detected"
+        ? "交付材料中发现已配置的凭据。请移除后再导出。"
+        : "无法安全检查交付材料。请重新载入后再试。",
+      { cause: error, retryable: error.retryable },
+    );
+  }
+  if (
+    error instanceof ProductionProblem &&
+    error.code.startsWith("delivery.")
+  ) {
+    return error;
+  }
+  if (
+    error instanceof ProductionProblem &&
+    ["render.media_invalid", "render.media_not_found"].includes(error.code)
+  ) {
+    return new ProductionProblem(
+      "delivery.authority_invalid",
+      "成片校验未通过。请重新渲染后再试。",
+      { cause: error, retryable: true },
+    );
+  }
+  if (error instanceof DeliveryBundleStoreProblem) {
+    const retryable = [
+      "delivery_bundle.aborted",
+      "delivery_bundle.failed",
+      "delivery_bundle.source_invalid",
+    ].includes(error.code);
+    return new ProductionProblem(
+      error.code === "delivery_bundle.conflict"
+        ? "delivery.bundle_conflict"
+        : error.code === "delivery_bundle.resource_limit"
+          ? "delivery.resource_limit"
+          : "delivery.export_failed",
+      error.code === "delivery_bundle.conflict"
+        ? "已有同名素材包与当前内容不一致。请移走后重试。"
+        : error.code === "delivery_bundle.resource_limit"
+          ? "交付材料超过安全上限。请减少素材后重试。"
+          : "素材包导出失败。请检查项目文件后重试。",
+      { cause: error, retryable },
+    );
+  }
+  if (error instanceof DeliveryContractProblem) {
+    return new ProductionProblem(
+      "delivery.manifest_invalid",
+      "交付清单校验失败。请重新生成相关材料。",
+      { cause: error, retryable: false },
+    );
+  }
+  if (error instanceof BoundedRegularFileProblem) {
+    return new ProductionProblem(
+      "delivery.inputs_invalid",
+      "交付材料缺失或已发生变化。请重新载入后再试。",
+      { cause: error, retryable: true },
+    );
+  }
+  return new ProductionProblem(
+    "delivery.export_failed",
+    "素材包导出失败。请检查项目文件后重试。",
+    {
+      cause: error,
+      retryable:
+        error instanceof ProductionProblem ? error.retryable !== false : true,
+    },
+  );
+}
+
 function assertSha256Value(value: string, code: string): void {
   if (!isRenderSha256(value)) {
     throw new ProductionProblem(code, "渲染配置无效。");
@@ -14048,6 +15667,58 @@ async function ensureEpisodeRenderDirectories(
   const renderDirectory = join(episodeDirectory, "renders");
   await createOrVerifyRealDirectory(renderDirectory);
   await createOrVerifyRealDirectory(join(renderDirectory, "intermediates"));
+}
+
+interface OpenedVerifiedProjectRenderFile {
+  readonly handle: FileHandle;
+  readonly absolutePath: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly identity: BgmAudioFileIdentity;
+  readonly directoryIdentities: readonly SourceStorageDirectoryIdentity[];
+}
+
+async function openVerifiedProjectRenderRegularFile(
+  packagePath: string,
+  relativePath: string,
+  expectedSha256: string,
+  maximumBytes: number,
+): Promise<OpenedVerifiedProjectRenderFile> {
+  if (
+    !isRenderSha256(expectedSha256) ||
+    !Number.isSafeInteger(maximumBytes) ||
+    maximumBytes < 1
+  ) {
+    throw new BoundedRegularFileProblem("not_regular");
+  }
+  const absolutePath = join(packagePath, relativePath);
+  const directoryIdentities =
+    await captureProjectStorageDirectoryIdentities(packagePath, absolutePath);
+  await assertStorageDirectoryIdentities(directoryIdentities);
+  const handle = await openBgmAudioFileWithoutFollowing(absolutePath);
+  try {
+    const verified = await inspectOpenedBgmAudioFile(handle, maximumBytes, {
+      purpose: "published_audio",
+      boundary: {},
+      requireSingleLink: true,
+    });
+    await assertStorageDirectoryIdentities(directoryIdentities);
+    await assertBgmAudioPathIdentity(absolutePath, verified.identity, true);
+    if (verified.byteLength < 1 || verified.sha256 !== expectedSha256) {
+      throw new BoundedRegularFileProblem("changed");
+    }
+    return {
+      handle,
+      absolutePath,
+      bytes: verified.byteLength,
+      sha256: verified.sha256,
+      identity: verified.identity,
+      directoryIdentities,
+    };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 async function inspectProjectRenderRegularFile(
@@ -14249,9 +15920,7 @@ async function publishContentAddressedRenderFile(input: {
             1n,
           ))
         ) {
-          throw new Error(
-            "The unpublished render intermediate stage changed.",
-          );
+          throw new Error("The unpublished render intermediate stage changed.");
         }
         await syncDirectory(directory);
       } catch (cleanupError) {
@@ -14310,9 +15979,7 @@ async function recoverInterruptedRenderIntermediatePublish(input: {
     const suffix = entry.name.slice(stagePrefix.length);
     if (!renderIntermediatePublishStageUuid.test(suffix)) continue;
     reservedStageMatches += 1;
-    if (
-      reservedStageMatches > maximumRenderIntermediatePublishStageMatches
-    ) {
+    if (reservedStageMatches > maximumRenderIntermediatePublishStageMatches) {
       throw new BoundedRegularFileProblem("not_regular");
     }
     const stagePath = join(directory, entry.name);
@@ -14668,9 +16335,7 @@ export async function inspectProjectCandidateReferenceArtifact(
         ? "webp"
         : null;
   if (
-    !/^local_reference_[A-Za-z0-9][A-Za-z0-9._-]{0,102}$/u.test(
-      reference.id,
-    ) ||
+    !/^local_reference_[A-Za-z0-9][A-Za-z0-9._-]{0,102}$/u.test(reference.id) ||
     match === null ||
     match[2] !== reference.sha256 ||
     (expectedExtension === null
@@ -14742,11 +16407,7 @@ export async function persistStagedCandidateImageArtifact(
     throw candidateImageInvalidProblem();
   }
 
-  const episodeDirectory = join(
-    input.packagePath,
-    "episodes",
-    input.episodeId,
-  );
+  const episodeDirectory = join(input.packagePath, "episodes", input.episodeId);
   await assertRealDirectory(input.packagePath);
   await assertRealDirectory(join(input.packagePath, "episodes"));
   await assertRealDirectory(episodeDirectory);
@@ -15444,11 +17105,15 @@ function storyboardValidationExpectations(
     durationFrames: prepared.timeline.durationFrames,
     primaryAspectRatio: prepared.primaryAspectRatio,
     allowedSourceRatios: prepared.allowedSourceRatios,
-    narrationSegmentIds: prepared.timeline.narrationSegments.map(({ id }) => id),
+    narrationSegmentIds: prepared.timeline.narrationSegments.map(
+      ({ id }) => id,
+    ),
     characterStateIds: prepared.characterCatalog.protagonists.flatMap(
       ({ states }) => states.map(({ id }) => id),
     ),
-    textIdentityIds: prepared.characterCatalog.textIdentities.map(({ id }) => id),
+    textIdentityIds: prepared.characterCatalog.textIdentities.map(
+      ({ id }) => id,
+    ),
   };
 }
 
@@ -15473,8 +17138,7 @@ function assertEpisodeStoryboardArtifactPath(
   expectedSha256: string,
   kind: "storyboard" | "prompt-manifest",
 ): void {
-  const standard =
-    `episodes/${episodeId}/storyboard/${kind}.${expectedSha256}`;
+  const standard = `episodes/${episodeId}/storyboard/${kind}.${expectedSha256}`;
   if (relativePath === `${standard}.json`) {
     return;
   }
@@ -15498,8 +17162,7 @@ function assertEpisodeCandidateManifestArtifactPath(
   relativePath: string,
   expectedSha256: string,
 ): void {
-  const standard =
-    `episodes/${episodeId}/images/candidate-manifest.${expectedSha256}`;
+  const standard = `episodes/${episodeId}/images/candidate-manifest.${expectedSha256}`;
   if (relativePath === `${standard}.json`) return;
   const recoveryPrefix = `${standard}.recovery-`;
   if (
@@ -15518,8 +17181,7 @@ function assertEpisodeSelectionManifestArtifactPath(
   relativePath: string,
   expectedSha256: string,
 ): void {
-  const standard =
-    `episodes/${episodeId}/images/selection-manifest.${expectedSha256}`;
+  const standard = `episodes/${episodeId}/images/selection-manifest.${expectedSha256}`;
   if (relativePath === `${standard}.json`) return;
   const recoveryPrefix = `${standard}.recovery-`;
   if (
@@ -15759,7 +17421,8 @@ function episodeTimelineCompilationCheckpoint(
     value === null ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(expectedKeys) ||
+    JSON.stringify(Object.keys(value).sort()) !==
+      JSON.stringify(expectedKeys) ||
     !("schemaVersion" in value) ||
     value.schemaVersion !== 1 ||
     !("baselineProjectRevision" in value) ||
@@ -16028,13 +17691,12 @@ function episodeTimelineDagAuthority(
         analysis_sha256: alignment.bindings.analysisSha256,
         spoken_text_sha256: alignment.bindings.spokenTextSha256,
         narration_master_sha256: narrationMasterSha256,
-        alignment_contract_sha256:
-          episodeTimelineCompilationInputHashes({
-            sourceSha256: source.sha256,
-            analysisSha256: alignment.bindings.analysisSha256,
-            spokenTextSha256: alignment.bindings.spokenTextSha256,
-            narrationMasterSha256,
-          }).alignment_contract_sha256,
+        alignment_contract_sha256: episodeTimelineCompilationInputHashes({
+          sourceSha256: source.sha256,
+          analysisSha256: alignment.bindings.analysisSha256,
+          spokenTextSha256: alignment.bindings.spokenTextSha256,
+          narrationMasterSha256,
+        }).alignment_contract_sha256,
       },
       output: {
         name: "aligned_narration_segments",
@@ -16837,7 +18499,8 @@ function assertStagedBgmTrackAuthority(
     staged.narrationMasterSha256 !== bundle.timeline.narrationMaster.sha256 ||
     staged.episodeId !== reference.id ||
     staged.episodeDurationFrames !== bundle.timeline.durationFrames ||
-    staged.absolutePath !== join(openProject.packagePath, staged.relativePath) ||
+    staged.absolutePath !==
+      join(openProject.packagePath, staged.relativePath) ||
     staged.artifactId !== `artifact_bgm_${staged.sha256}` ||
     !staged.relativePath.startsWith(
       `episodes/${reference.id}/bgm/assets/${staged.artifactId}.`,
@@ -16941,11 +18604,13 @@ async function inspectOpenedBgmAudioFile(
       contents.copy(header, headerOffset, 0, headerBytes);
       headerOffset += headerBytes;
     }
-    options.boundary.onBgmAudioStorageWork?.(Object.freeze({
-      purpose: options.purpose,
-      mode: "stream_chunk" as const,
-      byteLength: bytesRead,
-    }));
+    options.boundary.onBgmAudioStorageWork?.(
+      Object.freeze({
+        purpose: options.purpose,
+        mode: "stream_chunk" as const,
+        byteLength: bytesRead,
+      }),
+    );
     offset += bytesRead;
   }
   const completed = await handle.stat({ bigint: true });
@@ -17025,11 +18690,13 @@ async function copyVerifiedBgmAudioFileToHandle(
         written += result.bytesWritten;
       }
       digest.update(chunk.subarray(0, bytesRead));
-      boundary.onBgmAudioStorageWork?.(Object.freeze({
-        purpose: sourcePurpose,
-        mode: "stream_chunk" as const,
-        byteLength: bytesRead,
-      }));
+      boundary.onBgmAudioStorageWork?.(
+        Object.freeze({
+          purpose: sourcePurpose,
+          mode: "stream_chunk" as const,
+          byteLength: bytesRead,
+        }),
+      );
       offset += bytesRead;
     }
     const [completedSource, completedDestination] = await Promise.all([
@@ -17069,10 +18736,7 @@ function claimBgmAudioStage(stagePath: string): symbol {
   return ownerToken;
 }
 
-function assertBgmAudioStageOwner(
-  stagePath: string,
-  ownerToken: symbol,
-): void {
+function assertBgmAudioStageOwner(stagePath: string, ownerToken: symbol): void {
   if (activeBgmAudioStageOwners.get(stagePath) !== ownerToken) {
     throw bgmAudioRecoveryRequired(
       new Error("The BGM audio stage owner changed before publication."),
@@ -17287,7 +18951,7 @@ async function atomicCreateOrVerifyBgmAudioFile(
     operationError = error;
     if (linkedIdentity !== null) {
       throw error instanceof ProductionProblem &&
-          error.code === "project.recovery_required"
+        error.code === "project.recovery_required"
         ? error
         : bgmAudioRecoveryRequired(error);
     }
@@ -17417,11 +19081,7 @@ async function scanReservedBgmAudioStages(
           break;
         }
         const match = bgmAudioStageName.exec(entry.name);
-        if (
-          match === null ||
-          entry.isSymbolicLink() ||
-          !entry.isFile()
-        ) {
+        if (match === null || entry.isSymbolicLink() || !entry.isFile()) {
           throw bgmAudioRecoveryRequired(
             new Error("The reserved BGM audio stage set is invalid."),
           );
@@ -17450,7 +19110,7 @@ async function scanReservedBgmAudioStages(
     return { stages, truncated };
   } catch (error) {
     throw error instanceof ProductionProblem &&
-        error.code === "project.recovery_required"
+      error.code === "project.recovery_required"
       ? error
       : bgmAudioRecoveryRequired(error);
   }
@@ -17478,7 +19138,7 @@ async function discardRedundantBgmAudioStages(
     );
   } catch (error) {
     throw error instanceof ProductionProblem &&
-        error.code === "project.recovery_required"
+      error.code === "project.recovery_required"
       ? error
       : bgmAudioRecoveryRequired(error);
   }
@@ -17574,11 +19234,13 @@ async function inspectReusableBgmAudioStage(
   if (matchingPathStages.length === 0) {
     return null;
   }
-  if (matchingPathStages.some(
-    (stage) =>
-      stage.identity.hardLinkCount !== 1n ||
-      activeBgmAudioStageOwners.has(stage.path),
-  )) {
+  if (
+    matchingPathStages.some(
+      (stage) =>
+        stage.identity.hardLinkCount !== 1n ||
+        activeBgmAudioStageOwners.has(stage.path),
+    )
+  ) {
     throw bgmAudioRecoveryRequired(
       new Error("The unpublished BGM audio stage is active or linked."),
     );
@@ -17853,8 +19515,7 @@ async function discardUnpublishedBgmAudioStage(
   if (
     (options.activity === "inactive" && activeOwner !== undefined) ||
     (options.activity === "owned_active" &&
-      (options.ownerToken === undefined ||
-        activeOwner !== options.ownerToken))
+      (options.ownerToken === undefined || activeOwner !== options.ownerToken))
   ) {
     return false;
   }
@@ -17907,7 +19568,9 @@ async function discardUnpublishedBgmAudioStage(
   return (await lstatBigIntIfPresent(path)) === null;
 }
 
-async function openBgmAudioFileWithoutFollowing(path: string): Promise<FileHandle> {
+async function openBgmAudioFileWithoutFollowing(
+  path: string,
+): Promise<FileHandle> {
   try {
     return await open(
       path,
@@ -18017,14 +19680,10 @@ async function readLocalBgmTrack(
   }
   let file: VerifiedBgmAudioFile;
   try {
-    file = await inspectBgmAudioFile(
-      sourcePath,
-      maximumBgmAudioBytes,
-      {
-        purpose: "import_source",
-        boundary,
-      },
-    );
+    file = await inspectBgmAudioFile(sourcePath, maximumBgmAudioBytes, {
+      purpose: "import_source",
+      boundary,
+    });
   } catch (error) {
     throw asProjectProblem("bgm.input_unavailable", error);
   }
@@ -18060,9 +19719,7 @@ function hasExpectedAudioSignature(bytes: Buffer, extension: string): boolean {
   }
   return (
     (bytes.byteLength >= 3 && bytes.toString("ascii", 0, 3) === "ID3") ||
-    (bytes.byteLength >= 2 &&
-      bytes[0] === 0xff &&
-      (bytes[1]! & 0xe0) === 0xe0)
+    (bytes.byteLength >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0)
   );
 }
 
@@ -18095,13 +19752,7 @@ async function ensureEpisodeBgmDirectories(
     join(packagePath, "episodes", episodeId),
     join(packagePath, "episodes", episodeId, "bgm"),
     join(packagePath, "episodes", episodeId, "bgm", "assets"),
-    join(
-      packagePath,
-      "episodes",
-      episodeId,
-      "bgm",
-      bgmAudioStageDirectoryName,
-    ),
+    join(packagePath, "episodes", episodeId, "bgm", bgmAudioStageDirectoryName),
   ];
   for (const [index, directory] of directories.entries()) {
     if (index >= 3) {
@@ -18158,9 +19809,8 @@ async function accessStableEpisodeBgmStorage<T>(
     await boundary.afterEpisodeStorageAccess?.({ operation, relativePath });
     return {
       result,
-      storageAuthority: episodeBgmArtifactStorageAuthorityFromChain(
-        directoryChain,
-      ),
+      storageAuthority:
+        episodeBgmArtifactStorageAuthorityFromChain(directoryChain),
     };
   } catch (error) {
     if (error instanceof StableDirectoryChainProblem) {
@@ -18335,9 +19985,13 @@ async function readEpisodeBgmStorageBytes(
     boundary,
     problem,
     () =>
-      readBoundedRegularFileBytes(join(packagePath, relativePath), maximumBytes, {
-        requireSingleLink: true,
-      }),
+      readBoundedRegularFileBytes(
+        join(packagePath, relativePath),
+        maximumBytes,
+        {
+          requireSingleLink: true,
+        },
+      ),
   );
 }
 
@@ -18525,9 +20179,7 @@ function isEpisodeBgmRoughMixInvalidProblem(
   return error instanceof ProductionProblem && error.code === "bgm.mix_invalid";
 }
 
-function isMissingEpisodeBgmRoughMixProblem(
-  error: ProductionProblem,
-): boolean {
+function isMissingEpisodeBgmRoughMixProblem(error: ProductionProblem): boolean {
   return (
     error.cause instanceof BoundedRegularFileProblem &&
     error.cause.reason === "missing"
@@ -18581,8 +20233,7 @@ function shouldPreserveEpisodeBgmLifecycle(
       authority?.roughMix !== null &&
       authority?.roughMix !== undefined &&
       currentProjectRevision !== checkpoint.baselineProjectRevision &&
-      authority.roughMix.output.sha256 !==
-        checkpoint.baselineRoughMixSha256 &&
+      authority.roughMix.output.sha256 !== checkpoint.baselineRoughMixSha256 &&
       sameBgmRoughMixInputHashes(
         roughMixNode.inputHashes,
         authority.roughMix.inputHashes,
@@ -18630,7 +20281,7 @@ async function readEpisodeBeatMap(
   }
   if (
     reference.bgm.beatMapPath !==
-      `episodes/${reference.id}/bgm/beat-map.${reference.bgm.beatMapSha256}.json`
+    `episodes/${reference.id}/bgm/beat-map.${reference.bgm.beatMapSha256}.json`
   ) {
     throw new ProductionProblem(
       "bgm.beat_map_invalid",
@@ -18723,7 +20374,9 @@ function assertPcmWaveMetadata(
       }
       if (id === "fmt " && size >= 16) {
         if (payload + 16 > header.byteLength) {
-          throw new Error("The WAV format metadata exceeds the header boundary.");
+          throw new Error(
+            "The WAV format metadata exceeds the header boundary.",
+          );
         }
         audioFormat = header.readUInt16LE(payload);
         channels = header.readUInt16LE(payload + 2);
@@ -18751,10 +20404,10 @@ function assertPcmWaveMetadata(
       throw new Error("The rough mix PCM format does not match its metadata.");
     }
     const sampleFrames = dataBytes / blockAlign;
-    if (
-      sampleFrames * 30 !== expected.durationFrames * sampleRateHz
-    ) {
-      throw new Error("The rough mix duration does not match its frame authority.");
+    if (sampleFrames * 30 !== expected.durationFrames * sampleRateHz) {
+      throw new Error(
+        "The rough mix duration does not match its frame authority.",
+      );
     }
   } catch (error) {
     throw new ProductionProblem(

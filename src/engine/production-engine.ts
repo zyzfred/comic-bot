@@ -44,12 +44,18 @@ import type {
   EpisodeRenderSnapshot,
   StartEpisodeRenderInput,
 } from "../shared/render-api";
+import type {
+  EpisodeDeliverySnapshot,
+  ExportEpisodeDeliveryInput,
+} from "../shared/delivery-api";
 
 export type {
   EpisodeRenderMediaReference,
   EpisodeRenderSnapshot,
   EpisodeRenderTarget,
 } from "../shared/render-api";
+
+export type { EpisodeDeliverySnapshot } from "../shared/delivery-api";
 
 export type {
   AgentProfilesSnapshot,
@@ -333,6 +339,11 @@ export type ProductionCommand =
       input: CancelEpisodeRenderInput;
     }
   | {
+      type: "episode.delivery.export";
+      commandId: string;
+      input: ExportEpisodeDeliveryInput;
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: ProductionRunInput;
@@ -402,6 +413,10 @@ export type ProductionQuery =
   | {
       type: "episode.render_media";
       input: { episodeId: string; kind: "preview" | "final" };
+    }
+  | {
+      type: "episode.delivery";
+      input: { episodeId: string };
     };
 
 export interface NarrationPreviewAudio {
@@ -511,6 +526,8 @@ export type QueryResult<Q extends ProductionQuery> =
                                 ? EpisodeRenderSnapshot
                               : Q["type"] extends "episode.render_media"
                                 ? EpisodeRenderMediaReference
+                              : Q["type"] extends "episode.delivery"
+                                ? EpisodeDeliverySnapshot
                               : Q["type"] extends "episode.bgm.audio"
                                 ? EpisodeBgmAudioReference
                       : never;
@@ -522,6 +539,8 @@ export interface ProductionEvent {
   occurredAt: string;
   sourceId?: string;
   episodeId?: string;
+  deliveryId?: string;
+  operationId?: string;
   phase?: "preparing" | "cache_check" | "agent" | "validating" | "saving";
 }
 

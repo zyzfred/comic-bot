@@ -2,6 +2,7 @@ import { createProductionEngine } from "./engine/create-production-engine";
 import { RemoteBatchAgentRunner } from "./engine/remote-batch-agent-runner";
 import { RemoteNarrationAdapter } from "./narration/remote-narration-adapter";
 import { RemoteBrowserImageGenerator } from "./images/remote-browser-image-generator";
+import { RemoteDeliverySecretScanner } from "./engine/remote-delivery-secret-scanner";
 import { LocalBgmAdapter } from "./bgm/local-bgm-adapter";
 import { LocalFfmpegRenderAdapter } from "./render/local-ffmpeg-render-adapter";
 import { RefreshableRenderAdapter } from "./render/refreshable-render-adapter";
@@ -32,6 +33,9 @@ const narrationAdapter = new RemoteNarrationAdapter((message) =>
   parentPort.postMessage(message)
 );
 const browserImageGenerator = new RemoteBrowserImageGenerator((message) =>
+  parentPort.postMessage(message)
+);
+const deliverySecretScanner = new RemoteDeliverySecretScanner((message) =>
   parentPort.postMessage(message)
 );
 let engine: ProductionEngine;
@@ -84,6 +88,7 @@ async function initializeProductionUtility(): Promise<void> {
     bgmAdapter,
     browserImageGenerator,
     renderAdapter,
+    deliverySecretScanner,
   });
   const ready: ProductionUtilityMessage = {
     kind: "ready",
@@ -113,6 +118,13 @@ function receiveParentMessage({ data }: Electron.MessageEvent): void {
     data.kind === "browser-image-parent-close"
   ) {
     browserImageGenerator.receive(data);
+    return;
+  }
+  if (
+    data.kind === "delivery-secret-scan-response" ||
+    data.kind === "delivery-secret-scan-parent-close"
+  ) {
+    deliverySecretScanner.receive(data);
     return;
   }
   if (data.kind === "shutdown") {
@@ -183,6 +195,7 @@ async function completeShutdown(): Promise<void> {
   await Promise.allSettled(cancellations);
   batchAgentRunner.close();
   narrationAdapter.close();
+  deliverySecretScanner.close();
   await browserImageGenerator.close().catch(() => undefined);
 }
 
@@ -193,6 +206,7 @@ process.once("exit", () => {
   renderAdapter?.cancel();
   batchAgentRunner.close();
   narrationAdapter.close();
+  deliverySecretScanner.close();
   void browserImageGenerator.close().catch(() => undefined);
 });
 
@@ -332,6 +346,9 @@ function isParentMessage(
   if (value.kind === "browser-image-parent-close") {
     return Object.keys(value).length === 2;
   }
+  if (value.kind === "delivery-secret-scan-parent-close") {
+    return Object.keys(value).length === 2;
+  }
   if (value.kind === "shutdown") {
     return "id" in value && typeof value.id === "string";
   }
@@ -388,6 +405,29 @@ function isParentMessage(
           typeof value.problem.message === "string" &&
           "retryable" in value.problem &&
           typeof value.problem.retryable === "boolean")
+    );
+  }
+  if (value.kind === "delivery-secret-scan-response") {
+    if (!("ok" in value) || typeof value.ok !== "boolean") {
+      return false;
+    }
+    return (
+      Object.keys(value).sort().join(",") ===
+        (value.ok
+          ? "id,kind,ok,protocolVersion"
+          : "id,kind,ok,problem,protocolVersion") &&
+      "id" in value &&
+      typeof value.id === "string" &&
+      (value.ok ||
+        ("problem" in value &&
+          typeof value.problem === "object" &&
+          value.problem !== null &&
+          Object.keys(value.problem).sort().join(",") === "code,retryable" &&
+          "code" in value.problem &&
+          (value.problem.code === "delivery.secret_detected" ||
+            value.problem.code === "delivery.secret_scan_failed") &&
+          "retryable" in value.problem &&
+          typeof value.problem.retryable === "boolean"))
     );
   }
   if (value.kind === "request") {
