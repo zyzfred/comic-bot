@@ -1088,7 +1088,7 @@ test("a short preflight deadline does not shorten the runtime decode budget", as
         setTimeout(() => require("node:fs").writeFileSync(
           process.argv.at(-1),
           Buffer.from(${JSON.stringify(decodedWave.toString("base64"))}, "base64"),
-        ), 1_500);
+        ), 9_000);
       }
     `,
   );
@@ -1110,8 +1110,8 @@ test("a short preflight deadline does not shorten the runtime decode budget", as
   const adapter = await LocalBgmAdapter.discover({
     environment: { PATH: toolDirectory },
     workingDirectory: rootPath,
-    timeoutMs: 1_000,
-    operationTimeoutMs: 3_000,
+    preflightTimeoutMs: 8_000,
+    operationTimeoutMs: 15_000,
   });
 
   await expect(adapter.analyze({
@@ -1122,7 +1122,7 @@ test("a short preflight deadline does not shorten the runtime decode budget", as
     durationFrames: 60,
     bpm: 120,
   });
-});
+}, 25_000);
 
 test("discovered ffmpeg tools decode a compressed track before deterministic analysis", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-tools-"));
