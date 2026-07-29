@@ -41,7 +41,7 @@ const waitingSnapshot = {
   },
 } satisfies EpisodeCandidateImagesSnapshot;
 
-test("人工验证接管是工作台唯一高优先级提示，并分离打开 Chrome 与继续生图", () => {
+test("即梦登录接管明确要求在专用 Chrome 登录且不会混入安全验证", () => {
   const onOpenBrowser = vi.fn();
   const markup = renderToStaticMarkup(
     createElement(CandidateImagesWorkspace, {
@@ -66,13 +66,60 @@ test("人工验证接管是工作台唯一高优先级提示，并分离打开 C
 
   expect(markup).toContain('data-priority="takeover"');
   expect(markup).toContain('role="alert"');
-  expect(markup).toContain("需要你完成验证");
+  expect(markup).toContain("在 Chrome 中登录即梦");
   expect(markup).toContain(
-    "请在 Chrome 中完成登录或验证。完成后回到这里继续。",
+    "请在专用 Chrome 窗口中登录。登录状态只保存在浏览器中。",
   );
-  expect(markup).toContain(">我已完成<");
+  expect(markup).toContain(">我已登录<");
   expect(markup).toContain(">打开 Chrome<");
+  expect(markup).toContain("等待人工操作");
+  expect(markup).not.toContain("安全验证");
+  expect(markup).not.toContain("等待验证");
+  expect(markup).not.toContain(">我已完成验证<");
   expect(markup).not.toContain("页面结构可能已变化");
+  expect(markup).not.toContain(">开始生图<");
+});
+
+test("即梦安全验证接管只呈现验证动作且不会误导用户重新登录", () => {
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot: {
+        ...waitingSnapshot,
+        interaction: {
+          id: "interaction_verification",
+          shotId: "shot_first",
+          kind: "verification_required",
+        },
+      },
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: null,
+      problemCode: null,
+      problemContext: null,
+      onSelectEpisode: vi.fn(),
+      onGenerate: vi.fn(),
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("需要完成安全验证");
+  expect(markup).toContain(
+    "请在 Chrome 中完成即梦的安全验证。完成后回到这里继续。",
+  );
+  expect(markup).toContain(">我已完成验证<");
+  expect(markup).toContain(">打开 Chrome<");
+  expect(markup).toContain("等待人工操作");
+  expect(markup).not.toContain("在 Chrome 中登录即梦");
+  expect(markup).not.toContain("等待验证");
+  expect(markup).not.toContain(">我已登录<");
+  expect(markup).not.toContain(">重新检查<");
   expect(markup).not.toContain(">开始生图<");
 });
 
@@ -233,7 +280,13 @@ test("提交确认中断后明确进入人工核对且不会暗示自动重投",
   expect(markup).toContain("工作台不会自动重复提交");
   expect(markup).toContain(">重新检查<");
   expect(markup).toContain(">打开 Chrome<");
-  expect(markup).not.toContain(">我已完成<");
+  expect(markup).toContain("等待人工操作");
+  expect(markup).not.toContain("在 Chrome 中登录即梦");
+  expect(markup).not.toContain("需要完成安全验证");
+  expect(markup).not.toContain("等待验证");
+  expect(markup).not.toContain(">我已登录<");
+  expect(markup).not.toContain(">我已完成验证<");
+  expect(markup).not.toContain(">开始生图<");
 });
 
 test("胶片接触表在无图片 URL 时密集呈现候选序号、尺寸、短哈希与单 Shot 重试", () => {

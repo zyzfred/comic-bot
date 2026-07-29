@@ -4724,6 +4724,64 @@ export class DagStateStore {
     });
   }
 
+  async refreshEpisodeImageGenerationWaiting(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    reason: "login_required" | "verification_required" | "recovery_required",
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          node.status !== "waiting_for_user" ||
+          node.startedAt === undefined ||
+          node.checkpoint === undefined ||
+          !equalJson(node.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertImageGenerationCheckpoint(node.checkpoint, shotId, inputHashes);
+        const interaction = imageGenerationInteraction(
+          node.id,
+          reason,
+          this.now(),
+        );
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => nodeId !== node.id,
+        );
+        pendingInteractions.push(interaction);
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: interaction.createdAt,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async markEpisodeImageGenerationSucceeded(
     packagePath: string,
     projectId: string,

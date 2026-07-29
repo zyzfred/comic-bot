@@ -109,16 +109,10 @@ export class CandidateImageCoordinator {
     const checkpoint = imageCheckpoint(waiting.node);
     const session = await browser.acknowledgeHumanTakeover();
     if (session.status !== "ready") {
-      await this.projectStore.resumeEpisodeImageGeneration(
+      await this.projectStore.refreshEpisodeImageGenerationWaiting(
         input.episodeId,
         waiting.shotId,
         shotInput.inputHashes,
-      );
-      await this.projectStore.markEpisodeImageGenerationWaiting(
-        input.episodeId,
-        waiting.shotId,
-        shotInput.inputHashes,
-        checkpoint,
         session.status,
       );
       return;

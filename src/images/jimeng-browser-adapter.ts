@@ -448,12 +448,35 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         const authorizedReferenceFiles = await this.resolveReferenceUploads(
           request.referenceUploads,
         );
-        await configureGeneration(
-          page,
-          request,
-          authorizedReferenceFiles,
-          this.options.selectorPack,
-        );
+        try {
+          await configureGeneration(
+            page,
+            request,
+            authorizedReferenceFiles,
+            this.options.selectorPack,
+            this.timeoutMs,
+          );
+        } catch (configurationError) {
+          if (signal?.aborted === true) {
+            throw configurationError;
+          }
+          const interruptedStatus = await inspectConfigurationInterruption(
+            page,
+            this.options.selectorPack,
+            configurationError,
+          );
+          if (interruptedStatus === "login_required") {
+            return { status: "login_required" };
+          }
+          this.pendingSubmissionPermits.set(
+            submissionCheckpointKey(submittingCheckpoint),
+            { checkpoint: submittingCheckpoint, page },
+          );
+          return {
+            status: "verification_required",
+            checkpoint: submittingCheckpoint,
+          };
+        }
         this.pendingSubmissionPermits.set(
           submissionCheckpointKey(submittingCheckpoint),
           { checkpoint: submittingCheckpoint, page },
@@ -496,15 +519,54 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           return submittedOutcome(request, newSubmissionIds[0]!);
         }
 
+        await this.loadStartPage(page, signal);
+        const beforeConfiguration = await inspectSessionPageState(
+          page,
+          this.options.selectorPack,
+        );
+        if (beforeConfiguration.status === "login_required") {
+          return { status: "login_required" };
+        }
+        if (beforeConfiguration.status === "verification_required") {
+          return { status: "verification_required", checkpoint };
+        }
+
         const authorizedReferenceFiles = await this.resolveReferenceUploads(
           request.referenceUploads,
         );
-        await configureGeneration(
+        try {
+          await configureGeneration(
+            page,
+            request,
+            authorizedReferenceFiles,
+            this.options.selectorPack,
+            this.timeoutMs,
+          );
+        } catch (configurationError) {
+          if (signal?.aborted === true) {
+            throw configurationError;
+          }
+          const interruptedStatus = await inspectConfigurationInterruption(
+            page,
+            this.options.selectorPack,
+            configurationError,
+          );
+          if (interruptedStatus === "login_required") {
+            return { status: "login_required" };
+          }
+          return { status: "verification_required", checkpoint };
+        }
+
+        const beforePaidClick = await inspectSessionPageState(
           page,
-          request,
-          authorizedReferenceFiles,
           this.options.selectorPack,
         );
+        if (beforePaidClick.status === "login_required") {
+          return { status: "login_required" };
+        }
+        if (beforePaidClick.status === "verification_required") {
+          return { status: "verification_required", checkpoint };
+        }
 
         // Consuming this permit before click makes every uncertain failure
         // recovery-only. A persisted checkpoint can never authorize a retry.
@@ -1444,19 +1506,49 @@ async function configureGeneration(
   request: JimengBrowserAutomationGenerationRequest,
   authorizedReferenceFiles: readonly ReferenceUploadFilePayload[],
   selectors: JimengBrowserSelectorPack,
+  timeoutMs: number,
 ): Promise<void> {
   try {
-    await page.locator(selectors.controls.model).selectOption(request.model);
-    await page.locator(selectors.controls.quality).selectOption(request.quality);
-    await page.locator(selectors.controls.sourceRatio).selectOption(request.sourceRatio);
-    await page.locator(selectors.controls.prompt).fill(request.prompt);
-    await page.locator(selectors.controls.negativePrompt).fill(request.negativePrompt);
+    await page.locator(selectors.controls.model).selectOption(request.model, {
+      timeout: timeoutMs,
+    });
+    await page.locator(selectors.controls.quality).selectOption(request.quality, {
+      timeout: timeoutMs,
+    });
+    await page.locator(selectors.controls.sourceRatio).selectOption(request.sourceRatio, {
+      timeout: timeoutMs,
+    });
+    await page.locator(selectors.controls.prompt).fill(request.prompt, {
+      timeout: timeoutMs,
+    });
+    await page.locator(selectors.controls.negativePrompt).fill(request.negativePrompt, {
+      timeout: timeoutMs,
+    });
     await page
       .locator(selectors.controls.references)
-      .setInputFiles([...authorizedReferenceFiles]);
+      .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
   } finally {
     clearReferencePayloads(authorizedReferenceFiles);
   }
+}
+
+async function inspectConfigurationInterruption(
+  page: Page,
+  selectors: JimengBrowserSelectorPack,
+  configurationError: unknown,
+): Promise<"login_required" | "verification_required"> {
+  try {
+    const session = await inspectSessionPageState(page, selectors);
+    if (
+      session.status === "login_required" ||
+      session.status === "verification_required"
+    ) {
+      return session.status;
+    }
+  } catch {
+    throw configurationError;
+  }
+  throw configurationError;
 }
 
 function clearReferencePayloads(

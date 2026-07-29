@@ -7334,6 +7334,25 @@ export class ProjectStore {
     );
   }
 
+  async refreshEpisodeImageGenerationWaiting(
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    reason: "login_required" | "verification_required" | "recovery_required",
+  ): Promise<DagStateDocument> {
+    const { openProject, episode } =
+      await this.episodeImageGenerationAuthority(episodeId);
+    return this.dagStateStore.refreshEpisodeImageGenerationWaiting(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      shotId,
+      inputHashes,
+      reason,
+    );
+  }
+
   async resumeEpisodeImageGeneration(
     episodeId: string,
     shotId: string,

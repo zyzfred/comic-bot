@@ -10,6 +10,7 @@ import {
 
 import copy from "../../docs/copy.zh-CN.json";
 import type {
+  CandidateImagesHumanInteraction,
   CandidateImageShotProjection,
   CandidateImageShotStatus,
   EpisodeCandidateImagesSnapshot,
@@ -87,6 +88,27 @@ const shotStatusCopyKeys = {
   failed: "images.status.failed",
   stale: "images.status.stale",
 } as const satisfies Record<CandidateImageShotStatus, CopyKey>;
+
+const takeoverCopyKeys = {
+  login_required: {
+    title: "browser.login.title",
+    body: "browser.login.body",
+    action: "browser.login.done",
+  },
+  verification_required: {
+    title: "browser.verification.title",
+    body: "browser.verification.body",
+    action: "browser.verification.done",
+  },
+  recovery_required: {
+    title: "browser.recovery.title",
+    body: "browser.recovery.body",
+    action: "browser.recovery.check",
+  },
+} as const satisfies Record<
+  CandidateImagesHumanInteraction["kind"],
+  Readonly<{ title: CopyKey; body: CopyKey; action: CopyKey }>
+>;
 
 const candidateOrdinals = [1, 2, 3, 4] as const;
 const candidateGalleryListRowHeight = 190;
@@ -679,9 +701,11 @@ export function CandidateImagesWorkspace({
   );
   const [focusedCandidate, setFocusedCandidate] =
     useState<CandidateGalleryFocus | null>(null);
-  const waitingForUser = snapshot !== null && snapshot.interaction !== null;
-  const recoveringSubmission =
-    snapshot?.interaction?.kind === "recovery_required";
+  const takeoverCopy =
+    snapshot?.interaction === null || snapshot?.interaction === undefined
+      ? null
+      : takeoverCopyKeys[snapshot.interaction.kind];
+  const waitingForUser = takeoverCopy !== null;
   const canStart =
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&
@@ -935,20 +959,8 @@ export function CandidateImagesWorkspace({
           role="alert"
         >
           <div>
-            <strong>
-              {text(
-                recoveringSubmission
-                  ? "browser.recovery.title"
-                  : "browser.verification.title",
-              )}
-            </strong>
-            <p>
-              {text(
-                recoveringSubmission
-                  ? "browser.recovery.body"
-                  : "browser.verification.body",
-              )}
-            </p>
+            <strong>{text(takeoverCopy.title)}</strong>
+            <p>{text(takeoverCopy.body)}</p>
           </div>
           <div className="candidate-images-takeover-actions">
             <button
@@ -968,11 +980,7 @@ export function CandidateImagesWorkspace({
             >
               {operation?.kind === "continue"
                 ? text("images.continuing")
-                : text(
-                    recoveringSubmission
-                      ? "browser.recovery.check"
-                      : "browser.verification.done",
-                  )}
+                : text(takeoverCopy.action)}
             </button>
           </div>
         </section>

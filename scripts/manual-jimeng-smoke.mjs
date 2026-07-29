@@ -10,7 +10,8 @@ const usage = `即梦浏览器适配器手动验收
 
 用法：pnpm smoke:jimeng:manual
 
-此脚本只会打开应用专用 Chrome Profile，检查登录/验证/就绪状态；
+运行前请先退出静态漫工作台，避免两个进程同时占用专用 Profile。
+此脚本会打开与应用共用同一专用 Chrome Profile，检查登录/验证/就绪状态；
 不会提交生成，不会读取命令行凭据，也不会把登录信息写入项目或日志。
 `;
 
@@ -32,7 +33,6 @@ async function runManualSmoke() {
     "Library",
     "Application Support",
     "静态漫工作台",
-    "manual-jimeng-smoke",
   );
   await access(chromePath);
   await mkdir(supportDirectory, { recursive: true, mode: 0o700 });

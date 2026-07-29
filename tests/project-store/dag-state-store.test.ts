@@ -2871,6 +2871,120 @@ test("P100, optional P105 approval, and P110 persist one episode-scoped storyboa
   );
 });
 
+test("P120 refreshes a browser takeover without leaving the persisted waiting state", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_images_takeover_refresh";
+  const sourceId = "source_images_takeover_refresh";
+  const episodeId = "episode_images_takeover_refresh";
+  const store = new DagStateStore({
+    now: (() => {
+      let minute = 0;
+      return () => `2026-07-29T07:${String(minute++).padStart(2, "0")}:00.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardAuthority(episodeId),
+  );
+  const promptManifestSha256 = "d".repeat(64);
+  const inputHashes = imageGenerationInputHashes("1");
+  await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    promptManifestSha256,
+    [{ shotId: "shot_001", inputHashes, outputs: [] }],
+  );
+  const initialCheckpoint: DagImageGenerationCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    promptManifestRevision: 1,
+    promptManifestSha256,
+    shotId: "shot_001",
+    generationInputSha256: inputHashes.generation_input_sha256,
+  };
+  await store.markEpisodeImageGenerationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    initialCheckpoint,
+  );
+  const submittingCheckpoint: DagImageGenerationCheckpoint = {
+    ...initialCheckpoint,
+    browser: {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitting",
+      shotId: "shot_001",
+      generationInputSha256: inputHashes.generation_input_sha256,
+      baselineSubmissionIds: ["submission_legacy_001"],
+      startedAt: "2026-07-29T07:03:00.000Z",
+    },
+  };
+  await store.checkpointEpisodeImageGenerationSubmission(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    submittingCheckpoint,
+  );
+  const waiting = await store.markEpisodeImageGenerationWaiting(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    submittingCheckpoint,
+    "recovery_required",
+  );
+  const waitingNode = waiting.nodes.find(
+    ({ type, scope }) =>
+      type === "images.generate" && scope.shotId === "shot_001",
+  );
+
+  const refreshed = await store.refreshEpisodeImageGenerationWaiting(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    "login_required",
+  );
+
+  expect(refreshed.revision).toBe(waiting.revision + 1);
+  expect(
+    refreshed.nodes.find(
+      ({ type, scope }) =>
+        type === "images.generate" && scope.shotId === "shot_001",
+    ),
+  ).toEqual(waitingNode);
+  expect(refreshed.pendingInteractions).toEqual([
+    expect.objectContaining({
+      nodeId: `node_images_generate_${episodeId}_shot_001`,
+      formSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { reason: { const: "login_required" } },
+      },
+    }),
+  ]);
+});
+
 test("P120 checkpoints one browser takeover and retries only the failed Shot", async () => {
   const packagePath = await createProjectPackage();
   const projectId = "project_images_dag";

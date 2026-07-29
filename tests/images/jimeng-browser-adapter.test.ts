@@ -106,6 +106,149 @@ test("a paid generation durably exposes submitting and submitted checkpoints bef
   }
 }, 30_000);
 
+test("a paid submission waits for restored JiMeng login and consumes its live permit exactly once", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-login-gate-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+
+    const submitting = await adapter.generate(generationRequest());
+    expect(submitting).toMatchObject({
+      status: "submitting",
+      checkpoint: { phase: "submitting" },
+    });
+    expect(fixture.submissions).toEqual([]);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+
+    await fixture.setLoginExpired();
+    await expect(
+      adapter.generate(generationRequest(), submitting.checkpoint),
+    ).resolves.toEqual({ status: "login_required" });
+    expect(fixture.submissions).toEqual([]);
+
+    await fixture.setLoginReady();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+    const submitted = await adapter.generate(
+      generationRequest(),
+      submitting.checkpoint,
+    );
+    expect(submitted).toMatchObject({
+      status: "submitted",
+      checkpoint: { phase: "submitted", submissionId: "submission_1" },
+    });
+    expect(fixture.submissions).toHaveLength(1);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    await fixture.setLoginExpired();
+    await expect(
+      adapter.generate(generationRequest(), submitted.checkpoint),
+    ).resolves.toEqual({ status: "login_required" });
+    expect(fixture.submissions).toHaveLength(1);
+
+    await fixture.setLoginReady();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+    await expect(
+      adapter.generate(generationRequest(), submitted.checkpoint),
+    ).resolves.toEqual({
+      status: "verification_required",
+      checkpoint: submitted.checkpoint,
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a login that expires during configuration preserves the live permit without a paid click", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-config-login-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url, [], undefined, 500);
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+
+    const submitting = await adapter.generate(generationRequest());
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await fixture.expireLoginDuringConfiguration();
+
+    await expect(
+      adapter.generate(generationRequest(), submitting.checkpoint),
+    ).resolves.toEqual({ status: "login_required" });
+    expect(fixture.submissions).toEqual([]);
+
+    await fixture.setLoginReady();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+    await expect(
+      adapter.generate(generationRequest(), submitting.checkpoint),
+    ).resolves.toMatchObject({
+      status: "submitted",
+      checkpoint: { phase: "submitted", submissionId: "submission_1" },
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a first configuration login expiry restarts safely without a paid click", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-first-config-login-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url, [], undefined, 500);
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    await fixture.expireLoginDuringConfiguration();
+
+    await expect(adapter.generate(generationRequest())).resolves.toEqual({
+      status: "login_required",
+    });
+    expect(fixture.submissions).toEqual([]);
+
+    await fixture.setLoginReady();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+    const restarted = await adapter.generate(generationRequest());
+    expect(restarted).toMatchObject({
+      status: "submitting",
+      checkpoint: { phase: "submitting" },
+    });
+    expect(fixture.submissions).toEqual([]);
+    if (restarted.status !== "submitting") {
+      throw new Error("expected restarted pre-click checkpoint");
+    }
+    await expect(
+      adapter.generate(generationRequest(), restarted.checkpoint),
+    ).resolves.toMatchObject({
+      status: "submitted",
+      checkpoint: { phase: "submitted", submissionId: "submission_1" },
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("an unbound CAPTCHA pauses the consumed paid submission and resumes without another click", async () => {
   const fixture = await startJimengFixture();
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-captcha-"));
@@ -970,7 +1113,9 @@ interface JimengFixture {
   readonly url: string;
   readonly submissions: Array<Record<string, unknown>>;
   readonly studioLoads: number;
+  setLoginExpired(): Promise<void>;
   setLoginReady(): Promise<void>;
+  expireLoginDuringConfiguration(): Promise<void>;
   makeVerificationUnbound(): Promise<void>;
   showGlobalVerification(): Promise<void>;
   showAdditionalSubmissionAfterClick(): Promise<void>;
@@ -987,6 +1132,7 @@ interface JimengFixture {
 
 async function startJimengFixture(): Promise<JimengFixture> {
   let loginReady = false;
+  let expireLoginDuringConfiguration = false;
   let verificationRequired = false;
   let verificationComplete = false;
   let verificationTaskBound = true;
@@ -1016,6 +1162,22 @@ async function startJimengFixture(): Promise<JimengFixture> {
       }
       if (request.method === "POST" && request.url === "/control/login-ready") {
         loginReady = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/login-expired") {
+        loginReady = false;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/expire-login-during-configuration") {
+        expireLoginDuringConfiguration = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/configuration-login-expired") {
+        loginReady = false;
+        expireLoginDuringConfiguration = false;
         respondJson(response, { ok: true });
         return;
       }
@@ -1091,6 +1253,7 @@ async function startJimengFixture(): Promise<JimengFixture> {
           omittedCandidateOrdinal,
           candidateUrls,
           additionalSubmissionAfterClick,
+          expireLoginDuringConfiguration,
           verificationComplete,
           verificationRequired,
           verificationTaskBound,
@@ -1129,7 +1292,10 @@ async function startJimengFixture(): Promise<JimengFixture> {
     get studioLoads() {
       return studioLoads;
     },
+    setLoginExpired: () => postControl("/control/login-expired"),
     setLoginReady: () => postControl("/control/login-ready"),
+    expireLoginDuringConfiguration: () =>
+      postControl("/control/expire-login-during-configuration"),
     makeVerificationUnbound: () => postControl("/control/unbound-verification"),
     showGlobalVerification: () => postControl("/control/global-verification"),
     showAdditionalSubmissionAfterClick: () =>
@@ -1159,6 +1325,7 @@ function fixtureHtml(state: {
   omittedCandidateOrdinal: number | null;
   candidateUrls: ReadonlyMap<number, string>;
   additionalSubmissionAfterClick: boolean;
+  expireLoginDuringConfiguration: boolean;
   verificationComplete: boolean;
   verificationRequired: boolean;
   verificationTaskBound: boolean;
@@ -1195,6 +1362,12 @@ function fixtureHtml(state: {
       <textarea data-jimeng-control="negative-prompt"></textarea>
       <input data-jimeng-control="references" type="file" multiple>
       <button data-jimeng-action="submit" type="button">生成</button>
+      ${state.expireLoginDuringConfiguration ? `<script>
+        document.querySelector('[data-jimeng-control="model"]').addEventListener('change', () => {
+          void fetch('/control/configuration-login-expired', { method: 'POST' });
+          document.body.innerHTML = '<div data-jimeng-state="login-required">登录</div><div data-jimeng-control="quality"></div>';
+        }, { once: true });
+      </script>` : ""}
       <script>
         document.querySelector('[data-jimeng-action="submit"]').addEventListener('click', async () => {
           const value = (name) => document.querySelector('[data-jimeng-control="' + name + '"]').value;
@@ -1261,6 +1434,7 @@ function testAdapter(
   startUrl: string,
   additionalAllowedDownloadOrigins: readonly string[] = [],
   maximumReferenceCapabilityBytes?: number,
+  timeoutMs = 5_000,
 ) {
   return createJimengBrowserImageGeneratorForTesting({
     allowedDownloadOrigins: [
@@ -1280,7 +1454,7 @@ function testAdapter(
     },
     stagingRoot: join(rootPath, "candidate-staging"),
     startUrl,
-    timeoutMs: 5_000,
+    timeoutMs,
   });
 }
 

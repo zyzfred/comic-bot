@@ -1572,6 +1572,108 @@ test("an unbound CAPTCHA preserves the submitting checkpoint across human takeov
   });
 });
 
+test("an expired login preserves a submitting checkpoint and authorizes exactly one paid click after takeover", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new SubmittingLoginExpiryBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_wait_for_expired_image_login_after_checkpoint",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const waiting = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waiting).toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "login_required", shotId: "shot_001" },
+  });
+  const waitingDag = await projectStore.inspectEpisodeImageGenerationDagState(
+    fixture.episodeId,
+  );
+  const waitingShot = waitingDag.shots.find(
+    ({ shotId }) => shotId === "shot_001",
+  );
+  expect(waitingShot).toMatchObject({
+    node: {
+      status: "waiting_for_user",
+      checkpoint: {
+        browser: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: "shot_001",
+          baselineSubmissionIds: ["submission_existing"],
+        },
+      },
+    },
+  });
+  expect(browser.paidClickCount).toBe(0);
+
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_recheck_still_expired_image_login",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: waiting.projectRevision,
+      expectedPromptManifestRevision: waiting.promptManifestRevision!,
+    },
+  });
+  const stillWaiting = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stillWaiting).toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "login_required", shotId: "shot_001" },
+  });
+  const refreshedDag = await projectStore.inspectEpisodeImageGenerationDagState(
+    fixture.episodeId,
+  );
+  expect(
+    refreshedDag.shots.find(({ shotId }) => shotId === "shot_001")!.node,
+  ).toEqual(waitingShot!.node);
+  expect(browser.paidClickCount).toBe(0);
+
+  browser.humanReady = true;
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_expired_image_login_after_checkpoint",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: stillWaiting.projectRevision,
+      expectedPromptManifestRevision: stillWaiting.promptManifestRevision!,
+    },
+  });
+  const resumed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(resumed).toMatchObject({
+    status: "partial",
+    interaction: null,
+    shots: [
+      { shotId: "shot_001", status: "partial" },
+      { shotId: "shot_002", status: "failed" },
+      { shotId: "shot_003", status: "failed" },
+    ],
+  });
+  expect(browser.paidClickCount).toBe(1);
+});
+
 test("an uncertain paid submission waits for recovery and every continue only rescans", async () => {
   const browser = new RecoveryRequiredBrowserGenerator();
   const fixture = await createStoryboardFixture({
@@ -4945,6 +5047,86 @@ class SubmittingVerificationBrowserGenerator implements BrowserImageGenerator {
       return { status: "verification_required", checkpoint };
     }
     throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
+  }
+
+  async releaseStagedCandidate(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
+class SubmittingLoginExpiryBrowserGenerator implements BrowserImageGenerator {
+  readonly adapterVersion = "jimeng-browser/v1" as const;
+  humanReady = false;
+  paidClickCount = 0;
+
+  async open() {
+    return { status: "ready" as const };
+  }
+
+  async acknowledgeHumanTakeover() {
+    return {
+      status: this.humanReady ? "ready" as const : "login_required" as const,
+    };
+  }
+
+  async generate(
+    request: BrowserImageGenerationRequest,
+    checkpoint?: BrowserImageGenerationCheckpoint,
+  ): Promise<BrowserImageGenerationOutcome> {
+    if (request.shotId !== "shot_001") {
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+    }
+    if (checkpoint === undefined) {
+      return {
+        status: "submitting",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: ["submission_existing"],
+          startedAt: "2026-07-30T00:00:00.000Z",
+        },
+      };
+    }
+    if (checkpoint.phase === "submitting") {
+      if (!this.humanReady) {
+        return { status: "login_required" };
+      }
+      this.paidClickCount += 1;
+      return {
+        status: "submitted",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitted",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          submissionId: "submission_after_login_restore",
+        },
+      };
+    }
+    const root = await mkdtemp(join(tmpdir(), "static-comic-image-login-resume-"));
+    temporaryRoots.push(root);
+    const stagingToken = "image_stage_login_resume_shot_001";
+    const stagingPath = join(root, `${stagingToken}.png`);
+    await writeFile(stagingPath, candidateFixturePng);
+    return {
+      status: "completed",
+      submissionId: checkpoint.submissionId,
+      candidates: [
+        {
+          ordinal: 1,
+          stagingToken,
+          stagingPath,
+          byteLength: candidateFixturePng.byteLength,
+          sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+          mediaType: "image/png",
+          width: 1,
+          height: 1,
+        },
+      ],
+      failedOrdinals: [2, 3, 4],
+    };
   }
 
   async releaseStagedCandidate(): Promise<void> {}

@@ -1,7 +1,7 @@
 # 13 — Package and run the real-provider acceptance journey
 
 **Category:** enhancement
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** 13A — Freeze Project format v2 and add compatibility migration
 
 **What to build:** Package an unsigned local macOS app and complete the release journey with configured MiniMax and CLI credentials plus one manually logged-in JiMeng Chrome profile.

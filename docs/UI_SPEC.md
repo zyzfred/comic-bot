@@ -296,14 +296,34 @@ Copy:
 - arrow keys move a local browsing focus without writing Project state; click or `Return` explicitly saves the focused candidate;
 - Candidate previews use Main-owned opaque `static-comic-media://image/<token>` grants only for the virtualized visible window; Renderer never receives a Project path or image bytes;
 - generation queue and Chrome state;
+- a Shot blocked by any human takeover uses the neutral status `等待人工操作`; the takeover panel below supplies the exact reason;
 - toolbar actions: `打开 Chrome`, `开始生图`, `继续生图`, `重试失败项`.
 
-Verification state:
+Login state (`login_required`):
 
-- Title: `需要你完成验证`
-- Body: `请在 Chrome 中完成登录或验证。完成后回到这里继续。`
-- Primary: `我已完成`
+- Title: `在 Chrome 中登录即梦`
+- Body: `请在专用 Chrome 窗口中登录。登录状态只保存在浏览器中。`
+- Primary: `我已登录`
 - Secondary: `打开 Chrome`
+
+Security-verification state (`verification_required`):
+
+- Title: `需要完成安全验证`
+- Body: `请在 Chrome 中完成即梦的安全验证。完成后回到这里继续。`
+- Primary: `我已完成验证`
+- Secondary: `打开 Chrome`
+
+Task-inspection state (`recovery_required`):
+
+- Title: `需要检查即梦任务`
+- Body: `上次提交在确认前中断。请打开 Chrome 确认任务状态，再回到这里重新检查；工作台不会自动重复提交。`
+- Primary: `重新检查`
+- Secondary: `打开 Chrome`
+
+The three states are mutually exclusive and selected only from `interaction.kind`.
+While any state is visible, paid submission, batch retry, and per-Shot retry remain
+blocked; the workspace shows only the matching human-takeover actions and never a
+raw browser error.
 
 ### Final stage
 
@@ -322,7 +342,7 @@ Verification state:
 - completed Delivery UI may show the safe bundle name, file count, and total size, but never a Project or bundle filesystem path, raw exception, secret, cookie, or browser session detail;
 - a Delivery Manual Padding warning remains non-blocking and reports both seconds and the exact frame count.
 
-Local preview and final rendering never ask for JiMeng login. Browser authentication appears only when Candidate generation needs the dedicated JiMeng session: the app checks readiness, opens the dedicated browser for login or verification, and resumes after the user confirms completion. Cookies and credentials remain browser-owned and never appear in Project state or Final-stage requests.
+Local preview and final rendering never ask for JiMeng login. Candidate generation treats the app-owned Chrome profile as unauthenticated until that same profile reports readiness; a login in an unrelated browser profile cannot bypass this step. The app opens the dedicated browser for login or security verification and resumes only after the user confirms the matching action. Cookies and credentials remain browser-owned and never appear in Project state or Final-stage requests.
 
 Copy:
 
