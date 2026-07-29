@@ -1,16 +1,16 @@
 {
   "adapterVersion": "jimeng-browser/v1",
   "states": {
-    "loginRequired": "button:has-text(\"登录\")",
-    "verificationRequired": "[class*=\"captcha\"], iframe[src*=\"captcha\"], text=/安全验证|完成验证/",
-    "ready": "textarea[placeholder*=\"上传参考图\"], textarea[placeholder*=\"输入\"]",
+    "loginRequired": ":text-is(\"登录\"):visible",
+    "verificationRequired": "[class*=\"captcha\"]:visible, iframe[src*=\"captcha\"]:visible, :text-matches(\"安全验证|完成验证\"):visible",
+    "ready": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [role=\"textbox\"][contenteditable=\"true\"]:visible",
     "completed": "[data-testid=\"image-generation-result\"][data-task-id], [class*=\"result-card\"][data-task-id]"
   },
   "controls": {
     "model": "[data-testid=\"image-model-select\"]",
     "quality": "[data-testid=\"image-quality-select\"]",
     "sourceRatio": "[data-testid=\"image-ratio-select\"]",
-    "prompt": "textarea[placeholder*=\"上传参考图\"], textarea[placeholder*=\"输入\"]",
+    "prompt": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [role=\"textbox\"][contenteditable=\"true\"]:visible",
     "negativePrompt": "textarea[placeholder*=\"反向\"]",
     "references": "input[type=\"file\"][accept*=\"image\"]"
   },

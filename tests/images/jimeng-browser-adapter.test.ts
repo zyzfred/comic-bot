@@ -35,6 +35,14 @@ const freshReferencePng = Buffer.from(
 );
 
 const temporaryRoots: string[] = [];
+const productionAuthenticationFixtureSelectors = {
+  ...fixtureSelectors,
+  states: {
+    ...fixtureSelectors.states,
+    loginRequired: productionSelectors.states.loginRequired,
+    ready: productionSelectors.states.ready,
+  },
+} as typeof fixtureSelectors & { adapterVersion: "jimeng-browser/v1" };
 
 afterEach(async () => {
   await Promise.all(
@@ -48,6 +56,117 @@ test("production selectors never reuse the local fixture data attributes", () =>
   expect(JSON.stringify(productionSelectors)).not.toContain("data-jimeng-");
   expect(productionSelectors.adapterVersion).toBe("jimeng-browser/v1");
 });
+
+test("production selectors wait for the rendered unauthenticated page and recognize its editor", async () => {
+  const fixture = await startJimengFixture({ initialStateDelayMs: 250 });
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-production-selectors-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    5_000,
+    productionSelectors as typeof productionSelectors & {
+      adapterVersion: "jimeng-browser/v1";
+    },
+    1_000,
+  );
+  try {
+    await expect(adapter.open()).resolves.toEqual({ status: "login_required" });
+    await fixture.setLoginReady();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a rejected session inspection remains a page problem instead of a Chrome problem", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-page-problem-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    5_000,
+    {
+      ...fixtureSelectors,
+      adapterVersion: "jimeng-browser/v1",
+      states: {
+        ...fixtureSelectors.states,
+        verificationRequired: "[data-invalid=",
+      },
+    },
+  );
+  try {
+    await expect(adapter.open()).rejects.toMatchObject({
+      code: "browser.page_unavailable",
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a delayed login state blocks a live submitting permit before any paid click", async () => {
+  const fixture = await startJimengFixture({ initialStateDelayMs: 500 });
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-delayed-paid-auth-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    5_000,
+    productionAuthenticationFixtureSelectors,
+    1_000,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const submitting = await adapter.generate(generationRequest());
+    expect(submitting.status).toBe("submitting");
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await fixture.setLoginExpired();
+    await expect(
+      adapter.generate(generationRequest(), submitting.checkpoint),
+    ).resolves.toEqual({ status: "login_required" });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("an editor that disappears during authentication settling is never cached as ready", async () => {
+  const fixture = await startJimengFixture({ transientReadyDisappearMs: 250 });
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-transient-ready-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    5_000,
+    productionAuthenticationFixtureSelectors,
+    500,
+  );
+  try {
+    await expect(adapter.open()).rejects.toMatchObject({
+      code: "browser.page_unavailable",
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
 
 test("a paid generation durably exposes submitting and submitted checkpoints before polling", async () => {
   const fixture = await startJimengFixture();
@@ -1130,7 +1249,12 @@ interface JimengFixture {
   close(): Promise<void>;
 }
 
-async function startJimengFixture(): Promise<JimengFixture> {
+async function startJimengFixture(
+  options: {
+    initialStateDelayMs?: number;
+    transientReadyDisappearMs?: number;
+  } = {},
+): Promise<JimengFixture> {
   let loginReady = false;
   let expireLoginDuringConfiguration = false;
   let verificationRequired = false;
@@ -1245,7 +1369,7 @@ async function startJimengFixture(): Promise<JimengFixture> {
           "content-type": "text/html; charset=utf-8",
           "set-cookie": "private_session=fixture; Path=/; HttpOnly; SameSite=Lax",
         });
-        response.end(fixtureHtml({
+        const state = {
           attempt,
           loginReady,
           legacyVerification,
@@ -1257,7 +1381,30 @@ async function startJimengFixture(): Promise<JimengFixture> {
           verificationComplete,
           verificationRequired,
           verificationTaskBound,
-        }));
+        };
+        if (!loginReady && (options.initialStateDelayMs ?? 0) > 0) {
+          response.end(fixtureHtml({ ...state, loginReady: true }).replace(
+            "</body>",
+            `<script>
+            setTimeout(() => {
+              document.body.insertAdjacentHTML('beforeend', '<div data-jimeng-state="login-required">登录</div>');
+            }, ${options.initialStateDelayMs});
+          </script></body>`,
+          ));
+          return;
+        }
+        if (!loginReady && (options.transientReadyDisappearMs ?? 0) > 0) {
+          response.end(fixtureHtml({ ...state, loginReady: true }).replace(
+            "</body>",
+            `<script>
+            setTimeout(() => {
+              document.querySelectorAll('[class*="prompt-editor-container"]').forEach((element) => element.remove());
+            }, ${options.transientReadyDisappearMs});
+          </script></body>`,
+          ));
+          return;
+        }
+        response.end(fixtureHtml(state));
         return;
       }
       response.writeHead(404);
@@ -1350,6 +1497,12 @@ function fixtureHtml(state: {
   return `<!doctype html>
     <html><body>
       <div data-jimeng-state="ready">就绪</div>
+      <div class="prompt-editor-container-production-fixture">
+        <div class="tiptap ProseMirror" role="textbox" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
+      </div>
+      <div class="prompt-editor-container-production-fixture collapsed-production-fixture">
+        <div class="tiptap ProseMirror" role="textbox" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
+      </div>
       ${state.legacyVerification ? `<div data-jimeng-state="verification-required" data-submission-id="submission_legacy">旧验证</div>` : ""}
       ${state.legacyCompleted ? `<div data-jimeng-state="completed" data-submission-id="submission_legacy"><a data-jimeng-candidate="4" data-status="success" href="/candidate/legacy/4.png">旧候选</a></div>` : ""}
       ${state.verificationRequired ? `<div data-jimeng-state="verification-required"${state.verificationTaskBound ? ` data-submission-id="submission_${state.attempt}"` : ""}>验证</div>` : ""}
@@ -1435,6 +1588,12 @@ function testAdapter(
   additionalAllowedDownloadOrigins: readonly string[] = [],
   maximumReferenceCapabilityBytes?: number,
   timeoutMs = 5_000,
+  selectorPack: Parameters<
+    typeof createJimengBrowserImageGeneratorForTesting
+  >[0]["selectorPack"] = fixtureSelectors as typeof fixtureSelectors & {
+    adapterVersion: "jimeng-browser/v1";
+  },
+  authenticationSettleMs = 0,
 ) {
   return createJimengBrowserImageGeneratorForTesting({
     allowedDownloadOrigins: [
@@ -1447,11 +1606,10 @@ function testAdapter(
       ? {}
       : { maximumReferenceCapabilityBytes }),
     pollIntervalMs: 10,
+    authenticationSettleMs,
     profileDirectory: join(rootPath, "dedicated-profile"),
     profileRoot: rootPath,
-    selectorPack: fixtureSelectors as typeof fixtureSelectors & {
-      adapterVersion: "jimeng-browser/v1";
-    },
+    selectorPack,
     stagingRoot: join(rootPath, "candidate-staging"),
     startUrl,
     timeoutMs,

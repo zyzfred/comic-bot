@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { chromium, type BrowserContext, type Page } from "playwright-core";
+import { chromium, errors, type BrowserContext, type Page } from "playwright-core";
 
 import {
   inspectLocalReferenceBytes,
@@ -46,6 +46,7 @@ const maximumSubmissionBaselineIds = 256;
 const stagedCandidateTtlMs = 10 * 60 * 1_000;
 const referenceCapabilityTtlMs = 10 * 60 * 1_000;
 const maximumCandidateRedirects = 3;
+const productionAuthenticationSettleMs = 1_500;
 
 export const JIMENG_PRODUCTION_START_URL =
   "https://jimeng.jianying.com/ai-tool/home/?type=image";
@@ -90,6 +91,7 @@ interface InternalJimengBrowserAutomationOptions {
   maximumReferenceCapabilityBytes?: number;
   timeoutMs?: number;
   pollIntervalMs?: number;
+  authenticationSettleMs?: number;
 }
 
 export interface ProductionJimengBrowserAutomationOptions {
@@ -113,6 +115,7 @@ export interface TestJimengBrowserAutomationOptions {
   maximumReferenceCapabilityBytes?: number;
   timeoutMs?: number;
   pollIntervalMs?: number;
+  authenticationSettleMs?: number;
 }
 
 export function createProductionJimengBrowserImageGenerator(
@@ -140,6 +143,7 @@ export function createProductionJimengBrowserImageGenerator(
     profileDirectory: join(profileRoot, "jimeng-profile-v1"),
     profileRoot,
     selectorPack: productionSelectors as JimengBrowserSelectorPack,
+    authenticationSettleMs: productionAuthenticationSettleMs,
     stagingRoot: join(profileRoot, "candidate-downloads"),
     startUrl: JIMENG_PRODUCTION_START_URL,
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
@@ -224,6 +228,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
   private lifecycleAbortController = new AbortController();
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
+  private readonly authenticationSettleMs: number;
   private readonly maximumReferenceCapabilityBytes: number;
   private readonly stagedCandidates = new Map<string, StagedCandidateLease>();
   private readonly referenceUploads = new Map<string, ReferenceUploadLease>();
@@ -242,6 +247,10 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
   ) {
     this.timeoutMs = normalizedPositiveInteger(options.timeoutMs, 120_000);
     this.pollIntervalMs = normalizedPositiveInteger(options.pollIntervalMs, 250);
+    this.authenticationSettleMs = normalizedNonNegativeInteger(
+      options.authenticationSettleMs,
+      0,
+    );
     this.maximumReferenceCapabilityBytes = Math.min(
       maximumReferenceCapabilityBytes,
       normalizedPositiveInteger(
@@ -419,6 +428,15 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     try {
       if (checkpoint === undefined) {
         await this.loadStartPage(page, signal);
+        const baselineSession = await inspectSessionPageStateWhenRendered(
+          page,
+          this.options.selectorPack,
+          this.timeoutMs,
+          this.authenticationSettleMs,
+        );
+        if (baselineSession.status === "login_required") {
+          return { status: "login_required" };
+        }
         const baseline = await inspectGenerationPageState(
           page,
           this.options.selectorPack,
@@ -463,6 +481,8 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           const interruptedStatus = await inspectConfigurationInterruption(
             page,
             this.options.selectorPack,
+            this.timeoutMs,
+            this.authenticationSettleMs,
             configurationError,
           );
           if (interruptedStatus === "login_required") {
@@ -500,6 +520,15 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
             }),
             signal,
           );
+          const recoverySession = await inspectSessionPageStateWhenRendered(
+            page,
+            this.options.selectorPack,
+            this.timeoutMs,
+            this.authenticationSettleMs,
+          );
+          if (recoverySession.status === "login_required") {
+            return { status: "login_required" };
+          }
           const observation = await inspectGenerationPageState(
             page,
             this.options.selectorPack,
@@ -520,9 +549,11 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         }
 
         await this.loadStartPage(page, signal);
-        const beforeConfiguration = await inspectSessionPageState(
+        const beforeConfiguration = await inspectSessionPageStateWhenRendered(
           page,
           this.options.selectorPack,
+          this.timeoutMs,
+          this.authenticationSettleMs,
         );
         if (beforeConfiguration.status === "login_required") {
           return { status: "login_required" };
@@ -549,6 +580,8 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           const interruptedStatus = await inspectConfigurationInterruption(
             page,
             this.options.selectorPack,
+            this.timeoutMs,
+            this.authenticationSettleMs,
             configurationError,
           );
           if (interruptedStatus === "login_required") {
@@ -557,9 +590,11 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           return { status: "verification_required", checkpoint };
         }
 
-        const beforePaidClick = await inspectSessionPageState(
+        const beforePaidClick = await inspectSessionPageStateWhenRendered(
           page,
           this.options.selectorPack,
+          this.timeoutMs,
+          this.authenticationSettleMs,
         );
         if (beforePaidClick.status === "login_required") {
           return { status: "login_required" };
@@ -1017,7 +1052,12 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     try {
       await this.loadStartPage(page, signal);
       await abortable(page.bringToFront(), signal);
-      return inspectSessionPageState(page, this.options.selectorPack);
+      return await inspectSessionPageStateWhenRendered(
+        page,
+        this.options.selectorPack,
+        this.timeoutMs,
+        this.authenticationSettleMs,
+      );
     } catch (error) {
       if (signal?.aborted === true) {
         throw abortedProblem();
@@ -1038,7 +1078,12 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       ) {
         throw new BrowserImageGeneratorProblem("browser.page_unavailable", false);
       }
-      return inspectSessionPageState(page, this.options.selectorPack);
+      return await inspectSessionPageStateWhenRendered(
+        page,
+        this.options.selectorPack,
+        this.timeoutMs,
+        this.authenticationSettleMs,
+      );
     } catch (error) {
       if (signal?.aborted === true) {
         throw abortedProblem();
@@ -1535,10 +1580,17 @@ async function configureGeneration(
 async function inspectConfigurationInterruption(
   page: Page,
   selectors: JimengBrowserSelectorPack,
+  timeoutMs: number,
+  authenticationSettleMs: number,
   configurationError: unknown,
 ): Promise<"login_required" | "verification_required"> {
   try {
-    const session = await inspectSessionPageState(page, selectors);
+    const session = await inspectSessionPageStateWhenRendered(
+      page,
+      selectors,
+      timeoutMs,
+      authenticationSettleMs,
+    );
     if (
       session.status === "login_required" ||
       session.status === "verification_required"
@@ -1586,6 +1638,39 @@ async function inspectSessionPageState(
     return { status: "ready" };
   }
   throw new BrowserImageGeneratorProblem("browser.page_unavailable", true);
+}
+
+async function inspectSessionPageStateWhenRendered(
+  page: Page,
+  selectors: JimengBrowserSelectorPack,
+  timeoutMs: number,
+  authenticationSettleMs: number,
+): Promise<BrowserImageSessionState> {
+  const anyRecognizedState = page
+    .locator(selectors.states.verificationRequired)
+    .or(page.locator(selectors.states.loginRequired))
+    .or(page.locator(selectors.states.ready))
+    .or(page.locator(selectors.states.completed));
+  await anyRecognizedState.first().waitFor({ state: "attached", timeout: timeoutMs });
+  const initialState = await inspectSessionPageState(page, selectors);
+  if (initialState.status !== "ready" || authenticationSettleMs === 0) {
+    return initialState;
+  }
+  const takeoverState = page
+    .locator(selectors.states.verificationRequired)
+    .or(page.locator(selectors.states.loginRequired));
+  try {
+    await takeoverState.first().waitFor({
+      state: "attached",
+      timeout: Math.min(authenticationSettleMs, timeoutMs),
+    });
+  } catch (error) {
+    if (error instanceof errors.TimeoutError) {
+      return inspectSessionPageState(page, selectors);
+    }
+    throw error;
+  }
+  return inspectSessionPageState(page, selectors);
 }
 
 async function inspectGenerationPageState(
@@ -2244,6 +2329,17 @@ function normalizedPositiveInteger(
 ): number {
   const normalized = value ?? fallback;
   if (!Number.isSafeInteger(normalized) || normalized < 1) {
+    throw new RangeError("invalid browser adapter timing option");
+  }
+  return normalized;
+}
+
+function normalizedNonNegativeInteger(
+  value: number | undefined,
+  fallback: number,
+): number {
+  const normalized = value ?? fallback;
+  if (!Number.isSafeInteger(normalized) || normalized < 0) {
     throw new RangeError("invalid browser adapter timing option");
   }
   return normalized;
