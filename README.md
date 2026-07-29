@@ -10,6 +10,8 @@
 
 当前唯一交付前沿是工单 13：打包应用的完整生产 DAG、真实供应商人工接管、发布门槛与最终验收证据。
 
+打包应用、完整 DOM 生产链、真实 FFmpeg 成片、重启恢复、Delivery Bundle 与全部自动化发布门槛已经通过；最终 ZIP 位于 `out/make/zip/darwin/arm64/`。Ticket 13 仅剩真实 MiniMax 旁白和应用专属 Chrome 中的即梦账号验收，详见 [最终交付验收记录](docs/FINAL_ACCEPTANCE.md)。
+
 - [产品规格](.scratch/static-comic-studio/spec.md)
 - [下一会话实施目标](IMPLEMENTATION_GOAL.md)
 - [技术架构](docs/TECHNICAL_ARCHITECTURE.md)
@@ -18,6 +20,7 @@
 - [生产 DAG](docs/production-dag.yaml)
 - [交付 DAG](docs/delivery-dag.yaml)
 - [TDD 策略](docs/TEST_STRATEGY.md)
+- [最终交付验收记录](docs/FINAL_ACCEPTANCE.md)
 - [供应商配置](docs/PROVIDER_CONFIG.md)
 - [界面原型](prototypes/codex-ui/README.md)
 
