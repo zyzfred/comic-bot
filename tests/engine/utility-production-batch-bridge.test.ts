@@ -29,8 +29,8 @@ import {
   createStoryboardDocument,
 } from "../../src/shared/storyboard-contract";
 
-it("uses utility protocol v17 for Main-owned Delivery secret scans", () => {
-  expect(productionUtilityProtocolVersion).toBe(17);
+it("uses utility protocol v18 for version-bound Project identities", () => {
+  expect(productionUtilityProtocolVersion).toBe(18);
 });
 
 class FakeUtilityProcess extends EventEmitter {
@@ -42,6 +42,7 @@ class FakeUtilityProcess extends EventEmitter {
   constructor(
     private readonly authoritativePackagePath?: string,
     private readonly identity?: {
+      schemaVersion?: number;
       projectId: string;
       device: string;
       inode: string;
@@ -182,6 +183,7 @@ class FakeUtilityProcess extends EventEmitter {
           id: requestId,
           ok: true,
           value: this.identityResponse ?? {
+            schemaVersion: this.identity?.schemaVersion ?? 2,
             projectId: this.identity?.projectId ?? "project_fixture",
             packagePath: this.openPackagePath,
             device: this.identity?.device ?? "1",
@@ -1058,6 +1060,66 @@ it("rejects a utility batch request outside the currently open Project", async (
   await engine.shutdown();
 });
 
+it("never authorizes a main-process Provider for a newer read-only Project", async () => {
+  const packagePath = "/tmp/future.staticcomic";
+  const child = new FakeUtilityProcess(undefined, {
+    schemaVersion: 3,
+    projectId: "project_future",
+    device: "1",
+    inode: "1",
+  });
+  mocks.fork.mockReturnValue(child);
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn(),
+    run: vi.fn(),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, packagePath);
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_read_only_project",
+    operation: "resolve",
+    payload: {
+      profileId: "agent_profile_script_editor",
+      projectPath: packagePath,
+      expectedProjectIdentity: {
+        schemaVersion: 3,
+        projectId: "project_future",
+        packagePath,
+        device: "1",
+        inode: "1",
+      },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.resolve).not.toHaveBeenCalled();
+  expect(child.posted).toContainEqual({
+    kind: "batch-agent-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_read_only_project",
+    ok: false,
+    problem: {
+      code: "agent.batch_project_unauthorized",
+      message: "agent.batch_project_unauthorized",
+      retryable: false,
+    },
+  });
+
+  await engine.shutdown();
+});
+
 it("rejects a utility batch request when the path matches but its Project identity does not", async () => {
   const packagePath = "/tmp/identity-mismatch.staticcomic";
   const child = new FakeUtilityProcess();
@@ -1092,6 +1154,7 @@ it("rejects a utility batch request when the path matches but its Project identi
     },
     { ...fixtureProjectIdentity(packagePath), device: "2" },
     { ...fixtureProjectIdentity(packagePath), inode: "2" },
+    { ...fixtureProjectIdentity(packagePath), schemaVersion: 3 },
   ];
   for (const [
     index,
@@ -1255,6 +1318,125 @@ it("accepts a new worker's low event cursors after a utility restart", async () 
   await engine.shutdown();
 });
 
+it("clears parent event replay and cursors when a future Project is authorized", async () => {
+  const identity = {
+    schemaVersion: 2,
+    projectId: "project_prior_event_buffer",
+    device: "1",
+    inode: "1",
+  };
+  const child = new FakeUtilityProcess(undefined, identity);
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+
+  const existingEvents = engine.events({})[Symbol.asyncIterator]();
+  const firstPriorEvent = existingEvents.next();
+  await vi.waitFor(() => {
+    expect(findSubscribeMessages(child)).toHaveLength(1);
+  });
+  const existingSubscription = findSubscribeMessages(child)[0]!;
+  child.emit("message", {
+    kind: "event",
+    protocolVersion: productionUtilityProtocolVersion,
+    subscriptionId: existingSubscription.subscriptionId,
+    event: {
+      cursor: 8,
+      type: "project.opened",
+      projectId: identity.projectId,
+      occurredAt: "2026-07-29T00:00:00.000Z",
+    },
+  });
+  await expect(firstPriorEvent).resolves.toMatchObject({
+    done: false,
+    value: { cursor: 8, projectId: "project_prior_event_buffer" },
+  });
+  child.emit("message", {
+    kind: "event",
+    protocolVersion: productionUtilityProtocolVersion,
+    subscriptionId: existingSubscription.subscriptionId,
+    event: {
+      cursor: 9,
+      type: "script.analysis.completed",
+      projectId: identity.projectId,
+      occurredAt: "2026-07-29T00:00:01.000Z",
+    },
+  });
+
+  await engine.execute({
+    type: "project.close",
+    commandId: "command_close_prior_event_buffer",
+  });
+  identity.schemaVersion = 3;
+  identity.projectId = "project_future_event_buffer";
+  await authorizeProject(engine, "/tmp/future-event-buffer.staticcomic");
+
+  const newEvents = engine.events({})[Symbol.asyncIterator]();
+  const existingNext = existingEvents.next();
+  const newNext = newEvents.next();
+  await vi.waitFor(() => {
+    expect(findSubscribeMessages(child)).toHaveLength(2);
+  });
+  const newSubscription = findSubscribeMessages(child)[1]!;
+
+  await engine.execute({
+    type: "project.close",
+    commandId: "command_close_future_event_buffer",
+  });
+  identity.schemaVersion = 2;
+  identity.projectId = "project_next_event_buffer";
+  await engine.execute({
+    type: "project.create",
+    commandId: "command_create_next_event_buffer",
+    input: {
+      packagePath: "/tmp/next-event-buffer.staticcomic",
+      title: "Next",
+      primaryAspectRatio: "9:16",
+    },
+  });
+  for (const subscription of [existingSubscription, newSubscription]) {
+    child.emit("message", {
+      kind: "event",
+      protocolVersion: productionUtilityProtocolVersion,
+      subscriptionId: subscription.subscriptionId,
+      event: {
+        cursor: 1,
+        type: "project.created",
+        projectId: identity.projectId,
+        occurredAt: "2026-07-29T00:00:02.000Z",
+      },
+    });
+  }
+
+  await expect(Promise.all([existingNext, newNext])).resolves.toEqual([
+    {
+      done: false,
+      value: expect.objectContaining({
+        cursor: 1,
+        projectId: "project_next_event_buffer",
+        type: "project.created",
+      }),
+    },
+    {
+      done: false,
+      value: expect.objectContaining({
+        cursor: 1,
+        projectId: "project_next_event_buffer",
+        type: "project.created",
+      }),
+    },
+  ]);
+
+  await existingEvents.return?.();
+  await newEvents.return?.();
+  await engine.shutdown();
+});
+
 it("refuses recovery when another Project replaces the open package path", async () => {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "static-comic-recovery-"));
   const packagePath = join(temporaryRoot, "story.staticcomic");
@@ -1375,7 +1557,83 @@ it("refuses recovery when the Project document identity changes in place", async
           input: {
             packagePath,
             expectedRuntimeIdentity: {
+              schemaVersion: 2,
               projectId: "project_original",
+              packagePath,
+              ...physicalIdentity,
+            },
+          },
+        }),
+      }),
+    );
+  } finally {
+    await engine.shutdown();
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when a newer read-only Project is replaced by v2 during recovery", async () => {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "static-comic-recovery-"));
+  const packagePath = join(temporaryRoot, "story.staticcomic");
+  await mkdir(packagePath);
+  const metadata = await lstat(packagePath, { bigint: true });
+  const physicalIdentity = {
+    device: metadata.dev.toString(),
+    inode: metadata.ino.toString(),
+  };
+  const firstChild = new FakeUtilityProcess(packagePath, {
+    schemaVersion: 3,
+    projectId: "project_same",
+    ...physicalIdentity,
+  });
+  const replacementChild = new FakeUtilityProcess(packagePath, {
+    schemaVersion: 2,
+    projectId: "project_same",
+    ...physicalIdentity,
+  });
+  mocks.fork
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        firstChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return firstChild;
+    })
+    .mockImplementationOnce(() => {
+      queueMicrotask(() =>
+        replacementChild.emit("message", {
+          kind: "ready",
+          protocolVersion: productionUtilityProtocolVersion,
+        }),
+      );
+      return replacementChild;
+    });
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const problems: string[] = [];
+  engine.onProblem((problem) => problems.push(problem.code));
+
+  try {
+    await engine.start();
+    await authorizeProject(engine, packagePath);
+    firstChild.emit("exit", 1);
+
+    await vi.waitFor(() => {
+      expect(problems).toContain("engine.recovery_failed");
+    });
+    expect(replacementChild.killed).toBe(true);
+    expect(replacementChild.posted).toContainEqual(
+      expect.objectContaining({
+        kind: "request",
+        operation: "execute",
+        payload: expect.objectContaining({
+          type: "project.open",
+          input: {
+            packagePath,
+            expectedRuntimeIdentity: {
+              schemaVersion: 3,
+              projectId: "project_same",
               packagePath,
               ...physicalIdentity,
             },
@@ -1436,6 +1694,31 @@ function findSubscribeMessage(child: FakeUtilityProcess):
     }
   | undefined {
   return child.posted.find(
+    (
+      message,
+    ): message is {
+      kind: "subscribe";
+      subscriptionId: string;
+      scope: { projectId?: string; afterCursor?: number };
+    } =>
+      typeof message === "object" &&
+      message !== null &&
+      "kind" in message &&
+      message.kind === "subscribe" &&
+      "subscriptionId" in message &&
+      typeof message.subscriptionId === "string" &&
+      "scope" in message &&
+      typeof message.scope === "object" &&
+      message.scope !== null,
+  );
+}
+
+function findSubscribeMessages(child: FakeUtilityProcess): Array<{
+  kind: "subscribe";
+  subscriptionId: string;
+  scope: { projectId?: string; afterCursor?: number };
+}> {
+  return child.posted.filter(
     (
       message,
     ): message is {
@@ -1637,6 +1920,7 @@ async function authorizeProject(
 
 function fixtureProjectIdentity(packagePath: string) {
   return {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath,
     device: "1",

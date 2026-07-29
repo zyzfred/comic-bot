@@ -27,6 +27,8 @@ import type {
   ProductionStageState,
   ProductionStageStates,
   ProjectSnapshot,
+  ReadOnlyCompatibilityProjectSnapshot,
+  WritableProjectSnapshot,
 } from "../shared/production-contract";
 import type {
   ProjectSourcesSnapshot,
@@ -941,14 +943,22 @@ export function App() {
 
   if (project !== null) {
     return (
-      <ProjectWorkspace
-        key={`${project.project.id}:${projectSession}`}
+      <ProjectSnapshotBoundary
         snapshot={project}
-        projectProblemCode={problemCode}
-        engineProblemCode={engineProblemCode}
-        recoveringEngine={recoveringEngine}
-        onRetryEngine={() => void retryEngineRecovery()}
-        onReopenProject={() => void openProject()}
+        opening={operation === "opening"}
+        problemCode={problemCode}
+        onOpenOtherProject={() => void openProject()}
+        renderWritableWorkspace={(writableProject) => (
+          <ProjectWorkspace
+            key={`${writableProject.project.id}:${projectSession}`}
+            snapshot={writableProject}
+            projectProblemCode={problemCode}
+            engineProblemCode={engineProblemCode}
+            recoveringEngine={recoveringEngine}
+            onRetryEngine={() => void retryEngineRecovery()}
+            onReopenProject={() => void openProject()}
+          />
+        )}
       />
     );
   }
@@ -1045,6 +1055,121 @@ export function App() {
           }}
         />
       ) : null}
+    </div>
+  );
+}
+
+function isReadOnlyCompatibilityProject(
+  snapshot: ProjectSnapshot,
+): snapshot is ReadOnlyCompatibilityProjectSnapshot {
+  return snapshot.access?.mode === "read_only_compatibility";
+}
+
+export function ProjectSnapshotBoundary({
+  snapshot,
+  opening,
+  problemCode,
+  onOpenOtherProject,
+  renderWritableWorkspace,
+}: {
+  snapshot: ProjectSnapshot;
+  opening: boolean;
+  problemCode: string | null;
+  onOpenOtherProject: () => void;
+  renderWritableWorkspace: (snapshot: WritableProjectSnapshot) => ReactNode;
+}) {
+  if (isReadOnlyCompatibilityProject(snapshot)) {
+    return (
+      <ReadOnlyCompatibilityView
+        snapshot={snapshot}
+        opening={opening}
+        problemCode={problemCode}
+        onOpenOtherProject={onOpenOtherProject}
+      />
+    );
+  }
+  return <>{renderWritableWorkspace(snapshot)}</>;
+}
+
+function ReadOnlyCompatibilityView({
+  snapshot,
+  opening,
+  problemCode,
+  onOpenOtherProject,
+}: {
+  snapshot: ReadOnlyCompatibilityProjectSnapshot;
+  opening: boolean;
+  problemCode: string | null;
+  onOpenOtherProject: () => void;
+}) {
+  return (
+    <div className="app-shell" data-view="read-only-compatibility">
+      <header className="titlebar">
+        <div className="brand" aria-label={text("app.name")}>
+          <span className="brand-mark" aria-hidden="true">
+            {text("app.mark")}
+          </span>
+          <span>
+            <strong>{text("app.name")}</strong>
+            <small>{text("project.readOnly.badge")}</small>
+          </span>
+        </div>
+        <div className="window-context">{snapshot.project.title}</div>
+      </header>
+      <main className="compatibility-layout">
+        <section
+          className="compatibility-card"
+          aria-labelledby="compatibility-title"
+        >
+          <p className="eyebrow">{text("project.readOnly.eyebrow")}</p>
+          <h1 id="compatibility-title">{text("project.readOnly.title")}</h1>
+          <p className="compatibility-body">{text("project.readOnly.body")}</p>
+          <dl className="compatibility-details">
+            <div>
+              <dt>{text("project.readOnly.version")}</dt>
+              <dd>
+                {text("project.readOnly.versionValue")
+                  .replace("{version}", String(snapshot.access.schemaVersion))
+                  .replace(
+                    "{supportedVersion}",
+                    String(snapshot.access.supportedSchemaVersion),
+                  )}
+              </dd>
+            </div>
+            <div>
+              <dt>{text("project.name")}</dt>
+              <dd>{snapshot.project.title}</dd>
+            </div>
+            <div>
+              <dt>{text("project.path")}</dt>
+              <dd>{snapshot.project.packagePath}</dd>
+            </div>
+          </dl>
+          <button
+            className="button button-primary"
+            type="button"
+            disabled={opening}
+            onClick={onOpenOtherProject}
+          >
+            {opening
+              ? text("project.opening")
+              : text("project.readOnly.openOther")}
+          </button>
+          {problemCode !== null ? (
+            <CompatibilityProblemNotice code={problemCode} />
+          ) : null}
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function CompatibilityProblemNotice({ code }: { code: string }) {
+  const problemCopy = problemCopyFor(code, "open");
+  return (
+    <div className="problem-alert" role="alert">
+      <h2>{text(problemCopy.title)}</h2>
+      <span>{text(problemCopy.body)}</span>
     </div>
   );
 }
@@ -1298,6 +1423,7 @@ export function ScriptWorkspaceView({
                       : isAgentSettingsProblem(problemCode)
                         ? onOpenSettings
                         : isSourceFileProblem(problemCode) ||
+                            isSourceCapacityProblem(problemCode) ||
                             isScriptResourceLimitProblem(problemCode)
                           ? onReplace
                           : onAnalyze
@@ -1306,7 +1432,8 @@ export function ScriptWorkspaceView({
                   {text(
                     isAgentSettingsProblem(problemCode)
                       ? "action.openSettings"
-                      : isScriptResourceLimitProblem(problemCode)
+                      : isScriptResourceLimitProblem(problemCode) ||
+                          isSourceCapacityProblem(problemCode)
                         ? "action.replaceSource"
                       : isSourceFileProblem(problemCode)
                         ? "action.chooseAgain"
@@ -1513,7 +1640,12 @@ interface ScriptAnalysisProblemCopy {
 export function scriptAnalysisProblemCopy(
   code: string,
 ): ScriptAnalysisProblemCopy {
-  return isScriptResourceLimitProblem(code)
+  return isSourceCapacityProblem(code)
+    ? {
+        title: "script.problem.sourceLimit.title",
+        body: "script.problem.sourceLimit.body",
+      }
+    : isScriptResourceLimitProblem(code)
     ? {
         title: "script.problem.resourceLimit.title",
         body: "script.problem.resourceLimit.body",
@@ -1543,6 +1675,10 @@ function isScriptResourceLimitProblem(code: string): boolean {
   return code === "script_analysis.resource_limit";
 }
 
+function isSourceCapacityProblem(code: string): boolean {
+  return code === "source.resource_limit";
+}
+
 function isNarrationSaveProblem(code: string): boolean {
   return code.startsWith("source.narration");
 }
@@ -1564,6 +1700,7 @@ function isSourceFileProblem(code: string): boolean {
   return (
     code.startsWith("source.") &&
     code !== "source.list_failed" &&
+    !isSourceCapacityProblem(code) &&
     !code.startsWith("source.analysis") &&
     !isNarrationSaveProblem(code)
   );
@@ -2089,7 +2226,7 @@ function useNarrationInvalidationConfirmation(): NarrationInvalidationConfirmati
 }
 
 interface ProjectWorkspaceProps {
-  snapshot: ProjectSnapshot;
+  snapshot: WritableProjectSnapshot;
   projectProblemCode: string | null;
   engineProblemCode: string | null;
   recoveringEngine: boolean;

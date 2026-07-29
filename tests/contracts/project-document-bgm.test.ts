@@ -12,7 +12,7 @@ const roughMixSha256 = "5".repeat(64);
 
 function projectWithEpisodeBgm(): ProjectManifest {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: "project_bgm_contract",
     title: "配乐引用契约",
     createdAt: "2026-07-28T00:00:00.000Z",

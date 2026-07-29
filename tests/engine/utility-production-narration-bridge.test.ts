@@ -725,6 +725,7 @@ async function startAndAuthorize(
 
 function fixtureProjectIdentity(packagePath: string) {
   return {
+    schemaVersion: 2,
     projectId: "project_narration_bridge",
     packagePath,
     device: "1",

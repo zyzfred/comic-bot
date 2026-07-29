@@ -84,6 +84,7 @@ describe("portable Project lifecycle", () => {
     });
     expect(reopened.eventCursor).toBeGreaterThan(created.eventCursor);
     expect(createdRuntimeIdentity).toEqual({
+      schemaVersion: 2,
       projectId: created.project.id,
       packagePath: created.project.packagePath,
       device: packageMetadata.dev.toString(),
@@ -101,6 +102,93 @@ describe("portable Project lifecycle", () => {
     await restartedProcess.execute({
       type: "project.close",
       commandId: "command_close_reopened_project",
+    });
+  });
+
+  test("a future Project clears prior event replay without ending existing subscriptions", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-event-isolation-"));
+    temporaryRoots.push(rootPath);
+    const priorPackagePath = join(rootPath, "先前项目.staticcomic");
+    const futurePackagePath = join(rootPath, "未来项目.staticcomic");
+    const nextPackagePath = join(rootPath, "后续项目.staticcomic");
+    const engine = createProductionEngine();
+    const existingEvents = engine.events({})[Symbol.asyncIterator]();
+
+    await engine.execute({
+      type: "project.create",
+      commandId: "command_create_prior_event_project",
+      input: {
+        packagePath: priorPackagePath,
+        title: "先前项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_prior_event_project",
+    });
+    await mkdir(futurePackagePath);
+    await writeFile(
+      join(futurePackagePath, "project.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 3,
+          id: "project_future_event_isolation",
+          title: "未来项目",
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    await engine.execute({
+      type: "project.open",
+      commandId: "command_open_future_event_project",
+      input: { packagePath: futurePackagePath },
+    });
+
+    const newEvents = engine.events({})[Symbol.asyncIterator]();
+    const existingNext = existingEvents.next();
+    const newNext = newEvents.next();
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_future_event_project",
+    });
+    await engine.execute({
+      type: "project.create",
+      commandId: "command_create_next_event_project",
+      input: {
+        packagePath: nextPackagePath,
+        title: "后续项目",
+        primaryAspectRatio: "16:9",
+      },
+    });
+    const nextProject = await engine.inspect({ type: "project.snapshot" });
+
+    await expect(Promise.all([existingNext, newNext])).resolves.toEqual([
+      {
+        done: false,
+        value: expect.objectContaining({
+          cursor: 1,
+          projectId: nextProject.project.id,
+          type: "project.created",
+        }),
+      },
+      {
+        done: false,
+        value: expect.objectContaining({
+          cursor: 1,
+          projectId: nextProject.project.id,
+          type: "project.created",
+        }),
+      },
+    ]);
+
+    await existingEvents.return?.();
+    await newEvents.return?.();
+    await engine.execute({
+      type: "project.close",
+      commandId: "command_close_next_event_project",
     });
   });
 
@@ -314,6 +402,9 @@ describe("portable Project lifecycle", () => {
       input: { packagePath },
     });
     const snapshot = await engine.inspect({ type: "project.snapshot" });
+    if (snapshot.access !== undefined) {
+      throw new Error("Expected a writable Project snapshot.");
+    }
     expect(snapshot.project.primaryAspectRatio).toBe("9:16");
     await engine.execute({
       type: "project.close",
@@ -489,6 +580,9 @@ describe("portable Project lifecycle", () => {
     const otherSnapshot = await verificationEngine.inspect({
       type: "project.snapshot",
     });
+    if (otherSnapshot.access !== undefined) {
+      throw new Error("Expected a writable Project snapshot.");
+    }
     const otherSources = await verificationEngine.inspect({
       type: "project.sources",
     });

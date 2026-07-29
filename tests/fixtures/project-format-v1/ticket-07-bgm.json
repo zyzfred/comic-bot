@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "id": "project_ticket_07_history",
+  "title": "Ticket 07 配乐项目",
+  "createdAt": "2026-07-07T00:00:00.000Z",
+  "updatedAt": "2026-07-07T01:00:00.000Z",
+  "primaryAspectRatio": "9:16",
+  "output": {
+    "resolutionPreset": "2k",
+    "fps": 30,
+    "width": 1440,
+    "height": 2560
+  },
+  "durationPolicy": {
+    "minimumSeconds": 300,
+    "preferredCharactersPerMinute": 320,
+    "fallbackCharactersPerMinute": 300,
+    "allowStoryExtension": true,
+    "shortfallPolicy": "manual_editing"
+  },
+  "narration": {
+    "provider": "minimax",
+    "defaultGender": "male",
+    "voiceId": "voice_ticket_07",
+    "pausesSeconds": {
+      "intraSentence": 0.1,
+      "interSentence": 0.1,
+      "paragraph": 0.1
+    }
+  },
+  "imageGeneration": {
+    "provider": "jimeng_chrome",
+    "model": "jimeng-4.5",
+    "quality": "2k",
+    "requestedCandidates": 4,
+    "selectionPolicy": "first_successful",
+    "allowedSourceRatios": ["3:4"]
+  },
+  "sources": [
+    {
+      "id": "source_bgm_history",
+      "relativePath": "sources/source_bgm_history.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+      "originalFilename": "配乐历史剧本.txt",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "importedAt": "2026-07-07T00:10:00.000Z"
+    }
+  ],
+  "episodes": [
+    {
+      "id": "episode_bgm_history",
+      "sourceId": "source_bgm_history",
+      "relativePath": "episodes/episode_bgm_history/episode.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json",
+      "episodeSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "timelinePath": "episodes/episode_bgm_history/timeline.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.json",
+      "timelineSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "srtPath": "episodes/episode_bgm_history/subtitles.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.srt",
+      "srtSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "ordinal": 1,
+      "status": "ready",
+      "actualDurationFrames": 9000,
+      "manualPaddingFrames": 0,
+      "sourceStartFrame": 0,
+      "sourceEndFrame": 9000,
+      "timelineRevision": 1,
+      "bgm": {
+        "beatMapPath": "episodes/episode_bgm_history/bgm/beat-map.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.json",
+        "beatMapSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "roughMix": {
+          "relativePath": "episodes/episode_bgm_history/bgm/rough-mix.ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.wav",
+          "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "mediaType": "audio/wav",
+          "durationFrames": 9000,
+          "sampleRateHz": 48000,
+          "channels": 2,
+          "integratedLoudnessLufs": -20
+        }
+      }
+    }
+  ],
+  "agentProfileRefs": {
+    "scriptEditor": "agent_profile_script_editor",
+    "characterDesigner": "agent_profile_character_designer",
+    "storyboardDirector": "agent_profile_storyboard_director",
+    "promptWriter": "agent_profile_prompt_writer",
+    "timelineReviewer": "agent_profile_timeline_reviewer"
+  },
+  "defaultBgmAssetIds": ["artifact_bgm_history"]
+}

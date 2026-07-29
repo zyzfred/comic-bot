@@ -395,6 +395,53 @@ test("the Project batch resolver rejects a changed Project ID at the same physic
   });
 });
 
+test("the Project batch resolver rejects a newer format before synchronizing Providers", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-read-only-provider-"),
+  );
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "future.staticcomic"),
+    title: "只读 Provider",
+    primaryAspectRatio: "9:16",
+  });
+  const expectedProjectIdentity = {
+    ...(await readProjectIdentity(openProject.packagePath)),
+    schemaVersion: 3,
+  };
+  let synchronized = 0;
+  let listed = 0;
+  const resolver = new ProjectBatchAgentRuntimeResolver({
+    homePath: rootPath,
+    pathValue: "/usr/bin:/bin",
+    synchronizeCliInstallations: async () => {
+      synchronized += 1;
+    },
+    installationStore: {
+      async list() {
+        listed += 1;
+        return [];
+      },
+    },
+  });
+
+  await expect(
+    resolver.resolve({
+      profileId: "agent_profile_script_editor",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity,
+    }),
+  ).rejects.toMatchObject({
+    code: "agent.batch_configuration_invalid",
+    retryable: false,
+  });
+  expect(synchronized).toBe(0);
+  expect(listed).toBe(0);
+
+  await projectStore.close();
+});
+
 async function readProjectIdentity(
   packagePath: string,
 ): Promise<BatchAgentProjectIdentity> {
@@ -404,6 +451,7 @@ async function readProjectIdentity(
   ]);
   const project = JSON.parse(projectText) as { id: string };
   return {
+    schemaVersion: 2,
     projectId: project.id,
     packagePath,
     device: metadata.dev.toString(),

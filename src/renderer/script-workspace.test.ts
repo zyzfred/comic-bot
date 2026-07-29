@@ -641,6 +641,13 @@ test("an analysis persistence failure is not mislabeled as an import problem", (
   });
 });
 
+test("the released writer limit explains how to continue without exposing a raw code", () => {
+  expect(scriptAnalysisProblemCopy("source.resource_limit")).toEqual({
+    title: "script.problem.sourceLimit.title",
+    body: "script.problem.sourceLimit.body",
+  });
+});
+
 test("a narration persistence failure preserves the draft and offers a save retry", () => {
   const noop = vi.fn();
   const markup = renderToStaticMarkup(

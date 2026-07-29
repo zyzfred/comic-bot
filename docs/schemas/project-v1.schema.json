@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/project-v1.schema.json",
+  "title": "Static Comic Project v1 Compatibility",
+  "anyOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape"
+        },
+        {
+          "type": "object",
+          "required": ["schemaVersion"],
+          "properties": { "schemaVersion": { "const": 1 } }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "id",
+        "title",
+        "createdAt",
+        "updatedAt",
+        "primaryAspectRatio",
+        "output",
+        "durationPolicy",
+        "narration",
+        "imageGeneration",
+        "sources",
+        "episodes",
+        "agentProfileRefs"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/id"
+        },
+        "title": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/title"
+        },
+        "createdAt": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/createdAt"
+        },
+        "updatedAt": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/updatedAt"
+        },
+        "primaryAspectRatio": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/primaryAspectRatio"
+        },
+        "output": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/output"
+        },
+        "durationPolicy": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/durationPolicy"
+        },
+        "narration": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/narration"
+        },
+        "imageGeneration": {
+          "$ref": "https://staticcomic.local/schemas/project.schema.json#/$defs/projectShape/properties/imageGeneration"
+        },
+        "sources": { "const": [] },
+        "episodes": { "const": [] },
+        "agentProfileRefs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scriptEditor",
+            "characterDesigner",
+            "storyboardDirector",
+            "promptWriter",
+            "timelineReviewer"
+          ],
+          "properties": {
+            "scriptEditor": { "const": "profile_script_editor" },
+            "characterDesigner": { "const": "profile_character_designer" },
+            "storyboardDirector": { "const": "profile_storyboard_director" },
+            "promptWriter": { "const": "profile_prompt_writer" },
+            "timelineReviewer": { "const": "profile_timeline_reviewer" }
+          }
+        },
+        "defaultBgmAssetIds": { "const": [] }
+      }
+    }
+  ]
+}

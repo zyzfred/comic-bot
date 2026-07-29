@@ -378,6 +378,7 @@ test("the Episode BGM rough-mix IPC forwards one bounded generation command", as
 
 test("the Episode BGM audio IPC grants and releases a path-free track capability", async () => {
   const identity = {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath: "/tmp/project_fixture.staticcomic",
     device: "1",
@@ -471,6 +472,7 @@ test.each([
   "an Episode BGM audio request from an old %s revision cannot authorize the current track mapping",
   async (_authority, expectedProjectRevision, expectedTimelineRevision, problemCode) => {
     const identity = {
+      schemaVersion: 2,
       projectId: "project_fixture",
       packagePath: "/tmp/project_fixture.staticcomic",
       device: "1",
@@ -521,6 +523,7 @@ test.each([
 
 test("a Project switch during authority lookup is rejected before resolving a BGM target", async () => {
   const firstIdentity = {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath: "/tmp/project_fixture.staticcomic",
     device: "1",
@@ -579,6 +582,7 @@ test("a Project switch during authority lookup is rejected before resolving a BG
 
 test("the Episode BGM audio IPC grants a rough-mix capability from current authority", async () => {
   const identity = {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath: "/tmp/project_fixture.staticcomic",
     device: "1",
@@ -648,6 +652,7 @@ test("the Episode BGM audio IPC grants a rough-mix capability from current autho
 
 test("a BGM playback capability is revoked if the open Project changes after grant", async () => {
   const firstIdentity = {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath: "/tmp/project_fixture.staticcomic",
     device: "1",
@@ -718,6 +723,7 @@ test("a BGM playback capability is revoked if the open Project changes after gra
 
 test("a BGM playback capability is revoked if its Episode authority changes after grant", async () => {
   const identity = {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath: "/tmp/project_fixture.staticcomic",
     device: "1",

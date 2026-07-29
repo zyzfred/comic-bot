@@ -22,7 +22,7 @@ import type {
 import type { BatchAgentResolveRequest } from "../agents/batch-agent-runner";
 
 const maximumProfilesBytes = 1024 * 1024;
-const maximumProjectDocumentBytes = 2 * 1024 * 1024;
+const maximumProjectDocumentBytes = 64 * 1024 * 1024;
 const maximumOutputSchemaBytes = 8 * 1024 * 1024;
 const adapterVersion = "staticcomic-batch/v2";
 const supportedProductionBatchRoles: ReadonlySet<AgentRole> = new Set<AgentRole>([
@@ -160,6 +160,7 @@ async function assertExpectedProjectIdentity(
 ): Promise<void> {
   const identity = request.expectedProjectIdentity;
   if (
+    identity.schemaVersion !== 2 ||
     !isAbsolute(request.projectPath) ||
     identity.packagePath !== request.projectPath ||
     !/^project_[A-Za-z0-9_-]{1,153}$/u.test(identity.projectId) ||
@@ -193,6 +194,8 @@ async function assertExpectedProjectIdentity(
   if (
     typeof project !== "object" ||
     project === null ||
+    !("schemaVersion" in project) ||
+    project.schemaVersion !== identity.schemaVersion ||
     !("id" in project) ||
     project.id !== identity.projectId
   ) {

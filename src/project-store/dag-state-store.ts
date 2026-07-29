@@ -403,6 +403,16 @@ export interface DagStateStoreOptions {
   ): void;
 }
 
+export interface DagSourceRegistration {
+  sourceId: string;
+  sourceHash: string;
+}
+
+export interface DagSourceInvalidation {
+  sourceId: string;
+  newSourceHash: string;
+}
+
 export interface DagCharacterDesignOutputRepair {
   sourceId: string;
   inputHashes: DagCharacterDesignInputHashes;
@@ -424,7 +434,7 @@ export class DagStateStoreProblem extends Error {
   }
 }
 
-const maximumStateBytes = 4 * 1024 * 1024;
+export const maximumDagStateBytes = 64 * 1024 * 1024;
 const scriptAnalysisCacheInputKeys = [
   "agent_profile_sha256",
   "contract_version",
@@ -612,7 +622,7 @@ export class DagStateStore {
     assertProjectId(projectId);
     try {
       const statePath = await stateDocumentPath(packagePath);
-      const serialized = await readStoredUtf8(statePath, maximumStateBytes);
+      const serialized = await readStoredUtf8(statePath, maximumDagStateBytes);
       let value: unknown;
       try {
         value = JSON.parse(serialized) as unknown;
@@ -639,15 +649,90 @@ export class DagStateStore {
     sourceId: string,
     sourceHash: string,
   ): Promise<DagStateDocument> {
-    assertSourceId(sourceId);
-    assertSha256(sourceHash);
+    return this.registerSources(packagePath, projectId, [
+      { sourceId, sourceHash },
+    ]);
+  }
+
+  async registerSources(
+    packagePath: string,
+    projectId: string,
+    sources: readonly DagSourceRegistration[],
+  ): Promise<DagStateDocument> {
+    assertProjectId(projectId);
+    const requestedSourceIds = new Set<string>();
+    for (const { sourceId, sourceHash } of sources) {
+      assertSourceId(sourceId);
+      assertSha256(sourceHash);
+      if (requestedSourceIds.has(sourceId)) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+      requestedSourceIds.add(sourceId);
+    }
     return withDagStateMutation(packagePath, async () => {
       try {
         const document = await this.inspect(packagePath, projectId);
-        const scopedNodes = document.nodes.filter(
-          (node) => node.scope.sourceId === sourceId,
-        );
-        if (scopedNodes.length > 0) {
+        const scopedNodesBySource = new Map<string, DagStateNode[]>();
+        for (const node of document.nodes) {
+          const sourceId = node.scope.sourceId;
+          if (sourceId === undefined || !requestedSourceIds.has(sourceId)) {
+            continue;
+          }
+          const scopedNodes = scopedNodesBySource.get(sourceId) ?? [];
+          scopedNodes.push(node);
+          scopedNodesBySource.set(sourceId, scopedNodes);
+        }
+        const addedNodes: DagStateNode[] = [];
+        for (const { sourceId, sourceHash } of sources) {
+          const scopedNodes = scopedNodesBySource.get(sourceId) ?? [];
+          if (scopedNodes.length === 0) {
+            const analysisId = analysisNodeId(sourceId);
+            addedNodes.push(
+              {
+                id: analysisId,
+                type: "script.analyze",
+                version: 1,
+                scope: { projectId, sourceId },
+                dependencies: [],
+                status: "ready",
+                executor: "agent",
+                resourceClass: "agent",
+                inputHashes: { source_sha256: sourceHash },
+                outputs: [],
+                attempts: 0,
+                maxAttempts: 10_000,
+              },
+              {
+                id: charactersNodeId(sourceId),
+                type: "characters.extract",
+                version: 1,
+                scope: { projectId, sourceId },
+                dependencies: [analysisId],
+                status: "pending",
+                executor: "agent",
+                resourceClass: "agent",
+                inputHashes: {},
+                outputs: [],
+                attempts: 0,
+                maxAttempts: 3,
+              },
+              {
+                id: narrationNodeId(sourceId),
+                type: "narration.synthesize",
+                version: 1,
+                scope: { projectId, sourceId },
+                dependencies: [analysisId],
+                status: "pending",
+                executor: "external",
+                resourceClass: "tts",
+                inputHashes: {},
+                outputs: [],
+                attempts: 0,
+                maxAttempts: 3,
+              },
+            );
+            continue;
+          }
           const analysis = scopedNodes.find(
             (node) => node.type === "script.analyze",
           );
@@ -671,59 +756,15 @@ export class DagStateStore {
           if (analysis.inputHashes.source_sha256 !== sourceHash) {
             throw new DagStateStoreProblem("dag_state.conflict");
           }
+        }
+        if (addedNodes.length === 0) {
           return document;
         }
-
-        const analysisId = analysisNodeId(sourceId);
         const next = assertDagStateDocument({
           ...document,
           revision: nextRevision(document.revision),
           updatedAt: this.now(),
-          nodes: [
-            ...document.nodes,
-            {
-              id: analysisId,
-              type: "script.analyze",
-              version: 1,
-              scope: { projectId, sourceId },
-              dependencies: [],
-              status: "ready",
-              executor: "agent",
-              resourceClass: "agent",
-              inputHashes: { source_sha256: sourceHash },
-              outputs: [],
-              attempts: 0,
-              maxAttempts: 10_000,
-            },
-            {
-              id: charactersNodeId(sourceId),
-              type: "characters.extract",
-              version: 1,
-              scope: { projectId, sourceId },
-              dependencies: [analysisId],
-              status: "pending",
-              executor: "agent",
-              resourceClass: "agent",
-              inputHashes: {},
-              outputs: [],
-              attempts: 0,
-              maxAttempts: 3,
-            },
-            {
-              id: narrationNodeId(sourceId),
-              type: "narration.synthesize",
-              version: 1,
-              scope: { projectId, sourceId },
-              dependencies: [analysisId],
-              status: "pending",
-              executor: "external",
-              resourceClass: "tts",
-              inputHashes: {},
-              outputs: [],
-              attempts: 0,
-              maxAttempts: 3,
-            },
-          ],
+          nodes: [...document.nodes, ...addedNodes],
         });
         const statePath = await stateDocumentPath(packagePath);
         await atomicReplaceFile(
@@ -731,6 +772,7 @@ export class DagStateStore {
           serializeDagState(next),
           serializeDagState(document),
         );
+        this.options.onOperation?.("dag.write", 1);
         return next;
       } catch (error) {
         throw asDagStateProblem(error);
@@ -5640,22 +5682,50 @@ export class DagStateStore {
     projectId: string,
     sourceId: string,
   ): Promise<DagStateDocument> {
-    assertSourceId(sourceId);
+    return this.invalidateScriptAnalysisDependantsForSources(
+      packagePath,
+      projectId,
+      [sourceId],
+    );
+  }
+
+  async invalidateScriptAnalysisDependantsForSources(
+    packagePath: string,
+    projectId: string,
+    sourceIds: readonly string[],
+  ): Promise<DagStateDocument> {
+    sourceIds.forEach(assertSourceId);
+    if (new Set(sourceIds).size !== sourceIds.length) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
     return withDagStateMutation(packagePath, async () => {
       try {
         const document = await this.inspect(packagePath, projectId);
-        const analysis = document.nodes.find(
-          (node) =>
-            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        const nodeIndex = indexDagNodes(document.nodes);
+        this.options.onOperation?.("dag.node_indexed", document.nodes.length);
+        this.options.onOperation?.(
+          "dag.dependency_indexed",
+          nodeIndex.dependencyCount,
         );
-        if (analysis === undefined) {
-          throw new DagStateStoreProblem("dag_state.not_found");
+        this.options.onOperation?.("dag.source_lookup", sourceIds.length);
+        const rootNodeIds = sourceIds.map((sourceId) => {
+          const analysisId = analysisNodeId(sourceId);
+          const analysis = nodeIndex.nodeById.get(analysisId);
+          if (
+            analysis?.type !== "script.analyze" ||
+            analysis.scope.sourceId !== sourceId
+          ) {
+            throw new DagStateStoreProblem("dag_state.not_found");
+          }
+          return analysisId;
+        });
+        const affectedNodeIds = transitiveDependantsFromRoots(
+          nodeIndex.dependantsById,
+          rootNodeIds,
+        );
+        for (const rootNodeId of rootNodeIds) {
+          affectedNodeIds.delete(rootNodeId);
         }
-        const affectedNodeIds = transitiveDependants(
-          document.nodes,
-          analysis.id,
-        );
-        affectedNodeIds.delete(analysis.id);
         const nodes = document.nodes.map((node): DagStateNode => {
           if (!affectedNodeIds.has(node.id)) {
             return node;
@@ -5689,6 +5759,7 @@ export class DagStateStore {
           serializeDagState(next),
           serializeDagState(document),
         );
+        this.options.onOperation?.("dag.write", 1);
         return next;
       } catch (error) {
         throw asDagStateProblem(error);
@@ -5705,13 +5776,19 @@ export class DagStateStore {
     return withDagStateMutation(packagePath, async () => {
       try {
         const document = await this.inspect(packagePath, projectId);
+        const nodeIndex = indexDagNodes(document.nodes);
+        this.options.onOperation?.("dag.node_indexed", document.nodes.length);
+        this.options.onOperation?.(
+          "dag.dependency_indexed",
+          nodeIndex.dependencyCount,
+        );
+        this.options.onOperation?.("dag.source_lookup", sources.length);
         const analyses = sources.map(({ sourceId, sourceHash }) => {
-          const analysis = document.nodes.find(
-            (node) =>
-              node.type === "script.analyze" &&
-              node.scope.sourceId === sourceId,
-          );
-          if (analysis === undefined) {
+          const analysis = nodeIndex.nodeById.get(analysisNodeId(sourceId));
+          if (
+            analysis?.type !== "script.analyze" ||
+            analysis.scope.sourceId !== sourceId
+          ) {
             throw new DagStateStoreProblem("dag_state.not_found");
           }
           if (analysis.inputHashes.source_sha256 !== sourceHash) {
@@ -5722,15 +5799,10 @@ export class DagStateStore {
         const rootSourceHashes = new Map(
           analyses.map(({ analysis, sourceHash }) => [analysis.id, sourceHash]),
         );
-        const affectedNodeIds = new Set<string>();
-        for (const { analysis } of analyses) {
-          for (const nodeId of transitiveDependants(
-            document.nodes,
-            analysis.id,
-          )) {
-            affectedNodeIds.add(nodeId);
-          }
-        }
+        const affectedNodeIds = transitiveDependantsFromRoots(
+          nodeIndex.dependantsById,
+          analyses.map(({ analysis }) => analysis.id),
+        );
         const nodes = document.nodes.map((node): DagStateNode => {
           if (!affectedNodeIds.has(node.id)) {
             return node;
@@ -5768,6 +5840,7 @@ export class DagStateStore {
           serializeDagState(next),
           serializeDagState(document),
         );
+        this.options.onOperation?.("dag.write", 1);
         return next;
       } catch (error) {
         throw asDagStateProblem(error);
@@ -5858,38 +5931,62 @@ export class DagStateStore {
     sourceId: string,
     newSourceHash: string,
   ): Promise<DagStateDocument> {
-    assertSourceId(sourceId);
-    assertSha256(newSourceHash);
+    return this.invalidateSources(packagePath, projectId, [
+      { sourceId, newSourceHash },
+    ]);
+  }
+
+  async invalidateSources(
+    packagePath: string,
+    projectId: string,
+    sources: readonly DagSourceInvalidation[],
+  ): Promise<DagStateDocument> {
+    const requestedSourceIds = new Set<string>();
+    for (const { sourceId, newSourceHash } of sources) {
+      assertSourceId(sourceId);
+      assertSha256(newSourceHash);
+      if (requestedSourceIds.has(sourceId)) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+      requestedSourceIds.add(sourceId);
+    }
     return withDagStateMutation(packagePath, async () => {
       try {
         const document = await this.inspect(packagePath, projectId);
-        const analysis = document.nodes.find(
-          (node) =>
-            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        const nodeIndex = indexDagNodes(document.nodes);
+        this.options.onOperation?.("dag.node_indexed", document.nodes.length);
+        this.options.onOperation?.(
+          "dag.dependency_indexed",
+          nodeIndex.dependencyCount,
         );
-        if (analysis === undefined) {
-          throw new DagStateStoreProblem("dag_state.not_found");
-        }
-        if (analysis.inputHashes.source_sha256 === newSourceHash) {
-          return document;
-        }
-        const affectedNodeIds = transitiveDependants(
-          document.nodes,
-          analysis.id,
-        );
-        const nodes = document.nodes.map((node): DagStateNode => {
-          if (!affectedNodeIds.has(node.id)) {
-            return node;
+        this.options.onOperation?.("dag.source_lookup", sources.length);
+        const desiredById = new Map<string, DagStateNode>();
+        for (const { sourceId, newSourceHash } of sources) {
+          const analysis = nodeIndex.nodeById.get(analysisNodeId(sourceId));
+          if (
+            analysis?.type !== "script.analyze" ||
+            analysis.scope.sourceId !== sourceId
+          ) {
+            throw new DagStateStoreProblem("dag_state.not_found");
           }
-          const base = withoutDerivedExecutionState(node);
-          return {
-            ...base,
+          if (analysis.inputHashes.source_sha256 === newSourceHash) continue;
+          desiredById.set(analysis.id, {
+            ...withoutDerivedExecutionState(analysis),
             status: "stale",
-            inputHashes:
-              node.id === analysis.id ? { source_sha256: newSourceHash } : {},
+            inputHashes: { source_sha256: newSourceHash },
             outputs: [],
-          };
-        });
+          });
+        }
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+          nodeIndex,
+        );
+        const affectedNodeIds = new Set(
+          nodes
+            .filter((node, index) => node !== document.nodes[index])
+            .map(({ id }) => id),
+        );
         const pendingInteractions = document.pendingInteractions.filter(
           (interaction) => !affectedNodeIds.has(interaction.nodeId),
         );
@@ -5912,6 +6009,7 @@ export class DagStateStore {
           serializeDagState(next),
           serializeDagState(document),
         );
+        this.options.onOperation?.("dag.write", 1);
         return next;
       } catch (error) {
         throw asDagStateProblem(error);
@@ -6247,6 +6345,34 @@ function assertNodeExecutionState(node: DagStateNode): void {
 
 function assertNodeScopes(nodes: readonly DagStateNode[]): void {
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const imageSelectionIdsBySourceAndEpisode = new Map<
+    string,
+    Map<string, string[]>
+  >();
+  for (const node of nodes) {
+    if (
+      node.type !== "images.select_default" ||
+      node.scope.sourceId === undefined ||
+      node.scope.episodeId === undefined
+    ) {
+      continue;
+    }
+    let byEpisode = imageSelectionIdsBySourceAndEpisode.get(
+      node.scope.sourceId,
+    );
+    if (byEpisode === undefined) {
+      byEpisode = new Map<string, string[]>();
+      imageSelectionIdsBySourceAndEpisode.set(node.scope.sourceId, byEpisode);
+    }
+    const selectionIds = byEpisode.get(node.scope.episodeId) ?? [];
+    selectionIds.push(node.id);
+    byEpisode.set(node.scope.episodeId, selectionIds);
+  }
+  for (const byEpisode of imageSelectionIdsBySourceAndEpisode.values()) {
+    for (const selectionIds of byEpisode.values()) {
+      selectionIds.sort(compareCodeUnits);
+    }
+  }
   for (const node of nodes) {
     for (const dependencyId of node.dependencies) {
       const dependency = byId.get(dependencyId);
@@ -6435,15 +6561,12 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
       }
     } else if (node.type === "timeline.compile_final") {
       const episodeId = node.scope.episodeId;
-      const expectedDependencies = nodes
-        .filter(
-          ({ type, scope }) =>
-            type === "images.select_default" &&
-            scope.sourceId === sourceId &&
-            scope.episodeId === episodeId,
-        )
-        .map(({ id }) => id)
-        .sort(compareCodeUnits);
+      const expectedDependencies =
+        (sourceId === undefined || episodeId === undefined
+          ? undefined
+          : imageSelectionIdsBySourceAndEpisode
+              .get(sourceId)
+              ?.get(episodeId)) ?? [];
       if (
         sourceId === undefined ||
         episodeId === undefined ||
@@ -6520,7 +6643,7 @@ function assertAcyclic(nodes: readonly DagStateNode[]): void {
 function serializeDagState(value: unknown): string {
   const document = assertDagStateDocument(value);
   const serialized = `${JSON.stringify(sortKeys(document), null, 2)}\n`;
-  if (Buffer.byteLength(serialized, "utf8") > maximumStateBytes) {
+  if (Buffer.byteLength(serialized, "utf8") > maximumDagStateBytes) {
     throw new DagStateStoreProblem("dag_state.resource_limit");
   }
   return serialized;
@@ -7916,18 +8039,20 @@ function transitiveDependants(
   nodes: readonly DagStateNode[],
   rootNodeId: string,
 ): Set<string> {
-  const dependants = new Map<string, string[]>();
-  for (const node of nodes) {
-    for (const dependency of node.dependencies) {
-      const scopedDependants = dependants.get(dependency) ?? [];
-      scopedDependants.push(node.id);
-      dependants.set(dependency, scopedDependants);
-    }
-  }
-  const affected = new Set([rootNodeId]);
-  const queue = [rootNodeId];
+  return transitiveDependantsFromRoots(
+    indexDagNodes(nodes).dependantsById,
+    [rootNodeId],
+  );
+}
+
+function transitiveDependantsFromRoots(
+  dependantsById: ReadonlyMap<string, readonly string[]>,
+  rootNodeIds: readonly string[],
+): Set<string> {
+  const affected = new Set(rootNodeIds);
+  const queue = [...rootNodeIds];
   for (let index = 0; index < queue.length; index += 1) {
-    for (const dependant of dependants.get(queue[index]!) ?? []) {
+    for (const dependant of dependantsById.get(queue[index]!) ?? []) {
       if (!affected.has(dependant)) {
         affected.add(dependant);
         queue.push(dependant);
@@ -8672,7 +8797,7 @@ async function atomicReplaceFile(
   if (metadata.isSymbolicLink() || !metadata.isFile()) {
     throw new DagStateStoreProblem("dag_state.layout_invalid");
   }
-  if ((await readStoredUtf8(path, maximumStateBytes)) !== expectedContents) {
+  if ((await readStoredUtf8(path, maximumDagStateBytes)) !== expectedContents) {
     throw new DagStateStoreProblem("dag_state.conflict");
   }
   const confirmed = await lstat(path);

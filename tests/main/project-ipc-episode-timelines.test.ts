@@ -6,6 +6,7 @@ import {
 } from "../../src/engine/production-engine";
 import { registerProjectIpc } from "../../src/main/project-ipc";
 import { desktopChannels } from "../../src/shared/desktop-api";
+import { maximumReadableProjectSources } from "../../src/shared/project-limits";
 
 const electronBoundary = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -147,6 +148,26 @@ test("Episode Timeline IPC projects only review fields even if the Engine includ
       episodeId: "episode_fixture_001",
     }),
   ).resolves.toEqual({ ok: true, value: safeReview });
+});
+
+test("Episode Timeline IPC projects every source from a maximum-size historical Project", async () => {
+  const historicalIndex = {
+    projectRevision: "c".repeat(64),
+    sources: Array.from({ length: maximumReadableProjectSources }, (_, index) => ({
+      sourceId: `source_historical_${String(index + 1).padStart(5, "0")}`,
+      sourceLabel: `${index + 1}.txt`,
+      status: "not_ready" as const,
+      problem: null,
+      episodes: [],
+    })),
+  };
+  const inspect = vi.fn().mockResolvedValue(historicalIndex);
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }));
+
+  await expect(handler(desktopChannels.projectEpisodeIndex)({})).resolves.toEqual({
+    ok: true,
+    value: historicalIndex,
+  });
 });
 
 test("Episode Timeline IPC rejects untrusted or malformed requests before they reach the Engine", async () => {

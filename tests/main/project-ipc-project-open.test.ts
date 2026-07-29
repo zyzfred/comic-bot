@@ -65,7 +65,8 @@ test("opening another Project closes the current session before revoking media a
   });
   const calls: string[] = [];
   const currentIdentity = {
-    projectId: "project_current",
+    schemaVersion: 2,
+    projectId: `project_${"a".repeat(152)}`,
     packagePath: "/projects/current.staticcomic",
     device: "10",
     inode: "20",
@@ -203,6 +204,7 @@ test("an uncertain current Project close revokes media access and reports a lost
     filePaths: ["/projects/next.staticcomic"],
   });
   const currentIdentity = {
+    schemaVersion: 2,
     projectId: "project_current",
     packagePath: "/projects/current.staticcomic",
     device: "10",
@@ -241,6 +243,7 @@ test("a failed Project switch returns the verified restored snapshot with the or
     filePaths: ["/projects/broken.staticcomic"],
   });
   const currentIdentity = {
+    schemaVersion: 2,
     projectId: "project_current",
     packagePath: "/projects/current.staticcomic",
     device: "10",
@@ -300,6 +303,7 @@ test("a Project switch reports a lost session when both the selection and previo
     filePaths: ["/projects/broken.staticcomic"],
   });
   const currentIdentity = {
+    schemaVersion: 2,
     projectId: "project_current",
     packagePath: "/projects/current.staticcomic",
     device: "10",
@@ -376,12 +380,70 @@ test("opening a Project without a current session does not close or revoke anyth
   expect(revokeAll).not.toHaveBeenCalled();
 });
 
+test("opening a newer Project returns its read-only compatibility snapshot through Main IPC", async () => {
+  electronBoundary.showOpenDialog.mockResolvedValueOnce({
+    canceled: false,
+    filePaths: ["/projects/future.staticcomic"],
+  });
+  const futureSnapshot = {
+    revision: "b".repeat(64),
+    eventCursor: 0 as const,
+    access: {
+      mode: "read_only_compatibility" as const,
+      schemaVersion: 5,
+      supportedSchemaVersion: 2 as const,
+      reason: "newer_project_version" as const,
+    },
+    project: {
+      id: "project_future",
+      title: "未来项目",
+      packagePath: "/projects/future.staticcomic",
+    },
+  };
+  const inspect = vi.fn(async (query: { type: string }) => {
+    if (query.type === "project.runtime_identity") {
+      throw new ProductionProblem(
+        "project.not_open",
+        "No Project is currently open.",
+      );
+    }
+    return futureSnapshot;
+  });
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const grant = vi.fn();
+  const revokeAll = vi.fn();
+  registerProjectIpc(engineWith({ execute, inspect }), {
+    narrationMediaGrants: {
+      grant,
+      release: vi.fn(),
+      revokeAll,
+    },
+  });
+
+  await expect(projectOpenHandler()({})).resolves.toEqual({
+    ok: true,
+    value: futureSnapshot,
+  });
+  expect(execute).toHaveBeenCalledOnce();
+  expect(execute).toHaveBeenCalledWith({
+    type: "project.open",
+    commandId: expect.stringMatching(/^command_/u),
+    input: { packagePath: "/projects/future.staticcomic" },
+  });
+  expect(grant).not.toHaveBeenCalled();
+  expect(revokeAll).not.toHaveBeenCalled();
+});
+
 test("a Project switch restores the previous session when the selected snapshot cannot be validated", async () => {
   electronBoundary.showOpenDialog.mockResolvedValueOnce({
     canceled: false,
     filePaths: ["/projects/next.staticcomic"],
   });
   const currentIdentity = {
+    schemaVersion: 2,
     projectId: "project_current",
     packagePath: "/projects/current.staticcomic",
     device: "10",
@@ -486,6 +548,7 @@ test("a snapshot validation rollback reports a lost session when the previous Pr
     filePaths: ["/projects/next.staticcomic"],
   });
   const currentIdentity = {
+    schemaVersion: 2,
     projectId: "project_current",
     packagePath: "/projects/current.staticcomic",
     device: "10",

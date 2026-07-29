@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants as fileSystemConstants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { lstat } from "node:fs/promises";
@@ -13,6 +14,7 @@ export type DarwinSafeDeliveryFileSystemProblemCode =
   | "safe_delivery_fs.content_mismatch"
   | "safe_delivery_fs.destination_invalid"
   | "safe_delivery_fs.request_invalid"
+  | "safe_delivery_fs.recovery_required"
   | "safe_delivery_fs.resource_limit"
   | "safe_delivery_fs.source_invalid"
   | "safe_delivery_fs.unavailable";
@@ -30,6 +32,120 @@ export class DarwinSafeDeliveryFileSystemProblem extends Error {
 export interface SafeDeliveryDirectoryIdentity {
   device: bigint;
   inode: bigint;
+}
+
+export interface SafeProjectMigrationFileIdentity {
+  device: bigint;
+  inode: bigint;
+  byteLength: number;
+  sha256: string;
+}
+
+export async function safeAssertNoProjectMigrationEvidence(input: {
+  packageDirectory: FileHandle;
+  signal?: AbortSignal;
+}): Promise<void> {
+  await runHelper({
+    arguments: ["project-migration-assert-no-evidence"],
+    descriptors: [input.packageDirectory.fd],
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+}
+
+export async function safeAssertCommittedProjectMigrationEvidence(input: {
+  packageDirectory: FileHandle;
+  signal?: AbortSignal;
+}): Promise<void> {
+  await runHelper({
+    arguments: ["project-migration-assert-committed-evidence"],
+    descriptors: [input.packageDirectory.fd],
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+}
+
+export async function safeWriteProjectMigrationFile(input: {
+  packageDirectory: FileHandle;
+  name: string;
+  contents: Uint8Array;
+  expectedSha256: string;
+  allowExisting?: boolean;
+  injectBackupPublicationRace?: boolean;
+  signal?: AbortSignal;
+}): Promise<SafeProjectMigrationFileIdentity> {
+  const output = await runHelper({
+    arguments: [
+      "project-migration-write",
+      input.name,
+      String(input.contents.byteLength),
+      input.expectedSha256,
+      input.allowExisting === true ? "1" : "0",
+      input.allowExisting === true
+        ? `.project.json.migration-v1-v2-rollback-${randomUUID()}`
+        : "-",
+      input.injectBackupPublicationRace === true ? "1" : "0",
+    ],
+    descriptors: [input.packageDirectory.fd],
+    input: input.contents,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  return parseProjectMigrationFileIdentity(output);
+}
+
+export async function safeVerifyProjectMigrationFile(input: {
+  packageDirectory: FileHandle;
+  name: string;
+  expectedIdentity: Readonly<SafeProjectMigrationFileIdentity>;
+  signal?: AbortSignal;
+}): Promise<SafeProjectMigrationFileIdentity> {
+  const output = await runHelper({
+    arguments: [
+      "project-migration-verify",
+      input.name,
+      input.expectedIdentity.device.toString(10),
+      input.expectedIdentity.inode.toString(10),
+      String(input.expectedIdentity.byteLength),
+      input.expectedIdentity.sha256,
+    ],
+    descriptors: [input.packageDirectory.fd],
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  return parseProjectMigrationFileIdentity(output);
+}
+
+export async function safeReplaceProjectMigrationFile(input: {
+  packageDirectory: FileHandle;
+  stageName: string;
+  stageIdentity: Readonly<SafeProjectMigrationFileIdentity>;
+  currentProjectIdentity: Readonly<SafeProjectMigrationFileIdentity>;
+  backupName: string;
+  backupIdentity: Readonly<SafeProjectMigrationFileIdentity>;
+  rollbackName: string;
+  injectPostReplaceFailure?: boolean;
+  injectRollbackFailure?: boolean;
+  injectStageNameSubstitution?: boolean;
+  injectPostCommitMarkerSubstitution?: boolean;
+  signal?: AbortSignal;
+}): Promise<SafeProjectMigrationFileIdentity> {
+  const output = await runHelper({
+    arguments: [
+      "project-migration-replace",
+      input.stageName,
+      ...serializeProjectMigrationFileIdentity(input.stageIdentity),
+      ...serializeProjectMigrationFileIdentity(input.currentProjectIdentity),
+      input.backupName,
+      ...serializeProjectMigrationFileIdentity(input.backupIdentity),
+      input.rollbackName,
+      input.injectPostReplaceFailure === true ? "1" : "0",
+      input.injectRollbackFailure === true ? "1" : "0",
+      input.injectStageNameSubstitution === true ? "1" : "0",
+      `.project.json.migration-v1-v2-committed-${randomUUID()}`,
+      input.injectPostCommitMarkerSubstitution === true ? "1" : "0",
+    ],
+    descriptors: [input.packageDirectory.fd],
+    nonInterruptible: true,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  return parseProjectMigrationFileIdentity(output);
 }
 
 export async function safeCreateDeliveryStage(input: {
@@ -191,12 +307,55 @@ interface HelperRunRequest {
   arguments: readonly string[];
   descriptors: readonly number[];
   input?: Uint8Array;
+  nonInterruptible?: boolean;
   signal?: AbortSignal;
+}
+
+function serializeProjectMigrationFileIdentity(
+  identity: Readonly<SafeProjectMigrationFileIdentity>,
+): string[] {
+  return [
+    identity.device.toString(10),
+    identity.inode.toString(10),
+    String(identity.byteLength),
+    identity.sha256,
+  ];
+}
+
+function parseProjectMigrationFileIdentity(
+  output: string,
+): SafeProjectMigrationFileIdentity {
+  const match = /^(\d+) (\d+) (\d+) ([a-f0-9]{64})\n$/u.exec(output);
+  if (
+    match?.[1] === undefined ||
+    match[2] === undefined ||
+    match[3] === undefined ||
+    match[4] === undefined
+  ) {
+    throw new DarwinSafeDeliveryFileSystemProblem(
+      "safe_delivery_fs.destination_invalid",
+    );
+  }
+  const byteLength = Number(match[3]);
+  if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
+    throw new DarwinSafeDeliveryFileSystemProblem(
+      "safe_delivery_fs.destination_invalid",
+    );
+  }
+  return {
+    device: BigInt(match[1]),
+    inode: BigInt(match[2]),
+    byteLength,
+    sha256: match[4],
+  };
 }
 
 async function runHelper(request: Readonly<HelperRunRequest>): Promise<string> {
   request.signal?.throwIfAborted();
   const executablePath = await resolveHelperExecutable();
+  request.signal?.throwIfAborted();
+  const helperSignal =
+    request.nonInterruptible === true ? undefined : request.signal;
   return new Promise<string>((resolveRun, rejectRun) => {
     let settled = false;
     let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
@@ -213,7 +372,7 @@ async function runHelper(request: Readonly<HelperRunRequest>): Promise<string> {
         "pipe",
         ...request.descriptors,
       ],
-      ...(request.signal === undefined ? {} : { signal: request.signal }),
+      ...(helperSignal === undefined ? {} : { signal: helperSignal }),
     });
     child.stdout!.on("data", (chunk: Buffer) => {
       stdout = appendBounded(stdout, chunk, child);
@@ -223,7 +382,7 @@ async function runHelper(request: Readonly<HelperRunRequest>): Promise<string> {
     });
     child.once("error", (error) => {
       finish(() => {
-        rejectRun(asSpawnProblem(error, request.signal));
+        rejectRun(asSpawnProblem(error, helperSignal));
       });
     });
     child.once("exit", (code, signal) => {
@@ -237,14 +396,14 @@ async function runHelper(request: Readonly<HelperRunRequest>): Promise<string> {
             code,
             signal,
             stderr.toString("utf8"),
-            request.signal,
+            helperSignal,
           ),
         );
       });
     });
     if (request.input !== undefined && child.stdin !== null) {
       child.stdin.on("error", (error) => {
-        finish(() => rejectRun(asSpawnProblem(error, request.signal)));
+        finish(() => rejectRun(asSpawnProblem(error, helperSignal)));
       });
       child.stdin.end(request.input);
     }
@@ -284,6 +443,8 @@ function helperExitProblem(
             ? "safe_delivery_fs.resource_limit"
             : label === "conflict"
               ? "safe_delivery_fs.conflict"
+              : label === "recovery"
+                ? "safe_delivery_fs.recovery_required"
               : "safe_delivery_fs.destination_invalid";
   return new DarwinSafeDeliveryFileSystemProblem(problemCode, {
     cause: new Error(`Delivery file-system helper exited: ${String(signal ?? code)}`),

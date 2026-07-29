@@ -10,9 +10,12 @@ import type {
   EpisodeCandidateImageMediaReference,
   EpisodeRenderMediaReference,
   ProjectRuntimeIdentity,
-  ProductionEngine
+  ProductionEngine,
 } from "../engine/production-engine";
-import { ProductionProblem } from "../engine/production-engine";
+import {
+  ProductionProblem,
+  supportedProjectSchemaVersion,
+} from "../engine/production-engine";
 import { readLocalReferenceCandidate } from "../characters/local-reference-import";
 import type {
   CreateProjectRequest,
@@ -108,6 +111,8 @@ import {
 } from "../shared/render-api";
 import { assertValidEpisodeDeliverySnapshot } from "../shared/delivery-api";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
+import { isProjectId } from "../shared/project-id";
+import { maximumReadableProjectSources } from "../shared/project-limits";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
 import type { NarrationMediaGrantStore } from "./narration-media-grant-store";
@@ -578,6 +583,7 @@ export function registerProjectIpc(
         const identityBefore = await engine.inspect({
           type: "project.runtime_identity",
         });
+        assertWritableProjectRuntimeIdentity(identityBefore);
         const authority = await engine.inspect({
           type: "episode.bgm",
           input: { episodeId: request.episodeId },
@@ -1463,6 +1469,7 @@ export function registerProjectIpc(
         const identityBefore = await engine.inspect({
           type: "project.runtime_identity",
         });
+        assertWritableProjectRuntimeIdentity(identityBefore);
         const reference = await inspectNarrationDraftAudio(engine, request);
         const identityAfter = await engine.inspect({
           type: "project.runtime_identity",
@@ -2777,10 +2784,11 @@ function isReleaseNarrationAudioRequest(
 }
 
 function sameRuntimeIdentity(
-  left: { projectId: string; packagePath: string; device: string; inode: string },
-  right: { projectId: string; packagePath: string; device: string; inode: string },
+  left: ProjectRuntimeIdentity,
+  right: ProjectRuntimeIdentity,
 ): boolean {
   return (
+    left.schemaVersion === right.schemaVersion &&
     left.projectId === right.projectId &&
     left.packagePath === right.packagePath &&
     left.device === right.device &&
@@ -3382,10 +3390,17 @@ function projectRuntimeIdentityProjection(
   value: unknown,
 ): ProjectRuntimeIdentity {
   if (
-    !hasExactObjectKeys(value, ["device", "inode", "packagePath", "projectId"]) ||
-    typeof value.projectId !== "string" ||
-    !/^project_[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value.projectId) ||
-    value.projectId.length > 160 ||
+    !hasExactObjectKeys(value, [
+      "device",
+      "inode",
+      "packagePath",
+      "projectId",
+      "schemaVersion",
+    ]) ||
+    typeof value.schemaVersion !== "number" ||
+    !Number.isSafeInteger(value.schemaVersion) ||
+    value.schemaVersion < 1 ||
+    !isProjectId(value.projectId) ||
     typeof value.packagePath !== "string" ||
     !value.packagePath.startsWith("/") ||
     value.packagePath.length > 4_096 ||
@@ -3397,12 +3412,27 @@ function projectRuntimeIdentityProjection(
   ) {
     throw new TypeError("Invalid Project runtime identity projection.");
   }
-  return {
+  const projection: ProjectRuntimeIdentity = {
+    schemaVersion: value.schemaVersion,
     projectId: value.projectId,
     packagePath: value.packagePath,
     device: value.device,
     inode: value.inode,
   };
+  assertWritableProjectRuntimeIdentity(projection);
+  return projection;
+}
+
+function assertWritableProjectRuntimeIdentity(
+  value: { schemaVersion: number },
+): void {
+  if (value.schemaVersion !== supportedProjectSchemaVersion) {
+    throw new ProductionProblem(
+      "project.read_only",
+      "The Project was created by a newer application version and is read-only.",
+      { retryable: false },
+    );
+  }
 }
 
 function candidateImageMediaAuthorityProjection(
@@ -3598,7 +3628,7 @@ function projectEpisodeIndexProjection(
     typeof value.projectRevision !== "string" ||
     !sha256Pattern.test(value.projectRevision) ||
     !Array.isArray(value.sources) ||
-    value.sources.length > 128
+    value.sources.length > maximumReadableProjectSources
   ) {
     throw new TypeError("Invalid Episode index projection.");
   }

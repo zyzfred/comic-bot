@@ -38,6 +38,7 @@ class FakeUtilityProcess extends EventEmitter {
       message.payload.type === "project.runtime_identity"
     ) {
       this.respond(message.id, {
+        schemaVersion: 2,
         projectId: "project_delivery_scan",
         packagePath: this.packagePath,
         device: "1",

@@ -67,6 +67,7 @@ test("Main resolves a portable Project reference into a capability-only browser 
   await writeFile(referencePath, validReferencePng, { mode: 0o600 });
   const projectMetadata = await lstat(packagePath, { bigint: true });
   const identity = {
+    schemaVersion: 2,
     projectId: "project_image_bridge",
     packagePath,
     device: projectMetadata.dev.toString(),
@@ -502,6 +503,7 @@ test("Main transports the provider-neutral browser-open command to Utility with 
   await mkdir(packagePath, { recursive: true });
   const projectMetadata = await lstat(packagePath, { bigint: true });
   const identity = {
+    schemaVersion: 2,
     projectId: "project_image_open_command",
     packagePath,
     device: projectMetadata.dev.toString(),
@@ -777,6 +779,7 @@ test("closing the open Project immediately drains Main-owned browser leases", as
   await mkdir(packagePath, { recursive: true });
   const projectMetadata = await lstat(packagePath, { bigint: true });
   const identity = {
+    schemaVersion: 2,
     projectId: "project_image_close",
     packagePath,
     device: projectMetadata.dev.toString(),
@@ -841,6 +844,7 @@ test("Main rejects a mismatched portable Project identity before starting Chrome
   await mkdir(packagePath, { recursive: true });
   const projectMetadata = await lstat(packagePath, { bigint: true });
   const identity = {
+    schemaVersion: 2,
     projectId: "project_image_identity",
     packagePath,
     device: projectMetadata.dev.toString(),
@@ -965,6 +969,7 @@ test.each([
     }
     const projectMetadata = await lstat(packagePath, { bigint: true });
     const identity = {
+      schemaVersion: 2,
       projectId: `project_image_${attack.replace("-", "_")}`,
       packagePath,
       device: projectMetadata.dev.toString(),
@@ -1159,6 +1164,7 @@ class FakeUtilityProcess extends EventEmitter {
 
   constructor(
     private readonly identity: {
+      schemaVersion: number;
       projectId: string;
       packagePath: string;
       device: string;
@@ -1504,12 +1510,14 @@ function fixtureCandidateMediaReference(): EpisodeCandidateImageMediaReference {
 }
 
 function fixtureRuntimeIdentity(label: string): {
+  schemaVersion: number;
   projectId: string;
   packagePath: string;
   device: string;
   inode: string;
 } {
   return {
+    schemaVersion: 2,
     projectId: `project_${label}`,
     packagePath: `/private/tmp/${label}.staticcomic`,
     device: "1",
@@ -1561,6 +1569,7 @@ async function createAuthorizedImageBridgeFixture(label: string): Promise<{
   return {
     packagePath,
     child: new FakeUtilityProcess({
+      schemaVersion: 2,
       ...portableIdentity,
       packagePath,
     }),

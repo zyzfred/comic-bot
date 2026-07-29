@@ -167,6 +167,7 @@ function fixtureRequest(
     profileId: "agent_profile_script_editor",
     projectPath,
     expectedProjectIdentity: {
+      schemaVersion: 2,
       projectId: "project_batch_process_fixture",
       packagePath: projectPath,
       device: "1",

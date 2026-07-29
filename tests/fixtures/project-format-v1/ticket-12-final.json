@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "id": "project_ticket_12_history",
+  "title": "Ticket 12 最终交付项目",
+  "createdAt": "2026-07-12T00:00:00.000Z",
+  "updatedAt": "2026-07-12T02:00:00.000Z",
+  "primaryAspectRatio": "9:16",
+  "output": {
+    "resolutionPreset": "2k",
+    "fps": 30,
+    "width": 1440,
+    "height": 2560,
+    "videoCodec": "h264",
+    "audioCodec": "aac"
+  },
+  "durationPolicy": {
+    "minimumSeconds": 300,
+    "preferredCharactersPerMinute": 320,
+    "fallbackCharactersPerMinute": 300,
+    "minimumStoryCompleteness": 0.8,
+    "allowStoryExtension": true,
+    "shortfallPolicy": "manual_editing"
+  },
+  "narration": {
+    "provider": "minimax",
+    "model": "speech-02-hd",
+    "defaultGender": "male",
+    "voiceId": "voice_ticket_12",
+    "pausesSeconds": {
+      "intraSentence": 0.1,
+      "interSentence": 0.1,
+      "paragraph": 0.1
+    }
+  },
+  "imageGeneration": {
+    "provider": "jimeng_chrome",
+    "model": "jimeng-4.6",
+    "quality": "2k",
+    "requestedCandidates": 4,
+    "selectionPolicy": "first_successful",
+    "allowedSourceRatios": ["9:16", "3:4"],
+    "maxAttemptsPerShot": 3
+  },
+  "sources": [
+    {
+      "id": "source_final_history",
+      "relativePath": "sources/source_final_history.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+      "originalFilename": "最终交付历史剧本.txt",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "importedAt": "2026-07-12T00:10:00.000Z",
+      "characterDesignsPath": "characters/source_final_history.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.character-designs.json",
+      "characterDesignsSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "episodes": [
+    {
+      "id": "episode_final_history",
+      "sourceId": "source_final_history",
+      "relativePath": "episodes/episode_final_history/episode.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.json",
+      "episodeSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "timelinePath": "episodes/episode_final_history/timeline.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.json",
+      "timelineSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "srtPath": "episodes/episode_final_history/subtitles.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.srt",
+      "srtSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "ordinal": 1,
+      "title": "已交付分集",
+      "status": "exported",
+      "actualDurationFrames": 9000,
+      "manualPaddingFrames": 0,
+      "sourceStartFrame": 0,
+      "sourceEndFrame": 9000,
+      "timelineRevision": 4,
+      "bgm": {
+        "beatMapPath": "episodes/episode_final_history/bgm/beat-map.ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.json",
+        "beatMapSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "roughMix": {
+          "relativePath": "episodes/episode_final_history/bgm/rough-mix.1111111111111111111111111111111111111111111111111111111111111111.wav",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "mediaType": "audio/wav",
+          "durationFrames": 9000,
+          "sampleRateHz": 48000,
+          "channels": 2,
+          "integratedLoudnessLufs": -18
+        }
+      },
+      "storyboard": {
+        "relativePath": "episodes/episode_final_history/storyboard/storyboard.2222222222222222222222222222222222222222222222222222222222222222.json",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "revision": 3,
+        "timelineSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "beatMapSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "characterDesignsSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "approvalStatus": "approved"
+      },
+      "promptManifest": {
+        "relativePath": "episodes/episode_final_history/storyboard/prompt-manifest.3333333333333333333333333333333333333333333333333333333333333333.json",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "revision": 2,
+        "storyboardSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "characterDesignsSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "imageGenerationConfigurationSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "candidateManifest": {
+        "relativePath": "episodes/episode_final_history/images/candidate-manifest.5555555555555555555555555555555555555555555555555555555555555555.json",
+        "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "revision": 2,
+        "promptManifestRevision": 2,
+        "promptManifestSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "imageGenerationConfigurationSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "selectionManifest": {
+        "relativePath": "episodes/episode_final_history/images/selection-manifest.6666666666666666666666666666666666666666666666666666666666666666.json",
+        "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "revision": 2,
+        "candidateManifestRevision": 2,
+        "candidateManifestSha256": "5555555555555555555555555555555555555555555555555555555555555555"
+      }
+    }
+  ],
+  "agentProfileRefs": {
+    "scriptEditor": "agent_profile_script_editor",
+    "characterDesigner": "agent_profile_character_designer",
+    "storyboardDirector": "agent_profile_storyboard_director",
+    "promptWriter": "agent_profile_prompt_writer",
+    "timelineReviewer": "agent_profile_timeline_reviewer"
+  },
+  "defaultBgmAssetIds": ["artifact_bgm_final_history"]
+}

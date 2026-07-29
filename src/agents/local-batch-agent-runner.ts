@@ -886,6 +886,8 @@ function validProjectIdentity(
   return (
     typeof identity === "object" &&
     identity !== null &&
+    "schemaVersion" in identity &&
+    identity.schemaVersion === 2 &&
     "projectId" in identity &&
     typeof identity.projectId === "string" &&
     /^project_[A-Za-z0-9_-]{1,153}$/u.test(identity.projectId) &&

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "project_ticket_01_history",
+  "title": "Ticket 01 最小项目",
+  "createdAt": "2026-07-01T00:00:00.000Z",
+  "updatedAt": "2026-07-01T00:00:00.000Z",
+  "primaryAspectRatio": "9:16",
+  "output": {
+    "resolutionPreset": "2k",
+    "fps": 30,
+    "width": 1440,
+    "height": 2560
+  },
+  "durationPolicy": {
+    "minimumSeconds": 300,
+    "preferredCharactersPerMinute": 320,
+    "fallbackCharactersPerMinute": 300,
+    "allowStoryExtension": true,
+    "shortfallPolicy": "manual_editing"
+  },
+  "narration": {
+    "provider": "minimax",
+    "defaultGender": "male",
+    "voiceId": "male-qn-qingse",
+    "pausesSeconds": {
+      "intraSentence": 0.1,
+      "interSentence": 0.1,
+      "paragraph": 0.1
+    }
+  },
+  "imageGeneration": {
+    "provider": "jimeng_chrome",
+    "model": "jimeng-4.5",
+    "quality": "2k",
+    "requestedCandidates": 4,
+    "selectionPolicy": "first_successful",
+    "allowedSourceRatios": ["3:4"]
+  },
+  "sources": [],
+  "episodes": [],
+  "agentProfileRefs": {
+    "scriptEditor": "profile_script_editor",
+    "characterDesigner": "profile_character_designer",
+    "storyboardDirector": "profile_storyboard_director",
+    "promptWriter": "profile_prompt_writer",
+    "timelineReviewer": "profile_timeline_reviewer"
+  }
+}

@@ -60,6 +60,7 @@ test("Candidate preview IPC grants only the current Utility authority as an opaq
   const request = candidatePreviewRequest();
   const authority = candidatePreviewAuthority();
   const projectIdentity = {
+    schemaVersion: 2,
     projectId: "project_fixture_001",
     packagePath: "/Users/private/fixture.staticcomic",
     device: "16777234",
@@ -120,6 +121,38 @@ test("Candidate preview IPC grants only the current Utility authority as an opaq
   expect(release).not.toHaveBeenCalled();
 });
 
+test("Candidate preview IPC never grants media authority for a newer read-only Project", async () => {
+  const request = candidatePreviewRequest();
+  const authority = candidatePreviewAuthority();
+  const projectIdentity = {
+    schemaVersion: 3,
+    projectId: "project_fixture_001",
+    packagePath: "/Users/private/fixture.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  const inspect = vi.fn(async (query: { type: string }) =>
+    query.type === "project.runtime_identity" ? projectIdentity : authority,
+  );
+  const grantCandidateImage = vi.fn();
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      grantCandidateImage,
+      release: vi.fn(),
+      revokeAll: vi.fn(),
+    },
+  });
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePreview)({}, request),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "project.read_only", retryable: false },
+  });
+  expect(grantCandidateImage).not.toHaveBeenCalled();
+});
+
 test("Candidate selection IPC rejects unknown fields and exposes only stable stale metadata", async () => {
   const execute = vi.fn();
   const inspect = vi.fn().mockResolvedValue(candidateImagesSnapshot());
@@ -164,6 +197,7 @@ test("Candidate preview IPC fails closed on stale CAS and revokes a grant if aut
   const request = candidatePreviewRequest();
   const authority = candidatePreviewAuthority();
   const projectIdentity = {
+    schemaVersion: 2,
     projectId: "project_fixture_001",
     packagePath: "/Users/private/fixture.staticcomic",
     device: "16777234",
@@ -255,6 +289,7 @@ test("Candidate preview IPC rejects extra request or Utility fields without expo
   expect(inspect).not.toHaveBeenCalled();
 
   const identity = {
+    schemaVersion: 2,
     projectId: "project_fixture_001",
     packagePath: "/Users/private/fixture.staticcomic",
     device: "16777234",

@@ -172,6 +172,7 @@ async function tick(): Promise<"pending"> {
 
 function fixtureProjectIdentity(packagePath: string) {
   return {
+    schemaVersion: 2,
     projectId: "project_remote_batch_fixture",
     packagePath,
     device: "1",

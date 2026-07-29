@@ -4,19 +4,40 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
 import projectSchema from "../../docs/schemas/project.schema.json";
+import projectV1Schema from "../../docs/schemas/project-v1.schema.json";
 import { ProductionProblem } from "../engine/production-engine";
+import type { ProjectShape } from "../shared/generated/project-manifest";
 import type { ProjectManifest } from "./project-manifest";
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
-const validateProject = ajv.compile<ProjectManifest>(projectSchema);
+ajv.addSchema(projectSchema);
+const validateProject = ajv.getSchema<ProjectManifest>(projectSchema.$id)!;
+const validateProjectV1 = ajv.compile<LegacyProjectDocument>(projectV1Schema);
+
+export type LegacyProjectDocument = Omit<
+  ProjectShape,
+  "agentProfileRefs" | "schemaVersion"
+> & {
+  schemaVersion: 1;
+  agentProfileRefs: {
+    scriptEditor: string;
+    characterDesigner: string;
+    storyboardDirector: string;
+    promptWriter: string;
+    timelineReviewer: string;
+  };
+};
 
 export function serializeProject(manifest: ProjectManifest): string {
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
 export function assertProjectDocument(value: unknown): asserts value is ProjectManifest {
-  if (validateProject(value) && hasValidProjectSemantics(value)) {
+  if (
+    validateProject(value) &&
+    hasValidProjectSemantics(value as ProjectManifest)
+  ) {
     return;
   }
 
@@ -24,6 +45,66 @@ export function assertProjectDocument(value: unknown): asserts value is ProjectM
     "project.document_invalid",
     "Project document does not match the supported schema."
   );
+}
+
+export function assertProjectV1Document(
+  value: unknown,
+): asserts value is LegacyProjectDocument {
+  if (validateProjectV1(value)) {
+    return;
+  }
+
+  throw new ProductionProblem(
+    "project.document_invalid",
+    "Project v1 document does not match a supported development format.",
+  );
+}
+
+export function migrateProjectV1Document(
+  value: LegacyProjectDocument,
+): ProjectManifest {
+  const profileIds = value.agentProfileRefs;
+  const migrated: unknown = {
+    ...value,
+    schemaVersion: 2,
+    agentProfileRefs: {
+      scriptEditor: migrateLegacyProfileId(
+        profileIds.scriptEditor,
+        "profile_script_editor",
+        "agent_profile_script_editor",
+      ),
+      characterDesigner: migrateLegacyProfileId(
+        profileIds.characterDesigner,
+        "profile_character_designer",
+        "agent_profile_character_designer",
+      ),
+      storyboardDirector: migrateLegacyProfileId(
+        profileIds.storyboardDirector,
+        "profile_storyboard_director",
+        "agent_profile_storyboard_director",
+      ),
+      promptWriter: migrateLegacyProfileId(
+        profileIds.promptWriter,
+        "profile_prompt_writer",
+        "agent_profile_prompt_writer",
+      ),
+      timelineReviewer: migrateLegacyProfileId(
+        profileIds.timelineReviewer,
+        "profile_timeline_reviewer",
+        "agent_profile_timeline_reviewer",
+      ),
+    },
+  };
+  assertProjectDocument(migrated);
+  return migrated;
+}
+
+function migrateLegacyProfileId(
+  value: string,
+  legacyId: string,
+  currentId: string,
+): string {
+  return value === legacyId ? currentId : value;
 }
 
 function hasValidProjectSemantics(manifest: ProjectManifest): boolean {

@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "id": "project_ticket_08_history",
+  "title": "Ticket 08 分镜项目",
+  "createdAt": "2026-07-08T00:00:00.000Z",
+  "updatedAt": "2026-07-08T01:00:00.000Z",
+  "primaryAspectRatio": "16:9",
+  "output": {
+    "resolutionPreset": "2k",
+    "fps": 30,
+    "width": 2560,
+    "height": 1440
+  },
+  "durationPolicy": {
+    "minimumSeconds": 300,
+    "preferredCharactersPerMinute": 320,
+    "fallbackCharactersPerMinute": 300,
+    "allowStoryExtension": true,
+    "shortfallPolicy": "manual_editing"
+  },
+  "narration": {
+    "provider": "minimax",
+    "defaultGender": "male",
+    "voiceId": "voice_ticket_08",
+    "pausesSeconds": {
+      "intraSentence": 0.1,
+      "interSentence": 0.1,
+      "paragraph": 0.1
+    }
+  },
+  "imageGeneration": {
+    "provider": "jimeng_chrome",
+    "model": "jimeng-4.6",
+    "quality": "2k",
+    "requestedCandidates": 4,
+    "selectionPolicy": "first_successful",
+    "allowedSourceRatios": ["16:9", "4:3"]
+  },
+  "sources": [
+    {
+      "id": "source_storyboard_history",
+      "relativePath": "sources/source_storyboard_history.1111111111111111111111111111111111111111111111111111111111111111.txt",
+      "originalFilename": "分镜历史剧本.txt",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "importedAt": "2026-07-08T00:10:00.000Z",
+      "characterDesignsPath": "characters/source_storyboard_history.1111111111111111111111111111111111111111111111111111111111111111.2222222222222222222222222222222222222222222222222222222222222222.character-designs.json",
+      "characterDesignsSha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  ],
+  "episodes": [
+    {
+      "id": "episode_storyboard_history",
+      "sourceId": "source_storyboard_history",
+      "relativePath": "episodes/episode_storyboard_history/episode.3333333333333333333333333333333333333333333333333333333333333333.json",
+      "episodeSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "timelinePath": "episodes/episode_storyboard_history/timeline.4444444444444444444444444444444444444444444444444444444444444444.json",
+      "timelineSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "srtPath": "episodes/episode_storyboard_history/subtitles.5555555555555555555555555555555555555555555555555555555555555555.srt",
+      "srtSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "ordinal": 1,
+      "status": "ready",
+      "actualDurationFrames": 9000,
+      "manualPaddingFrames": 0,
+      "sourceStartFrame": 0,
+      "sourceEndFrame": 9000,
+      "timelineRevision": 1,
+      "bgm": {
+        "beatMapPath": "episodes/episode_storyboard_history/bgm/beat-map.6666666666666666666666666666666666666666666666666666666666666666.json",
+        "beatMapSha256": "6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "storyboard": {
+        "relativePath": "episodes/episode_storyboard_history/storyboard/storyboard.7777777777777777777777777777777777777777777777777777777777777777.json",
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "revision": 1,
+        "timelineSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "beatMapSha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "characterDesignsSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "approvalStatus": "approved"
+      },
+      "promptManifest": {
+        "relativePath": "episodes/episode_storyboard_history/storyboard/prompt-manifest.8888888888888888888888888888888888888888888888888888888888888888.json",
+        "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+        "revision": 1,
+        "storyboardSha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "characterDesignsSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "imageGenerationConfigurationSha256": "9999999999999999999999999999999999999999999999999999999999999999"
+      }
+    }
+  ],
+  "agentProfileRefs": {
+    "scriptEditor": "agent_profile_script_editor",
+    "characterDesigner": "agent_profile_character_designer",
+    "storyboardDirector": "agent_profile_storyboard_director",
+    "promptWriter": "agent_profile_prompt_writer",
+    "timelineReviewer": "agent_profile_timeline_reviewer"
+  }
+}

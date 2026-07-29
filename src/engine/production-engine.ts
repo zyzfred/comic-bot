@@ -480,7 +480,10 @@ export type CommandReceipt<
 
 export type CharacterDesignCommandReceipt = CommandReceipt<CharacterDesignMutationCommand>;
 
+export const supportedProjectSchemaVersion = 2 as const;
+
 export interface ProjectRuntimeIdentity {
+  schemaVersion: number;
   projectId: string;
   packagePath: string;
   device: string;

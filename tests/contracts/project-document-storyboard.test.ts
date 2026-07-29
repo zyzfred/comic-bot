@@ -225,7 +225,7 @@ function storyboardProjectDocument(): ProjectManifest {
   const storyboardSha256 = "7".repeat(64);
   const promptManifestSha256 = "8".repeat(64);
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: "project_storyboard_document",
     title: "分镜文档",
     createdAt: "2026-07-29T00:00:00.000Z",

@@ -2,9 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://staticcomic.local/schemas/project.schema.json",
   "title": "Static Comic Project",
-  "type": "object",
-  "additionalProperties": false,
-  "required": [
+  "allOf": [
+    { "$ref": "#/$defs/projectShape" },
+    {
+      "type": "object",
+      "required": ["schemaVersion"],
+      "properties": { "schemaVersion": { "const": 2 } }
+    }
+  ],
+  "$defs": {
+    "projectShape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
     "schemaVersion",
     "id",
     "title",
@@ -18,10 +28,10 @@
     "sources",
     "episodes",
     "agentProfileRefs"
-  ],
-  "properties": {
-    "schemaVersion": { "const": 1 },
-    "id": { "type": "string", "pattern": "^project_[A-Za-z0-9_-]+$" },
+      ],
+      "properties": {
+    "schemaVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "id": { "type": "string", "pattern": "^project_[A-Za-z0-9_-]+$", "maxLength": 160 },
     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
     "createdAt": { "type": "string", "format": "date-time" },
     "updatedAt": { "type": "string", "format": "date-time" },
@@ -99,7 +109,7 @@
     },
     "sources": {
       "type": "array",
-      "maxItems": 128,
+      "maxItems": 10000,
       "items": { "$ref": "#/$defs/sourceRef" }
     },
     "episodes": {
@@ -123,8 +133,8 @@
       "uniqueItems": true,
       "items": { "type": "string", "pattern": "^artifact_[A-Za-z0-9_-]+$" }
     }
-  },
-  "$defs": {
+      }
+    },
     "agentProfileId": {
       "type": "string",
       "pattern": "^agent_profile_[A-Za-z0-9_-]+$"

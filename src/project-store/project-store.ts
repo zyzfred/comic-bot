@@ -67,6 +67,7 @@ import type {
   ProductionStageState,
   ProductionStageStates,
 } from "../shared/production-contract";
+import { maximumWritableProjectSources } from "../shared/project-limits";
 import {
   assertNarrationMasterDocument,
   type NarrationMasterDocument,
@@ -98,6 +99,7 @@ import {
 } from "../shared/episode-timeline-contract";
 import {
   normalizeEpisodeSubtitleDisplayText,
+  type ProjectEpisodeIndexSnapshot,
   type SaveEpisodeSubtitleInput,
 } from "../shared/episode-timeline-api";
 import {
@@ -200,6 +202,7 @@ import type {
 import { AgentRunStore, type AgentRunTerminalOutcome } from "./agent-run-store";
 import {
   DagStateStore,
+  maximumDagStateBytes,
   type DagCharacterDesignInputHashes,
   type DagCharacterDesignOutputRepair,
   type DagBgmAnalysisCheckpoint,
@@ -241,6 +244,16 @@ import {
   projectRevision,
   serializeProject,
 } from "./project-document";
+import {
+  assertCommittedProjectMigrationEvidence,
+  currentProjectSchemaVersion,
+  migrateProjectV1File,
+  readClassifiedProjectDocument,
+  sameClassifiedProjectBytes,
+  type ClassifiedProjectDocument,
+  type FutureProjectHeader,
+  type ProjectFormatMigrationPhase,
+} from "./project-format";
 import type { ProjectManifest } from "./project-manifest";
 import {
   promptDagAuthorityIsCurrent,
@@ -270,6 +283,29 @@ export interface OpenProject {
   manifest: ProjectManifest;
   revision: string;
 }
+
+export type ProjectAccess =
+  | {
+      mode: "read_write";
+      schemaVersion: typeof currentProjectSchemaVersion;
+    }
+  | {
+      mode: "read_only_compatibility";
+      schemaVersion: number;
+      supportedSchemaVersion: typeof currentProjectSchemaVersion;
+      reason: "newer_project_version";
+    };
+
+export type ProjectSession =
+  | (OpenProject & {
+      access: Extract<ProjectAccess, { mode: "read_write" }>;
+    })
+  | {
+      packagePath: string;
+      revision: string;
+      header: FutureProjectHeader;
+      access: Extract<ProjectAccess, { mode: "read_only_compatibility" }>;
+    };
 
 interface ProjectRootIdentity {
   dev: bigint;
@@ -315,6 +351,19 @@ export interface StoredSourceProjection {
   importedAt: string;
   analysisPath?: string;
   analysisStatus: "ready" | "running" | "complete" | "stale" | "failed";
+}
+
+export interface StoredSourceAnalysisRevalidationProjection {
+  sourceId: string;
+  dagStatus: DagStateNode["status"];
+  analysisCacheKey: string | null;
+}
+
+export interface StoredProjectSourcesProjection {
+  revision: string;
+  sources: StoredSourceProjection[];
+  stageStates: ProductionStageStates;
+  analysisRevalidation: StoredSourceAnalysisRevalidationProjection[];
 }
 
 export interface LoadedSourceScript {
@@ -780,11 +829,25 @@ export interface BgmAudioStorageWorkObservation {
 }
 
 export interface ProjectStoreFileSystemBoundary {
+  beforeProjectFormatMigration?(
+    phase: ProjectFormatMigrationPhase,
+  ): void | Promise<void>;
+  injectProjectFormatMigrationFailureAfterAtomicReplace?():
+    | boolean
+    | Promise<boolean>;
+  injectProjectFormatMigrationRollbackFailure?(): boolean | Promise<boolean>;
   beforeSourceStorageAccess?(
     access: Readonly<SourceStorageAccess>,
   ): void | Promise<void>;
   onReopenOperation?(
     operation: "runs.scan" | "run.indexed" | "run.lookup",
+    count: number,
+  ): void;
+  onProjectSourcesProjectionWork?(
+    operation:
+      | "dag.node_indexed"
+      | "dag.source_node_lookup"
+      | "dag.episode_node_lookup",
     count: number,
   ): void;
   beforeEpisodeStorageAccess?(access: {
@@ -860,6 +923,10 @@ export class ProjectStore {
   private projectRecoveryRequired = false;
   private characterReferenceImportQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
+  private currentCompatibilityProject: Extract<
+    ProjectSession,
+    { access: { mode: "read_only_compatibility" } }
+  > | null = null;
   private currentProjectRootIdentity: ProjectRootIdentity | null = null;
   private lockHandle: FileHandle | null = null;
   private lockIdentity: ProjectRootIdentity | null = null;
@@ -931,6 +998,63 @@ export class ProjectStore {
     return this.open(packagePath);
   }
 
+  async openSession(
+    packagePath: string,
+    expectedRuntimeIdentity?: ProjectRuntimeIdentity,
+    resolveCharacterDesignerRuntime?: CharacterDesignerRuntimeResolver,
+  ): Promise<ProjectSession> {
+    this.assertNoProjectOpen();
+    assertPackagePath(packagePath);
+    const canonicalPackagePath = await canonicalProjectPackagePath(packagePath);
+    const rootIdentity = await readProjectRootIdentity(canonicalPackagePath);
+    assertExpectedProjectRootIdentity(
+      canonicalPackagePath,
+      rootIdentity,
+      expectedRuntimeIdentity,
+    );
+    await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
+    const classified = await readClassifiedProjectDocument(
+      join(canonicalPackagePath, "project.json"),
+    );
+    assertExpectedProjectSchemaVersion(classified, expectedRuntimeIdentity);
+    await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
+    if (classified.kind !== "future") {
+      const opened = await this.open(
+        canonicalPackagePath,
+        expectedRuntimeIdentity,
+        resolveCharacterDesignerRuntime,
+      );
+      return {
+        ...opened,
+        access: {
+          mode: "read_write",
+          schemaVersion: currentProjectSchemaVersion,
+        },
+      };
+    }
+    if (
+      expectedRuntimeIdentity !== undefined &&
+      classified.header.id !== expectedRuntimeIdentity.projectId
+    ) {
+      throw projectRootChangedProblem();
+    }
+    const session = {
+      packagePath: canonicalPackagePath,
+      revision: projectRevision(classified.bytes.toString("utf8")),
+      header: classified.header,
+      access: {
+        mode: "read_only_compatibility" as const,
+        schemaVersion: classified.header.schemaVersion,
+        supportedSchemaVersion: currentProjectSchemaVersion,
+        reason: "newer_project_version" as const,
+      },
+    };
+    this.currentCompatibilityProject = session;
+    this.currentProjectRootIdentity = rootIdentity;
+    this.projectRecoveryRequired = false;
+    return session;
+  }
+
   async open(
     packagePath: string,
     expectedRuntimeIdentity?: ProjectRuntimeIdentity,
@@ -947,16 +1071,61 @@ export class ProjectStore {
       rootIdentity,
       expectedRuntimeIdentity,
     );
+    const projectPath = join(canonicalPackagePath, "project.json");
+    await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
+    const preflightProject = await readClassifiedProjectDocument(projectPath);
+    assertExpectedProjectSchemaVersion(
+      preflightProject,
+      expectedRuntimeIdentity,
+    );
+    if (preflightProject.kind === "future") {
+      throw new ProductionProblem(
+        "project.version_unsupported",
+        "Project format is newer than this writable ProjectStore session.",
+      );
+    }
+    if (
+      expectedRuntimeIdentity !== undefined &&
+      preflightProject.manifest.id !== expectedRuntimeIdentity.projectId
+    ) {
+      throw projectRootChangedProblem();
+    }
+    await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
     await this.acquireLock(canonicalPackagePath, rootIdentity);
 
     try {
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
-      const serializedProject = await readFile(
-        join(canonicalPackagePath, "project.json"),
-        "utf8",
-      );
-      const value: unknown = JSON.parse(serializedProject);
-      assertProjectDocument(value);
+      const lockedProject = await readClassifiedProjectDocument(projectPath);
+      if (!sameClassifiedProjectBytes(preflightProject, lockedProject)) {
+        throw new ProductionProblem(
+          "project.document_changed",
+          "Project document changed before the writer lock was acquired.",
+        );
+      }
+      if (lockedProject.kind === "future") {
+        throw new ProductionProblem(
+          "project.document_changed",
+          "Project format changed before the writer lock was acquired.",
+        );
+      }
+      if (lockedProject.kind === "current") {
+        await assertCommittedProjectMigrationEvidence(projectPath);
+        await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
+      }
+      const migratedFromV1 = lockedProject.kind === "legacy_v1";
+      const value =
+        lockedProject.kind === "legacy_v1"
+          ? await migrateProjectV1File(projectPath, lockedProject, {
+              beforePhase: (phase) =>
+                this.fileSystemBoundary.beforeProjectFormatMigration?.(phase),
+              injectFailureAfterAtomicReplace: () =>
+                this.fileSystemBoundary.injectProjectFormatMigrationFailureAfterAtomicReplace?.() ??
+                false,
+              injectRollbackFailure: () =>
+                this.fileSystemBoundary.injectProjectFormatMigrationRollbackFailure?.() ??
+                false,
+            })
+          : lockedProject.manifest;
       if (
         expectedRuntimeIdentity !== undefined &&
         value.id !== expectedRuntimeIdentity.projectId
@@ -964,6 +1133,11 @@ export class ProjectStore {
         throw projectRootChangedProblem();
       }
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
+      if (migratedFromV1) {
+        await createOrVerifyRealDirectory(
+          join(canonicalPackagePath, "sources/narration"),
+        );
+      }
       await assertSourceStorageDirectories(canonicalPackagePath);
       await this.deliveryBundleStore.recoverOrphanStages(canonicalPackagePath);
       await assertCharacterStorageDirectories(canonicalPackagePath);
@@ -995,6 +1169,7 @@ export class ProjectStore {
             packagePath: canonicalPackagePath,
             device: rootIdentity.dev.toString(),
             inode: rootIdentity.ino.toString(),
+            schemaVersion: value.schemaVersion,
           },
         },
       );
@@ -1051,6 +1226,12 @@ export class ProjectStore {
   }
 
   inspect(): OpenProject {
+    if (this.currentCompatibilityProject !== null) {
+      throw new ProductionProblem(
+        "project.read_only",
+        "This newer Project is open in read-only compatibility mode.",
+      );
+    }
     if (this.projectRecoveryRequired) {
       throw new ProductionProblem(
         "project.recovery_required",
@@ -1073,8 +1254,25 @@ export class ProjectStore {
     return this.currentProject;
   }
 
+  inspectSession(): ProjectSession {
+    if (this.currentCompatibilityProject !== null) {
+      return this.currentCompatibilityProject;
+    }
+    return {
+      ...this.inspect(),
+      access: {
+        mode: "read_write",
+        schemaVersion: currentProjectSchemaVersion,
+      },
+    };
+  }
+
+  isReadOnlyCompatibilitySession(): boolean {
+    return this.currentCompatibilityProject !== null;
+  }
+
   async inspectRuntimeIdentity(): Promise<ProjectRuntimeIdentity> {
-    const openProject = await this.inspectVerifiedProject();
+    const session = this.inspectSession();
     const rootIdentity = this.currentProjectRootIdentity;
     if (rootIdentity === null) {
       throw new ProductionProblem(
@@ -1082,11 +1280,13 @@ export class ProjectStore {
         "No Project is currently open.",
       );
     }
+    await assertProjectRootIdentity(session.packagePath, rootIdentity);
     return {
-      projectId: openProject.manifest.id,
-      packagePath: openProject.packagePath,
+      projectId: "header" in session ? session.header.id : session.manifest.id,
+      packagePath: session.packagePath,
       device: rootIdentity.dev.toString(),
       inode: rootIdentity.ino.toString(),
+      schemaVersion: session.access.schemaVersion,
     };
   }
 
@@ -1244,6 +1444,12 @@ export class ProjectStore {
         "The Project changed since it was last read.",
       );
     }
+    if (openProject.manifest.sources.length >= maximumWritableProjectSources) {
+      throw new ProductionProblem(
+        "source.resource_limit",
+        "A Project can import at most 128 new Source Scripts.",
+      );
+    }
 
     const { originalFilename, sourceBytes } = await readSourceCandidate(
       input.sourcePath,
@@ -1394,11 +1600,7 @@ export class ProjectStore {
     return sourceProjection(updatedSource, "stale");
   }
 
-  async inspectSources(): Promise<{
-    revision: string;
-    sources: StoredSourceProjection[];
-    stageStates: ProductionStageStates;
-  }> {
+  async inspectSources(): Promise<StoredProjectSourcesProjection> {
     const openProject = await this.inspectVerifiedProject();
     await assertSourceStorageDirectories(openProject.packagePath);
     await this.inspectVerifiedProject();
@@ -1417,8 +1619,10 @@ export class ProjectStore {
         }
       }
     }
-    const baseSources = await Promise.all(
-      openProject.manifest.sources.map(async (source) =>
+    const baseSources = await mapWithConcurrency(
+      openProject.manifest.sources,
+      maximumSourceAnalysisArtifactConcurrency,
+      async (source) =>
         sourceProjection(
           source,
           await analysisStatusForSource(
@@ -1428,7 +1632,6 @@ export class ProjectStore {
             this.fileSystemBoundary,
           ),
         ),
-      ),
     );
     const dagState = await reconcileDagState(
       this.dagStateStore,
@@ -1436,8 +1639,37 @@ export class ProjectStore {
       openProject.manifest,
       this.fileSystemBoundary,
     );
-    const sources = baseSources.map((source) => {
-      const analysis = scriptAnalysisNode(dagState, source.id);
+    const projectionWork: DagProjectionLookupWork = {
+      sourceNodeLookups: 0,
+      episodeNodeLookups: 0,
+    };
+    const dagNodes = indexDagSourceNodes(dagState, (count) =>
+      this.fileSystemBoundary.onProjectSourcesProjectionWork?.(
+        "dag.node_indexed",
+        count,
+      ),
+    );
+    const analysisRevalidation: StoredSourceAnalysisRevalidationProjection[] =
+      [];
+    const sources = baseSources.map((source, index) => {
+      const analysis = indexedDagValue(
+        dagNodes.analysis,
+        source.id,
+        projectionWork,
+        "source",
+      );
+      if (analysis === undefined) {
+        throw new Error("The Script Analysis DAG node is unavailable.");
+      }
+      const manifestSource = openProject.manifest.sources[index];
+      if (manifestSource?.id !== source.id) {
+        throw new Error("The Source Script projection order changed.");
+      }
+      analysisRevalidation.push({
+        sourceId: source.id,
+        dagStatus: analysis.status,
+        analysisCacheKey: manifestSource.analysisCacheKey ?? null,
+      });
       return {
         ...source,
         analysisStatus: sourceAnalysisStatusFromDag(
@@ -1446,10 +1678,24 @@ export class ProjectStore {
         ),
       };
     });
+    const stageStates = productionStageStates(
+      dagNodes,
+      sources,
+      projectionWork,
+    );
+    this.fileSystemBoundary.onProjectSourcesProjectionWork?.(
+      "dag.source_node_lookup",
+      projectionWork.sourceNodeLookups,
+    );
+    this.fileSystemBoundary.onProjectSourcesProjectionWork?.(
+      "dag.episode_node_lookup",
+      projectionWork.episodeNodeLookups,
+    );
     return {
       revision: openProject.revision,
       sources,
-      stageStates: productionStageStates(dagState, sources),
+      stageStates,
+      analysisRevalidation,
     };
   }
 
@@ -1883,14 +2129,31 @@ export class ProjectStore {
   }
 
   async invalidateSourceAnalysis(sourceId: string): Promise<void> {
+    await this.invalidateSourceAnalyses([sourceId]);
+  }
+
+  async invalidateSourceAnalyses(sourceIds: readonly string[]): Promise<void> {
     const openProject = await this.inspectVerifiedProject();
-    const source = findSourceReference(openProject.manifest, sourceId);
+    const uniqueSourceIds = [...new Set(sourceIds)];
+    if (uniqueSourceIds.length === 0) return;
+    const sourceById = new Map(
+      openProject.manifest.sources.map((source) => [source.id, source]),
+    );
+    const sources = uniqueSourceIds.map((sourceId) => {
+      const source = sourceById.get(sourceId);
+      if (source === undefined) {
+        throw new ProductionProblem(
+          "source.not_found",
+          "The Source Script could not be found.",
+        );
+      }
+      return { sourceId, sourceHash: source.sha256 };
+    });
     try {
-      await this.dagStateStore.invalidateScriptAnalysis(
+      await this.dagStateStore.invalidateScriptAnalyses(
         openProject.packagePath,
         openProject.manifest.id,
-        sourceId,
-        source.sha256,
+        sources,
       );
       await this.inspectVerifiedProject();
     } catch (error) {
@@ -4443,6 +4706,11 @@ export class ProjectStore {
     );
   }
 
+  async inspectDeliveryAuditEntries(): Promise<DeliveryBundleEntry[]> {
+    const openProject = await this.inspectVerifiedProject();
+    return this.collectDeliveryAuditEntries(openProject);
+  }
+
   async exportEpisodeDelivery(
     input: Readonly<ExportEpisodeDeliveryInput>,
   ): Promise<EpisodeDeliverySnapshot> {
@@ -5440,22 +5708,12 @@ export class ProjectStore {
       }
     }
     if (options.includeAuditSnapshots !== false) {
-      await add({
-        sourceRelativePath: "dag/state.json",
-        relativePath: "audit/dag-state.json",
-        role: "dag_snapshot",
-        mediaType: "application/json",
-        maximumBytes: maximumDeliveryDagBytes,
-        scanText: true,
-      });
-      await add({
-        sourceRelativePath: "logs/production.jsonl",
-        relativePath: "audit/production.jsonl",
-        role: "production_log",
-        mediaType: "application/x-ndjson",
-        maximumBytes: maximumDeliveryProductionLogBytes,
-        scanText: true,
-      });
+      for (const entry of await this.collectDeliveryAuditEntries(openProject)) {
+        if (!destinationPaths.has(entry.file.relativePath)) {
+          destinationPaths.add(entry.file.relativePath);
+          entries.push(entry);
+        }
+      }
     }
 
     const checklist = episodeDeliveryChecklist(
@@ -5489,6 +5747,65 @@ export class ProjectStore {
     entries.sort((left, right) =>
       compareCodeUnits(left.file.relativePath, right.file.relativePath),
     );
+    return entries;
+  }
+
+  private async collectDeliveryAuditEntries(
+    openProject: Readonly<OpenProject>,
+  ): Promise<DeliveryBundleEntry[]> {
+    const sources: ReadonlyArray<{
+      sourceRelativePath: string;
+      relativePath: string;
+      role: DeliveryManifestFileRole;
+      mediaType: string;
+      maximumBytes: number;
+    }> = [
+      {
+        sourceRelativePath: "dag/state.json",
+        relativePath: "audit/dag-state.json",
+        role: "dag_snapshot",
+        mediaType: "application/json",
+        maximumBytes: maximumDagStateBytes,
+      },
+      {
+        sourceRelativePath: "logs/production.jsonl",
+        relativePath: "audit/production.jsonl",
+        role: "production_log",
+        mediaType: "application/x-ndjson",
+        maximumBytes: maximumDeliveryProductionLogBytes,
+      },
+    ];
+    const entries: DeliveryBundleEntry[] = [];
+    for (const source of sources) {
+      const inspected = await inspectDeliverySourceFile({
+        packagePath: openProject.packagePath,
+        sourceRelativePath: source.sourceRelativePath,
+        maximumBytes: source.maximumBytes,
+      });
+      if (inspected.bytes < 1) {
+        throw new ProductionProblem(
+          "delivery.input_invalid",
+          "交付材料包含空文件。请检查后重试。",
+          { retryable: true },
+        );
+      }
+      await assertDeliveryTextContainsNoSecrets(
+        openProject.packagePath,
+        source.sourceRelativePath,
+        Math.min(source.maximumBytes, maximumDeliveryTextScanBytes),
+        source.mediaType,
+      );
+      entries.push({
+        sourceRelativePath: source.sourceRelativePath,
+        file: {
+          role: source.role,
+          relativePath: source.relativePath,
+          sha256: inspected.sha256,
+          mediaType: source.mediaType,
+          bytes: inspected.bytes,
+        },
+      });
+    }
     return entries;
   }
 
@@ -8569,47 +8886,16 @@ export class ProjectStore {
     ) {
       return { status: null, problem: null };
     }
-    const expectedInputHashes = episodeTimelineCompilationInputHashes({
-      sourceSha256: source.sha256,
-      analysisSha256: analysisContentSha256(source.analysisPath),
-      spokenTextSha256: verifiedMaster.spokenTextSha256,
-      narrationMasterSha256: source.narrationMasterSha256,
-    });
     const state = await this.dagStateStore.inspect(
       openProject.packagePath,
       openProject.manifest.id,
     );
-    const relevant = state.nodes.filter(
-      (node) =>
-        node.scope.sourceId === source.id &&
-        [
-          "narration.align",
-          "episodes.finalize",
-          "timeline.compile_base",
-        ].includes(node.type) &&
-        ["running", "failed"].includes(node.status) &&
-        episodeTimelineLifecycleNodeMatchesCurrentAuthority(
-          node,
-          expectedInputHashes,
-          source,
-          openProject.manifest,
-        ),
-    );
-    const running = relevant.find(({ status }) => status === "running");
-    if (running !== undefined) {
-      return { status: "running", problem: null };
-    }
-    const failed = relevant.find(({ status }) => status === "failed");
-    if (failed === undefined) {
-      return { status: null, problem: null };
-    }
-    return {
-      status: "failed",
-      problem: {
-        code: failed.problem?.code ?? "episode_timeline.compile_failed",
-        retryable: failed.problem?.retryable ?? true,
-      },
-    };
+    return episodeTimelineCompilationDagStateFromSnapshot({
+      manifest: openProject.manifest,
+      source,
+      verifiedMaster,
+      nodes: state.nodes,
+    });
   }
 
   async persistEpisodeTimelineCompilation(
@@ -8746,6 +9032,199 @@ export class ProjectStore {
         ...episode,
       })),
     };
+  }
+
+  async inspectEpisodeTimelineIndex(): Promise<ProjectEpisodeIndexSnapshot> {
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const sourceNodes = indexDagSourceNodes(state);
+    const episodesBySourceId = new Map<
+      string,
+      ProjectManifest["episodes"]
+    >();
+    const episodesById = new Map<
+      string,
+      ProjectManifest["episodes"][number]
+    >();
+    for (const episode of openProject.manifest.episodes) {
+      episodesById.set(episode.id, episode);
+      const references = episodesBySourceId.get(episode.sourceId);
+      if (references === undefined) {
+        episodesBySourceId.set(episode.sourceId, [episode]);
+      } else {
+        references.push(episode);
+      }
+    }
+    for (const references of episodesBySourceId.values()) {
+      references.sort(
+        (left, right) =>
+          left.ordinal - right.ordinal ||
+          (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+      );
+    }
+
+    type AuthorityInspection = {
+      hasCurrentLockedMaster: boolean;
+      hasValidAlignment: boolean;
+      lifecycle: EpisodeTimelineCompilationDagState;
+      alignmentProblem: boolean;
+    };
+    const authorityBySourceId = new Map<string, AuthorityInspection>();
+    const sourcesWithNarrationAuthority = openProject.manifest.sources.filter(
+      (source) =>
+        source.narrationMasterPath !== undefined ||
+        source.narrationMasterSha256 !== undefined,
+    );
+    const inspectedAuthorities = await mapWithConcurrency(
+      sourcesWithNarrationAuthority,
+      maximumEpisodeIndexArtifactConcurrency,
+      async (source): Promise<[string, AuthorityInspection]> => {
+        const references = episodesBySourceId.get(source.id) ?? [];
+        let currentMaster: NarrationMasterDocument | null = null;
+        let lifecycle: EpisodeTimelineCompilationDagState = {
+          status: null,
+          problem: null,
+        };
+        try {
+          const synthesis = sourceNodes.narration.get(source.id);
+          if (synthesis === undefined) {
+            throw new Error("The Narration Synthesis DAG node is unavailable.");
+          }
+          if (synthesis.checkpoint !== undefined) {
+            assertNarrationGenerationCheckpoint(synthesis.checkpoint);
+          }
+          currentMaster = await readNarrationMaster(
+            openProject.packagePath,
+            openProject.manifest.id,
+            source,
+            this.fileSystemBoundary,
+          );
+          lifecycle = episodeTimelineCompilationDagStateFromSnapshot({
+            manifest: openProject.manifest,
+            source,
+            verifiedMaster: currentMaster,
+            nodes: episodeTimelineLifecycleNodes(
+              sourceNodes,
+              source.id,
+              references,
+            ),
+            episodesById,
+          });
+        } catch {
+          currentMaster = null;
+        }
+        let hasValidAlignment = false;
+        let alignmentProblem = false;
+        try {
+          hasValidAlignment =
+            (await this.readVerifiedNarrationAlignment(
+              openProject,
+              source,
+              currentMaster,
+            )) !== null;
+        } catch {
+          hasValidAlignment = false;
+          alignmentProblem = references.length > 0;
+        }
+        return [
+          source.id,
+          {
+            hasCurrentLockedMaster: currentMaster !== null,
+            hasValidAlignment,
+            lifecycle,
+            alignmentProblem,
+          },
+        ];
+      },
+    );
+    for (const [sourceId, authority] of inspectedAuthorities) {
+      authorityBySourceId.set(sourceId, authority);
+    }
+
+    let authorityReconciliationRequired = false;
+    const sources: ProjectEpisodeIndexSnapshot["sources"] =
+      openProject.manifest.sources.map((source) => {
+        const references = episodesBySourceId.get(source.id) ?? [];
+        const authority = authorityBySourceId.get(source.id) ?? {
+          hasCurrentLockedMaster: false,
+          hasValidAlignment: false,
+          lifecycle: { status: null, problem: null },
+          alignmentProblem: false,
+        };
+        let status: ProjectEpisodeIndexSnapshot["sources"][number]["status"] =
+          "not_ready";
+        let problem: ProjectEpisodeIndexSnapshot["sources"][number]["problem"] =
+          authority.alignmentProblem
+            ? {
+                code: "episode_timeline.alignment_invalid",
+                retryable: true,
+              }
+            : null;
+        if (
+          references.length > 0 &&
+          authority.hasCurrentLockedMaster &&
+          !authority.hasValidAlignment &&
+          problem === null
+        ) {
+          problem = {
+            code: "episode_timeline.alignment_invalid",
+            retryable: true,
+          };
+        }
+        if (authority.hasCurrentLockedMaster) {
+          status = "ready";
+        }
+        if (references.length > 0) {
+          if (
+            !authority.hasCurrentLockedMaster ||
+            references.some(({ status: episodeStatus }) =>
+              ["needs_attention", "processing"].includes(episodeStatus),
+            ) ||
+            !authority.hasValidAlignment
+          ) {
+            status = "stale";
+            if (
+              authority.hasCurrentLockedMaster &&
+              !authority.hasValidAlignment
+            ) {
+              authorityReconciliationRequired = true;
+            }
+          } else {
+            status = "ready";
+          }
+        }
+        if (authority.lifecycle.status === "running") {
+          status = "running";
+          problem = null;
+        } else if (authority.lifecycle.status === "failed") {
+          status = "failed";
+          problem = authority.lifecycle.problem;
+        }
+        return {
+          sourceId: source.id,
+          sourceLabel: source.originalFilename,
+          status,
+          episodes: references.map((episode) => ({
+            id: episode.id,
+            sourceId: episode.sourceId,
+            ordinal: episode.ordinal,
+            status: episode.status,
+            actualDurationFrames: episode.actualDurationFrames,
+            manualPaddingFrames: episode.manualPaddingFrames,
+            sourceStartFrame: episode.sourceStartFrame,
+            sourceEndFrame: episode.sourceEndFrame,
+            timelineRevision: episode.timelineRevision,
+          })),
+          problem,
+        };
+      });
+    if (authorityReconciliationRequired) {
+      await this.reconcileEpisodeTimelineAuthorities();
+    }
+    return { projectRevision: openProject.revision, sources };
   }
 
   async stageEpisodeBgmTrack(input: {
@@ -11707,15 +12186,23 @@ export class ProjectStore {
   async close(): Promise<void> {
     this.candidateImageArtifactVerifier.clear();
     this.candidateSelectionAuthorityInspectionCache.clear();
-    if (this.currentProject === null) {
+    if (
+      this.currentProject === null &&
+      this.currentCompatibilityProject === null
+    ) {
       return;
     }
-    const { packagePath } = this.currentProject;
+    const writableProject = this.currentProject;
+    const packagePath =
+      writableProject?.packagePath ?? this.currentCompatibilityProject!.packagePath;
     const rootIdentity = this.currentProjectRootIdentity;
     this.currentProject = null;
+    this.currentCompatibilityProject = null;
     this.currentProjectRootIdentity = null;
     this.projectRecoveryRequired = false;
-    await this.releaseLock(packagePath, rootIdentity);
+    if (writableProject !== null) {
+      await this.releaseLock(packagePath, rootIdentity);
+    }
   }
 
   private async readVerifiedNarrationAlignment(
@@ -12063,6 +12550,7 @@ export class ProjectStore {
   private assertNoProjectOpen(): void {
     if (
       this.currentProject !== null ||
+      this.currentCompatibilityProject !== null ||
       this.currentProjectRootIdentity !== null ||
       this.lockHandle !== null ||
       this.lockIdentity !== null
@@ -12186,7 +12674,7 @@ function createProjectManifest(
       : (["16:9", "21:9", "4:3"] as const);
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: `project_${randomUUID()}`,
     title,
     createdAt: timestamp,
@@ -12250,46 +12738,67 @@ async function reconcileDagState(
 ): Promise<DagStateDocument> {
   let state = await store.create(packagePath, manifest.id);
   let sourceNodes = indexDagSourceNodes(state);
-  for (const source of manifest.sources) {
-    const analysis = sourceNodes.analysis.get(source.id);
-    if (analysis === undefined) {
-      state = await store.registerSource(
-        packagePath,
-        manifest.id,
-        source.id,
-        source.sha256,
-      );
-      sourceNodes = indexDagSourceNodes(state);
-    } else if (analysis.inputHashes.source_sha256 !== source.sha256) {
-      state = await store.invalidateSource(
-        packagePath,
-        manifest.id,
-        source.id,
-        source.sha256,
-      );
-      sourceNodes = indexDagSourceNodes(state);
-    }
+  const missingSources = manifest.sources
+    .filter((source) => !sourceNodes.analysis.has(source.id))
+    .map((source) => ({
+      sourceId: source.id,
+      sourceHash: source.sha256,
+    }));
+  if (missingSources.length > 0) {
+    state = await store.registerSources(
+      packagePath,
+      manifest.id,
+      missingSources,
+    );
+    sourceNodes = indexDagSourceNodes(state);
   }
-  for (const source of manifest.sources) {
-    if (source.analysisPath === undefined) {
-      continue;
-    }
+  const sourceHashInvalidations = manifest.sources.flatMap((source) => {
     const analysis = sourceNodes.analysis.get(source.id);
-    const narration = sourceNodes.narration.get(source.id);
+    return analysis !== undefined &&
+      analysis.inputHashes.source_sha256 !== source.sha256
+      ? [{ sourceId: source.id, newSourceHash: source.sha256 }]
+      : [];
+  });
+  if (sourceHashInvalidations.length > 0) {
+    state = await store.invalidateSources(
+      packagePath,
+      manifest.id,
+      sourceHashInvalidations,
+    );
+    sourceNodes = indexDagSourceNodes(state);
+  }
+  const sourcesWithCurrentAnalysisAuthority: Array<{
+    source: ProjectManifest["sources"][number];
+    analysisSha256: string;
+  }> = [];
+  const analysisAuthorityMismatchSourceIds: string[] = [];
+  for (const source of manifest.sources) {
+    if (source.analysisPath === undefined) continue;
+    const analysis = sourceNodes.analysis.get(source.id);
     const analysisSha256 = analysisContentSha256(source.analysisPath);
     const analysisMatchesManifest =
       analysis?.status === "succeeded" &&
       analysis.outputs.length === 1 &&
       analysis.outputs[0]?.sha256 === analysisSha256;
     if (!analysisMatchesManifest) {
-      state = await store.invalidateScriptAnalysisDependants(
-        packagePath,
-        manifest.id,
-        source.id,
-      );
-      sourceNodes = indexDagSourceNodes(state);
-      continue;
+      analysisAuthorityMismatchSourceIds.push(source.id);
+    } else {
+      sourcesWithCurrentAnalysisAuthority.push({ source, analysisSha256 });
     }
+  }
+  if (analysisAuthorityMismatchSourceIds.length > 0) {
+    state = await store.invalidateScriptAnalysisDependantsForSources(
+      packagePath,
+      manifest.id,
+      analysisAuthorityMismatchSourceIds,
+    );
+    sourceNodes = indexDagSourceNodes(state);
+  }
+  for (const {
+    source,
+    analysisSha256,
+  } of sourcesWithCurrentAnalysisAuthority) {
+    const narration = sourceNodes.narration.get(source.id);
     if (
       narration === undefined ||
       (source.narrationOverrideSha256 === undefined &&
@@ -12372,9 +12881,46 @@ interface DagSourceNodeIndex {
   narrationLock: Map<string, DagStateNode>;
   narrationAlignment: Map<string, DagStateNode>;
   episodeFinalization: Map<string, DagStateNode>;
+  episode: {
+    baseTimeline: Map<string, DagStateNode>;
+    bgmAnalysis: Map<string, DagStateNode>;
+    roughMix: Map<string, DagStateNode>;
+    storyboard: Map<string, DagStateNode>;
+    prompt: Map<string, DagStateNode>;
+    imageGenerations: Map<string, DagStateNode[]>;
+    imageSelections: Map<string, DagStateNode[]>;
+    finalTimeline: Map<string, DagStateNode>;
+    render: Map<string, DagStateNode>;
+  };
 }
 
-function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
+function episodeTimelineLifecycleNodes(
+  index: DagSourceNodeIndex,
+  sourceId: string,
+  references: readonly ProjectManifest["episodes"][number][],
+): DagStateNode[] {
+  const nodes: DagStateNode[] = [];
+  const alignment = index.narrationAlignment.get(sourceId);
+  if (alignment !== undefined) {
+    nodes.push(alignment);
+  }
+  const finalization = index.episodeFinalization.get(sourceId);
+  if (finalization !== undefined) {
+    nodes.push(finalization);
+  }
+  for (const reference of references) {
+    const timeline = index.episode.baseTimeline.get(reference.id);
+    if (timeline !== undefined && timeline.scope.sourceId === sourceId) {
+      nodes.push(timeline);
+    }
+  }
+  return nodes;
+}
+
+function indexDagSourceNodes(
+  state: DagStateDocument,
+  onNodesIndexed?: (count: number) => void,
+): DagSourceNodeIndex {
   const index: DagSourceNodeIndex = {
     analysis: new Map(),
     characters: new Map(),
@@ -12382,31 +12928,103 @@ function indexDagSourceNodes(state: DagStateDocument): DagSourceNodeIndex {
     narrationLock: new Map(),
     narrationAlignment: new Map(),
     episodeFinalization: new Map(),
+    episode: {
+      baseTimeline: new Map(),
+      bgmAnalysis: new Map(),
+      roughMix: new Map(),
+      storyboard: new Map(),
+      prompt: new Map(),
+      imageGenerations: new Map(),
+      imageSelections: new Map(),
+      finalTimeline: new Map(),
+      render: new Map(),
+    },
   };
   for (const node of state.nodes) {
     const sourceId = node.scope.sourceId;
-    if (sourceId === undefined) {
+    if (sourceId !== undefined) {
+      const target =
+        node.type === "script.analyze"
+          ? index.analysis
+          : node.type === "characters.extract"
+            ? index.characters
+            : node.type === "narration.synthesize"
+              ? index.narration
+              : node.type === "narration.lock"
+                ? index.narrationLock
+                : node.type === "narration.align"
+                  ? index.narrationAlignment
+                  : node.type === "episodes.finalize"
+                    ? index.episodeFinalization
+                    : null;
+      if (target !== null && !target.has(sourceId)) {
+        target.set(sourceId, node);
+      }
+    }
+
+    const episodeId = node.scope.episodeId;
+    if (episodeId === undefined) {
       continue;
     }
-    const target =
-      node.type === "script.analyze"
-        ? index.analysis
-        : node.type === "characters.extract"
-          ? index.characters
-          : node.type === "narration.synthesize"
-            ? index.narration
-            : node.type === "narration.lock"
-              ? index.narrationLock
-              : node.type === "narration.align"
-                ? index.narrationAlignment
-                : node.type === "episodes.finalize"
-                  ? index.episodeFinalization
-                  : null;
-    if (target !== null && !target.has(sourceId)) {
-      target.set(sourceId, node);
+    const episodeTarget =
+      node.type === "timeline.compile_base"
+        ? index.episode.baseTimeline
+        : node.type === "bgm.select_and_analyze"
+          ? index.episode.bgmAnalysis
+          : node.type === "bgm.rough_mix"
+            ? index.episode.roughMix
+            : node.type === "storyboard.generate"
+              ? index.episode.storyboard
+              : node.type === "prompts.compile"
+                ? index.episode.prompt
+                : node.type === "timeline.compile_final"
+                  ? index.episode.finalTimeline
+                  : node.type === "video.render"
+                    ? index.episode.render
+                    : null;
+    if (episodeTarget !== null && !episodeTarget.has(episodeId)) {
+      episodeTarget.set(episodeId, node);
+    }
+    if (node.type === "images.generate") {
+      appendDagNode(index.episode.imageGenerations, episodeId, node);
+    } else if (node.type === "images.select_default") {
+      appendDagNode(index.episode.imageSelections, episodeId, node);
     }
   }
+  onNodesIndexed?.(state.nodes.length);
   return index;
+}
+
+interface DagProjectionLookupWork {
+  sourceNodeLookups: number;
+  episodeNodeLookups: number;
+}
+
+function indexedDagValue<T>(
+  index: ReadonlyMap<string, T>,
+  scopeId: string,
+  work: DagProjectionLookupWork,
+  scope: "source" | "episode",
+): T | undefined {
+  if (scope === "source") {
+    work.sourceNodeLookups += 1;
+  } else {
+    work.episodeNodeLookups += 1;
+  }
+  return index.get(scopeId);
+}
+
+function appendDagNode(
+  index: Map<string, DagStateNode[]>,
+  scopeId: string,
+  node: DagStateNode,
+): void {
+  const nodes = index.get(scopeId);
+  if (nodes === undefined) {
+    index.set(scopeId, [node]);
+    return;
+  }
+  nodes.push(node);
 }
 
 async function reconcileScriptAnalysisConfiguration(
@@ -13407,10 +14025,10 @@ function dagProblemFromAgentRun(problem: AgentRunProblem): DagStateProblem {
 }
 
 function productionStageStates(
-  state: DagStateDocument,
+  nodes: DagSourceNodeIndex,
   sources: readonly StoredSourceProjection[],
+  work: DagProjectionLookupWork,
 ): ProductionStageStates {
-  const sourceIds = new Set(sources.map((source) => source.id));
   const script = aggregateStageStates(
     sources.map((source): ProductionStageState => {
       switch (source.analysisStatus) {
@@ -13428,15 +14046,25 @@ function productionStageStates(
     }),
   );
   let voice = aggregateStageStates(
-    [...sourceIds].map((sourceId) => {
-      const lock = state.nodes.find(
-        (node) =>
-          node.type === "narration.lock" && node.scope.sourceId === sourceId,
+    sources.map(({ id: sourceId }) => {
+      const lock = indexedDagValue(
+        nodes.narrationLock,
+        sourceId,
+        work,
+        "source",
       );
       if (lock !== undefined) {
         return dagNodeStageState(lock);
       }
-      const synthesis = narrationSynthesisNode(state, sourceId);
+      const synthesis = indexedDagValue(
+        nodes.narration,
+        sourceId,
+        work,
+        "source",
+      );
+      if (synthesis === undefined) {
+        throw new Error("The Narration Synthesis DAG node is unavailable.");
+      }
       return dagNodeStageState(synthesis);
     }),
   );
@@ -13446,141 +14074,146 @@ function productionStageStates(
   return {
     "stage.script": script,
     "stage.voice": voice,
-    "stage.rhythm": rhythmStageState(state),
-    "stage.storyboard": storyboardStageState(state),
-    "stage.images": imageGenerationStageState(state),
-    "stage.final": finalStageState(state),
+    "stage.rhythm": rhythmStageState(nodes.episode, work),
+    "stage.storyboard": storyboardStageState(nodes.episode, work),
+    "stage.images": imageGenerationStageState(nodes.episode, work),
+    "stage.final": finalStageState(nodes.episode, work),
   };
 }
 
-function finalStageState(state: DagStateDocument): ProductionStageState {
-  const episodeIds = [
-    ...new Set(
-      state.nodes
-        .filter(
-          ({ type, scope }) =>
-            type === "images.select_default" && scope.episodeId !== undefined,
-        )
-        .map(({ scope }) => scope.episodeId!),
+function finalStageState(
+  nodes: DagSourceNodeIndex["episode"],
+  work: DagProjectionLookupWork,
+): ProductionStageState {
+  return aggregateStageStates(
+    [...nodes.imageSelections.entries()].map(
+      ([episodeId, selections]): ProductionStageState => {
+        if (!selections.every(({ status }) => status === "succeeded")) {
+          return aggregateStageStates(selections.map(dagNodeStageState));
+        }
+        const finalTimeline = indexedDagValue(
+          nodes.finalTimeline,
+          episodeId,
+          work,
+          "episode",
+        );
+        if (finalTimeline === undefined) return "ready";
+        if (finalTimeline.status !== "succeeded") {
+          return dagNodeStageState(finalTimeline);
+        }
+        const render = indexedDagValue(
+          nodes.render,
+          episodeId,
+          work,
+          "episode",
+        );
+        return render === undefined ? "ready" : dagNodeStageState(render);
+      },
     ),
-  ];
-  return aggregateStageStates(
-    episodeIds.map((episodeId): ProductionStageState => {
-      const selections = state.nodes.filter(
-        ({ type, scope }) =>
-          type === "images.select_default" && scope.episodeId === episodeId,
-      );
-      if (!selections.every(({ status }) => status === "succeeded")) {
-        return aggregateStageStates(selections.map(dagNodeStageState));
-      }
-      const finalTimeline = state.nodes.find(
-        ({ type, scope }) =>
-          type === "timeline.compile_final" && scope.episodeId === episodeId,
-      );
-      if (finalTimeline === undefined) return "ready";
-      if (finalTimeline.status !== "succeeded") {
-        return dagNodeStageState(finalTimeline);
-      }
-      const render = state.nodes.find(
-        ({ type, scope }) =>
-          type === "video.render" && scope.episodeId === episodeId,
-      );
-      return render === undefined ? "ready" : dagNodeStageState(render);
-    }),
   );
 }
 
-function rhythmStageState(state: DagStateDocument): ProductionStageState {
-  const timelines = state.nodes.filter(
-    (node) =>
-      node.type === "timeline.compile_base" &&
-      node.scope.episodeId !== undefined,
-  );
+function rhythmStageState(
+  nodes: DagSourceNodeIndex["episode"],
+  work: DagProjectionLookupWork,
+): ProductionStageState {
   return aggregateStageStates(
-    timelines.map((timeline): ProductionStageState => {
-      if (timeline.status !== "succeeded") {
-        return dagNodeStageState(timeline);
-      }
-      const episodeId = timeline.scope.episodeId!;
-      const analysis = state.nodes.find(
-        (node) =>
-          node.type === "bgm.select_and_analyze" &&
-          node.scope.episodeId === episodeId,
-      );
-      if (analysis === undefined) {
-        return "ready";
-      }
-      if (analysis.status !== "succeeded") {
-        return dagNodeStageState(analysis);
-      }
-      const roughMix = state.nodes.find(
-        (node) =>
-          node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
-      );
-      return roughMix === undefined ? "ready" : dagNodeStageState(roughMix);
-    }),
+    [...nodes.baseTimeline.entries()].map(
+      ([episodeId, timeline]): ProductionStageState => {
+        if (timeline.status !== "succeeded") {
+          return dagNodeStageState(timeline);
+        }
+        const analysis = indexedDagValue(
+          nodes.bgmAnalysis,
+          episodeId,
+          work,
+          "episode",
+        );
+        if (analysis === undefined) {
+          return "ready";
+        }
+        if (analysis.status !== "succeeded") {
+          return dagNodeStageState(analysis);
+        }
+        const roughMix = indexedDagValue(
+          nodes.roughMix,
+          episodeId,
+          work,
+          "episode",
+        );
+        return roughMix === undefined ? "ready" : dagNodeStageState(roughMix);
+      },
+    ),
   );
 }
 
-function storyboardStageState(state: DagStateDocument): ProductionStageState {
-  const timelines = state.nodes.filter(
-    (node) =>
-      node.type === "timeline.compile_base" &&
-      node.scope.episodeId !== undefined,
-  );
+function storyboardStageState(
+  nodes: DagSourceNodeIndex["episode"],
+  work: DagProjectionLookupWork,
+): ProductionStageState {
   return aggregateStageStates(
-    timelines.map((timeline): ProductionStageState => {
-      if (timeline.status !== "succeeded") return "notStarted";
-      const episodeId = timeline.scope.episodeId!;
-      const prompt = state.nodes.find(
-        (node) =>
-          node.type === "prompts.compile" && node.scope.episodeId === episodeId,
-      );
-      if (prompt !== undefined) return dagNodeStageState(prompt);
-      const storyboard = state.nodes.find(
-        (node) =>
-          node.type === "storyboard.generate" &&
-          node.scope.episodeId === episodeId,
-      );
-      if (storyboard !== undefined) return dagNodeStageState(storyboard);
-      return rhythmEpisodeIsComplete(state, episodeId) ? "ready" : "notStarted";
-    }),
+    [...nodes.baseTimeline.entries()].map(
+      ([episodeId, timeline]): ProductionStageState => {
+        if (timeline.status !== "succeeded") return "notStarted";
+        const prompt = indexedDagValue(
+          nodes.prompt,
+          episodeId,
+          work,
+          "episode",
+        );
+        if (prompt !== undefined) return dagNodeStageState(prompt);
+        const storyboard = indexedDagValue(
+          nodes.storyboard,
+          episodeId,
+          work,
+          "episode",
+        );
+        if (storyboard !== undefined) return dagNodeStageState(storyboard);
+        return rhythmEpisodeIsComplete(nodes, episodeId, work)
+          ? "ready"
+          : "notStarted";
+      },
+    ),
   );
 }
 
 function imageGenerationStageState(
-  state: DagStateDocument,
+  nodes: DagSourceNodeIndex["episode"],
+  work: DagProjectionLookupWork,
 ): ProductionStageState {
-  const prompts = state.nodes.filter(
-    (node) =>
-      node.type === "prompts.compile" && node.scope.episodeId !== undefined,
-  );
   return aggregateStageStates(
-    prompts.map((prompt): ProductionStageState => {
-      if (prompt.status !== "succeeded") {
-        return prompt.status === "stale" || prompt.status === "failed"
-          ? "stale"
-          : "notStarted";
-      }
-      const episodeId = prompt.scope.episodeId!;
-      const shots = state.nodes.filter(
-        (node) =>
-          node.type === "images.generate" && node.scope.episodeId === episodeId,
-      );
-      return shots.length === 0
-        ? "ready"
-        : aggregateStageStates(shots.map(dagNodeStageState));
-    }),
+    [...nodes.prompt.entries()].map(
+      ([episodeId, prompt]): ProductionStageState => {
+        if (prompt.status !== "succeeded") {
+          return prompt.status === "stale" || prompt.status === "failed"
+            ? "stale"
+            : "notStarted";
+        }
+        const shots =
+          indexedDagValue(
+            nodes.imageGenerations,
+            episodeId,
+            work,
+            "episode",
+          ) ?? [];
+        return shots.length === 0
+          ? "ready"
+          : aggregateStageStates(shots.map(dagNodeStageState));
+      },
+    ),
   );
 }
 
 function rhythmEpisodeIsComplete(
-  state: DagStateDocument,
+  nodes: DagSourceNodeIndex["episode"],
   episodeId: string,
+  work: DagProjectionLookupWork,
 ): boolean {
-  const roughMix = state.nodes.find(
-    (node) =>
-      node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
+  const roughMix = indexedDagValue(
+    nodes.roughMix,
+    episodeId,
+    work,
+    "episode",
   );
   return roughMix?.status === "succeeded";
 }
@@ -15112,7 +15745,9 @@ async function readAgentProfilesDocument(
 
 const maximumAgentProfilesBytes = 1024 * 1024;
 const maximumAgentOutputSchemaBytes = 8 * 1024 * 1024;
-const maximumProjectDocumentBytes = 16 * 1024 * 1024;
+const maximumProjectDocumentBytes = 64 * 1024 * 1024;
+const maximumEpisodeIndexArtifactConcurrency = 8;
+const maximumSourceAnalysisArtifactConcurrency = 8;
 const maximumEpisodeDocumentBytes = 1024 * 1024;
 const maximumBaseTimelineBytes = 32 * 1024 * 1024;
 const maximumSourceScriptBytes = 4 * 1024 * 1024;
@@ -15133,7 +15768,6 @@ const maximumDeliveryTextScanBytes = 64 * 1024 * 1024;
 const maximumDeliveryAgentRecordBytes = 2 * 1024 * 1024;
 const maximumDeliveryAgentEventsBytes = 8 * 1024 * 1024;
 const maximumDeliveryAgentOutputBytes = 32 * 1024 * 1024;
-const maximumDeliveryDagBytes = 4 * 1024 * 1024;
 const maximumDeliveryProductionLogBytes = 8 * 1024 * 1024;
 const maximumDeliveryChecklistBytes = 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
@@ -17381,6 +18015,63 @@ function episodeTimelineCompilationInputHashes(input: {
   };
 }
 
+function episodeTimelineCompilationDagStateFromSnapshot(input: {
+  manifest: ProjectManifest;
+  source: ProjectManifest["sources"][number];
+  verifiedMaster: NarrationMasterDocument | null;
+  nodes: readonly DagStateNode[];
+  episodesById?: ReadonlyMap<
+    string,
+    ProjectManifest["episodes"][number]
+  >;
+}): EpisodeTimelineCompilationDagState {
+  if (
+    input.verifiedMaster === null ||
+    input.source.analysisPath === undefined ||
+    input.source.narrationMasterSha256 === undefined ||
+    input.verifiedMaster.projectId !== input.manifest.id ||
+    input.verifiedMaster.sourceId !== input.source.id
+  ) {
+    return { status: null, problem: null };
+  }
+  const expectedInputHashes = episodeTimelineCompilationInputHashes({
+    sourceSha256: input.source.sha256,
+    analysisSha256: analysisContentSha256(input.source.analysisPath),
+    spokenTextSha256: input.verifiedMaster.spokenTextSha256,
+    narrationMasterSha256: input.source.narrationMasterSha256,
+  });
+  const relevant = input.nodes.filter(
+    (node) =>
+      node.scope.sourceId === input.source.id &&
+      ["narration.align", "episodes.finalize", "timeline.compile_base"].includes(
+        node.type,
+      ) &&
+      ["running", "failed"].includes(node.status) &&
+      episodeTimelineLifecycleNodeMatchesCurrentAuthority(
+        node,
+        expectedInputHashes,
+        input.source,
+        input.manifest,
+        input.episodesById,
+      ),
+  );
+  const running = relevant.find(({ status }) => status === "running");
+  if (running !== undefined) {
+    return { status: "running", problem: null };
+  }
+  const failed = relevant.find(({ status }) => status === "failed");
+  if (failed === undefined) {
+    return { status: null, problem: null };
+  }
+  return {
+    status: "failed",
+    problem: {
+      code: failed.problem?.code ?? "episode_timeline.compile_failed",
+      retryable: failed.problem?.retryable ?? true,
+    },
+  };
+}
+
 function episodeTimelineManifestAuthoritySha256(
   manifest: ProjectManifest,
   sourceId: string,
@@ -17492,6 +18183,10 @@ function episodeTimelineLifecycleNodeMatchesCurrentAuthority(
   expected: DagNarrationAlignmentInputHashes,
   source: ProjectManifest["sources"][number],
   manifest: ProjectManifest,
+  episodesById?: ReadonlyMap<
+    string,
+    ProjectManifest["episodes"][number]
+  >,
 ): boolean {
   if (node.type === "narration.align") {
     return sameEpisodeTimelineCompilationInputHashes(
@@ -17511,13 +18206,19 @@ function episodeTimelineLifecycleNodeMatchesCurrentAuthority(
     );
   }
   if (node.type === "timeline.compile_base") {
-    const episode = manifest.episodes.find(
-      (candidate) =>
-        candidate.id === node.scope.episodeId &&
-        candidate.sourceId === source.id,
-    );
+    const episode =
+      episodesById === undefined
+        ? manifest.episodes.find(
+            (candidate) =>
+              candidate.id === node.scope.episodeId &&
+              candidate.sourceId === source.id,
+          )
+        : node.scope.episodeId === undefined
+          ? undefined
+          : episodesById.get(node.scope.episodeId);
     return (
       episode !== undefined &&
+      episode.sourceId === source.id &&
       source.narrationAlignmentSha256 !== undefined &&
       node.inputHashes.episode_sha256 === episode.episodeSha256 &&
       node.inputHashes.narration_master_sha256 ===
@@ -17527,6 +18228,29 @@ function episodeTimelineLifecycleNodeMatchesCurrentAuthority(
     );
   }
   return false;
+}
+
+async function mapWithConcurrency<Value, Result>(
+  values: readonly Value[],
+  maximumConcurrency: number,
+  task: (value: Value, index: number) => Promise<Result>,
+): Promise<Result[]> {
+  const results = new Array<Result>(values.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (nextIndex < values.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await task(values[index]!, index);
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(maximumConcurrency, values.length) },
+      () => worker(),
+    ),
+  );
+  return results;
 }
 
 function episodeTimelineMatchesProjectAuthority(
@@ -18344,6 +19068,22 @@ function assertExpectedProjectRootIdentity(
     (packagePath !== expected.packagePath ||
       actual.dev.toString() !== expected.device ||
       actual.ino.toString() !== expected.inode)
+  ) {
+    throw projectRootChangedProblem();
+  }
+}
+
+function assertExpectedProjectSchemaVersion(
+  classified: ClassifiedProjectDocument,
+  expected: ProjectRuntimeIdentity | undefined,
+): void {
+  const actualSchemaVersion =
+    classified.kind === "future"
+      ? classified.header.schemaVersion
+      : classified.manifest.schemaVersion;
+  if (
+    expected !== undefined &&
+    actualSchemaVersion !== expected.schemaVersion
   ) {
     throw projectRootChangedProblem();
   }

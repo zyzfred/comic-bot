@@ -48,6 +48,16 @@ describe("Project problem copy", () => {
     );
   });
 
+  test.each(["open", "engine"] as const)(
+    "a read-only rejection in %s context uses the newer-version upgrade guidance",
+    (context) => {
+      expect(problemCopyFor("project.read_only", context)).toEqual({
+        title: "project.readOnly.title",
+        body: "project.readOnly.body",
+      });
+    },
+  );
+
   test("an exhausted restart budget explains that the Production Engine is unavailable", () => {
     const resolved = problemCopyFor(
       "engine.process_unavailable",

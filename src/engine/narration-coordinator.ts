@@ -331,6 +331,28 @@ export class NarrationCoordinator {
     }
   }
 
+  async invalidateSourceAnalyses(sourceIds: readonly string[]): Promise<void> {
+    const uniqueSourceIds = [...new Set(sourceIds)];
+    const activeOperations: Promise<void>[] = [];
+    for (const sourceId of uniqueSourceIds) {
+      this.discardingPreviews.add(sourceId);
+      const preview = this.activePreviews.get(sourceId);
+      preview?.controller.abort();
+      if (preview !== undefined) activeOperations.push(preview.promise);
+      const task = this.activeTasks.get(sourceId);
+      task?.controller.abort();
+      if (task !== undefined) activeOperations.push(task.promise);
+    }
+    try {
+      await Promise.all(activeOperations);
+    } finally {
+      for (const sourceId of uniqueSourceIds) {
+        this.previews.delete(sourceId);
+        this.discardingPreviews.delete(sourceId);
+      }
+    }
+  }
+
   async invalidatePreview(sourceId: string): Promise<void> {
     await this.cancelPreview(sourceId, true);
   }

@@ -310,6 +310,7 @@ test("the narration draft audio IPC grants an opaque playback URL without return
     sha256: "b".repeat(64)
   };
   const identity = {
+    schemaVersion: 2,
     projectId: "project_fixture",
     packagePath: "/tmp/project_fixture.staticcomic",
     device: "1",

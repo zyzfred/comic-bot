@@ -157,6 +157,140 @@ test("registerSource creates one analysis node and its direct per-Source dependa
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
 });
 
+test("registerSources registers one validated batch with one revision and one atomic write", async () => {
+  const packagePath = await createProjectPackage();
+  const timestamps = [
+    "2026-07-28T01:00:00.000Z",
+    "2026-07-28T01:01:00.000Z",
+    "2026-07-28T01:02:00.000Z",
+  ];
+  const operations: Array<[string, number]> = [];
+  const store = new DagStateStore({
+    now: () => timestamps.shift()!,
+    onOperation: (operation, count) => operations.push([operation, count]),
+  });
+  const projectId = "project_dag_fixture";
+  const sources = [
+    { sourceId: "source_bulk_a", sourceHash: "a".repeat(64) },
+    { sourceId: "source_bulk_b", sourceHash: "b".repeat(64) },
+    { sourceId: "source_bulk_c", sourceHash: "c".repeat(64) },
+  ] as const;
+  await store.create(packagePath, projectId);
+
+  const registered = await store.registerSources(
+    packagePath,
+    projectId,
+    sources,
+  );
+
+  expect(registered).toMatchObject({
+    revision: 2,
+    updatedAt: "2026-07-28T01:01:00.000Z",
+  });
+  expect(registered.nodes).toHaveLength(9);
+  expect(new Set(registered.nodes.map(({ id }) => id)).size).toBe(9);
+  for (const source of sources) {
+    expect(
+      registered.nodes.filter(({ scope }) => scope.sourceId === source.sourceId),
+    ).toMatchObject([
+      {
+        id: `node_script_analyze_${source.sourceId}`,
+        inputHashes: { source_sha256: source.sourceHash },
+      },
+      { id: `node_characters_extract_${source.sourceId}` },
+      { id: `node_narration_synthesize_${source.sourceId}` },
+    ]);
+  }
+  expect(
+    operations.filter(([operation]) => operation === "dag.write"),
+  ).toEqual([["dag.write", 1]]);
+  const statePath = join(packagePath, "dag/state.json");
+  const bytesAfterBatch = await readFile(statePath);
+
+  await expect(
+    store.registerSources(packagePath, projectId, sources),
+  ).resolves.toEqual(registered);
+  await expect(readFile(statePath)).resolves.toEqual(bytesAfterBatch);
+  expect(
+    operations.filter(([operation]) => operation === "dag.write"),
+  ).toEqual([["dag.write", 1]]);
+});
+
+test("registerSources rejects duplicate or conflicting source hashes without partially persisting the batch", async () => {
+  const packagePath = await createProjectPackage();
+  const store = new DagStateStore({
+    now: () => "2026-07-28T01:00:00.000Z",
+  });
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_bulk_existing";
+  const sourceHash = "a".repeat(64);
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  const statePath = join(packagePath, "dag/state.json");
+  const bytesBeforeFailure = await readFile(statePath);
+
+  await expect(
+    store.registerSources(packagePath, projectId, [
+      { sourceId: "source_bulk_new", sourceHash: "b".repeat(64) },
+      { sourceId, sourceHash: "c".repeat(64) },
+    ]),
+  ).rejects.toMatchObject({ code: "dag_state.conflict" });
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeFailure);
+
+  await expect(
+    store.registerSources(packagePath, projectId, [
+      { sourceId: "source_bulk_duplicate", sourceHash: "d".repeat(64) },
+      { sourceId: "source_bulk_duplicate", sourceHash: "d".repeat(64) },
+    ]),
+  ).rejects.toMatchObject({ code: "dag_state.invalid" });
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeFailure);
+
+  await expect(
+    store.registerSources(packagePath, projectId, [
+      { sourceId: "source_bulk_bad_hash", sourceHash: "not-a-sha256" },
+    ]),
+  ).rejects.toMatchObject({ code: "dag_state.invalid" });
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeFailure);
+});
+
+test("registerSources rejects an incomplete existing source node group without repairing authority implicitly", async () => {
+  const packagePath = await createProjectPackage();
+  const store = new DagStateStore({
+    now: () => "2026-07-28T01:00:00.000Z",
+  });
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_bulk_incomplete";
+  const sourceHash = "a".repeat(64);
+  const created = await store.create(packagePath, projectId);
+  const statePath = join(packagePath, "dag/state.json");
+  const incomplete = {
+    ...created,
+    nodes: [
+      {
+        id: `node_script_analyze_${sourceId}`,
+        type: "script.analyze",
+        version: 1,
+        scope: { projectId, sourceId },
+        dependencies: [],
+        status: "ready",
+        executor: "agent",
+        resourceClass: "agent",
+        inputHashes: { source_sha256: sourceHash },
+        outputs: [],
+        attempts: 0,
+        maxAttempts: 10_000,
+      },
+    ],
+  };
+  await writeFile(statePath, canonicalJson(incomplete), "utf8");
+  const bytesBeforeFailure = await readFile(statePath);
+
+  await expect(
+    store.registerSources(packagePath, projectId, [{ sourceId, sourceHash }]),
+  ).rejects.toMatchObject({ code: "dag_state.invalid" });
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeFailure);
+});
+
 test("markScriptAnalysisRunning persists one attempt without readying dependants", async () => {
   const packagePath = await createProjectPackage();
   const timestamps = [
@@ -796,7 +930,11 @@ test("invalidateScriptAnalyses validates every Source before atomically staling 
     "2026-07-28T01:04:00.000Z",
     "2026-07-28T01:05:00.000Z",
   ];
-  const store = new DagStateStore({ now: () => timestamps.shift()! });
+  const operations: Array<[string, number]> = [];
+  const store = new DagStateStore({
+    now: () => timestamps.shift()!,
+    onOperation: (operation, count) => operations.push([operation, count]),
+  });
   const projectId = "project_dag_fixture";
   const sources = [
     { sourceId: "source_batch_a", sourceHash: "a".repeat(64) },
@@ -860,6 +998,7 @@ test("invalidateScriptAnalyses validates every Source before atomically staling 
     },
   ];
   await writeFile(statePath, canonicalJson(seeded), "utf8");
+  operations.length = 0;
 
   const invalidated = await store.invalidateScriptAnalyses(
     packagePath,
@@ -867,6 +1006,13 @@ test("invalidateScriptAnalyses validates every Source before atomically staling 
     sources,
   );
 
+  expect(operations).toEqual([
+    ["dag.read", 1],
+    ["dag.node_indexed", 7],
+    ["dag.dependency_indexed", 5],
+    ["dag.source_lookup", 2],
+    ["dag.write", 1],
+  ]);
   expect(invalidated.revision).toBe(6);
   expect(invalidated.updatedAt).toBe("2026-07-28T01:05:00.000Z");
   expect(invalidated.nodes).toHaveLength(7);
@@ -902,6 +1048,9 @@ test("invalidateScriptAnalyses validates every Source before atomically staling 
     store.invalidateScriptAnalyses(packagePath, projectId, sources),
   ).resolves.toEqual(invalidated);
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
+  expect(operations.filter(([operation]) => operation === "dag.write")).toEqual(
+    [["dag.write", 1]],
+  );
 });
 
 test("invalidateScriptAnalyses writes nothing when any Source hash conflicts", async () => {
@@ -1325,7 +1474,7 @@ test("inspect rejects an oversized state before JSON parsing", async () => {
   });
   await store.create(packagePath, "project_dag_fixture");
   const statePath = join(packagePath, "dag/state.json");
-  await writeFile(statePath, Buffer.alloc(4 * 1024 * 1024 + 1, 0x20));
+  await writeFile(statePath, Buffer.alloc(64 * 1024 * 1024 + 1, 0x20));
 
   await expect(
     store.inspect(packagePath, "project_dag_fixture"),

@@ -60,6 +60,7 @@ export interface BatchAgentResolveRequest {
 }
 
 export interface BatchAgentProjectIdentity {
+  schemaVersion: number;
   projectId: string;
   packagePath: string;
   device: string;

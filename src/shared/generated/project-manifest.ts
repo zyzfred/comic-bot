@@ -5,11 +5,15 @@
  * and run json-schema-to-typescript to regenerate this file.
  */
 
+export type StaticComicProject = ProjectShape & {
+  schemaVersion: 2;
+  [k: string]: unknown;
+};
 export type Sha256 = string;
 export type AgentProfileId = string;
 
-export interface StaticComicProject {
-  schemaVersion: 1;
+export interface ProjectShape {
+  schemaVersion: number;
   id: string;
   title: string;
   createdAt: string;
@@ -57,7 +61,7 @@ export interface StaticComicProject {
     maxAttemptsPerShot?: number;
   };
   /**
-   * @maxItems 128
+   * @maxItems 10000
    */
   sources: SourceRef[];
   episodes: EpisodeRef[];

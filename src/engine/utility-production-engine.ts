@@ -31,6 +31,7 @@ import {
   type CharacterDesignsSnapshot,
   type CharacterIdentityInvalidationImpact,
 } from "../shared/character-design-contract";
+import { isProjectId } from "../shared/project-id";
 import {
   assertValidEpisodeRenderMediaReference,
   assertValidEpisodeRenderSnapshot,
@@ -58,7 +59,10 @@ import type {
   ProjectSnapshot,
   QueryResult,
 } from "./production-engine";
-import { ProductionProblem } from "./production-engine";
+import {
+  ProductionProblem,
+  supportedProjectSchemaVersion,
+} from "./production-engine";
 import {
   assertValidDeliverySecretScanFiles,
   DeliverySecretScanProblem,
@@ -93,7 +97,7 @@ const stagedBrowserImageCandidateTtlMs = 10 * 60 * 1_000;
 const maximumBrowserImageCandidates = 4;
 const maximumBrowserImageReferences = 16;
 const maximumBrowserImageCandidateBytes = 32 * 1024 * 1024;
-const maximumProjectDocumentBytes = 2 * 1024 * 1024;
+const maximumProjectDocumentBytes = 64 * 1024 * 1024;
 
 type PendingRequest = {
   timeout: ReturnType<typeof setTimeout> | null;
@@ -383,6 +387,14 @@ export class UtilityProductionEngine implements ProductionEngine {
     command: C,
   ): Promise<CommandReceipt<C>> {
     if (
+      this.recoveryProjectIdentity !== null &&
+      this.recoveryProjectIdentity.schemaVersion !==
+        supportedProjectSchemaVersion &&
+      command.type !== "project.close"
+    ) {
+      throw readOnlyProjectProblem();
+    }
+    if (
       command.type === "episode.images.selection.set" &&
       !isCandidateSelectionCommand(command)
     ) {
@@ -440,10 +452,13 @@ export class UtilityProductionEngine implements ProductionEngine {
             "The Production Engine returned an invalid Project identity.",
           );
         }
+        if (identity.schemaVersion !== supportedProjectSchemaVersion) {
+          this.resetEventReplayForReadOnlyCompatibility();
+        }
         this.recoveryProjectIdentity = identity;
         this.completeProjectAuthorization(
           authorization.current?.child ?? null,
-          true,
+          identity.schemaVersion === supportedProjectSchemaVersion,
         );
       } catch (error) {
         this.recoveryProjectIdentity = null;
@@ -468,6 +483,15 @@ export class UtilityProductionEngine implements ProductionEngine {
   }
 
   async inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>> {
+    if (
+      this.recoveryProjectIdentity !== null &&
+      this.recoveryProjectIdentity.schemaVersion !==
+        supportedProjectSchemaVersion &&
+      query.type !== "project.snapshot" &&
+      query.type !== "project.runtime_identity"
+    ) {
+      throw readOnlyProjectProblem();
+    }
     if (
       query.type === "episode.candidate_image_media" &&
       !isCandidateImageMediaQuery(query)
@@ -1046,6 +1070,8 @@ export class UtilityProductionEngine implements ProductionEngine {
   ): void {
     if (
       this.recoveryProjectIdentity === null ||
+      this.recoveryProjectIdentity.schemaVersion !==
+        supportedProjectSchemaVersion ||
       request.payload.projectPath !==
         this.recoveryProjectIdentity.packagePath ||
       !sameProjectRuntimeIdentity(
@@ -1768,8 +1794,17 @@ export class UtilityProductionEngine implements ProductionEngine {
       return pending.promise;
     }
     return Promise.resolve(
-      this.child === child && this.recoveryProjectIdentity !== null,
+      this.child === child &&
+        this.recoveryProjectIdentity?.schemaVersion ===
+          supportedProjectSchemaVersion,
     );
+  }
+
+  private resetEventReplayForReadOnlyCompatibility(): void {
+    for (const subscription of this.subscriptions.values()) {
+      subscription.lastCursor = undefined;
+      subscription.buffer.discardBufferedValues();
+    }
   }
 
   private scheduleRestart(): void {
@@ -1916,9 +1951,12 @@ function isProjectRuntimeIdentity(
   return (
     typeof value === "object" &&
     value !== null &&
+    "schemaVersion" in value &&
+    typeof value.schemaVersion === "number" &&
+    Number.isSafeInteger(value.schemaVersion) &&
+    value.schemaVersion >= 1 &&
     "projectId" in value &&
-    typeof value.projectId === "string" &&
-    /^project_[A-Za-z0-9_-]{1,153}$/u.test(value.projectId) &&
+    isProjectId(value.projectId) &&
     "packagePath" in value &&
     typeof value.packagePath === "string" &&
     value.packagePath.length <= 4_096 &&
@@ -1937,10 +1975,19 @@ function sameProjectRuntimeIdentity(
   actual: ProjectRuntimeIdentity,
 ): boolean {
   return (
+    actual.schemaVersion === expected.schemaVersion &&
     actual.projectId === expected.projectId &&
     actual.packagePath === expected.packagePath &&
     actual.device === expected.device &&
     actual.inode === expected.inode
+  );
+}
+
+function readOnlyProjectProblem(): ProductionProblem {
+  return new ProductionProblem(
+    "project.read_only",
+    "The Project was created by a newer application version and is read-only.",
+    { retryable: false },
   );
 }
 
@@ -1988,6 +2035,10 @@ class EventBuffer<T> implements AsyncIterableIterator<T> {
     } else {
       waiter.resolve({ done: false, value });
     }
+  }
+
+  discardBufferedValues(): void {
+    this.values.splice(0);
   }
 
   end(): void {

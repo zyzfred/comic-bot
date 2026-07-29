@@ -181,6 +181,20 @@ Project creation asks for:
 - Primary Aspect Ratio: `竖屏 9:16` or `横屏 16:9`;
 - note below ratio: `创建后不可更改`.
 
+### Newer Project compatibility
+
+When a selected Project has a format newer than this app supports, replace the entire production workspace with one calm, non-editable compatibility screen. Do not mount the production rail, Episode list, Agent console, recovery UI, or any provider action. Opening and closing this screen must not modify the Project.
+
+- Badge: `只读兼容`
+- Eyebrow: `项目格式较新`
+- Title: `项目来自较新版本`
+- Body: `当前版本会以只读方式打开，不会修改项目内容。请更新“静态漫工作台”后继续编辑。`
+- Version label: `格式兼容`
+- Version value: `项目格式 {version} · 当前支持 {supportedVersion}`
+- Only action: `打开其他项目…`
+
+Show the Project name and canonical package path as read-only metadata. The page may expose no retry, save, run, browser, or export action; attempting a mutation through another desktop surface still maps stable `project.read_only` to the same upgrade guidance rather than displaying a raw exception.
+
 ### Project overview
 
 Show:

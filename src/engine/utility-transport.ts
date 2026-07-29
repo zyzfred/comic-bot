@@ -15,7 +15,7 @@ import type {
 } from "../images/browser-image-generator";
 import type { DeliverySecretScanFileDescriptor } from "../shared/delivery-secret-scan";
 
-export const productionUtilityProtocolVersion = 17 as const;
+export const productionUtilityProtocolVersion = 18 as const;
 
 export type ProductionUtilityRequestBody =
   | {

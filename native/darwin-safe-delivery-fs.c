@@ -27,7 +27,8 @@ enum problem_kind {
   PROBLEM_CONTENT = 4,
   PROBLEM_DESTINATION = 5,
   PROBLEM_RESOURCE = 6,
-  PROBLEM_CONFLICT = 7
+  PROBLEM_CONFLICT = 7,
+  PROBLEM_RECOVERY = 8
 };
 
 struct file_snapshot {
@@ -38,6 +39,24 @@ struct file_snapshot {
   struct timespec changed_at;
   nlink_t links;
 };
+
+struct project_migration_identity {
+  uint64_t device;
+  uint64_t inode;
+  uint64_t bytes;
+  const char *sha256;
+};
+
+struct project_migration_commit_record {
+  char previous_sha256[65];
+  char published_sha256[65];
+  char backup_name[128];
+  char stage_name[128];
+  char rollback_name[128];
+};
+
+static const uint64_t maximum_project_migration_bytes =
+    64ULL * 1024ULL * 1024ULL;
 
 static int fail(enum problem_kind problem) {
   const char *label = "destination";
@@ -57,6 +76,9 @@ static int fail(enum problem_kind problem) {
     case PROBLEM_CONFLICT:
       label = "conflict";
       break;
+    case PROBLEM_RECOVERY:
+      label = "recovery";
+      break;
     case PROBLEM_DESTINATION:
       break;
   }
@@ -72,6 +94,14 @@ static bool parse_u64(const char *text, uint64_t *value) {
   if (errno != 0 || end == text || *end != '\0') return false;
   *value = (uint64_t)parsed;
   return true;
+}
+
+static bool parse_decimal_u64(const char *text, uint64_t *value) {
+  if (text == NULL || *text == '\0') return false;
+  for (const char *cursor = text; *cursor != '\0'; cursor += 1) {
+    if (*cursor < '0' || *cursor > '9') return false;
+  }
+  return parse_u64(text, value);
 }
 
 static bool is_hex_lower(char value) {
@@ -146,6 +176,72 @@ static bool valid_retained_name(const char *value) {
       value + sizeof(retained_prefix) - 1);
   return written > 0 && (size_t)written < sizeof(stage_name) &&
          valid_stage_name(stage_name);
+}
+
+static bool valid_uuid_v4(const char *value) {
+  if (value == NULL || strlen(value) != 36 || value[8] != '-' ||
+      value[13] != '-' || value[18] != '-' || value[23] != '-' ||
+      value[14] != '4' || strchr("89ab", value[19]) == NULL) {
+    return false;
+  }
+  for (size_t index = 0; index < 36; index += 1) {
+    if (index == 8 || index == 13 || index == 18 || index == 23) continue;
+    if (!is_hex_lower(value[index])) return false;
+  }
+  return true;
+}
+
+static bool valid_project_backup_name(const char *value) {
+  static const char prefix[] = "project.json.backup-v1-";
+  return value != NULL &&
+         strncmp(value, prefix, sizeof(prefix) - 1) == 0 &&
+         valid_sha256(value + sizeof(prefix) - 1);
+}
+
+static bool valid_project_stage_name(const char *value) {
+  static const char prefix[] = ".project.json.migration-v1-v2-";
+  return value != NULL &&
+         strncmp(value, prefix, sizeof(prefix) - 1) == 0 &&
+         valid_uuid_v4(value + sizeof(prefix) - 1);
+}
+
+static bool valid_project_rollback_name(const char *value) {
+  static const char prefix[] = ".project.json.migration-v1-v2-rollback-";
+  return value != NULL &&
+         strncmp(value, prefix, sizeof(prefix) - 1) == 0 &&
+         valid_uuid_v4(value + sizeof(prefix) - 1);
+}
+
+static bool valid_project_committed_name(const char *value) {
+  static const char prefix[] = ".project.json.migration-v1-v2-committed-";
+  return value != NULL &&
+         strncmp(value, prefix, sizeof(prefix) - 1) == 0 &&
+         valid_uuid_v4(value + sizeof(prefix) - 1);
+}
+
+static bool valid_project_migration_name(const char *value) {
+  return valid_project_backup_name(value) || valid_project_stage_name(value) ||
+         valid_project_rollback_name(value) ||
+         valid_project_committed_name(value);
+}
+
+static bool reserved_project_migration_evidence_name(const char *value) {
+  static const char prefix[] = ".project.json.migration-v1-v2-";
+  return value != NULL && strncmp(value, prefix, sizeof(prefix) - 1) == 0;
+}
+
+static bool parse_project_migration_identity(
+    char **argv, int offset, struct project_migration_identity *identity) {
+  if (!parse_decimal_u64(argv[offset], &identity->device) ||
+      !parse_decimal_u64(argv[offset + 1], &identity->inode) ||
+      !parse_decimal_u64(argv[offset + 2], &identity->bytes) ||
+      identity->inode == 0 ||
+      identity->bytes > maximum_project_migration_bytes ||
+      !valid_sha256(argv[offset + 3])) {
+    return false;
+  }
+  identity->sha256 = argv[offset + 3];
+  return true;
 }
 
 static bool directory_fd_is_valid(int descriptor, dev_t *device) {
@@ -372,6 +468,1039 @@ static int copy_stream(int source_fd, int destination_fd,
   if (total != expected_bytes || strcmp(hex, expected_sha256) != 0) {
     return PROBLEM_CONTENT;
   }
+  return 0;
+}
+
+static ssize_t read_retry(int descriptor, void *buffer, size_t length) {
+  for (;;) {
+    const ssize_t count = read(descriptor, buffer, length);
+    if (count < 0 && errno == EINTR) continue;
+    return count;
+  }
+}
+
+static int verify_project_migration_fd(
+    int descriptor, dev_t root_device,
+    const struct project_migration_identity *expected,
+    struct file_snapshot *verified_snapshot) {
+  struct stat before;
+  if (fstat(descriptor, &before) != 0 || !S_ISREG(before.st_mode) ||
+      before.st_nlink != 1 || before.st_dev != root_device ||
+      before.st_size < 0 || (uint64_t)before.st_dev != expected->device ||
+      (uint64_t)before.st_ino != expected->inode ||
+      (uint64_t)before.st_size != expected->bytes) {
+    return PROBLEM_CONFLICT;
+  }
+  const struct file_snapshot before_snapshot = snapshot(&before);
+  if (lseek(descriptor, 0, SEEK_SET) < 0) return PROBLEM_DESTINATION;
+
+  unsigned char buffer[1024 * 1024];
+  uint64_t total = 0;
+  CC_SHA256_CTX digest;
+  (void)CC_SHA256_Init(&digest);
+  while (total < expected->bytes) {
+    const uint64_t remaining = expected->bytes - total;
+    const size_t requested =
+        remaining < sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
+    const ssize_t count = read_retry(descriptor, buffer, requested);
+    if (count <= 0) return PROBLEM_CONTENT;
+    total += (uint64_t)count;
+    (void)CC_SHA256_Update(&digest, buffer, (CC_LONG)count);
+  }
+  unsigned char extra;
+  if (read_retry(descriptor, &extra, 1) != 0) return PROBLEM_CONTENT;
+
+  unsigned char digest_bytes[CC_SHA256_DIGEST_LENGTH];
+  char digest_text[65];
+  (void)CC_SHA256_Final(digest_bytes, &digest);
+  digest_hex(digest_bytes, digest_text);
+  if (total != expected->bytes || strcmp(digest_text, expected->sha256) != 0) {
+    return PROBLEM_CONTENT;
+  }
+
+  struct stat after;
+  if (fstat(descriptor, &after) != 0 ||
+      !matches_snapshot(&after, &before_snapshot)) {
+    return PROBLEM_CONFLICT;
+  }
+  if (lseek(descriptor, 0, SEEK_SET) < 0) return PROBLEM_DESTINATION;
+  if (verified_snapshot != NULL) *verified_snapshot = before_snapshot;
+  return 0;
+}
+
+static int open_verified_project_migration_file(
+    int root_fd, dev_t root_device, const char *name,
+    const struct project_migration_identity *expected, int *descriptor) {
+  int candidate = openat(root_fd, name,
+                         O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (candidate < 0) return PROBLEM_CONFLICT;
+  struct file_snapshot verified;
+  int outcome = verify_project_migration_fd(candidate, root_device, expected,
+                                             &verified);
+  struct stat named;
+  if (outcome == 0 &&
+      (fstatat(root_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+       !matches_snapshot(&named, &verified))) {
+    outcome = PROBLEM_CONFLICT;
+  }
+  if (outcome != 0) {
+    (void)close(candidate);
+    return outcome;
+  }
+  *descriptor = candidate;
+  return 0;
+}
+
+static int verify_held_project_migration_name(
+    int root_fd, dev_t root_device, const char *name, int descriptor,
+    const struct project_migration_identity *expected) {
+  struct file_snapshot verified;
+  int outcome = verify_project_migration_fd(descriptor, root_device, expected,
+                                             &verified);
+  struct stat named;
+  if (outcome == 0 &&
+      (fstatat(root_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+       !matches_snapshot(&named, &verified))) {
+    outcome = PROBLEM_CONFLICT;
+  }
+  return outcome;
+}
+
+static int compare_project_migration_stream(
+    int input_fd, int existing_fd, uint64_t expected_bytes,
+    const char *expected_sha256) {
+  if (lseek(existing_fd, 0, SEEK_SET) < 0) return PROBLEM_DESTINATION;
+  unsigned char input_buffer[1024 * 1024];
+  unsigned char existing_buffer[1024 * 1024];
+  uint64_t total = 0;
+  CC_SHA256_CTX digest;
+  (void)CC_SHA256_Init(&digest);
+  while (total < expected_bytes) {
+    const uint64_t remaining = expected_bytes - total;
+    const size_t requested = remaining < sizeof(input_buffer)
+                                 ? (size_t)remaining
+                                 : sizeof(input_buffer);
+    const ssize_t input_count = read_retry(input_fd, input_buffer, requested);
+    if (input_count <= 0) return PROBLEM_CONTENT;
+    size_t existing_total = 0;
+    while (existing_total < (size_t)input_count) {
+      const ssize_t existing_count =
+          read_retry(existing_fd, existing_buffer + existing_total,
+                     (size_t)input_count - existing_total);
+      if (existing_count <= 0) return PROBLEM_CONTENT;
+      existing_total += (size_t)existing_count;
+    }
+    if (memcmp(input_buffer, existing_buffer, (size_t)input_count) != 0) {
+      return PROBLEM_CONTENT;
+    }
+    (void)CC_SHA256_Update(&digest, input_buffer, (CC_LONG)input_count);
+    total += (uint64_t)input_count;
+  }
+  unsigned char input_extra;
+  unsigned char existing_extra;
+  if (read_retry(input_fd, &input_extra, 1) != 0 ||
+      read_retry(existing_fd, &existing_extra, 1) != 0) {
+    return PROBLEM_CONTENT;
+  }
+  unsigned char digest_bytes[CC_SHA256_DIGEST_LENGTH];
+  char digest_text[65];
+  (void)CC_SHA256_Final(digest_bytes, &digest);
+  digest_hex(digest_bytes, digest_text);
+  return total == expected_bytes && strcmp(digest_text, expected_sha256) == 0
+             ? 0
+             : PROBLEM_CONTENT;
+}
+
+static int verify_existing_project_migration_backup(
+    int root_fd, dev_t root_device, const char *name, int existing_fd,
+    int comparison_fd, bool comparison_is_seekable, uint64_t expected_bytes,
+    const char *expected_sha256,
+    struct project_migration_identity *identity) {
+  struct stat before;
+  if (fstat(existing_fd, &before) != 0 || !S_ISREG(before.st_mode) ||
+      before.st_nlink != 1 || before.st_dev != root_device ||
+      before.st_size < 0 || (uint64_t)before.st_size != expected_bytes) {
+    return PROBLEM_CONFLICT;
+  }
+  if (comparison_is_seekable && lseek(comparison_fd, 0, SEEK_SET) < 0) {
+    return PROBLEM_SOURCE;
+  }
+  const struct file_snapshot before_snapshot = snapshot(&before);
+  int outcome = compare_project_migration_stream(
+      comparison_fd, existing_fd, expected_bytes, expected_sha256);
+  struct stat after;
+  if (outcome == 0 &&
+      (fstat(existing_fd, &after) != 0 ||
+       !matches_snapshot(&after, &before_snapshot))) {
+    outcome = PROBLEM_CONFLICT;
+  }
+  identity->device = (uint64_t)before.st_dev;
+  identity->inode = (uint64_t)before.st_ino;
+  identity->bytes = expected_bytes;
+  identity->sha256 = expected_sha256;
+  if (outcome == 0 && fsync(existing_fd) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        root_fd, root_device, name, existing_fd, identity);
+  }
+  if (outcome == 0 && fsync(root_fd) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  return outcome;
+}
+
+static void print_project_migration_identity(
+    const struct project_migration_identity *identity) {
+  (void)printf("%llu %llu %llu %s\n",
+               (unsigned long long)identity->device,
+               (unsigned long long)identity->inode,
+               (unsigned long long)identity->bytes, identity->sha256);
+}
+
+static int create_project_migration_copy(
+    int root_fd, dev_t root_device, const char *name, int source_fd,
+    const struct project_migration_identity *source_identity,
+    struct project_migration_identity *created_identity, int *created_fd) {
+  int destination = openat(root_fd, name,
+                           O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                           0600);
+  if (destination < 0) {
+    return errno == EEXIST ? PROBLEM_CONFLICT : PROBLEM_DESTINATION;
+  }
+  struct stat created_before;
+  if (fstat(destination, &created_before) != 0 ||
+      !S_ISREG(created_before.st_mode) || created_before.st_nlink != 1 ||
+      created_before.st_dev != root_device) {
+    (void)fsync(root_fd);
+    (void)close(destination);
+    return PROBLEM_DESTINATION;
+  }
+  created_identity->device = (uint64_t)created_before.st_dev;
+  created_identity->inode = (uint64_t)created_before.st_ino;
+  created_identity->bytes = source_identity->bytes;
+  created_identity->sha256 = source_identity->sha256;
+
+  int outcome = lseek(source_fd, 0, SEEK_SET) < 0
+                    ? PROBLEM_SOURCE
+                    : copy_stream(source_fd, destination, source_identity->bytes,
+                                  source_identity->sha256);
+  if (outcome == 0 && fsync(destination) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_project_migration_fd(destination, root_device,
+                                          created_identity, NULL);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        root_fd, root_device, name, destination, created_identity);
+  }
+  if (outcome != 0) {
+    (void)fsync(root_fd);
+    (void)close(destination);
+    return outcome;
+  }
+  *created_fd = destination;
+  return 0;
+}
+
+static int create_project_migration_commit_marker(
+    int root_fd, dev_t root_device, const char *name,
+    const char *previous_sha256, const char *published_sha256,
+    const char *backup_name, const char *stage_name, const char *rollback_name,
+    struct project_migration_identity *identity, char identity_sha256[65],
+    int *created_fd) {
+  char contents[512];
+  const int contents_length = snprintf(
+      contents, sizeof(contents), "v1-v2 %s %s %s %s %s\n", previous_sha256,
+      published_sha256, backup_name, stage_name, rollback_name);
+  if (contents_length <= 0 || (size_t)contents_length >= sizeof(contents)) {
+    return PROBLEM_REQUEST;
+  }
+  int descriptor = openat(root_fd, name,
+                          O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                          0600);
+  if (descriptor < 0) {
+    return errno == EEXIST ? PROBLEM_RECOVERY : PROBLEM_DESTINATION;
+  }
+  struct stat metadata;
+  if (fstat(descriptor, &metadata) != 0 || !S_ISREG(metadata.st_mode) ||
+      metadata.st_nlink != 1 || metadata.st_dev != root_device ||
+      metadata.st_size != 0) {
+    (void)fsync(root_fd);
+    (void)close(descriptor);
+    return PROBLEM_RECOVERY;
+  }
+  identity->device = (uint64_t)metadata.st_dev;
+  identity->inode = (uint64_t)metadata.st_ino;
+  identity->bytes = (uint64_t)contents_length;
+  unsigned char digest_bytes[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256_CTX digest;
+  (void)CC_SHA256_Init(&digest);
+  (void)CC_SHA256_Update(&digest, contents, (CC_LONG)contents_length);
+  (void)CC_SHA256_Final(digest_bytes, &digest);
+  digest_hex(digest_bytes, identity_sha256);
+  identity->sha256 = identity_sha256;
+  size_t offset = 0;
+  int outcome = 0;
+  while (offset < (size_t)contents_length) {
+    const ssize_t written = write(descriptor, contents + offset,
+                                  (size_t)contents_length - offset);
+    if (written < 0 && errno == EINTR) continue;
+    if (written <= 0) {
+      outcome = PROBLEM_DESTINATION;
+      break;
+    }
+    offset += (size_t)written;
+  }
+  if (outcome == 0 && fsync(descriptor) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        root_fd, root_device, name, descriptor, identity);
+  }
+  if (outcome == 0 && fsync(root_fd) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome != 0) {
+    (void)close(descriptor);
+    return PROBLEM_RECOVERY;
+  }
+  *created_fd = descriptor;
+  return 0;
+}
+
+static int command_project_migration_write(int argc, char **argv) {
+  uint64_t expected_bytes;
+  const bool allow_existing = argc == 8 && strcmp(argv[5], "1") == 0;
+  const bool inject_backup_publication_race =
+      argc == 8 && strcmp(argv[7], "1") == 0;
+  if (argc != 8 ||
+      !(valid_project_backup_name(argv[2]) ||
+        valid_project_stage_name(argv[2]) ||
+        valid_project_rollback_name(argv[2])) ||
+      !parse_decimal_u64(argv[3], &expected_bytes) ||
+      expected_bytes > maximum_project_migration_bytes ||
+      !valid_sha256(argv[4]) ||
+      !(allow_existing || strcmp(argv[5], "0") == 0) ||
+      (allow_existing && !valid_project_backup_name(argv[2])) ||
+      (!allow_existing && valid_project_backup_name(argv[2])) ||
+      (allow_existing && !valid_project_rollback_name(argv[6])) ||
+      (!allow_existing && strcmp(argv[6], "-") != 0) ||
+      !(strcmp(argv[7], "0") == 0 || strcmp(argv[7], "1") == 0) ||
+      (inject_backup_publication_race && !allow_existing) ||
+      (valid_project_backup_name(argv[2]) &&
+       strcmp(argv[2] + strlen("project.json.backup-v1-"), argv[4]) != 0)) {
+    return fail(PROBLEM_REQUEST);
+  }
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device)) {
+    return fail(PROBLEM_DESTINATION);
+  }
+
+  if (allow_existing) {
+    int existing = openat(3, argv[2],
+                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (existing >= 0) {
+      struct project_migration_identity existing_identity = {0};
+      const int existing_outcome = verify_existing_project_migration_backup(
+          3, root_device, argv[2], existing, STDIN_FILENO, false,
+          expected_bytes, argv[4], &existing_identity);
+      (void)close(existing);
+      if (existing_outcome != 0) {
+        return fail((enum problem_kind)existing_outcome);
+      }
+      print_project_migration_identity(&existing_identity);
+      return 0;
+    }
+    if (errno != ENOENT) return fail(PROBLEM_CONFLICT);
+  }
+
+  const char *destination_name = allow_existing ? argv[6] : argv[2];
+  int destination = openat(3, destination_name,
+                           O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                           0600);
+  if (destination < 0) {
+    return fail(PROBLEM_RECOVERY);
+  }
+
+  struct stat created;
+  if (fstat(destination, &created) != 0 || !S_ISREG(created.st_mode) ||
+      created.st_nlink != 1 || created.st_dev != root_device) {
+    (void)fsync(3);
+    (void)close(destination);
+    return fail(PROBLEM_RECOVERY);
+  }
+  struct project_migration_identity identity = {
+      .device = (uint64_t)created.st_dev,
+      .inode = (uint64_t)created.st_ino,
+      .bytes = expected_bytes,
+      .sha256 = argv[4],
+  };
+  int outcome = copy_stream(STDIN_FILENO, destination, expected_bytes, argv[4]);
+  if (outcome == 0 && fsync(destination) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_project_migration_fd(destination, root_device, &identity,
+                                          NULL);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, destination_name, destination, &identity);
+  }
+  if (outcome == 0 && fsync(3) != 0) outcome = PROBLEM_DESTINATION;
+  if (outcome != 0) {
+    (void)fsync(3);
+    (void)close(destination);
+    return fail(PROBLEM_RECOVERY);
+  }
+  if (allow_existing) {
+    if (inject_backup_publication_race) {
+      struct project_migration_identity raced_identity = {0};
+      int raced_fd = -1;
+      outcome = create_project_migration_copy(
+          3, root_device, argv[2], destination, &identity, &raced_identity,
+          &raced_fd);
+      if (outcome == 0 && fsync(3) != 0) {
+        outcome = PROBLEM_DESTINATION;
+      }
+      if (raced_fd >= 0) (void)close(raced_fd);
+      if (outcome != 0) {
+        (void)fsync(3);
+        (void)close(destination);
+        return fail(PROBLEM_RECOVERY);
+      }
+    }
+    if (renameatx_np(3, destination_name, 3, argv[2], RENAME_EXCL) == 0) {
+      outcome = verify_held_project_migration_name(
+          3, root_device, argv[2], destination, &identity);
+      if (outcome == 0 && fsync(3) != 0) outcome = PROBLEM_DESTINATION;
+      if (outcome != 0) {
+        (void)close(destination);
+        return fail((enum problem_kind)outcome);
+      }
+    } else if (errno == EEXIST) {
+      int existing = openat(3, argv[2],
+                            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+      struct project_migration_identity existing_identity = {0};
+      outcome =
+          existing < 0
+              ? PROBLEM_CONFLICT
+              : verify_existing_project_migration_backup(
+                    3, root_device, argv[2], existing, destination, true,
+                    expected_bytes, argv[4], &existing_identity);
+      if (existing >= 0) (void)close(existing);
+      (void)fsync(3);
+      (void)close(destination);
+      return fail(PROBLEM_RECOVERY);
+    } else {
+      (void)fsync(3);
+      (void)close(destination);
+      return fail(PROBLEM_RECOVERY);
+    }
+  }
+
+  print_project_migration_identity(&identity);
+  (void)close(destination);
+  return 0;
+}
+
+static int open_project_migration_scan_directory(int root_fd,
+                                                 dev_t root_device,
+                                                 DIR **directory) {
+  int scan_fd = openat(root_fd, ".",
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  struct stat root_metadata;
+  struct stat scan_metadata;
+  if (scan_fd < 0 || fstat(root_fd, &root_metadata) != 0 ||
+      fstat(scan_fd, &scan_metadata) != 0 ||
+      !S_ISDIR(scan_metadata.st_mode) ||
+      scan_metadata.st_dev != root_device ||
+      scan_metadata.st_dev != root_metadata.st_dev ||
+      scan_metadata.st_ino != root_metadata.st_ino) {
+    if (scan_fd >= 0) (void)close(scan_fd);
+    return PROBLEM_DESTINATION;
+  }
+  *directory = fdopendir(scan_fd);
+  if (*directory == NULL) {
+    (void)close(scan_fd);
+    return PROBLEM_DESTINATION;
+  }
+  return 0;
+}
+
+static int command_project_migration_assert_no_evidence(int argc,
+                                                        char **argv) {
+  (void)argv;
+  if (argc != 2) return fail(PROBLEM_REQUEST);
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device)) {
+    return fail(PROBLEM_DESTINATION);
+  }
+  DIR *directory = NULL;
+  int outcome =
+      open_project_migration_scan_directory(3, root_device, &directory);
+  if (outcome != 0) return fail((enum problem_kind)outcome);
+  static const size_t maximum_entries = 4096;
+  size_t entries = 0;
+  errno = 0;
+  for (;;) {
+    struct dirent *entry = readdir(directory);
+    if (entry == NULL) break;
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+      continue;
+    }
+    entries += 1;
+    if (entries > maximum_entries) {
+      outcome = PROBLEM_RESOURCE;
+      break;
+    }
+    if (reserved_project_migration_evidence_name(entry->d_name)) {
+      outcome = PROBLEM_RECOVERY;
+      break;
+    }
+  }
+  if (outcome == 0 && errno != 0) outcome = PROBLEM_DESTINATION;
+  if (closedir(directory) != 0 && outcome == 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  return outcome == 0 ? 0 : fail((enum problem_kind)outcome);
+}
+
+static int open_project_migration_file_with_sha256(
+    int root_fd, dev_t root_device, const char *name,
+    const char *expected_sha256, struct project_migration_identity *identity,
+    int *descriptor) {
+  int candidate = openat(root_fd, name,
+                         O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  struct stat metadata;
+  if (candidate < 0 || fstat(candidate, &metadata) != 0 ||
+      !S_ISREG(metadata.st_mode) || metadata.st_nlink != 1 ||
+      metadata.st_dev != root_device || metadata.st_size < 0 ||
+      (uint64_t)metadata.st_size > maximum_project_migration_bytes) {
+    if (candidate >= 0) (void)close(candidate);
+    return PROBLEM_RECOVERY;
+  }
+  identity->device = (uint64_t)metadata.st_dev;
+  identity->inode = (uint64_t)metadata.st_ino;
+  identity->bytes = (uint64_t)metadata.st_size;
+  identity->sha256 = expected_sha256;
+  int outcome = verify_held_project_migration_name(
+      root_fd, root_device, name, candidate, identity);
+  if (outcome != 0) {
+    (void)close(candidate);
+    return PROBLEM_RECOVERY;
+  }
+  *descriptor = candidate;
+  return 0;
+}
+
+static int read_project_migration_commit_record(
+    int root_fd, dev_t root_device, const char *name,
+    struct project_migration_commit_record *record,
+    struct project_migration_identity *identity, char identity_sha256[65],
+    int *descriptor) {
+  int candidate = openat(root_fd, name,
+                         O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  struct stat before;
+  if (candidate < 0 || fstat(candidate, &before) != 0 ||
+      !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
+      before.st_dev != root_device || before.st_size <= 0 ||
+      before.st_size >= 512) {
+    if (candidate >= 0) (void)close(candidate);
+    return PROBLEM_RECOVERY;
+  }
+  const struct file_snapshot before_snapshot = snapshot(&before);
+  char contents[512];
+  size_t total = 0;
+  while (total < (size_t)before.st_size) {
+    const ssize_t count = read_retry(candidate, contents + total,
+                                     (size_t)before.st_size - total);
+    if (count <= 0) {
+      (void)close(candidate);
+      return PROBLEM_RECOVERY;
+    }
+    total += (size_t)count;
+  }
+  unsigned char extra;
+  struct stat after;
+  struct stat named;
+  if (read_retry(candidate, &extra, 1) != 0 ||
+      fstat(candidate, &after) != 0 ||
+      !matches_snapshot(&after, &before_snapshot) ||
+      fstatat(root_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+      !matches_snapshot(&named, &before_snapshot)) {
+    (void)close(candidate);
+    return PROBLEM_RECOVERY;
+  }
+  contents[total] = '\0';
+  int consumed = 0;
+  const int fields = sscanf(
+      contents, "v1-v2 %64s %64s %127s %127s %127s%n",
+      record->previous_sha256, record->published_sha256, record->backup_name,
+      record->stage_name, record->rollback_name, &consumed);
+  char canonical[512];
+  const int canonical_length = snprintf(
+      canonical, sizeof(canonical), "v1-v2 %s %s %s %s %s\n",
+      record->previous_sha256, record->published_sha256, record->backup_name,
+      record->stage_name, record->rollback_name);
+  if (fields != 5 || consumed < 0 || (size_t)consumed + 1 != total ||
+      contents[consumed] != '\n' || !valid_sha256(record->previous_sha256) ||
+      !valid_sha256(record->published_sha256) ||
+      strcmp(record->previous_sha256, record->published_sha256) == 0 ||
+      !valid_project_backup_name(record->backup_name) ||
+      strcmp(record->backup_name + strlen("project.json.backup-v1-"),
+             record->previous_sha256) != 0 ||
+      !valid_project_stage_name(record->stage_name) ||
+      !valid_project_rollback_name(record->rollback_name) ||
+      canonical_length <= 0 || (size_t)canonical_length != total ||
+      memcmp(canonical, contents, total) != 0) {
+    (void)close(candidate);
+    return PROBLEM_RECOVERY;
+  }
+  unsigned char digest_bytes[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256_CTX digest;
+  (void)CC_SHA256_Init(&digest);
+  (void)CC_SHA256_Update(&digest, contents, (CC_LONG)total);
+  (void)CC_SHA256_Final(digest_bytes, &digest);
+  digest_hex(digest_bytes, identity_sha256);
+  identity->device = (uint64_t)before.st_dev;
+  identity->inode = (uint64_t)before.st_ino;
+  identity->bytes = (uint64_t)total;
+  identity->sha256 = identity_sha256;
+  *descriptor = candidate;
+  return 0;
+}
+
+static int command_project_migration_assert_committed_evidence(
+    int argc, char **argv) {
+  (void)argv;
+  if (argc != 2) return fail(PROBLEM_REQUEST);
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device)) {
+    return fail(PROBLEM_DESTINATION);
+  }
+  DIR *directory = NULL;
+  int outcome =
+      open_project_migration_scan_directory(3, root_device, &directory);
+  if (outcome != 0) return fail((enum problem_kind)outcome);
+  static const size_t maximum_entries = 4096;
+  size_t entries = 0;
+  size_t evidence_count = 0;
+  size_t committed_count = 0;
+  char committed_name[128] = {0};
+  errno = 0;
+  for (;;) {
+    struct dirent *entry = readdir(directory);
+    if (entry == NULL) break;
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+      continue;
+    }
+    entries += 1;
+    if (entries > maximum_entries) {
+      outcome = PROBLEM_RESOURCE;
+      break;
+    }
+    if (!reserved_project_migration_evidence_name(entry->d_name)) continue;
+    evidence_count += 1;
+    if (valid_project_committed_name(entry->d_name)) {
+      committed_count += 1;
+      if (committed_count == 1) {
+        (void)snprintf(committed_name, sizeof(committed_name), "%s",
+                       entry->d_name);
+      }
+    }
+  }
+  if (outcome == 0 && errno != 0) outcome = PROBLEM_DESTINATION;
+  if (closedir(directory) != 0 && outcome == 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome != 0) return fail((enum problem_kind)outcome);
+  if (evidence_count == 0) return 0;
+  if (evidence_count != 3 || committed_count != 1) {
+    return fail(PROBLEM_RECOVERY);
+  }
+
+  struct project_migration_commit_record record;
+  struct project_migration_identity marker_identity;
+  struct project_migration_identity backup_identity;
+  struct project_migration_identity stage_identity;
+  struct project_migration_identity rollback_identity;
+  char marker_sha256[65];
+  int marker_fd = -1;
+  int backup_fd = -1;
+  int stage_fd = -1;
+  int rollback_fd = -1;
+  outcome = read_project_migration_commit_record(
+      3, root_device, committed_name, &record, &marker_identity,
+      marker_sha256, &marker_fd);
+  if (outcome == 0) {
+    outcome = open_project_migration_file_with_sha256(
+        3, root_device, record.backup_name, record.previous_sha256,
+        &backup_identity, &backup_fd);
+  }
+  if (outcome == 0) {
+    outcome = open_project_migration_file_with_sha256(
+        3, root_device, record.stage_name, record.previous_sha256,
+        &stage_identity, &stage_fd);
+  }
+  if (outcome == 0) {
+    outcome = open_project_migration_file_with_sha256(
+        3, root_device, record.rollback_name, record.previous_sha256,
+        &rollback_identity, &rollback_fd);
+  }
+  if (outcome == 0 &&
+      (fsync(marker_fd) != 0 || fsync(backup_fd) != 0 || fsync(stage_fd) != 0 ||
+       fsync(rollback_fd) != 0 || fsync(3) != 0)) {
+    outcome = PROBLEM_RECOVERY;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, committed_name, marker_fd, &marker_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, record.backup_name, backup_fd, &backup_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, record.stage_name, stage_fd, &stage_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, record.rollback_name, rollback_fd,
+        &rollback_identity);
+  }
+  if (marker_fd >= 0) (void)close(marker_fd);
+  if (backup_fd >= 0) (void)close(backup_fd);
+  if (stage_fd >= 0) (void)close(stage_fd);
+  if (rollback_fd >= 0) (void)close(rollback_fd);
+  return outcome == 0 ? 0 : fail(PROBLEM_RECOVERY);
+}
+
+static int command_project_migration_verify(int argc, char **argv) {
+  struct project_migration_identity expected;
+  if (argc != 7 || !valid_project_migration_name(argv[2]) ||
+      !parse_project_migration_identity(argv, 3, &expected) ||
+      (valid_project_backup_name(argv[2]) &&
+       strcmp(argv[2] + strlen("project.json.backup-v1-"), expected.sha256) !=
+           0)) {
+    return fail(PROBLEM_REQUEST);
+  }
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device)) {
+    return fail(PROBLEM_DESTINATION);
+  }
+  int descriptor = -1;
+  int outcome = open_verified_project_migration_file(
+      3, root_device, argv[2], &expected, &descriptor);
+  if (outcome == 0 && fsync(descriptor) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[2], descriptor, &expected);
+  }
+  if (outcome == 0 && fsync(3) != 0) outcome = PROBLEM_DESTINATION;
+  if (descriptor >= 0) (void)close(descriptor);
+  if (outcome != 0) return fail((enum problem_kind)outcome);
+  print_project_migration_identity(&expected);
+  return 0;
+}
+
+static int rollback_project_migration_replace(
+    int root_fd, dev_t root_device, const char *stage_name, int project_fd,
+    const struct project_migration_identity *project_identity,
+    const char *rollback_name, int rollback_fd,
+    const struct project_migration_identity *rollback_identity) {
+  int outcome;
+  const int original_at_stage = verify_held_project_migration_name(
+      root_fd, root_device, stage_name, project_fd, project_identity);
+  if (original_at_stage == 0) {
+    if (renameatx_np(root_fd, stage_name, root_fd, "project.json",
+                     RENAME_SWAP) != 0) {
+      return PROBLEM_DESTINATION;
+    }
+    outcome = verify_held_project_migration_name(
+        root_fd, root_device, "project.json", project_fd, project_identity);
+    if (outcome == 0) {
+      if (outcome == 0 && fsync(project_fd) != 0) {
+        outcome = PROBLEM_DESTINATION;
+      }
+      if (outcome == 0 && fsync(root_fd) != 0) {
+        outcome = PROBLEM_DESTINATION;
+      }
+      if (outcome == 0) {
+        outcome = verify_held_project_migration_name(
+            root_fd, root_device, "project.json", project_fd,
+            project_identity);
+      }
+      return outcome;
+    }
+  }
+
+  /*
+   * The original pathname was lost or changed during publication/rollback.
+   * Restore from the separately fsynced copy and retain any unrecognised
+   * displaced object under its reserved evidence name.
+   */
+  outcome = verify_held_project_migration_name(
+      root_fd, root_device, rollback_name, rollback_fd, rollback_identity);
+  if (outcome != 0) return PROBLEM_CONFLICT;
+  if (renameatx_np(root_fd, rollback_name, root_fd, "project.json",
+                   RENAME_SWAP) != 0) {
+    return PROBLEM_DESTINATION;
+  }
+  outcome = verify_held_project_migration_name(
+      root_fd, root_device, "project.json", rollback_fd, rollback_identity);
+  if (outcome == 0 && fsync(rollback_fd) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0 && fsync(root_fd) != 0) outcome = PROBLEM_DESTINATION;
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        root_fd, root_device, "project.json", rollback_fd, rollback_identity);
+  }
+  return outcome;
+}
+
+static int command_project_migration_replace(int argc, char **argv) {
+  struct project_migration_identity stage_identity;
+  struct project_migration_identity project_identity;
+  struct project_migration_identity backup_identity;
+  if (argc != 22 || !valid_project_stage_name(argv[2]) ||
+      !parse_project_migration_identity(argv, 3, &stage_identity) ||
+      !parse_project_migration_identity(argv, 7, &project_identity) ||
+      !valid_project_backup_name(argv[11]) ||
+      !parse_project_migration_identity(argv, 12, &backup_identity) ||
+      strcmp(argv[11] + strlen("project.json.backup-v1-"),
+             backup_identity.sha256) != 0 ||
+      !valid_project_rollback_name(argv[16]) ||
+      !(strcmp(argv[17], "0") == 0 || strcmp(argv[17], "1") == 0) ||
+      !(strcmp(argv[18], "0") == 0 || strcmp(argv[18], "1") == 0) ||
+      !(strcmp(argv[19], "0") == 0 || strcmp(argv[19], "1") == 0) ||
+      !valid_project_committed_name(argv[20]) ||
+      !(strcmp(argv[21], "0") == 0 || strcmp(argv[21], "1") == 0) ||
+      (strcmp(argv[18], "1") == 0 && strcmp(argv[17], "0") == 0 &&
+       strcmp(argv[19], "0") == 0) ||
+      strcmp(argv[2], argv[16]) == 0 || strcmp(argv[2], argv[20]) == 0 ||
+      strcmp(argv[16], argv[20]) == 0) {
+    return fail(PROBLEM_REQUEST);
+  }
+  const bool inject_post_replace_failure = strcmp(argv[17], "1") == 0;
+  const bool inject_rollback_failure = strcmp(argv[18], "1") == 0;
+  const bool inject_stage_name_substitution = strcmp(argv[19], "1") == 0;
+  const bool inject_post_commit_marker_substitution =
+      strcmp(argv[21], "1") == 0;
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device) ||
+      (uint64_t)root_device != stage_identity.device ||
+      (uint64_t)root_device != project_identity.device ||
+      (uint64_t)root_device != backup_identity.device ||
+      stage_identity.inode == project_identity.inode ||
+      stage_identity.inode == backup_identity.inode ||
+      project_identity.inode == backup_identity.inode ||
+      backup_identity.bytes != project_identity.bytes ||
+      strcmp(backup_identity.sha256, project_identity.sha256) != 0 ||
+      strcmp(stage_identity.sha256, project_identity.sha256) == 0) {
+    return fail(PROBLEM_RECOVERY);
+  }
+
+  int stage_fd = -1;
+  int project_fd = -1;
+  int backup_fd = -1;
+  int rollback_fd = -1;
+  int committed_fd = -1;
+  struct project_migration_identity rollback_identity = {0};
+  struct project_migration_identity committed_identity = {0};
+  char committed_sha256[65] = {0};
+  int outcome = open_verified_project_migration_file(
+      3, root_device, argv[2], &stage_identity, &stage_fd);
+  if (outcome == 0) {
+    outcome = open_verified_project_migration_file(
+        3, root_device, "project.json", &project_identity, &project_fd);
+  }
+  if (outcome == 0) {
+    outcome = open_verified_project_migration_file(
+        3, root_device, argv[11], &backup_identity, &backup_fd);
+  }
+  if (outcome == 0) {
+    outcome = create_project_migration_copy(
+        3, root_device, argv[16], project_fd, &project_identity,
+        &rollback_identity, &rollback_fd);
+  }
+  if (outcome == 0 &&
+      (fsync(stage_fd) != 0 || fsync(project_fd) != 0 ||
+       fsync(backup_fd) != 0 || fsync(rollback_fd) != 0 || fsync(3) != 0)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[2], stage_fd, &stage_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, "project.json", project_fd, &project_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[11], backup_fd, &backup_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[16], rollback_fd, &rollback_identity);
+  }
+
+  bool swapped = false;
+  if (outcome == 0 && inject_stage_name_substitution &&
+      renameatx_np(3, argv[2], 3, argv[16], RENAME_SWAP) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    if (renameatx_np(3, argv[2], 3, "project.json", RENAME_SWAP) != 0) {
+      outcome = PROBLEM_DESTINATION;
+    } else {
+      swapped = true;
+    }
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, "project.json", stage_fd, &stage_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[2], project_fd, &project_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[11], backup_fd, &backup_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[16], rollback_fd, &rollback_identity);
+  }
+  if (outcome == 0 &&
+      (fsync(stage_fd) != 0 || fsync(project_fd) != 0 ||
+       fsync(backup_fd) != 0 || fsync(rollback_fd) != 0 || fsync(3) != 0)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, "project.json", stage_fd, &stage_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[2], project_fd, &project_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[11], backup_fd, &backup_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[16], rollback_fd, &rollback_identity);
+  }
+  if (outcome == 0 && inject_post_replace_failure) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (swapped && outcome == 0) {
+    outcome = create_project_migration_commit_marker(
+        3, root_device, argv[20], project_identity.sha256,
+        stage_identity.sha256, argv[11], argv[2], argv[16],
+        &committed_identity, committed_sha256, &committed_fd);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, "project.json", stage_fd, &stage_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[2], project_fd, &project_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[11], backup_fd, &backup_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[16], rollback_fd, &rollback_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[20], committed_fd, &committed_identity);
+  }
+  if (outcome == 0 &&
+      (fsync(stage_fd) != 0 || fsync(project_fd) != 0 ||
+       fsync(backup_fd) != 0 || fsync(rollback_fd) != 0 ||
+       fsync(committed_fd) != 0 || fsync(3) != 0)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0 && inject_post_commit_marker_substitution &&
+      renameatx_np(3, argv[20], 3, argv[2], RENAME_SWAP) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, "project.json", stage_fd, &stage_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[2], project_fd, &project_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[11], backup_fd, &backup_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[16], rollback_fd, &rollback_identity);
+  }
+  if (outcome == 0) {
+    outcome = verify_held_project_migration_name(
+        3, root_device, argv[20], committed_fd, &committed_identity);
+  }
+
+  if (swapped && outcome != 0) {
+    int rollback_outcome =
+        inject_rollback_failure
+            ? PROBLEM_RECOVERY
+            : rollback_project_migration_replace(
+                  3, root_device, argv[2], project_fd, &project_identity,
+                  argv[16], rollback_fd, &rollback_identity);
+    if (rollback_outcome == 0) {
+      rollback_outcome = verify_held_project_migration_name(
+          3, root_device, argv[11], backup_fd, &backup_identity);
+    }
+    if (stage_fd >= 0) (void)close(stage_fd);
+    if (project_fd >= 0) (void)close(project_fd);
+    if (backup_fd >= 0) (void)close(backup_fd);
+    if (rollback_fd >= 0) (void)close(rollback_fd);
+    if (committed_fd >= 0) (void)close(committed_fd);
+    return fail(PROBLEM_RECOVERY);
+  }
+
+  if (!swapped) {
+    (void)fsync(3);
+    if (stage_fd >= 0) (void)close(stage_fd);
+    if (project_fd >= 0) (void)close(project_fd);
+    if (backup_fd >= 0) (void)close(backup_fd);
+    if (rollback_fd >= 0) (void)close(rollback_fd);
+    if (committed_fd >= 0) (void)close(committed_fd);
+    return fail(PROBLEM_RECOVERY);
+  }
+
+  /* The verified fsync above is the publication commit point. */
+
+  if (stage_fd >= 0) (void)close(stage_fd);
+  if (project_fd >= 0) (void)close(project_fd);
+  if (backup_fd >= 0) (void)close(backup_fd);
+  if (rollback_fd >= 0) (void)close(rollback_fd);
+  if (committed_fd >= 0) (void)close(committed_fd);
+  print_project_migration_identity(&stage_identity);
   return 0;
 }
 
@@ -697,6 +1826,21 @@ static int command_recover(int argc, char **argv) {
 
 int main(int argc, char **argv) {
   if (argc < 2) return fail(PROBLEM_REQUEST);
+  if (strcmp(argv[1], "project-migration-assert-no-evidence") == 0) {
+    return command_project_migration_assert_no_evidence(argc, argv);
+  }
+  if (strcmp(argv[1], "project-migration-assert-committed-evidence") == 0) {
+    return command_project_migration_assert_committed_evidence(argc, argv);
+  }
+  if (strcmp(argv[1], "project-migration-write") == 0) {
+    return command_project_migration_write(argc, argv);
+  }
+  if (strcmp(argv[1], "project-migration-verify") == 0) {
+    return command_project_migration_verify(argc, argv);
+  }
+  if (strcmp(argv[1], "project-migration-replace") == 0) {
+    return command_project_migration_replace(argc, argv);
+  }
   if (strcmp(argv[1], "create-stage") == 0) {
     return command_create_stage(argc, argv);
   }

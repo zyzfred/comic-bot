@@ -72,6 +72,7 @@ test("render video IPC grants only a current Utility authority as an opaque capa
   const request = renderVideoRequest();
   const authority = renderVideoAuthority();
   const projectIdentity = {
+    schemaVersion: 2,
     projectId: "project_fixture_001",
     packagePath: "/Users/private/fixture.staticcomic",
     device: "16777234",
@@ -126,6 +127,7 @@ test("render video IPC fails closed and revokes the capability when authority ch
   const request = renderVideoRequest();
   const authority = renderVideoAuthority();
   const projectIdentity = {
+    schemaVersion: 2,
     projectId: "project_fixture_001",
     packagePath: "/Users/private/fixture.staticcomic",
     device: "16777234",

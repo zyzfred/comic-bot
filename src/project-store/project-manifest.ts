@@ -1,3 +1,5 @@
-export type {
-  StaticComicProject as ProjectManifest
-} from "../shared/generated/project-manifest";
+import type { ProjectShape } from "../shared/generated/project-manifest";
+
+export type ProjectManifest = Omit<ProjectShape, "schemaVersion"> & {
+  schemaVersion: 2;
+};

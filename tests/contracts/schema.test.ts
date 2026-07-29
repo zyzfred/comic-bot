@@ -17,7 +17,7 @@ interface ProductionDag {
 }
 
 const schemaValidNonDefaultProject = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: "project_schema_contract",
   title: "契约测试",
   createdAt: "2026-07-27T00:00:00.000Z",
@@ -374,7 +374,7 @@ test("the Project accepts a UUID-scoped immutable SRT recovery path", async () =
   );
 });
 
-test("the Project capacity is capped at 128 portable Source Scripts", async () => {
+test("the Project reader retains historical manifests beyond the 128-source writer cap", async () => {
   const projectSchema = JSON.parse(
     await readFile("docs/schemas/project.schema.json", "utf8")
   ) as object;
@@ -408,10 +408,8 @@ test("the Project capacity is capped at 128 portable Source Scripts", async () =
     importedAt: "2026-07-27T00:00:00.000Z"
   });
 
-  expect(validate(document)).toBe(false);
-  expect(() => assertProjectDocument(document)).toThrowError(
-    expect.objectContaining({ code: "project.document_invalid" })
-  );
+  expect(validate(document), JSON.stringify(validate.errors)).toBe(true);
+  expect(() => assertProjectDocument(document)).not.toThrow();
 });
 
 test.each([

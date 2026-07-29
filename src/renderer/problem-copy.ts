@@ -36,6 +36,13 @@ export function problemCopyFor(
     };
   }
 
+  if (code === "project.read_only") {
+    return {
+      title: "project.readOnly.title",
+      body: "project.readOnly.body"
+    };
+  }
+
   if (context === "engine") {
     return code === "engine.recovery_failed"
       ? {

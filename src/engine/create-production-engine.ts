@@ -23,6 +23,7 @@ import { ProductionProblem } from "./production-engine";
 import {
   ProjectStore,
   type ScriptAnalysisInputHashes,
+  type StoredProjectSourcesProjection,
 } from "../project-store/project-store";
 import type {
   AgentRunDocument,
@@ -85,6 +86,7 @@ class LocalProductionEngine implements ProductionEngine {
   private readonly eventLog: ProductionEventLog;
   private readonly activeDeliveryExecutions = new Map<string, Promise<void>>();
   private readonly activeDeliveryOperations = new Set<string>();
+  private readOnlyCompatibilitySessionOpen = false;
   private readonly narrationCoordinator: NarrationCoordinator;
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
   private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
@@ -158,11 +160,21 @@ class LocalProductionEngine implements ProductionEngine {
   async execute<C extends ProductionCommand>(
     command: C,
   ): Promise<CommandReceipt<C>> {
+    if (
+      this.readOnlyCompatibilitySessionOpen &&
+      command.type !== "project.close"
+    ) {
+      throw new ProductionProblem(
+        "project.read_only",
+        "This newer Project is open in read-only compatibility mode.",
+      );
+    }
     let characterDesignInvalidation: CommandReceipt["characterDesignInvalidation"];
     switch (command.type) {
       case "project.create":
         {
           const created = await this.projectStore.create(command.input);
+          this.readOnlyCompatibilitySessionOpen = false;
           try {
             await this.eventLog.open(
               created.packagePath,
@@ -180,7 +192,7 @@ class LocalProductionEngine implements ProductionEngine {
           let openedByThisCommand = false;
           let eventLogOpened = false;
           try {
-            const opened = await this.projectStore.open(
+            const opened = await this.projectStore.openSession(
               command.input.packagePath,
               command.input.expectedRuntimeIdentity,
               this.agentRunner === undefined
@@ -188,6 +200,11 @@ class LocalProductionEngine implements ProductionEngine {
                 : (request) => this.agentRunner!.resolve(request),
             );
             openedByThisCommand = true;
+            this.readOnlyCompatibilitySessionOpen = "header" in opened;
+            if ("header" in opened) {
+              this.eventLog.resetForReadOnlyCompatibility();
+              break;
+            }
             await this.eventLog.open(opened.packagePath, opened.manifest.id);
             eventLogOpened = true;
             this.emit("project.opened");
@@ -238,6 +255,7 @@ class LocalProductionEngine implements ProductionEngine {
               } catch {
                 // Preserve the failure that caused this open to roll back.
               }
+              this.readOnlyCompatibilitySessionOpen = false;
             }
             throw error;
           }
@@ -245,6 +263,11 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "project.close":
         {
+          if (this.readOnlyCompatibilitySessionOpen) {
+            await this.projectStore.close();
+            this.readOnlyCompatibilitySessionOpen = false;
+            break;
+          }
           let stopFailure: unknown;
           try {
             await this.narrationCoordinator.stop();
@@ -282,6 +305,7 @@ class LocalProductionEngine implements ProductionEngine {
           }
           try {
             await this.projectStore.close();
+            this.readOnlyCompatibilitySessionOpen = false;
           } catch (error) {
             if (stopFailure === undefined) {
               throw error;
@@ -567,7 +591,10 @@ class LocalProductionEngine implements ProductionEngine {
         return assertNever(command);
     }
 
-    if (command.type !== "project.close") {
+    if (
+      command.type !== "project.close" &&
+      !this.readOnlyCompatibilitySessionOpen
+    ) {
       await this.eventLog.flush();
     }
     return {
@@ -580,6 +607,36 @@ class LocalProductionEngine implements ProductionEngine {
   }
 
   async inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>> {
+    if (this.readOnlyCompatibilitySessionOpen) {
+      if (query.type === "project.runtime_identity") {
+        return this.projectStore.inspectRuntimeIdentity() as Promise<
+          QueryResult<Q>
+        >;
+      }
+      if (query.type === "project.snapshot") {
+        const session = this.projectStore.inspectSession();
+        if (!("header" in session)) {
+          throw new ProductionProblem(
+            "project.session_invalid",
+            "Project compatibility session changed unexpectedly.",
+          );
+        }
+        return {
+          revision: session.revision,
+          eventCursor: 0,
+          access: session.access,
+          project: {
+            id: session.header.id,
+            title: session.header.title,
+            packagePath: session.packagePath,
+          },
+        } as QueryResult<Q>;
+      }
+      throw new ProductionProblem(
+        "project.read_only",
+        "This newer Project is open in read-only compatibility mode.",
+      );
+    }
     switch (query.type) {
       case "agent.profiles":
         return this.projectStore.inspectAgentProfiles() as Promise<
@@ -782,20 +839,26 @@ class LocalProductionEngine implements ProductionEngine {
   }
 
   private async inspectProjectSources() {
-    let snapshot = await this.projectStore.inspectSources();
+    let storedSnapshot = await this.projectStore.inspectSources();
+    const revalidationBySourceId = indexSourceAnalysisRevalidation(
+      storedSnapshot,
+    );
     const staleSourceIds = new Set<string>();
-    for (const source of snapshot.sources) {
+    for (const source of storedSnapshot.sources) {
       if (source.analysisStatus !== "stale") {
         continue;
       }
-      const dagState = await this.projectStore.inspectSourceAnalysisDagState(
-        source.id,
-      );
-      if (!["stale", "failed", "cancelled"].includes(dagState.status)) {
+      const revalidation = revalidationBySourceId.get(source.id);
+      if (revalidation === undefined) {
+        throw new Error("The Source Analysis revalidation state is unavailable.");
+      }
+      if (
+        !["stale", "failed", "cancelled"].includes(revalidation.dagStatus)
+      ) {
         staleSourceIds.add(source.id);
       }
     }
-    const completeSources = snapshot.sources.filter(
+    const completeSources = storedSnapshot.sources.filter(
       ({ analysisStatus }) => analysisStatus === "complete",
     );
 
@@ -823,10 +886,8 @@ class LocalProductionEngine implements ProductionEngine {
             outputSchemaSha256: executionProfile.outputSchemaSha256,
             runtime,
           });
-          if (
-            this.projectStore.inspectSourceAnalysisCacheKey(source.id) !==
-            currentCacheKey
-          ) {
+          const revalidation = revalidationBySourceId.get(source.id);
+          if (revalidation?.analysisCacheKey !== currentCacheKey) {
             staleSourceIds.add(source.id);
           }
         }
@@ -838,14 +899,14 @@ class LocalProductionEngine implements ProductionEngine {
     }
 
     if (staleSourceIds.size > 0) {
-      for (const sourceId of staleSourceIds) {
-        await this.projectStore.invalidateSourceAnalysis(sourceId);
-        await this.narrationCoordinator.cancel(sourceId);
-        await this.narrationCoordinator.invalidatePreview(sourceId);
-      }
-      snapshot = await this.projectStore.inspectSources();
+      const invalidatedSourceIds = [...staleSourceIds];
+      await this.projectStore.invalidateSourceAnalyses(invalidatedSourceIds);
+      await this.narrationCoordinator.invalidateSourceAnalyses(
+        invalidatedSourceIds,
+      );
+      storedSnapshot = await this.projectStore.inspectSources();
     }
-    return withSourceStageStates(snapshot);
+    return withSourceStageStates(publicProjectSourcesSnapshot(storedSnapshot));
   }
 
   private async runScriptAnalysis(input: {
@@ -1398,6 +1459,27 @@ function withSourceStageStates(
   };
 }
 
+function indexSourceAnalysisRevalidation(
+  snapshot: StoredProjectSourcesProjection,
+): Map<
+  string,
+  StoredProjectSourcesProjection["analysisRevalidation"][number]
+> {
+  return new Map(
+    snapshot.analysisRevalidation.map((source) => [source.sourceId, source]),
+  );
+}
+
+function publicProjectSourcesSnapshot(
+  snapshot: StoredProjectSourcesProjection,
+): ProjectSourcesSnapshot {
+  return {
+    revision: snapshot.revision,
+    sources: snapshot.sources,
+    stageStates: snapshot.stageStates,
+  };
+}
+
 function aggregateSourceAnalysisStatuses(
   statuses: readonly SourceAnalysisStatus[],
 ): ProductionStageState {
@@ -1724,6 +1806,18 @@ class ProductionEventLog {
     await this.store.close(packagePath);
   }
 
+  resetForReadOnlyCompatibility(): void {
+    this.cursor = 0;
+    this.history.splice(0);
+    this.latestDeliveryStarted.clear();
+    this.positiveDeliveryTerminalCursors.clear();
+    this.deliveryTerminals.clear();
+    this.deliveryStarts.clear();
+    for (const subscription of this.subscriptions) {
+      subscription.discardBufferedEvents();
+    }
+  }
+
   private rememberDeliveryLifecycle(event: Readonly<ProductionEvent>): void {
     if (
       event.type === "episode.delivery.started" &&
@@ -1813,6 +1907,10 @@ class ProductionEventSubscription implements AsyncIterableIterator<ProductionEve
       }
     }
     return Promise.resolve({ done: true, value: undefined });
+  }
+
+  discardBufferedEvents(): void {
+    this.values.splice(0);
   }
 
   pushIfMatches(event: ProductionEvent): void {

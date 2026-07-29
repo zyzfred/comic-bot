@@ -1,6 +1,6 @@
-import type { StaticComicProject } from "./generated/project-manifest";
+import type { ProjectShape } from "./generated/project-manifest";
 
-export type PrimaryAspectRatio = StaticComicProject["primaryAspectRatio"];
+export type PrimaryAspectRatio = ProjectShape["primaryAspectRatio"];
 
 export type ProductionStageKey =
   | "stage.script"
@@ -34,12 +34,33 @@ export interface ProjectProjection {
   output: {
     width: number;
     height: number;
-    fps: StaticComicProject["output"]["fps"];
+    fps: ProjectShape["output"]["fps"];
   };
 }
 
-export interface ProjectSnapshot {
+export interface WritableProjectSnapshot {
   revision: string;
   eventCursor: number;
   project: ProjectProjection;
+  access?: never;
 }
+
+export interface ReadOnlyCompatibilityProjectSnapshot {
+  revision: string;
+  eventCursor: 0;
+  access: {
+    mode: "read_only_compatibility";
+    schemaVersion: number;
+    supportedSchemaVersion: 2;
+    reason: "newer_project_version";
+  };
+  project: {
+    id: string;
+    title: string;
+    packagePath: string;
+  };
+}
+
+export type ProjectSnapshot =
+  | WritableProjectSnapshot
+  | ReadOnlyCompatibilityProjectSnapshot;

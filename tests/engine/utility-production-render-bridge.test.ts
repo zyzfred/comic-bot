@@ -86,6 +86,93 @@ test("starting a Render refreshes local video tools before submitting the comman
   await engine.shutdown();
 });
 
+test("a newer read-only Project rejects Render before refreshing local video tools", async () => {
+  const child = new FakeUtilityProcess();
+  const engine = await startedEngine(child);
+  const maximumLengthProjectId = `project_${"a".repeat(152)}`;
+  const opening = engine.execute({
+    type: "project.open",
+    commandId: "command_open_read_only_project",
+    input: { packagePath: "/Users/private/future.staticcomic" },
+  });
+
+  await vi.waitFor(() => expect(requests(child)).toHaveLength(1));
+  child.respond(requests(child)[0]!, {
+    commandId: "command_open_read_only_project",
+    status: "accepted",
+  });
+  await vi.waitFor(() => expect(requests(child)).toHaveLength(2));
+  child.respond(requests(child)[1]!, {
+    schemaVersion: 3,
+    projectId: maximumLengthProjectId,
+    packagePath: "/Users/private/future.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  });
+  await expect(opening).resolves.toMatchObject({ status: "accepted" });
+
+  const requestCountBeforeRender = requests(child).length;
+  const rendering = engine.execute({
+    type: "episode.render.start",
+    commandId: "command_render_read_only_project",
+    input: {
+      episodeId: "episode_fixture_001",
+      target: "preview",
+      expectedProjectRevision: "a".repeat(64),
+      expectedTimelineRevision: 1,
+      expectedCandidateManifestRevision: 1,
+      expectedSelectionManifestRevision: 1,
+    },
+  });
+  let outcome:
+    | { status: "pending" }
+    | { status: "resolved"; value: unknown }
+    | { status: "rejected"; error: unknown } = { status: "pending" };
+  const observed = rendering.then(
+    (value) => (outcome = { status: "resolved", value }),
+    (error: unknown) => (outcome = { status: "rejected", error }),
+  );
+  await vi.waitFor(() => {
+    expect(
+      outcome.status !== "pending" ||
+        requests(child).length > requestCountBeforeRender,
+    ).toBe(true);
+  });
+  if (outcome.status === "pending") {
+    child.respond(requests(child)[requestCountBeforeRender]!, null);
+    await vi.waitFor(() =>
+      expect(requests(child).length).toBeGreaterThan(
+        requestCountBeforeRender + 1,
+      ),
+    );
+    child.respond(requests(child)[requestCountBeforeRender + 1]!, {
+      commandId: "command_render_read_only_project",
+      status: "accepted",
+    });
+  }
+  await observed;
+
+  expect(outcome).toMatchObject({
+    status: "rejected",
+    error: { code: "project.read_only" },
+  });
+  expect(requests(child)).toHaveLength(requestCountBeforeRender);
+
+  const closing = engine.execute({
+    type: "project.close",
+    commandId: "command_close_read_only_project",
+  });
+  await vi.waitFor(() =>
+    expect(requests(child)).toHaveLength(requestCountBeforeRender + 1),
+  );
+  child.respond(requests(child)[requestCountBeforeRender]!, {
+    commandId: "command_close_read_only_project",
+    status: "accepted",
+  });
+  await closing;
+  await engine.shutdown();
+});
+
 test("installing missing video tools lets the next Render retry cross the Utility boundary", async () => {
   const child = new FakeUtilityProcess();
   const engine = await startedEngine(child);

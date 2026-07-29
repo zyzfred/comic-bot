@@ -12,7 +12,7 @@
 - Enumerations are closed. Unknown values fail validation and trigger migration rather than being silently accepted.
 - Secret values, executable paths, resolved Skill paths, secret-to-environment mappings, and Credential Grants are forbidden in Project contracts. A Project may persist Secret Slot IDs only as requirements; configured status and grants remain application-local.
 - Writes use `document.tmp` followed by `fsync` and atomic rename. The previous valid document is retained until the replacement succeeds.
-- One portable Project contains at most 128 Source Scripts. This is the validated whole-Project capacity for the single-file manifest, DAG, and Agent Run recovery model; larger libraries are split into independent Projects.
+- The released writer adds at most 128 Source Scripts to one portable Project. The frozen compatibility reader still accepts development-era Projects with up to 10,000 Sources; new libraries larger than 128 Sources are split into independent Projects.
 
 ## 2. Project package
 
@@ -148,7 +148,8 @@ flowchart LR
 
 ## 5. Schema inventory
 
-- `project.schema.json` — Project configuration and manifest.
+- `project.schema.json` — frozen Project v2 configuration and manifest.
+- `project-v1.schema.json` — read-only compatibility input for supported development Project v1 manifests; it is never a write target.
 - `script-analysis.schema.json` — Agent extraction from one Source Script.
 - `narration-master.schema.json` — explicitly locked source-level narration authority.
 - `narration-alignment.schema.json` — deterministic P50 binding between Script Analysis narration units, locked spoken text, and provider timing segments.
@@ -248,6 +249,20 @@ flowchart LR
 
 ## 12. Migration
 
-The Project Store owns migrations. Opening a newer unsupported schema is read-only and shows a clear upgrade requirement. Opening an older supported schema creates a backup of the affected document, migrates into a temporary file, validates the new version, and then atomically replaces it. Provider Adapters never migrate domain documents.
+`project.json` is frozen at `schemaVersion: 2`. This version number belongs only to the Project manifest: `dag/state.json` deliberately remains `schemaVersion: 1` with `graphVersion: static-comic-production-v1`. A Project migration must not rewrite the production graph version or infer that every document in the package shares the Project manifest's version.
+
+The supported Project v1 frontier is finite and fixture-backed. It includes the exact empty Ticket 01 manifest with its five provisional `profile_*` IDs, plus the writer-produced BGM, Storyboard, and Ticket 12 final manifest shapes. Migration maps only those five exact provisional IDs to their `agent_profile_*` successors. Final-shape v1 Projects retain the same Agent Profile IDs and all other authority fields. Ticket 03 and Ticket 04 could persist up to 10,000 Source Scripts, so the v1 reader and v2 compatibility reader retain that historical ceiling. New imports are capped separately at 128 Source Scripts; widening the reader does not reopen the old writer limit.
+
+The Project Store classifies `project.json` before taking a writer lock, running recovery, loading providers, or creating package directories. Classification is a 64 MiB-bounded, no-follow, single-link read; that ceiling covers a schema-valid 10,000-Source historical manifest with every optional Source authority populated. A supported v1 Project then follows one durable transaction relative to a single already-open Project-directory descriptor:
+
+1. Create an exclusive, byte-identical `project.json.backup-v1-<sha256>` in the Project root and sync both file and directory.
+2. Serialize the v2 result into a same-directory owned stage and bind its device, inode, byte count, and SHA-256.
+3. Reopen and validate the backup, stage, and current v1 authority without following links.
+4. Atomically replace `project.json`, verify the published identity and all held authorities, and sync the Project directory. A post-replacement fault is rolled back inside the same native transaction before failure is returned.
+5. Publish and sync one canonical committed record binding the old/new SHA-256 values and the exact backup, stage, and rollback names, then repeat all five held-name checks after the final sync before reporting success.
+
+Retry is idempotent only before migration evidence exists: an identical existing backup is reused and a conflicting backup is never overwritten. Once creation of a hidden stage or backup temporary file begins, any uncertain failure immediately reports `project.recovery_required`; reopening cannot allocate more evidence. A failure before publication leaves the active `project.json`, DAG, Agent Profiles, runs, artifacts, and Delivery material unchanged. macOS does not provide an inode-conditional unlink, so the transaction never performs a pathname-based cleanup that could delete a concurrently substituted authority. A successful migration retains exactly one identity-bound stage, rollback copy, and committed record; every later writable v2 open validates that record and the immutable backup/stage/rollback hashes through the native directory-descriptor boundary before recovery writes. The committed record attests to the initial published v2 SHA-256 but does not freeze mutable `project.json`: later schema-valid writer updates remain reopenable. Evidence without one exact committed set remains recovery-required even if `project.json` is syntactically valid v2. Reconciliation of a historical Project's missing Source nodes is one bounded DAG transaction: up to 10,000 Sources create 30,000 nodes in one revision under the 64 MiB DAG ceiling. Source projections and Episode indexes build one DAG index per query; analysis-artifact reads use an eight-worker bound, and multi-Source invalidation uses one indexed dependency traversal and one atomic DAG mutation. Delivery audit collection reuses the same 64 MiB DAG ceiling. Provider Adapters never classify or migrate domain documents.
+
+A syntactically safe Project header with `schemaVersion > 2` and a canonical Project ID (`project_` plus ASCII letters, digits, `_`, or `-`, at most 160 characters total) opens as a zero-write `read_only_compatibility` session. It exposes only Project identity, title, canonical package path, format versions, a safe snapshot, and close. It does not acquire `project.lock`, repair orphan stages, append or replay another Project's events, start providers, reconcile the DAG, or expose writable production queries. Every mutation and unsupported query fails with stable code `project.read_only`. The UI tells the user to update the app or open another Project; closing this session changes no Project byte.
 
 Agent Run documents/events and Script Analysis artifacts begin production at `schemaVersion: 2`. Their Ticket 02 v1 Schemas were provisional and no runtime producer persisted those artifacts, so there is no v1 runtime data to migrate. Agent Profile remains at v1 and keeps its backward-compatible reader boundary.
