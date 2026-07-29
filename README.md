@@ -4,12 +4,11 @@
 
 ## 当前状态
 
-当前仓库已完成实现级设计，并交付了前三条可运行的桌面垂直切片：可移植 Project、加密设置与 CLI 能力发现，以及 Source Script 导入和结构化 Agent 分析。
+工单 01–12 与 13A 已完成。当前产品已经覆盖可移植 Project、安全设置、剧本分析、MiniMax 旁白、时间轴与字幕、角色设计、BGM、文字分镜、即梦候选图、2K/30 fps 成片、断点恢复、Delivery Bundle，以及 Project format v2 兼容迁移。
 
-- 工单 01 已完成：Electron/React/TypeScript 骨架、Production Engine、原子 Project Store、中文欢迎与创建流程、打包应用烟测。
-- 工单 02 已完成：macOS `safeStorage` 密钥保护、Codex/Kimi CLI 能力发现、可移植 Agent Profile 与交互式 Agent 控制台。
-- 工单 03 已完成：UTF-8 剧本导入、内容寻址修订、Codex 批处理、结构化结果校验、缓存与过期传播、中文剧本工作区和 fake-Agent 打包验收。
-- 当前并行交付前沿：工单 04（MiniMax 旁白）和工单 06（角色设计）。
+即梦使用应用独占的 Chrome Profile。真实流程必须先由用户在可见 Chrome 窗口中登录；应用只检查该专用会话，不读取或复制其他浏览器的 Cookie，并在付费生成点击前保留可恢复检查点。
+
+当前唯一交付前沿是工单 13：打包应用的完整生产 DAG、真实供应商人工接管、发布门槛与最终验收证据。
 
 - [产品规格](.scratch/static-comic-studio/spec.md)
 - [下一会话实施目标](IMPLEMENTATION_GOAL.md)
@@ -32,4 +31,4 @@ python3 -m http.server 4173 --directory prototypes/codex-ui
 
 ## 下一步
 
-优先从 `.scratch/static-comic-studio/issues/04-minimax-narration.md` 继续；有独立容量时可并行推进 `.scratch/static-comic-studio/issues/06-character-designs.md`。严格按照 TDD 和 `docs/delivery-dag.yaml` 分别提交每个垂直切片。
+只从 `.scratch/static-comic-studio/issues/13-package-real-provider-acceptance.md` 继续。不要重做工单 01–12 或 13A；只有回归测试证明已交付行为失效时，才回到对应切片修复。

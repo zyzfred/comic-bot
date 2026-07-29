@@ -2,7 +2,7 @@
 
 ## Objective
 
-Build and verify the complete macOS functional prototype described by `.scratch/static-comic-studio/spec.md`. A user must be able to configure credentials, import one supplied Source Script, complete every production stage, and receive a playable MP4 plus Delivery Bundle.
+Finish Ticket 13 and verify the complete packaged macOS product described by `.scratch/static-comic-studio/spec.md`. A user must be able to configure credentials, authenticate JiMeng in the app-owned visible Chrome profile, import one supplied Source Script, complete every production stage, and receive a playable MP4 plus Delivery Bundle.
 
 ## Start here
 
@@ -14,16 +14,17 @@ Build and verify the complete macOS functional prototype described by `.scratch/
 
 ## Current checkpoint
 
-- Tickets 01–03 are complete: the packaged Electron app creates and reopens a portable Project, protects local settings, discovers CLI capabilities, imports immutable Source revisions, and completes validated Script Analysis through the batch boundary.
-- The current legal delivery frontiers are Ticket 04 (MiniMax narration) and Ticket 06 (Character Designs). Keep each ticket on its own red-green cycle and commit.
+- Tickets 01–12 and 13A are complete. They deliver the production path from portable Project creation through Project format v2, provider settings, Script Analysis, locked Narration Master, Timeline/SRT, Character Designs, BGM, Storyboard, dedicated-Chrome JiMeng generation, Candidate Gallery, 2K/30-fps render, restart recovery, and Delivery Bundle.
+- Ticket 13 is the only legal delivery frontier. Its remaining work is packaged full-DAG acceptance, real-provider human takeover, release gates, redacted evidence, and final handoff.
+- JiMeng authentication is mandatory in the real user flow. Open or focus the application-owned Chrome Profile, require manual login, persist that dedicated session locally, and never transfer cookies from the Codex in-app browser or another browser profile.
 
 ## Required first command sequence
 
 ```text
-git status
-git log --oneline --decorate -10
+git status --short
+git log --oneline --decorate -20
 read AGENTS.md and CONTEXT.md
-open .scratch/static-comic-studio/issues/04-minimax-narration.md
+open .scratch/static-comic-studio/issues/13-package-real-provider-acceptance.md
 invoke the TDD skill
 ```
 
@@ -46,4 +47,4 @@ invoke the TDD skill
 - Do not add a database.
 - Do not add AI candidate ranking, supporting-character reference systems, multi-voice acting, or automatic script expansion.
 - Do not make Codex app-server an architectural dependency.
-- Do not rebuild Tickets 01–03 unless a regression test proves a released behavior is broken.
+- Do not rebuild Tickets 01–12 or 13A unless a regression test proves a released behavior is broken.
