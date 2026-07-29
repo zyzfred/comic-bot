@@ -87,6 +87,79 @@ test("a Candidate Manifest reference binds its content address and Prompt author
   );
 });
 
+test("a Selection Manifest reference binds exactly to its Candidate authority", () => {
+  const document = storyboardProjectDocument();
+  const candidateManifestSha256 = "a".repeat(64);
+  const selectionManifestSha256 = "b".repeat(64);
+  const episode = document.episodes[0]! as (typeof document.episodes)[number] & {
+    candidateManifest: {
+      relativePath: string;
+      sha256: string;
+      revision: number;
+      promptManifestRevision: number;
+      promptManifestSha256: string;
+      imageGenerationConfigurationSha256: string;
+    };
+    selectionManifest: {
+      relativePath: string;
+      sha256: string;
+      revision: number;
+      candidateManifestRevision: number;
+      candidateManifestSha256: string;
+    };
+  };
+  episode.candidateManifest = {
+    relativePath:
+      `episodes/episode_storyboard/images/candidate-manifest.` +
+      `${candidateManifestSha256}.json`,
+    sha256: candidateManifestSha256,
+    revision: 2,
+    promptManifestRevision: 1,
+    promptManifestSha256: "8".repeat(64),
+    imageGenerationConfigurationSha256: "9".repeat(64),
+  };
+  episode.selectionManifest = {
+    relativePath:
+      `episodes/episode_storyboard/images/selection-manifest.` +
+      `${selectionManifestSha256}.json`,
+    sha256: selectionManifestSha256,
+    revision: 3,
+    candidateManifestRevision: 2,
+    candidateManifestSha256,
+  };
+
+  expect(() => assertProjectDocument(document)).not.toThrow();
+
+  const wrongCandidate = structuredClone(document) as typeof document & {
+    episodes: Array<{
+      selectionManifest: { candidateManifestSha256: string };
+    }>;
+  };
+  wrongCandidate.episodes[0]!.selectionManifest.candidateManifestSha256 =
+    "c".repeat(64);
+  expect(() => assertProjectDocument(wrongCandidate)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+
+  const detached = structuredClone(document) as typeof document & {
+    episodes: Array<{ candidateManifest?: unknown }>;
+  };
+  delete detached.episodes[0]!.candidateManifest;
+  expect(() => assertProjectDocument(detached)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+
+  const wrongEpisode = structuredClone(document) as typeof document & {
+    episodes: Array<{ selectionManifest: { relativePath: string } }>;
+  };
+  wrongEpisode.episodes[0]!.selectionManifest.relativePath =
+    `episodes/episode_other/images/selection-manifest.` +
+    `${selectionManifestSha256}.json`;
+  expect(() => assertProjectDocument(wrongEpisode)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+});
+
 test("a Candidate rebase source is path-bound recovery input, never active Prompt authority", () => {
   const document = storyboardProjectDocument();
   const candidateManifestSha256 = "a".repeat(64);
@@ -102,6 +175,15 @@ test("a Candidate rebase source is path-bound recovery input, never active Promp
   };
   delete document.episodes[0]!.promptManifest;
   document.episodes[0]!.candidateRebaseSource = source;
+  document.episodes[0]!.selectionManifest = {
+    relativePath:
+      `episodes/episode_storyboard/images/selection-manifest.` +
+      `${"b".repeat(64)}.json`,
+    sha256: "b".repeat(64),
+    revision: 3,
+    candidateManifestRevision: source.revision,
+    candidateManifestSha256: source.sha256,
+  };
 
   expect(() => assertProjectDocument(document)).not.toThrow();
 
@@ -110,6 +192,13 @@ test("a Candidate rebase source is path-bound recovery input, never active Promp
     `episodes/episode_other/images/candidate-manifest.` +
     `${candidateManifestSha256}.json`;
   expect(() => assertProjectDocument(wrongPath)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+
+  const wrongSelectionLineage = structuredClone(document);
+  wrongSelectionLineage.episodes[0]!.selectionManifest!
+    .candidateManifestSha256 = "c".repeat(64);
+  expect(() => assertProjectDocument(wrongSelectionLineage)).toThrowError(
     expect.objectContaining({ code: "project.document_invalid" }),
   );
 

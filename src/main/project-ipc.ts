@@ -7,6 +7,8 @@ import type { OpenDialogOptions } from "electron";
 import copy from "../../docs/copy.zh-CN.json";
 import type {
   CharacterDesignCommandReceipt,
+  EpisodeCandidateImageMediaReference,
+  ProjectRuntimeIdentity,
   ProductionEngine
 } from "../engine/production-engine";
 import { ProductionProblem } from "../engine/production-engine";
@@ -45,6 +47,10 @@ import type {
   ReleaseEpisodeBgmAudioRequest,
   RetryEpisodeStoryboardShotRequest,
   RetryEpisodeCandidateImageShotRequest,
+  EpisodeCandidateImagePreviewHandle,
+  EpisodeCandidateImagePreviewRequest,
+  ReleaseEpisodeCandidateImagePreviewRequest,
+  SelectEpisodeCandidateImageRequest,
   SaveSourceNarrationRequest,
   SaveEpisodeBgmPlanRequest,
   SaveEpisodeStoryboardShotRequest,
@@ -84,6 +90,7 @@ import {
   isStoryboardShotPatch,
 } from "../shared/storyboard-api";
 import { assertValidEpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
+import { CANDIDATE_IMAGE_CONTRACT_LIMITS } from "../shared/candidate-image-contract";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
@@ -213,7 +220,8 @@ export function registerProjectIpc(
     narrationMediaGrants?: Pick<
       NarrationMediaGrantStore,
       "grant" | "release" | "revokeAll"
-    >;
+    > &
+      Partial<Pick<NarrationMediaGrantStore, "grantCandidateImage">>;
   } = {},
 ): void {
   let selectedCreateDirectory: string | null = null;
@@ -955,6 +963,137 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "images.shot_retry_failed");
       }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImageSelect,
+    async (
+      event,
+      request: SelectEpisodeCandidateImageRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isSelectEpisodeCandidateImageRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.images.selection.set",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.selection_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImagePreview,
+    async (
+      event,
+      request: EpisodeCandidateImagePreviewRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagePreviewHandle>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isEpisodeCandidateImagePreviewRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        if (options.narrationMediaGrants?.grantCandidateImage === undefined) {
+          throw new ProductionProblem(
+            "images.preview_unavailable",
+            "Candidate Image preview protocol is unavailable.",
+            { retryable: true },
+          );
+        }
+        const identityBefore = projectRuntimeIdentityProjection(
+          await engine.inspect({ type: "project.runtime_identity" }),
+        );
+        const authorityBefore = candidateImageMediaAuthorityProjection(
+          await engine.inspect({
+            type: "episode.candidate_image_media",
+            input: candidateImageMediaQueryInput(request),
+          }),
+          request,
+        );
+        const identityBeforeGrant = projectRuntimeIdentityProjection(
+          await engine.inspect({ type: "project.runtime_identity" }),
+        );
+        assertCandidateImagePreviewAuthority(
+          request,
+          identityBefore,
+          authorityBefore,
+          identityBeforeGrant,
+          authorityBefore,
+        );
+
+        const granted = await options.narrationMediaGrants.grantCandidateImage({
+          projectIdentity: identityBeforeGrant,
+          episodeId: authorityBefore.episodeId,
+          shotId: authorityBefore.shotId,
+          candidateId: authorityBefore.candidateId,
+          relativePath: authorityBefore.relativePath,
+          sha256: authorityBefore.sha256,
+          mediaType: authorityBefore.mediaType,
+          bytes: authorityBefore.bytes,
+        });
+        try {
+          const identityAfterGrant = projectRuntimeIdentityProjection(
+            await engine.inspect({ type: "project.runtime_identity" }),
+          );
+          const authorityAfterGrant = candidateImageMediaAuthorityProjection(
+            await engine.inspect({
+              type: "episode.candidate_image_media",
+              input: candidateImageMediaQueryInput(request),
+            }),
+            request,
+          );
+          assertCandidateImagePreviewAuthority(
+            request,
+            identityBeforeGrant,
+            authorityBefore,
+            identityAfterGrant,
+            authorityAfterGrant,
+          );
+          return {
+            ok: true,
+            value: candidateImagePreviewHandleProjection(
+              granted,
+              authorityAfterGrant,
+            ),
+          };
+        } catch (error) {
+          options.narrationMediaGrants.release(granted.mediaUrl);
+          throw error;
+        }
+      } catch (error) {
+        return problemResult(error, "images.preview_unavailable");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImagePreviewRelease,
+    async (
+      event,
+      request: ReleaseEpisodeCandidateImagePreviewRequest,
+    ): Promise<DesktopResult<null>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isReleaseEpisodeCandidateImagePreviewRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      options.narrationMediaGrants?.release(request.mediaUrl);
+      return { ok: true, value: null };
     },
   );
 
@@ -1790,6 +1929,89 @@ function isRetryEpisodeCandidateImageShotRequest(
       expectedProjectRevision: value.expectedProjectRevision,
       expectedPromptManifestRevision: value.expectedPromptManifestRevision,
     })
+  );
+}
+
+function isSelectEpisodeCandidateImageRequest(
+  value: unknown,
+): value is SelectEpisodeCandidateImageRequest {
+  if (
+    !hasExactObjectKeys(value, [
+      "candidateArtifactSha256",
+      "candidateId",
+      "candidateOrdinal",
+      "episodeId",
+      "expectedCandidateManifestRevision",
+      "expectedProjectRevision",
+      "expectedSelectionManifestRevision",
+      "generationInputSha256",
+      "shotId",
+    ]) ||
+    typeof value.episodeId !== "string" ||
+    !episodeIdPattern.test(value.episodeId) ||
+    typeof value.shotId !== "string" ||
+    !storyboardShotIdPattern.test(value.shotId) ||
+    !Number.isSafeInteger(value.candidateOrdinal) ||
+    ![1, 2, 3, 4].includes(value.candidateOrdinal as number) ||
+    typeof value.candidateId !== "string" ||
+    value.candidateId !==
+      `candidate_${value.shotId.slice("shot_".length)}_${String(value.candidateOrdinal).padStart(2, "0")}` ||
+    typeof value.generationInputSha256 !== "string" ||
+    !sha256Pattern.test(value.generationInputSha256) ||
+    typeof value.candidateArtifactSha256 !== "string" ||
+    !sha256Pattern.test(value.candidateArtifactSha256) ||
+    typeof value.expectedProjectRevision !== "string" ||
+    !sha256Pattern.test(value.expectedProjectRevision)
+  ) {
+    return false;
+  }
+  return (
+    isPositiveSafeInteger(value.expectedCandidateManifestRevision) &&
+    isPositiveSafeInteger(value.expectedSelectionManifestRevision)
+  );
+}
+
+function isEpisodeCandidateImagePreviewRequest(
+  value: unknown,
+): value is EpisodeCandidateImagePreviewRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "candidateId",
+      "episodeId",
+      "expectedCandidateManifestRevision",
+      "expectedCandidateSha256",
+      "expectedProjectRevision",
+      "shotId",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.shotId === "string" &&
+    storyboardShotIdPattern.test(value.shotId) &&
+    typeof value.candidateId === "string" &&
+    candidateIdMatchesShot(value.candidateId, value.shotId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isPositiveSafeInteger(value.expectedCandidateManifestRevision) &&
+    typeof value.expectedCandidateSha256 === "string" &&
+    sha256Pattern.test(value.expectedCandidateSha256)
+  );
+}
+
+function isReleaseEpisodeCandidateImagePreviewRequest(
+  value: unknown,
+): value is ReleaseEpisodeCandidateImagePreviewRequest {
+  return (
+    hasExactObjectKeys(value, ["mediaUrl"]) &&
+    typeof value.mediaUrl === "string" &&
+    /^static-comic-media:\/\/image\/[a-f0-9]{32}$/u.test(value.mediaUrl)
+  );
+}
+
+function candidateIdMatchesShot(candidateId: string, shotId: string): boolean {
+  return [1, 2, 3, 4].some(
+    (ordinal) =>
+      candidateId ===
+      `candidate_${shotId.slice("shot_".length)}_${String(ordinal).padStart(2, "0")}`,
   );
 }
 
@@ -2786,6 +3008,161 @@ async function inspectEpisodeCandidateImages(
     input: { episodeId: request.episodeId },
   });
   return assertValidEpisodeCandidateImagesSnapshot(value, request.episodeId);
+}
+
+function candidateImageMediaQueryInput(
+  request: EpisodeCandidateImagePreviewRequest,
+): {
+  episodeId: string;
+  shotId: string;
+  candidateId: string;
+} {
+  return {
+    episodeId: request.episodeId,
+    shotId: request.shotId,
+    candidateId: request.candidateId,
+  };
+}
+
+function projectRuntimeIdentityProjection(
+  value: unknown,
+): ProjectRuntimeIdentity {
+  if (
+    !hasExactObjectKeys(value, ["device", "inode", "packagePath", "projectId"]) ||
+    typeof value.projectId !== "string" ||
+    !/^project_[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value.projectId) ||
+    value.projectId.length > 160 ||
+    typeof value.packagePath !== "string" ||
+    !value.packagePath.startsWith("/") ||
+    value.packagePath.length > 4_096 ||
+    value.packagePath.includes("\u0000") ||
+    typeof value.device !== "string" ||
+    !/^(?:0|[1-9][0-9]*)$/u.test(value.device) ||
+    typeof value.inode !== "string" ||
+    !/^(?:0|[1-9][0-9]*)$/u.test(value.inode)
+  ) {
+    throw new TypeError("Invalid Project runtime identity projection.");
+  }
+  return {
+    projectId: value.projectId,
+    packagePath: value.packagePath,
+    device: value.device,
+    inode: value.inode,
+  };
+}
+
+function candidateImageMediaAuthorityProjection(
+  value: unknown,
+  request: EpisodeCandidateImagePreviewRequest,
+): EpisodeCandidateImageMediaReference {
+  if (
+    !hasExactObjectKeys(value, [
+      "bytes",
+      "candidateId",
+      "candidateManifestRevision",
+      "episodeId",
+      "mediaType",
+      "projectRevision",
+      "relativePath",
+      "sha256",
+      "shotId",
+    ]) ||
+    value.episodeId !== request.episodeId ||
+    value.shotId !== request.shotId ||
+    value.candidateId !== request.candidateId ||
+    typeof value.projectRevision !== "string" ||
+    !sha256Pattern.test(value.projectRevision) ||
+    !isPositiveSafeInteger(value.candidateManifestRevision) ||
+    typeof value.sha256 !== "string" ||
+    !sha256Pattern.test(value.sha256) ||
+    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    !isPositiveSafeInteger(value.bytes) ||
+    value.bytes > CANDIDATE_IMAGE_CONTRACT_LIMITS.artifactBytes ||
+    typeof value.relativePath !== "string"
+  ) {
+    throw new TypeError("Invalid Candidate Image media authority projection.");
+  }
+  const ordinal = value.candidateId.slice(-2);
+  const extension = value.mediaType === "image/png" ? "png" : "jpg";
+  const expectedPath =
+    `episodes/${value.episodeId}/images/${value.shotId}/` +
+    `candidate_${ordinal}.${value.sha256}.${extension}`;
+  if (value.relativePath !== expectedPath) {
+    throw new TypeError("Invalid Candidate Image media authority projection.");
+  }
+  return {
+    episodeId: value.episodeId,
+    shotId: value.shotId,
+    candidateId: value.candidateId,
+    projectRevision: value.projectRevision,
+    candidateManifestRevision: value.candidateManifestRevision,
+    relativePath: value.relativePath,
+    sha256: value.sha256,
+    mediaType: value.mediaType,
+    bytes: value.bytes,
+  };
+}
+
+function assertCandidateImagePreviewAuthority(
+  request: EpisodeCandidateImagePreviewRequest,
+  identityBefore: ProjectRuntimeIdentity,
+  authorityBefore: EpisodeCandidateImageMediaReference,
+  identityAfter: ProjectRuntimeIdentity,
+  authorityAfter: EpisodeCandidateImageMediaReference,
+): void {
+  if (
+    !sameRuntimeIdentity(identityBefore, identityAfter) ||
+    !sameCandidateImageMediaAuthority(authorityBefore, authorityAfter) ||
+    authorityAfter.projectRevision !== request.expectedProjectRevision ||
+    authorityAfter.candidateManifestRevision !==
+      request.expectedCandidateManifestRevision ||
+    authorityAfter.sha256 !== request.expectedCandidateSha256
+  ) {
+    throw new ProductionProblem(
+      "images.preview_stale",
+      "Candidate Image preview authority changed.",
+      { retryable: true },
+    );
+  }
+}
+
+function sameCandidateImageMediaAuthority(
+  left: EpisodeCandidateImageMediaReference,
+  right: EpisodeCandidateImageMediaReference,
+): boolean {
+  return (
+    left.episodeId === right.episodeId &&
+    left.shotId === right.shotId &&
+    left.candidateId === right.candidateId &&
+    left.projectRevision === right.projectRevision &&
+    left.candidateManifestRevision === right.candidateManifestRevision &&
+    left.relativePath === right.relativePath &&
+    left.sha256 === right.sha256 &&
+    left.mediaType === right.mediaType &&
+    left.bytes === right.bytes
+  );
+}
+
+function candidateImagePreviewHandleProjection(
+  value: unknown,
+  authority: EpisodeCandidateImageMediaReference,
+): EpisodeCandidateImagePreviewHandle {
+  if (
+    !hasExactObjectKeys(value, ["byteLength", "mediaType", "mediaUrl"]) ||
+    typeof value.mediaUrl !== "string" ||
+    !/^static-comic-media:\/\/image\/[a-f0-9]{32}$/u.test(value.mediaUrl) ||
+    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    value.mediaType !== authority.mediaType ||
+    typeof value.byteLength !== "number" ||
+    value.byteLength !== authority.bytes
+  ) {
+    throw new TypeError("Invalid Candidate Image preview handle.");
+  }
+  return {
+    mediaUrl: value.mediaUrl,
+    mediaType: value.mediaType,
+    byteLength: value.byteLength,
+  };
 }
 
 function projectEpisodeIndexProjection(

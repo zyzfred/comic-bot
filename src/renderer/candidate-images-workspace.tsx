@@ -1,4 +1,12 @@
-import { memo, type CSSProperties } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 
 import copy from "../../docs/copy.zh-CN.json";
 import type {
@@ -10,6 +18,24 @@ import type {
   CandidateImagesOperation,
   CandidateImagesProblemContext,
 } from "./candidate-images-workspace-controller";
+import {
+  CandidateImagePreviewGrantController,
+  type CandidateImagePreviewDescriptor,
+  type CandidateImagePreviewState,
+} from "./candidate-image-preview-controller";
+import {
+  candidateGalleryModel,
+  type CandidateGalleryFilter,
+  type CandidateGalleryShot,
+} from "./candidate-gallery-model";
+import {
+  candidateGalleryKeyboardAction,
+  type CandidateGalleryFocus,
+} from "./candidate-gallery-navigation";
+import {
+  candidateGalleryVirtualWindow,
+  type CandidateGalleryView,
+} from "./candidate-gallery-virtualizer";
 import "./candidate-images-workspace.css";
 
 export type {
@@ -33,7 +59,9 @@ export interface CandidateImagesWorkspaceProps {
   onContinue(): void;
   onReload(): void;
   onReopenProject(): void;
+  onRetryFailures(): void;
   onRetryShot(shotId: string): void;
+  onSelectCandidate(shotId: string, candidateId: string): void;
 }
 
 function text(key: CopyKey): string {
@@ -61,23 +89,70 @@ const shotStatusCopyKeys = {
 } as const satisfies Record<CandidateImageShotStatus, CopyKey>;
 
 const candidateOrdinals = [1, 2, 3, 4] as const;
-const candidateShotRenderingStyle = {
-  contentVisibility: "auto",
-  containIntrinsicSize: "0px 184px",
-} satisfies CSSProperties;
+const candidateGalleryListRowHeight = 190;
+const candidateGalleryGridRowHeight = 232;
+const candidateGalleryOverscanRows = 2;
+const candidateGalleryInitialViewportHeight = 560;
+const candidateGalleryViews = ["list", "grid"] as const;
+const candidateGalleryFilters = [
+  "all",
+  "missing",
+  "failed",
+  "default",
+  "manual",
+] as const;
+
+const galleryViewCopyKeys = {
+  list: "images.view.list",
+  grid: "images.view.grid",
+} as const satisfies Record<CandidateGalleryView, CopyKey>;
+
+const galleryFilterCopyKeys = {
+  all: "images.filter.all",
+  missing: "images.filter.missing",
+  failed: "images.filter.failed",
+  default: "images.filter.default",
+  manual: "images.filter.manual",
+} as const satisfies Record<CandidateGalleryFilter, CopyKey>;
+
+type CandidateProjection = CandidateImageShotProjection["candidates"][number];
 
 interface CandidateShotRowProps {
   shot: CandidateImageShotProjection;
   ordinal: number;
   operation: CandidateImagesOperation;
+  generationBlocked: boolean;
+  previewIdentity: string;
+  previewStates: ReadonlyMap<string, CandidateImagePreviewState>;
+  focusedCandidate: CandidateGalleryFocus | null;
+  tabbableCandidateKey: string | null;
   onRetryShot(shotId: string): void;
+  onSelectCandidate(shotId: string, candidateId: string): void;
+  onFocusCandidate(shotId: string, candidateId: string): void;
+  onCandidateKeyDown(
+    shotId: string,
+    candidateId: string,
+    key: string,
+  ): void;
+  onRetryPreview(key: string): void;
+  registerCandidateButton(key: string, button: HTMLButtonElement | null): void;
 }
 
 const CandidateShotRow = memo(function CandidateShotRow({
   shot,
   ordinal,
   operation,
+  generationBlocked,
+  previewIdentity,
+  previewStates,
+  focusedCandidate,
+  tabbableCandidateKey,
   onRetryShot,
+  onSelectCandidate,
+  onFocusCandidate,
+  onCandidateKeyDown,
+  onRetryPreview,
+  registerCandidateButton,
 }: CandidateShotRowProps) {
   const failurePresentation =
     shot.status === "failed" && shot.problem !== null
@@ -88,7 +163,6 @@ const CandidateShotRow = memo(function CandidateShotRow({
       className="candidate-shot-row"
       data-shot-status={shot.status}
       role="listitem"
-      style={candidateShotRenderingStyle}
     >
       <header className="candidate-shot-heading">
         <div className="candidate-shot-index">
@@ -111,7 +185,7 @@ const CandidateShotRow = memo(function CandidateShotRow({
           {shot.status === "failed" && shot.problem?.retryable === true ? (
             <button
               type="button"
-              disabled={operation !== null}
+              disabled={operation !== null || generationBlocked}
               onClick={() => onRetryShot(shot.shotId)}
             >
               {operation?.kind === "retry" &&
@@ -141,30 +215,151 @@ const CandidateShotRow = memo(function CandidateShotRow({
             ({ ordinal: storedOrdinal }) => storedOrdinal === candidateOrdinal,
           );
           const failed = shot.failedOrdinals.includes(candidateOrdinal);
+          const selectedMode =
+            candidate !== undefined &&
+            shot.selection?.candidateId === candidate.id
+              ? shot.selection.mode
+              : null;
+          const savingSelection =
+            candidate !== undefined &&
+            operation?.kind === "select" &&
+            operation.shotId === shot.shotId &&
+            operation.candidateId === candidate.id;
+          const focusKey =
+            candidate === undefined
+              ? null
+              : candidateFocusKey(shot.shotId, candidate.id);
+          const previewKey =
+            candidate === undefined
+              ? null
+              : candidatePreviewKey(previewIdentity, shot.shotId, candidate);
+          const previewState =
+            previewKey === null
+              ? null
+              : (previewStates.get(previewKey) ?? { status: "loading" });
+          const candidateState =
+            savingSelection
+              ? text("images.selection.saving")
+              : selectedMode === null
+                ? text("images.selection.choose")
+                : text(
+                    selectedMode === "manual"
+                      ? "images.selection.manual"
+                      : "images.selection.default",
+                  );
           return (
             <li
               key={candidateOrdinal}
+              data-selection-mode={selectedMode ?? undefined}
               data-candidate-state={
                 candidate === undefined ? (failed ? "failed" : "empty") : "ready"
               }
             >
-              <span className="candidate-contact-ordinal">
-                {String(candidateOrdinal).padStart(2, "0")}
-              </span>
               {candidate === undefined ? (
-                <span className="candidate-contact-empty">
-                  {text(
-                    failed
-                      ? "images.status.failed"
-                      : "images.status.notStarted",
-                  )}
-                </span>
+                <>
+                  <span className="candidate-contact-ordinal">
+                    {String(candidateOrdinal).padStart(2, "0")}
+                  </span>
+                  <span className="candidate-contact-empty">
+                    {text(
+                      failed
+                        ? "images.status.failed"
+                        : "images.status.notStarted",
+                    )}
+                  </span>
+                </>
               ) : (
                 <>
-                  <strong>
-                    {candidate.width} × {candidate.height}
-                  </strong>
-                  <code>{candidate.sha256.slice(0, 10)}</code>
+                  <button
+                    type="button"
+                    className="candidate-contact-choice"
+                    aria-keyshortcuts="Enter"
+                    aria-label={formatCopy("images.candidate.accessible", {
+                      shot: String(ordinal).padStart(2, "0"),
+                      ordinal: String(candidateOrdinal),
+                      state: candidateState,
+                    })}
+                    aria-pressed={selectedMode !== null}
+                    data-focused={
+                      focusedCandidate?.shotId === shot.shotId &&
+                      focusedCandidate.candidateId === candidate.id
+                        ? "true"
+                        : undefined
+                    }
+                    disabled={operation !== null}
+                    tabIndex={focusKey === tabbableCandidateKey ? 0 : -1}
+                    ref={(button) => {
+                      if (focusKey !== null) {
+                        registerCandidateButton(focusKey, button);
+                      }
+                    }}
+                    onClick={() =>
+                      onSelectCandidate(shot.shotId, candidate.id)
+                    }
+                    onFocus={() =>
+                      onFocusCandidate(shot.shotId, candidate.id)
+                    }
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" ||
+                        event.key.startsWith("Arrow")
+                      ) {
+                        event.preventDefault();
+                        onCandidateKeyDown(
+                          shot.shotId,
+                          candidate.id,
+                          event.key,
+                        );
+                      }
+                    }}
+                  >
+                    <span className="candidate-contact-preview">
+                      {previewState?.status === "ready" ? (
+                        <img
+                          src={previewState.mediaUrl}
+                          alt=""
+                          draggable={false}
+                        />
+                      ) : (
+                        <span>
+                          {text(
+                            previewState?.status === "failed"
+                              ? "images.preview.failed"
+                              : "images.preview.loading",
+                          )}
+                        </span>
+                      )}
+                    </span>
+                    <span className="candidate-contact-meta">
+                      <span className="candidate-contact-ordinal">
+                        {String(candidateOrdinal).padStart(2, "0")}
+                      </span>
+                      {selectedMode === null && !savingSelection ? null : (
+                        <span className="candidate-selection-badge">
+                          {savingSelection
+                            ? text("images.selection.saving")
+                            : text(
+                                selectedMode === "manual"
+                                  ? "images.selection.manual"
+                                  : "images.selection.default",
+                              )}
+                        </span>
+                      )}
+                      <strong>
+                        {candidate.width} × {candidate.height}
+                      </strong>
+                      <code>{candidate.sha256.slice(0, 10)}</code>
+                    </span>
+                  </button>
+                  {previewState?.status === "failed" && previewKey !== null ? (
+                    <button
+                      type="button"
+                      className="candidate-preview-retry"
+                      onClick={() => onRetryPreview(previewKey)}
+                    >
+                      {text("images.preview.retry")}
+                    </button>
+                  ) : null}
                 </>
               )}
             </li>
@@ -174,6 +369,18 @@ const CandidateShotRow = memo(function CandidateShotRow({
     </article>
   );
 });
+
+function candidateFocusKey(shotId: string, candidateId: string): string {
+  return `${shotId}\u0000${candidateId}`;
+}
+
+function candidatePreviewKey(
+  previewIdentity: string,
+  shotId: string,
+  candidate: CandidateProjection,
+): string {
+  return `${previewIdentity}\u0000${shotId}\u0000${candidate.id}\u0000${candidate.sha256}`;
+}
 
 interface CandidateImagesProblemPresentation {
   title: CopyKey;
@@ -243,6 +450,13 @@ function problemPresentation(
       title: "images.problem.retryLimit.title",
       body: "images.problem.retryLimit.body",
       action: null,
+    };
+  }
+  if (context === "select" || code === "images.selection_stale") {
+    return {
+      title: "images.selection.problem.title",
+      body: "images.selection.problem.body",
+      action: "reload",
     };
   }
   if (context === "load" || code === "images.workspace_failed") {
@@ -365,6 +579,76 @@ export function CandidateImagesInspector({
   );
 }
 
+function previewIdentityFor(
+  snapshot: EpisodeCandidateImagesSnapshot | null,
+): string {
+  return snapshot === null
+    ? "none"
+    : `${snapshot.projectRevision}\u0000${snapshot.episodeId}\u0000${snapshot.candidateManifestRevision ?? "none"}`;
+}
+
+function candidatePreviewDescriptors(
+  snapshot: EpisodeCandidateImagesSnapshot | null,
+  shots: readonly CandidateGalleryShot[],
+): CandidateImagePreviewDescriptor[] {
+  if (snapshot === null || snapshot.candidateManifestRevision === null) {
+    return [];
+  }
+  const candidateManifestRevision = snapshot.candidateManifestRevision;
+  const previewIdentity = previewIdentityFor(snapshot);
+  return shots.flatMap(({ shot }) =>
+    shot.candidates.map((candidate) => ({
+      key: candidatePreviewKey(previewIdentity, shot.shotId, candidate),
+      episodeId: snapshot.episodeId,
+      shotId: shot.shotId,
+      candidateId: candidate.id,
+      expectedProjectRevision: snapshot.projectRevision,
+      expectedCandidateManifestRevision: candidateManifestRevision,
+      expectedCandidateSha256: candidate.sha256,
+    })),
+  );
+}
+
+function useCandidateImagePreviewGrants(
+  descriptors: readonly CandidateImagePreviewDescriptor[],
+): {
+  states: ReadonlyMap<string, CandidateImagePreviewState>;
+  retry(key: string): void;
+} {
+  const [states, setStates] = useState<
+    ReadonlyMap<string, CandidateImagePreviewState>
+  >(() => new Map());
+  const descriptorsRef = useRef(descriptors);
+  const controllerRef =
+    useRef<CandidateImagePreviewGrantController | null>(null);
+  descriptorsRef.current = descriptors;
+  const signature = descriptors.map(({ key }) => key).join("\u0001");
+
+  useEffect(() => {
+    let controller!: CandidateImagePreviewGrantController;
+    controller = new CandidateImagePreviewGrantController({
+      boundary: window.staticComic,
+      onChange: () => setStates(controller.snapshot()),
+    });
+    controllerRef.current = controller;
+    controller.replace(descriptorsRef.current);
+    return () => {
+      if (controllerRef.current === controller) controllerRef.current = null;
+      controller.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    controllerRef.current?.replace(descriptorsRef.current);
+  }, [signature]);
+
+  const retry = useCallback((key: string) => {
+    controllerRef.current?.retry(key);
+  }, []);
+
+  return { states, retry };
+}
+
 export function CandidateImagesWorkspace({
   snapshot,
   selectedEpisodeId,
@@ -379,8 +663,22 @@ export function CandidateImagesWorkspace({
   onContinue,
   onReload,
   onReopenProject,
+  onRetryFailures,
   onRetryShot,
+  onSelectCandidate,
 }: CandidateImagesWorkspaceProps) {
+  const contactSheetRef = useRef<HTMLDivElement | null>(null);
+  const candidateButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [galleryView, setGalleryView] =
+    useState<CandidateGalleryView>("list");
+  const [galleryFilter, setGalleryFilter] =
+    useState<CandidateGalleryFilter>("all");
+  const [galleryScrollTop, setGalleryScrollTop] = useState(0);
+  const [galleryViewportHeight, setGalleryViewportHeight] = useState(
+    candidateGalleryInitialViewportHeight,
+  );
+  const [focusedCandidate, setFocusedCandidate] =
+    useState<CandidateGalleryFocus | null>(null);
   const waitingForUser = snapshot !== null && snapshot.interaction !== null;
   const recoveringSubmission =
     snapshot?.interaction?.kind === "recovery_required";
@@ -392,6 +690,210 @@ export function CandidateImagesWorkspace({
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&
     snapshot.shots.length > 0;
+  const retryableFailureCount =
+    snapshot?.shots.filter(
+      (shot) =>
+        shot.status === "failed" && shot.problem?.retryable === true,
+    ).length ?? 0;
+  const gallery = useMemo(
+    () => candidateGalleryModel(snapshot?.shots ?? [], galleryFilter),
+    [galleryFilter, snapshot],
+  );
+  const rowHeight =
+    galleryView === "list"
+      ? candidateGalleryListRowHeight
+      : candidateGalleryGridRowHeight;
+  const virtualWindow = useMemo(
+    () =>
+      candidateGalleryVirtualWindow({
+        shotCount: gallery.shots.length,
+        view: galleryView,
+        scrollTop: galleryScrollTop,
+        viewportHeight: galleryViewportHeight,
+        rowHeight,
+        overscanRows: candidateGalleryOverscanRows,
+      }),
+    [
+      gallery.shots.length,
+      galleryScrollTop,
+      galleryView,
+      galleryViewportHeight,
+      rowHeight,
+    ],
+  );
+  const mountedGalleryShots = useMemo(
+    () =>
+      virtualWindow.rows.flatMap((row) =>
+        gallery.shots.slice(
+          row.startShotIndex,
+          row.endShotIndexExclusive,
+        ),
+      ),
+    [gallery.shots, virtualWindow.rows],
+  );
+  const previewDescriptors = useMemo(
+    () => candidatePreviewDescriptors(snapshot, mountedGalleryShots),
+    [mountedGalleryShots, snapshot],
+  );
+  const previews = useCandidateImagePreviewGrants(previewDescriptors);
+  const previewIdentity = previewIdentityFor(snapshot);
+  const effectiveFocusedCandidate =
+    focusedCandidate !== null &&
+    gallery.shots.some(
+      ({ shot }) =>
+        shot.shotId === focusedCandidate.shotId &&
+        shot.candidates.some(
+          ({ id }) => id === focusedCandidate.candidateId,
+        ),
+    )
+      ? focusedCandidate
+      : null;
+  const firstCandidate = mountedGalleryShots
+    .flatMap(({ shot }) =>
+      shot.candidates.map((candidate) => ({ shot, candidate })),
+    )
+    .at(0);
+  const focusedCandidateIsMounted =
+    effectiveFocusedCandidate !== null &&
+    mountedGalleryShots.some(
+      ({ shot }) =>
+        shot.shotId === effectiveFocusedCandidate.shotId &&
+        shot.candidates.some(
+          ({ id }) => id === effectiveFocusedCandidate.candidateId,
+        ),
+    );
+  const tabbableCandidateKey =
+    effectiveFocusedCandidate === null || !focusedCandidateIsMounted
+      ? firstCandidate === undefined
+        ? null
+        : candidateFocusKey(
+            firstCandidate.shot.shotId,
+            firstCandidate.candidate.id,
+          )
+      : candidateFocusKey(
+          effectiveFocusedCandidate.shotId,
+          effectiveFocusedCandidate.candidateId,
+        );
+
+  useEffect(() => {
+    const contactSheet = contactSheetRef.current;
+    if (contactSheet === null) return;
+    const measure = () => {
+      if (contactSheet.clientHeight > 0) {
+        setGalleryViewportHeight(contactSheet.clientHeight);
+      }
+    };
+    measure();
+    const ResizeObserverConstructor = globalThis.ResizeObserver;
+    if (ResizeObserverConstructor === undefined) return;
+    const resizeObserver = new ResizeObserverConstructor(measure);
+    resizeObserver.observe(contactSheet);
+    return () => resizeObserver.disconnect();
+  }, [gallery.shots.length, hasContactSheet]);
+
+  useEffect(() => {
+    if (effectiveFocusedCandidate === null) return;
+    candidateButtonRefs.current
+      .get(
+        candidateFocusKey(
+          effectiveFocusedCandidate.shotId,
+          effectiveFocusedCandidate.candidateId,
+        ),
+      )
+      ?.focus();
+  }, [effectiveFocusedCandidate, operation, virtualWindow.startRowIndex]);
+
+  const resetGalleryScroll = useCallback(() => {
+    setGalleryScrollTop(0);
+    if (contactSheetRef.current !== null) {
+      contactSheetRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  const chooseView = useCallback(
+    (nextView: CandidateGalleryView) => {
+      if (nextView === galleryView) return;
+      setGalleryView(nextView);
+      setFocusedCandidate(null);
+      resetGalleryScroll();
+    },
+    [galleryView, resetGalleryScroll],
+  );
+
+  const chooseFilter = useCallback(
+    (nextFilter: CandidateGalleryFilter) => {
+      if (nextFilter === galleryFilter) return;
+      setGalleryFilter(nextFilter);
+      setFocusedCandidate(null);
+      resetGalleryScroll();
+    },
+    [galleryFilter, resetGalleryScroll],
+  );
+
+  const focusCandidate = useCallback(
+    (shotId: string, candidateId: string) => {
+      setFocusedCandidate({ shotId, candidateId });
+    },
+    [],
+  );
+
+  const registerCandidateButton = useCallback(
+    (key: string, button: HTMLButtonElement | null) => {
+      if (button === null) candidateButtonRefs.current.delete(key);
+      else candidateButtonRefs.current.set(key, button);
+    },
+    [],
+  );
+
+  const ensureCandidateMounted = useCallback(
+    (target: CandidateGalleryFocus) => {
+      const shotPosition = gallery.shots.findIndex(
+        ({ shot }) => shot.shotId === target.shotId,
+      );
+      if (shotPosition < 0) return;
+      const rowIndex = Math.floor(shotPosition / virtualWindow.columns);
+      if (
+        rowIndex >= virtualWindow.startRowIndex &&
+        rowIndex < virtualWindow.endRowIndexExclusive
+      ) {
+        return;
+      }
+      const nextScrollTop = rowIndex * rowHeight;
+      setGalleryScrollTop(nextScrollTop);
+      if (contactSheetRef.current !== null) {
+        contactSheetRef.current.scrollTop = nextScrollTop;
+      }
+    },
+    [gallery.shots, rowHeight, virtualWindow],
+  );
+
+  const handleCandidateKeyDown = useCallback(
+    (shotId: string, candidateId: string, key: string) => {
+      const action = candidateGalleryKeyboardAction({
+        key,
+        view: galleryView,
+        shots: gallery.shots,
+        current: { shotId, candidateId },
+      });
+      if (action === null) return;
+      if (action.kind === "select") {
+        onSelectCandidate(action.target.shotId, action.target.candidateId);
+        return;
+      }
+      ensureCandidateMounted(action.target);
+      setFocusedCandidate(action.target);
+    },
+    [ensureCandidateMounted, gallery.shots, galleryView, onSelectCandidate],
+  );
+
+  const selectCandidate = useCallback(
+    (shotId: string, candidateId: string) => {
+      setFocusedCandidate({ shotId, candidateId });
+      onSelectCandidate(shotId, candidateId);
+    },
+    [onSelectCandidate],
+  );
+
   return (
     <section
       className="candidate-images-workspace"
@@ -517,23 +1019,124 @@ export function CandidateImagesWorkspace({
                     : text("action.startImages")}
                 </button>
               ) : null}
+              <button
+                type="button"
+                disabled={
+                  operation !== null ||
+                  waitingForUser ||
+                  retryableFailureCount === 0
+                }
+                onClick={onRetryFailures}
+              >
+                {operation?.kind === "retry_failures"
+                  ? text("images.retrying")
+                  : text("action.retryFailures")}
+              </button>
             </div>
           </div>
-          <div
-            className="candidate-contact-sheet"
-            role="list"
-            aria-label={text("images.shots")}
-          >
-            {snapshot.shots.map((shot, index) => (
-              <CandidateShotRow
-                key={shot.shotId}
-                shot={shot}
-                ordinal={index + 1}
-                operation={operation}
-                onRetryShot={onRetryShot}
-              />
-            ))}
+          <div className="candidate-gallery-toolbar">
+            <div
+              className="candidate-gallery-segmented"
+              role="group"
+              aria-label={text("images.view.label")}
+            >
+              {candidateGalleryViews.map((view) => (
+                <button
+                  type="button"
+                  key={view}
+                  aria-pressed={galleryView === view}
+                  onClick={() => chooseView(view)}
+                >
+                  {text(galleryViewCopyKeys[view])}
+                </button>
+              ))}
+            </div>
+            <div
+              className="candidate-gallery-filters"
+              role="group"
+              aria-label={text("images.filter.label")}
+            >
+              {candidateGalleryFilters.map((filter) => {
+                const label = text(galleryFilterCopyKeys[filter]);
+                return (
+                  <button
+                    type="button"
+                    key={filter}
+                    aria-pressed={galleryFilter === filter}
+                    onClick={() => chooseFilter(filter)}
+                  >
+                    {formatCopy("images.filter.count", {
+                      label,
+                      count: String(gallery.counts[filter]),
+                    })}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+          {gallery.shots.length === 0 ? (
+            <section className="candidate-gallery-filter-empty">
+              <h3>{text("images.filter.empty.title")}</h3>
+              <p>{text("images.filter.empty.body")}</p>
+              <button type="button" onClick={() => chooseFilter("all")}>
+                {text("images.filter.empty.action")}
+              </button>
+            </section>
+          ) : (
+            <div
+              className="candidate-contact-sheet"
+              role="list"
+              aria-label={text("images.shots")}
+              ref={contactSheetRef}
+              onScroll={(event) =>
+                setGalleryScrollTop(event.currentTarget.scrollTop)
+              }
+            >
+              <div
+                className="candidate-virtual-canvas"
+                style={
+                  { height: virtualWindow.totalHeight } satisfies CSSProperties
+                }
+              >
+                {virtualWindow.rows.map((row) => (
+                  <div
+                    className="candidate-virtual-row"
+                    data-view={galleryView}
+                    data-virtual-row={row.rowIndex}
+                    key={row.rowIndex}
+                    style={
+                      {
+                        height: rowHeight,
+                        transform: `translateY(${row.offsetTop}px)`,
+                      } satisfies CSSProperties
+                    }
+                  >
+                    {gallery.shots
+                      .slice(row.startShotIndex, row.endShotIndexExclusive)
+                      .map(({ index, shot }) => (
+                        <CandidateShotRow
+                          key={shot.shotId}
+                          shot={shot}
+                          ordinal={index + 1}
+                          operation={operation}
+                          generationBlocked={waitingForUser}
+                          previewIdentity={previewIdentity}
+                          previewStates={previews.states}
+                          focusedCandidate={effectiveFocusedCandidate}
+                          tabbableCandidateKey={tabbableCandidateKey}
+                          onRetryShot={onRetryShot}
+                          onSelectCandidate={selectCandidate}
+                          onFocusCandidate={focusCandidate}
+                          onCandidateKeyDown={handleCandidateKeyDown}
+                          onRetryPreview={previews.retry}
+                          registerCandidateButton={registerCandidateButton}
+                        />
+                      ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </section>

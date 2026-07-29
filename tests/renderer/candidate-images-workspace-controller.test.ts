@@ -7,6 +7,8 @@ import {
   loadCandidateImages,
   openCandidateImageBrowser,
   retryCandidateImageShot,
+  retryFailedCandidateImageShots,
+  selectCandidateImage,
   startCandidateImageGeneration,
 } from "../../src/renderer/candidate-images-workspace-controller";
 
@@ -15,6 +17,7 @@ const snapshot = {
   episodeId: "episode_first",
   promptManifestRevision: 7,
   candidateManifestRevision: null,
+  selectionManifestRevision: null,
   status: "not_started",
   requestedCandidates: 4,
   totalShotCount: 1,
@@ -69,12 +72,16 @@ test("读取、打开浏览器、开始、接管与单 Shot 重试只通过候�
   const retryEpisodeCandidateImageShot = vi
     .fn()
     .mockResolvedValue({ ok: true, value: snapshot });
+  const selectEpisodeCandidateImage = vi
+    .fn()
+    .mockResolvedValue({ ok: true, value: snapshot });
   const boundary = {
     getEpisodeCandidateImages,
     openEpisodeCandidateImageBrowser,
     generateEpisodeCandidateImages,
     continueEpisodeCandidateImages,
     retryEpisodeCandidateImageShot,
+    selectEpisodeCandidateImage,
   };
 
   await loadCandidateImages(boundary, snapshot.episodeId);
@@ -82,6 +89,50 @@ test("读取、打开浏览器、开始、接管与单 Shot 重试只通过候�
   await startCandidateImageGeneration(boundary, snapshot);
   await continueCandidateImageGeneration(boundary, snapshot);
   await retryCandidateImageShot(boundary, snapshot, "shot_failed");
+  const selectable = {
+    ...snapshot,
+    candidateManifestRevision: 3,
+    selectionManifestRevision: 2,
+    status: "partial" as const,
+    completedShotCount: 1,
+    shots: [
+      {
+        shotId: "shot_first",
+        prompt: "云海山门",
+        negativePrompt: "模糊",
+        model: "jimeng-4.6" as const,
+        sourceRatio: "9:16" as const,
+        generationInputSha256: "b".repeat(64),
+        status: "partial" as const,
+        attempts: 1,
+        candidates: [
+          {
+            id: "candidate_first_04",
+            ordinal: 4 as const,
+            sha256: "c".repeat(64),
+            mediaType: "image/png" as const,
+            bytes: 68,
+            width: 1,
+            height: 1,
+          },
+        ],
+        failedOrdinals: [1, 2, 3] as const,
+        selection: {
+          candidateId: "candidate_first_04",
+          ordinal: 4 as const,
+          sha256: "c".repeat(64),
+          mode: "default" as const,
+        },
+        problem: null,
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  await selectCandidateImage(
+    boundary,
+    selectable,
+    "shot_first",
+    "candidate_first_04",
+  );
 
   expect(getEpisodeCandidateImages).toHaveBeenCalledWith({
     episodeId: "episode_first",
@@ -106,5 +157,185 @@ test("读取、打开浏览器、开始、接管与单 Shot 重试只通过候�
     shotId: "shot_failed",
     expectedProjectRevision: "a".repeat(64),
     expectedPromptManifestRevision: 7,
+  });
+  expect(selectEpisodeCandidateImage).toHaveBeenCalledWith({
+    episodeId: "episode_first",
+    shotId: "shot_first",
+    generationInputSha256: "b".repeat(64),
+    candidateId: "candidate_first_04",
+    candidateOrdinal: 4,
+    candidateArtifactSha256: "c".repeat(64),
+    expectedProjectRevision: "a".repeat(64),
+    expectedCandidateManifestRevision: 3,
+    expectedSelectionManifestRevision: 2,
+  });
+});
+
+test("重试失败项按顺序复用单 Shot 边界并为后续请求携带最新修订", async () => {
+  const failedShot = (shotId: string, retryable: boolean) => ({
+    shotId,
+    prompt: `${shotId} 提示词`,
+    negativePrompt: "模糊",
+    model: "jimeng-4.6" as const,
+    sourceRatio: "9:16" as const,
+    generationInputSha256: "b".repeat(64),
+    status: "failed" as const,
+    attempts: 1,
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    problem: { code: "images.generation_failed", retryable },
+  });
+  const initial = {
+    ...snapshot,
+    status: "failed" as const,
+    totalShotCount: 3,
+    shots: [
+      failedShot("shot_first", true),
+      failedShot("shot_manual_check", false),
+      failedShot("shot_second", true),
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const afterFirst = {
+    ...initial,
+    projectRevision: "c".repeat(64),
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const afterSecond = {
+    ...afterFirst,
+    projectRevision: "d".repeat(64),
+  } satisfies EpisodeCandidateImagesSnapshot;
+  let resolveFirst!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const firstResult = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const retryEpisodeCandidateImageShot = vi
+    .fn()
+    .mockReturnValueOnce(firstResult)
+    .mockResolvedValueOnce({ ok: true, value: afterSecond });
+
+  const pending = retryFailedCandidateImageShots(
+    { retryEpisodeCandidateImageShot },
+    initial,
+  );
+  await Promise.resolve();
+
+  expect(retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(1);
+  expect(retryEpisodeCandidateImageShot).toHaveBeenNthCalledWith(1, {
+    episodeId: "episode_first",
+    shotId: "shot_first",
+    expectedProjectRevision: "a".repeat(64),
+    expectedPromptManifestRevision: 7,
+  });
+
+  resolveFirst({ ok: true, value: afterFirst });
+  const result = await pending;
+
+  expect(retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(2);
+  expect(retryEpisodeCandidateImageShot).toHaveBeenNthCalledWith(2, {
+    episodeId: "episode_first",
+    shotId: "shot_second",
+    expectedProjectRevision: "c".repeat(64),
+    expectedPromptManifestRevision: 7,
+  });
+  expect(result).toEqual({ ok: true, value: afterSecond });
+});
+
+test("重试失败项遇到浏览器验证接管后立即停止队列", async () => {
+  const failedShot = (shotId: string) => ({
+    shotId,
+    prompt: `${shotId} 提示词`,
+    negativePrompt: "模糊",
+    model: "jimeng-4.6" as const,
+    sourceRatio: "9:16" as const,
+    generationInputSha256: "b".repeat(64),
+    status: "failed" as const,
+    attempts: 1,
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    problem: { code: "images.generation_failed", retryable: true },
+  });
+  const initial = {
+    ...snapshot,
+    status: "failed" as const,
+    totalShotCount: 2,
+    shots: [failedShot("shot_first"), failedShot("shot_second")],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const takeover = {
+    ...initial,
+    status: "waiting_for_user" as const,
+    shots: [
+      {
+        ...failedShot("shot_first"),
+        status: "waiting_for_user" as const,
+        problem: null,
+      },
+      failedShot("shot_second"),
+    ],
+    interaction: {
+      id: "interaction_login",
+      shotId: "shot_first",
+      kind: "login_required" as const,
+    },
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const retryEpisodeCandidateImageShot = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, value: takeover });
+
+  const result = await retryFailedCandidateImageShots(
+    { retryEpisodeCandidateImageShot },
+    initial,
+  );
+
+  expect(retryEpisodeCandidateImageShot).toHaveBeenCalledOnce();
+  expect(result).toEqual({ ok: true, value: takeover });
+});
+
+test("批量重试后续失败时携带前序已成功的最新快照", async () => {
+  const failedShot = (shotId: string) => ({
+    shotId,
+    prompt: `${shotId} 提示词`,
+    negativePrompt: "模糊",
+    model: "jimeng-4.6" as const,
+    sourceRatio: "9:16" as const,
+    generationInputSha256: "b".repeat(64),
+    status: "failed" as const,
+    attempts: 1,
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    problem: { code: "images.generation_failed", retryable: true },
+  });
+  const initial = {
+    ...snapshot,
+    status: "failed" as const,
+    totalShotCount: 2,
+    shots: [failedShot("shot_first"), failedShot("shot_second")],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const afterFirst = {
+    ...initial,
+    projectRevision: "c".repeat(64),
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const problem = { code: "images.download_failed", retryable: true };
+  const retryEpisodeCandidateImageShot = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, value: afterFirst })
+    .mockResolvedValueOnce({ ok: false, problem });
+
+  const result = await retryFailedCandidateImageShots(
+    { retryEpisodeCandidateImageShot },
+    initial,
+  );
+
+  expect(result).toEqual({
+    ok: false,
+    problem,
+    latestSnapshot: afterFirst,
   });
 });

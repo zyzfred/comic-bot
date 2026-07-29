@@ -4,7 +4,21 @@ import { expect, test } from "vitest";
 
 import { CandidateImagesWorkspace } from "../../src/renderer/candidate-images-workspace";
 
-test("数百 Shot 接触表为每行延迟屏外渲染并预留稳定高度", () => {
+test("500 个 Shot 的首屏只挂载可见行与两行预载范围", () => {
+  const shots = Array.from({ length: 500 }, (_, index) => ({
+    shotId: `shot-${index}`,
+    prompt: `山口远景 ${index}`,
+    negativePrompt: "",
+    model: "jimeng-4.6" as const,
+    sourceRatio: "9:16" as const,
+    generationInputSha256: index.toString(16).padStart(64, "0"),
+    status: "not_started" as const,
+    attempts: 0,
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    problem: null,
+  }));
   const markup = renderToStaticMarkup(
     createElement(CandidateImagesWorkspace, {
       snapshot: {
@@ -12,25 +26,12 @@ test("数百 Shot 接触表为每行延迟屏外渲染并预留稳定高度", ()
         episodeId: "episode_fixture",
         promptManifestRevision: 1,
         candidateManifestRevision: null,
+        selectionManifestRevision: null,
         status: "not_started",
         requestedCandidates: 4,
-        totalShotCount: 1,
+        totalShotCount: 500,
         completedShotCount: 0,
-        shots: [
-          {
-            shotId: "shot_first",
-            prompt: "山口远景",
-            negativePrompt: "",
-            model: "jimeng-4.6",
-            sourceRatio: "9:16",
-            generationInputSha256: "b".repeat(64),
-            status: "not_started",
-            attempts: 0,
-            candidates: [],
-            failedOrdinals: [],
-            problem: null,
-          },
-        ],
+        shots,
         interaction: null,
       },
       episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
@@ -45,10 +46,16 @@ test("数百 Shot 接触表为每行延迟屏外渲染并预留稳定高度", ()
       onContinue: () => undefined,
       onReload: () => undefined,
       onReopenProject: () => undefined,
+      onRetryFailures: () => undefined,
       onRetryShot: () => undefined,
+      onSelectCandidate: () => undefined,
     }),
   );
 
-  expect(markup).toContain("content-visibility:auto");
-  expect(markup).toContain("contain-intrinsic-size:0px 184px");
+  const mountedShots = markup.match(/data-shot-status=/g) ?? [];
+  expect(mountedShots).toHaveLength(5);
+  expect(markup).toContain('data-virtual-row="0"');
+  expect(markup).toContain('data-virtual-row="4"');
+  expect(markup).not.toContain('data-virtual-row="5"');
+  expect(markup).not.toContain("content-visibility");
 });

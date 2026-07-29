@@ -43,6 +43,13 @@ export interface CandidateImageProjection {
   height: number;
 }
 
+export interface CandidateImageSelectionProjection {
+  candidateId: string;
+  ordinal: CandidateImageOrdinal;
+  sha256: string;
+  mode: "default" | "manual";
+}
+
 export interface CandidateImageShotProjection {
   shotId: string;
   prompt: string;
@@ -54,6 +61,7 @@ export interface CandidateImageShotProjection {
   attempts: number;
   candidates: CandidateImageProjection[];
   failedOrdinals: CandidateImageOrdinal[];
+  selection: CandidateImageSelectionProjection | null;
   problem: null | { code: string; retryable: boolean };
 }
 
@@ -68,6 +76,7 @@ export interface EpisodeCandidateImagesSnapshot {
   episodeId: string;
   promptManifestRevision: number | null;
   candidateManifestRevision: number | null;
+  selectionManifestRevision: number | null;
   status: EpisodeCandidateImagesStatus;
   requestedCandidates: 4;
   totalShotCount: number;
@@ -90,6 +99,7 @@ export function assertValidEpisodeCandidateImagesSnapshot(
       "projectRevision",
       "promptManifestRevision",
       "requestedCandidates",
+      "selectionManifestRevision",
       "shots",
       "status",
       "totalShotCount",
@@ -108,6 +118,7 @@ export function assertValidEpisodeCandidateImagesSnapshot(
     value.shots.length !== value.totalShotCount ||
     !candidateRevision(value.promptManifestRevision) ||
     !candidateRevision(value.candidateManifestRevision) ||
+    !candidateRevision(value.selectionManifestRevision) ||
     !episodeStatus(value.status)
   ) {
     throw new TypeError("Invalid Episode Candidate Images snapshot.");
@@ -120,6 +131,32 @@ export function assertValidEpisodeCandidateImagesSnapshot(
   }
   if (new Set(shots.map(({ shotId }) => shotId)).size !== shots.length) {
     throw new TypeError("Invalid Episode Candidate Images snapshot.");
+  }
+  if (
+    (value.selectionManifestRevision !== null &&
+      value.candidateManifestRevision === null) ||
+    (value.candidateManifestRevision !== null &&
+      value.promptManifestRevision === null) ||
+    (value.candidateManifestRevision === null &&
+      shots.some(({ candidates }) => candidates.length > 0)) ||
+    (value.promptManifestRevision === null && shots.length > 0)
+  ) {
+    throw new TypeError("Invalid Candidate Images authority hierarchy.");
+  }
+  if (
+    value.selectionManifestRevision === null &&
+    shots.some(({ selection }) => selection !== null)
+  ) {
+    throw new TypeError("Invalid Candidate Images selection authority.");
+  }
+  if (
+    value.selectionManifestRevision !== null &&
+    shots.some(
+      ({ candidates, selection }) =>
+        (candidates.length > 0) !== (selection !== null),
+    )
+  ) {
+    throw new TypeError("Invalid Candidate Images selection coverage.");
   }
   const completedShotCount = shots.filter(
     ({ status }) => status === "ready" || status === "partial",
@@ -155,6 +192,7 @@ export function assertValidEpisodeCandidateImagesSnapshot(
     episodeId: value.episodeId,
     promptManifestRevision: value.promptManifestRevision as number | null,
     candidateManifestRevision: value.candidateManifestRevision as number | null,
+    selectionManifestRevision: value.selectionManifestRevision as number | null,
     status: value.status,
     requestedCandidates: 4,
     totalShotCount: value.totalShotCount as number,
@@ -178,6 +216,15 @@ export function assertValidEpisodeCandidateImagesSnapshot(
         height: candidate.height,
       })),
       failedOrdinals: [...shot.failedOrdinals],
+      selection:
+        shot.selection === null
+          ? null
+          : {
+              candidateId: shot.selection.candidateId,
+              ordinal: shot.selection.ordinal,
+              sha256: shot.selection.sha256,
+              mode: shot.selection.mode,
+            },
       problem:
         shot.problem === null
           ? null
@@ -211,6 +258,7 @@ function assertCandidateShot(
       "negativePrompt",
       "problem",
       "prompt",
+      "selection",
       "shotId",
       "sourceRatio",
       "status",
@@ -233,16 +281,21 @@ function assertCandidateShot(
     shot.candidates.length > 4 ||
     !isExactArray(shot.failedOrdinals) ||
     shot.failedOrdinals.length > 4 ||
-    !shot.failedOrdinals.every(isCandidateOrdinal)
+    !shot.failedOrdinals.every(isCandidateOrdinal) ||
+    !isCandidateImageSelectionProjection(shot.selection)
   ) {
     throw new TypeError("Invalid Candidate Images Shot.");
   }
 
   const candidates: CandidateImageProjection[] = [];
+  const shotId = shot.shotId as string;
   for (const candidate of shot.candidates) {
     assertCandidateImage(candidate);
     candidates.push(candidate);
   }
+  const selection = shot.selection as
+    | CandidateImageSelectionProjection
+    | null;
   if (!isProblemProjection(shot.problem)) {
     throw new TypeError("Invalid Candidate Images problem.");
   }
@@ -250,8 +303,22 @@ function assertCandidateShot(
   const ordinals = candidates.map(({ ordinal }) => ordinal);
   if (
     new Set(ordinals).size !== ordinals.length ||
+    candidates.some(
+      ({ id, ordinal }) =>
+        id !==
+        `candidate_${shotId.slice("shot_".length)}_${String(ordinal).padStart(2, "0")}`,
+    ) ||
     new Set(shot.failedOrdinals).size !== shot.failedOrdinals.length ||
-    shot.failedOrdinals.some((ordinal) => ordinals.includes(ordinal))
+    shot.failedOrdinals.some((ordinal) => ordinals.includes(ordinal)) ||
+    (selection !== null &&
+      !candidates.some(
+        (candidate) =>
+          candidate.id === selection.candidateId &&
+          candidate.ordinal === selection.ordinal &&
+          candidate.sha256 === selection.sha256,
+      )) ||
+    (selection?.mode === "default" &&
+      selection.ordinal !== Math.min(...ordinals))
   ) {
     throw new TypeError("Invalid Candidate Images Shot.");
   }
@@ -273,6 +340,23 @@ function assertCandidateShot(
   ) {
     throw new TypeError("Invalid Candidate Images Shot state.");
   }
+}
+
+function isCandidateImageSelectionProjection(
+  value: unknown,
+): value is CandidateImageSelectionProjection | null {
+  return (
+    value === null ||
+    (isRecord(value) &&
+      hasExactKeys(value, ["candidateId", "mode", "ordinal", "sha256"]) &&
+      typeof value.candidateId === "string" &&
+      /^candidate_[A-Za-z0-9][A-Za-z0-9._-]{0,191}$/u.test(
+        value.candidateId,
+      ) &&
+      isCandidateOrdinal(value.ordinal) &&
+      isSha256(value.sha256) &&
+      (value.mode === "default" || value.mode === "manual"))
+  );
 }
 
 function assertCandidateImage(

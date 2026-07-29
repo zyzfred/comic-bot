@@ -73,12 +73,14 @@ export function withoutEpisodeStoryboardAuthority(
     promptManifest: _stalePromptManifest,
     candidateManifest: _staleCandidateManifest,
     candidateRebaseSource: _staleCandidateRebaseSource,
+    selectionManifest: _staleSelectionManifest,
     ...withoutStoryboardArtifacts
   } = episode;
   void _staleStoryboard;
   void _stalePromptManifest;
   void _staleCandidateManifest;
   void _staleCandidateRebaseSource;
+  void _staleSelectionManifest;
   return withoutStoryboardArtifacts;
 }
 

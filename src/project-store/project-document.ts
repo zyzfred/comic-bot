@@ -187,11 +187,13 @@ function hasValidEpisodeStoryboardReferences(
   const promptManifest = episode.promptManifest;
   const candidateManifest = episode.candidateManifest;
   const candidateRebaseSource = episode.candidateRebaseSource;
+  const selectionManifest = episode.selectionManifest;
   if (storyboard === undefined) {
     return (
       promptManifest === undefined &&
       candidateManifest === undefined &&
-      candidateRebaseSource === undefined
+      candidateRebaseSource === undefined &&
+      selectionManifest === undefined
     );
   }
   if (
@@ -209,6 +211,18 @@ function hasValidEpisodeStoryboardReferences(
     return false;
   }
   if (promptManifest === undefined) {
+    const rebaseSelectionIsValid =
+      candidateRebaseSource !== undefined &&
+      (selectionManifest === undefined ||
+        (selectionManifest.candidateManifestRevision ===
+          candidateRebaseSource.revision &&
+          selectionManifest.candidateManifestSha256 ===
+            candidateRebaseSource.sha256 &&
+          hasValidEpisodeSelectionManifestArtifactPath(
+            episode.id,
+            selectionManifest.sha256,
+            selectionManifest.relativePath,
+          )));
     return (
       candidateManifest === undefined &&
       (candidateRebaseSource === undefined ||
@@ -216,7 +230,10 @@ function hasValidEpisodeStoryboardReferences(
           episode.id,
           candidateRebaseSource.sha256,
           candidateRebaseSource.relativePath,
-        ))
+        )) &&
+      (candidateRebaseSource === undefined
+        ? selectionManifest === undefined
+        : rebaseSelectionIsValid)
     );
   }
   if (candidateRebaseSource !== undefined) return false;
@@ -236,9 +253,9 @@ function hasValidEpisodeStoryboardReferences(
     return false;
   }
   if (candidateManifest === undefined) {
-    return true;
+    return selectionManifest === undefined;
   }
-  return (
+  const candidateIsValid =
     candidateManifest.promptManifestRevision === promptManifest.revision &&
     candidateManifest.promptManifestSha256 === promptManifest.sha256 &&
     candidateManifest.imageGenerationConfigurationSha256 ===
@@ -247,7 +264,18 @@ function hasValidEpisodeStoryboardReferences(
       episode.id,
       candidateManifest.sha256,
       candidateManifest.relativePath,
-    )
+    );
+  if (!candidateIsValid) return false;
+  return (
+    selectionManifest === undefined ||
+    (selectionManifest.candidateManifestRevision ===
+      candidateManifest.revision &&
+      selectionManifest.candidateManifestSha256 === candidateManifest.sha256 &&
+      hasValidEpisodeSelectionManifestArtifactPath(
+        episode.id,
+        selectionManifest.sha256,
+        selectionManifest.relativePath,
+      ))
   );
 }
 
@@ -278,6 +306,25 @@ function hasValidEpisodeCandidateManifestArtifactPath(
 ): boolean {
   const standard =
     `episodes/${episodeId}/images/candidate-manifest.${artifactSha256}`;
+  if (relativePath === `${standard}.json`) {
+    return true;
+  }
+  const recoveryPrefix = `${standard}.recovery-`;
+  return (
+    relativePath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
+      relativePath.slice(recoveryPrefix.length),
+    )
+  );
+}
+
+function hasValidEpisodeSelectionManifestArtifactPath(
+  episodeId: string,
+  artifactSha256: string,
+  relativePath: string,
+): boolean {
+  const standard =
+    `episodes/${episodeId}/images/selection-manifest.${artifactSha256}`;
   if (relativePath === `${standard}.json`) {
     return true;
   }

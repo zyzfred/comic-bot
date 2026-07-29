@@ -3258,8 +3258,17 @@ function ProjectWorkspace({
               }
               onReload={() => void candidateImagesWorkspace.reload()}
               onReopenProject={reopenProjectWithDraftProtection}
+              onRetryFailures={() =>
+                void candidateImagesWorkspace.retryFailures()
+              }
               onRetryShot={(shotId) =>
                 void candidateImagesWorkspace.retryShot(shotId)
+              }
+              onSelectCandidate={(shotId, candidateId) =>
+                void candidateImagesWorkspace.selectCandidate(
+                  shotId,
+                  candidateId,
+                )
               }
             />
           ) : (

@@ -19,6 +19,7 @@ import type {
   StoryboardDirectorExecutionProfile,
   EpisodeImageGenerationDagState,
   StoredCandidateManifestArtifact,
+  StoredSelectionManifestArtifact,
   StoredStoryboardArtifact,
   PreparedEpisodeStoryboardGeneration,
 } from "../project-store/project-store";
@@ -364,6 +365,11 @@ export class StoryboardCoordinator {
     const previousPromptManifest = prepared.promptManifest;
     const previousCandidateManifest =
       await this.readActiveCandidateManifest(prepared);
+    const previousSelectionManifest =
+      await this.readActiveSelectionManifest(
+        input.episodeId,
+        previousCandidateManifest,
+      );
     const previousImageGenerationDagState =
       previousPromptManifest === null
         ? null
@@ -537,6 +543,7 @@ export class StoryboardCoordinator {
           storyboard: prepared.storyboard,
           promptManifest: previousPromptManifest,
           candidateManifest: previousCandidateManifest,
+          selectionManifest: previousSelectionManifest,
           imageGenerationDagState: previousImageGenerationDagState,
           dagAuthority: previousDagAuthority,
           expectedCurrentAuthority: {
@@ -570,6 +577,15 @@ export class StoryboardCoordinator {
         prepared.promptManifest.document.revision,
       )
     ).candidateManifest;
+  }
+
+  private async readActiveSelectionManifest(
+    episodeId: string,
+    candidateManifest: StoredCandidateManifestArtifact | null,
+  ): Promise<StoredSelectionManifestArtifact | null> {
+    return candidateManifest === null
+      ? null
+      : this.projectStore.readEpisodeSelectionManifest(episodeId);
   }
 
   async retryShot(input: RetryEpisodeStoryboardShotInput): Promise<void> {
@@ -618,6 +634,11 @@ export class StoryboardCoordinator {
     const previousPromptArtifact = prepared.promptManifest;
     const previousCandidateManifest =
       await this.readActiveCandidateManifest(prepared);
+    const previousSelectionManifest =
+      await this.readActiveSelectionManifest(
+        input.episodeId,
+        previousCandidateManifest,
+      );
     const previousImageGenerationDagState:
       | EpisodeImageGenerationDagState
       | null =
@@ -710,6 +731,7 @@ export class StoryboardCoordinator {
           storyboard: prepared.storyboard,
           promptManifest: previousPromptArtifact,
           candidateManifest: previousCandidateManifest,
+          selectionManifest: previousSelectionManifest,
           imageGenerationDagState: previousImageGenerationDagState,
           dagAuthority: previousDagAuthority,
           expectedCurrentAuthority: {

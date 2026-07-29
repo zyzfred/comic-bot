@@ -296,6 +296,21 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.images.selection.set";
+      commandId: string;
+      input: {
+        episodeId: string;
+        shotId: string;
+        generationInputSha256: string;
+        candidateId: string;
+        candidateOrdinal: 1 | 2 | 3 | 4;
+        candidateArtifactSha256: string;
+        expectedProjectRevision: string;
+        expectedCandidateManifestRevision: number;
+        expectedSelectionManifestRevision: number;
+      };
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: ProductionRunInput;
@@ -353,6 +368,10 @@ export type ProductionQuery =
   | {
       type: "episode.candidate_images";
       input: { episodeId: string };
+    }
+  | {
+      type: "episode.candidate_image_media";
+      input: { episodeId: string; shotId: string; candidateId: string };
     };
 
 export interface NarrationPreviewAudio {
@@ -370,6 +389,19 @@ export interface EpisodeBgmAudioReference {
   mediaType: BgmMediaType;
   relativePath: string;
   sha256: string;
+}
+
+/** Main/Utility-only authority reference. Never expose relativePath to Renderer. */
+export interface EpisodeCandidateImageMediaReference {
+  episodeId: string;
+  shotId: string;
+  candidateId: string;
+  projectRevision: string;
+  candidateManifestRevision: number;
+  relativePath: string;
+  sha256: string;
+  mediaType: "image/png" | "image/jpeg";
+  bytes: number;
 }
 
 export interface NarrationGenerationRequest {
@@ -443,6 +475,8 @@ export type QueryResult<Q extends ProductionQuery> =
                                 ? EpisodeStoryboardSnapshot
                               : Q["type"] extends "episode.candidate_images"
                                 ? EpisodeCandidateImagesSnapshot
+                              : Q["type"] extends "episode.candidate_image_media"
+                                ? EpisodeCandidateImageMediaReference
                               : Q["type"] extends "episode.bgm.audio"
                                 ? EpisodeBgmAudioReference
                       : never;

@@ -181,6 +181,7 @@ export class CandidateImageCoordinator {
         episodeId,
         promptManifestRevision: null,
         candidateManifestRevision: null,
+        selectionManifestRevision: null,
         status: "not_started",
         requestedCandidates: 4,
         totalShotCount: 0,
@@ -193,7 +194,7 @@ export class CandidateImageCoordinator {
       await this.projectStore.inspectEpisodeStoryboardDagState(episodeId);
     if (promptAuthority.promptCompilation?.status !== "succeeded") {
       const prepared =
-        await this.projectStore.prepareEpisodeCandidateGeneration(
+        await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
           episodeId,
           open.revision,
           episode.promptManifest.revision,
@@ -201,7 +202,7 @@ export class CandidateImageCoordinator {
       return this.staleSnapshot(prepared);
     }
     const prepared =
-      await this.projectStore.prepareEpisodeCandidateGeneration(
+      await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
         episodeId,
         open.revision,
         episode.promptManifest.revision,
@@ -263,6 +264,7 @@ export class CandidateImageCoordinator {
                   (ordinal) => !successfulOrdinals.has(ordinal),
                 )
               : [],
+          selection: null,
           problem:
             currentDagShot?.node.problem === undefined
               ? null
@@ -299,6 +301,7 @@ export class CandidateImageCoordinator {
       promptManifestRevision: prepared.promptManifest.document.revision,
       candidateManifestRevision:
         prepared.candidateManifest?.document.revision ?? null,
+      selectionManifestRevision: null,
       status: episodeProjectionStatus(shots),
       requestedCandidates: 4,
       totalShotCount: shots.length,
@@ -596,7 +599,7 @@ export class CandidateImageCoordinator {
       await this.projectStore.publishEpisodeCandidateManifest(
         document,
         prepared.projectRevision,
-        (stored) => {
+        async (stored, selection) => {
           const storedShot = stored.document.shots.find(
             ({ shotId }) => shotId === prompt.shotId,
           );
@@ -606,7 +609,7 @@ export class CandidateImageCoordinator {
               "The Candidate Manifest did not retain the completed Shot.",
             );
           }
-          return this.projectStore.markEpisodeImageGenerationSucceeded(
+          await this.projectStore.markEpisodeImageGenerationSucceeded(
             prepared.episodeId,
             prompt.shotId,
             inputHashes,
@@ -615,6 +618,11 @@ export class CandidateImageCoordinator {
               artifactId: artifact.artifactId,
               sha256: artifact.sha256,
             })),
+          );
+          await this.projectStore.reconcileEpisodeImageSelectionNodes(
+            prepared.episodeId,
+            stored,
+            selection,
           );
         },
       );
@@ -698,6 +706,7 @@ export class CandidateImageCoordinator {
       promptManifestRevision: prepared.promptManifest.document.revision,
       candidateManifestRevision:
         prepared.candidateManifest?.document.revision ?? null,
+      selectionManifestRevision: null,
       status: "stale",
       requestedCandidates: 4,
       totalShotCount: prepared.promptManifest.document.prompts.length,
@@ -715,6 +724,7 @@ export class CandidateImageCoordinator {
         attempts: 0,
         candidates: [],
         failedOrdinals: [],
+        selection: null,
         problem: null,
       })),
       interaction: null,

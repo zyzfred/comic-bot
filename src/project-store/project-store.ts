@@ -24,6 +24,7 @@ import {
   readBoundedRegularFileBytes,
   readBoundedRegularFileUtf8,
 } from "../node/bounded-regular-file";
+import { inspectCandidateImage } from "../images/candidate-image-file";
 import {
   assertStableDirectoryChain,
   captureStableDirectoryChain,
@@ -133,6 +134,11 @@ import {
   type CandidateManifestDocument,
 } from "../shared/candidate-image-contract";
 import {
+  assertValidSelectionManifestDocument,
+  reconcileSelectionManifest,
+  type SelectionManifestDocument,
+} from "../shared/candidate-selection-contract";
+import {
   readLocalReferenceCandidate,
   maximumLocalReferenceBytes,
 } from "../characters/local-reference-import";
@@ -164,6 +170,7 @@ import {
   type DagImageGenerationCheckpoint,
   type DagImageGenerationInputHashes,
   type DagImageGenerationReconciliationShot,
+  type DagImageSelectionReconciliationShot,
   type DagPendingInteraction,
   type DagStateDocument,
   type DagStateNode,
@@ -191,6 +198,12 @@ import {
   hashProjectSkillPackage,
   isValidAgentSkillName,
 } from "./project-skill-package";
+import {
+  CandidateImageArtifactVerifier,
+  type CandidateImageStorageWorkObservation,
+} from "./candidate-image-artifact-verifier";
+
+export type { CandidateImageStorageWorkObservation } from "./candidate-image-artifact-verifier";
 
 export interface OpenProject {
   packagePath: string;
@@ -512,7 +525,8 @@ export type ProjectStorageArtifactPurpose =
   | "storyboard"
   | "prompt_manifest"
   | "candidate_image"
-  | "candidate_manifest";
+  | "candidate_manifest"
+  | "selection_manifest";
 
 export interface StagedCandidateImageDescriptor {
   stagingToken: string;
@@ -551,6 +565,37 @@ export interface StoredCandidateManifestArtifact {
   document: CandidateManifestDocument;
   relativePath: string;
   sha256: string;
+}
+
+export interface StoredSelectionManifestArtifact {
+  document: SelectionManifestDocument;
+  relativePath: string;
+  sha256: string;
+}
+
+export interface EpisodeCandidateImageMediaReference {
+  episodeId: string;
+  shotId: string;
+  candidateId: string;
+  projectRevision: string;
+  candidateManifestRevision: number;
+  relativePath: string;
+  sha256: string;
+  mediaType: CandidateImageMediaType;
+  bytes: number;
+}
+
+type CandidateImageArtifactVerification =
+  | { kind: "all" }
+  | { kind: "metadata_only" };
+
+export interface PreparedEpisodeCandidateSelection {
+  projectId: string;
+  sourceId: string;
+  episodeId: string;
+  projectRevision: string;
+  candidateManifest: StoredCandidateManifestArtifact;
+  selectionManifest: StoredSelectionManifestArtifact | null;
 }
 
 export interface PreparedEpisodeCandidateGeneration {
@@ -628,6 +673,9 @@ export interface ProjectStoreFileSystemBoundary {
   onBgmAudioStorageWork?(
     observation: Readonly<BgmAudioStorageWorkObservation>,
   ): void;
+  onCandidateImageStorageWork?(
+    observation: Readonly<CandidateImageStorageWorkObservation>,
+  ): void;
   beforeBundledAgentMigrationWrite?(access: {
     phase: "upgrade" | "rollback";
     relativePath: string;
@@ -654,6 +702,11 @@ export class ProjectStore {
   private readonly agentRunStore: AgentRunStore;
   private readonly dagStateStore: DagStateStore;
   private readonly episodeTimelineStore: EpisodeTimelineStore;
+  private readonly candidateImageArtifactVerifier: CandidateImageArtifactVerifier;
+  private readonly candidateSelectionAuthorityInspectionCache = new Map<
+    string,
+    Promise<PreparedEpisodeCandidateSelection>
+  >();
   private manifestWriteQueue: Promise<void> = Promise.resolve();
   private manifestPublicationInProgress = false;
   private projectRecoveryRequired = false;
@@ -675,6 +728,16 @@ export class ProjectStore {
     this.episodeTimelineStore = new EpisodeTimelineStore({
       beforeAccess: (access) =>
         this.fileSystemBoundary.beforeEpisodeStorageAccess?.(access),
+    });
+    this.candidateImageArtifactVerifier = new CandidateImageArtifactVerifier({
+      beforeRead: (relativePath) =>
+        this.fileSystemBoundary.beforeProjectStoragePathOperation?.({
+          operation: "read",
+          purpose: "candidate_image",
+          relativePath,
+        }),
+      onStorageWork: (observation) =>
+        this.fileSystemBoundary.onCandidateImageStorageWork?.(observation),
     });
   }
 
@@ -724,6 +787,8 @@ export class ProjectStore {
     resolveCharacterDesignerRuntime?: CharacterDesignerRuntimeResolver,
   ): Promise<OpenProject> {
     this.assertNoProjectOpen();
+    this.candidateImageArtifactVerifier.clear();
+    this.candidateSelectionAuthorityInspectionCache.clear();
     assertPackagePath(packagePath);
     const canonicalPackagePath = await canonicalProjectPackagePath(packagePath);
     const rootIdentity = await readProjectRootIdentity(canonicalPackagePath);
@@ -826,6 +891,8 @@ export class ProjectStore {
       this.currentProject = null;
       this.currentProjectRootIdentity = null;
       this.projectRecoveryRequired = false;
+      this.candidateImageArtifactVerifier.clear();
+      this.candidateSelectionAuthorityInspectionCache.clear();
       await this.releaseLock(canonicalPackagePath, rootIdentity);
       throw asProjectProblem("project.open_failed", error);
     }
@@ -2784,6 +2851,33 @@ export class ProjectStore {
     expectedProjectRevision: string,
     expectedPromptManifestRevision: number,
   ): Promise<PreparedEpisodeCandidateGeneration> {
+    return this.prepareEpisodeCandidateGenerationWithVerification(
+      episodeId,
+      expectedProjectRevision,
+      expectedPromptManifestRevision,
+      { kind: "all" },
+    );
+  }
+
+  async inspectEpisodeCandidateGenerationAuthority(
+    episodeId: string,
+    expectedProjectRevision: string,
+    expectedPromptManifestRevision: number,
+  ): Promise<PreparedEpisodeCandidateGeneration> {
+    return this.prepareEpisodeCandidateGenerationWithVerification(
+      episodeId,
+      expectedProjectRevision,
+      expectedPromptManifestRevision,
+      { kind: "metadata_only" },
+    );
+  }
+
+  private async prepareEpisodeCandidateGenerationWithVerification(
+    episodeId: string,
+    expectedProjectRevision: string,
+    expectedPromptManifestRevision: number,
+    artifactVerification: Readonly<CandidateImageArtifactVerification>,
+  ): Promise<PreparedEpisodeCandidateGeneration> {
     const openProject = await this.inspectVerifiedProject();
     if (openProject.revision !== expectedProjectRevision) {
       throw new ProductionProblem(
@@ -2868,6 +2962,7 @@ export class ProjectStore {
       openProject,
       episode,
       shotGenerationInputs,
+      artifactVerification,
     );
     if ((await this.inspectVerifiedProject()).revision !== expectedProjectRevision) {
       throw new ProductionProblem(
@@ -2907,6 +3002,401 @@ export class ProjectStore {
         episode.promptManifest.revision,
       )
     ).candidateManifest;
+  }
+
+  async inspectEpisodeCandidateImageMedia(
+    episodeId: string,
+    shotId: string,
+    candidateId: string,
+  ): Promise<EpisodeCandidateImageMediaReference> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const candidateReference = episode.candidateManifest;
+    if (candidateReference === undefined) {
+      throw new ProductionProblem(
+        "candidate_image.preview_unavailable",
+        "Candidate Image preview is not available.",
+      );
+    }
+    const prepared =
+      await this.inspectEpisodeCandidateSelectionAuthority(
+        episodeId,
+        openProject.revision,
+        candidateReference.revision,
+      );
+    const candidateManifest = prepared.candidateManifest;
+    const current = await this.inspectVerifiedProject();
+    const currentEpisode = findEpisodeReference(current.manifest, episodeId);
+    if (
+      current.revision !== openProject.revision ||
+      currentEpisode.candidateManifest?.revision !==
+        candidateReference.revision ||
+      currentEpisode.candidateManifest?.sha256 !== candidateManifest.sha256
+    ) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Candidate Manifest changed while preview inputs were prepared.",
+      );
+    }
+    const shot = candidateManifest.document.shots.find(
+      (candidateShot) => candidateShot.shotId === shotId,
+    );
+    const candidate = shot?.candidates.find(
+      (item) => item.id === candidateId,
+    );
+    if (candidate === undefined) {
+      throw new ProductionProblem(
+        "candidate_image.preview_unavailable",
+        "Candidate Image preview is not available.",
+      );
+    }
+    await this.verifyCandidateManifestArtifact(
+      openProject.packagePath,
+      candidateManifest.document,
+      shotId,
+      candidate,
+    );
+    const verifiedCurrent = await this.inspectVerifiedProject();
+    const verifiedEpisode = findEpisodeReference(
+      verifiedCurrent.manifest,
+      episodeId,
+    );
+    if (
+      verifiedCurrent.revision !== openProject.revision ||
+      verifiedEpisode.candidateManifest?.revision !==
+        candidateReference.revision ||
+      verifiedEpisode.candidateManifest?.sha256 !== candidateManifest.sha256
+    ) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Candidate Manifest changed while its preview was verified.",
+      );
+    }
+    return {
+      episodeId,
+      shotId,
+      candidateId,
+      projectRevision: openProject.revision,
+      candidateManifestRevision: candidateManifest.document.revision,
+      relativePath: candidate.artifact.relativePath,
+      sha256: candidate.artifact.sha256,
+      mediaType: candidate.artifact.mediaType,
+      bytes: candidate.artifact.bytes,
+    };
+  }
+
+  async prepareEpisodeCandidateSelection(
+    episodeId: string,
+    expectedProjectRevision: string,
+    expectedCandidateManifestRevision: number,
+  ): Promise<PreparedEpisodeCandidateSelection> {
+    return this.prepareEpisodeCandidateSelectionWithVerification(
+      episodeId,
+      expectedProjectRevision,
+      expectedCandidateManifestRevision,
+      { kind: "all" },
+    );
+  }
+
+  async inspectEpisodeCandidateSelectionAuthority(
+    episodeId: string,
+    expectedProjectRevision: string,
+    expectedCandidateManifestRevision: number,
+  ): Promise<PreparedEpisodeCandidateSelection> {
+    const openProject = this.inspect();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const reference = episode.candidateManifest;
+    if (
+      openProject.revision !== expectedProjectRevision ||
+      reference?.revision !== expectedCandidateManifestRevision
+    ) {
+      return this.prepareEpisodeCandidateSelectionWithVerification(
+        episodeId,
+        expectedProjectRevision,
+        expectedCandidateManifestRevision,
+        { kind: "metadata_only" },
+      );
+    }
+    const rootIdentity = this.currentProjectRootIdentity;
+    const cacheKey = JSON.stringify([
+      openProject.packagePath,
+      rootIdentity?.dev.toString() ?? "missing",
+      rootIdentity?.ino.toString() ?? "missing",
+      expectedProjectRevision,
+      episodeId,
+      reference.revision,
+      reference.sha256,
+    ]);
+    const cached = this.candidateSelectionAuthorityInspectionCache.get(cacheKey);
+    if (cached !== undefined) {
+      this.candidateSelectionAuthorityInspectionCache.delete(cacheKey);
+      this.candidateSelectionAuthorityInspectionCache.set(cacheKey, cached);
+      return cached;
+    }
+    const pending = this.prepareEpisodeCandidateSelectionWithVerification(
+      episodeId,
+      expectedProjectRevision,
+      expectedCandidateManifestRevision,
+      { kind: "metadata_only" },
+    );
+    while (this.candidateSelectionAuthorityInspectionCache.size >= 16) {
+      const oldest = this.candidateSelectionAuthorityInspectionCache.keys()
+        .next().value;
+      if (oldest === undefined) break;
+      this.candidateSelectionAuthorityInspectionCache.delete(oldest);
+    }
+    this.candidateSelectionAuthorityInspectionCache.set(cacheKey, pending);
+    try {
+      return await pending;
+    } catch (error) {
+      if (
+        this.candidateSelectionAuthorityInspectionCache.get(cacheKey) ===
+        pending
+      ) {
+        this.candidateSelectionAuthorityInspectionCache.delete(cacheKey);
+      }
+      throw error;
+    }
+  }
+
+  private async prepareEpisodeCandidateSelectionWithVerification(
+    episodeId: string,
+    expectedProjectRevision: string,
+    expectedCandidateManifestRevision: number,
+    artifactVerification: Readonly<CandidateImageArtifactVerification>,
+  ): Promise<PreparedEpisodeCandidateSelection> {
+    const openProject = await this.inspectVerifiedProject();
+    if (openProject.revision !== expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before Candidate selection could start.",
+      );
+    }
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const reference = episode.candidateManifest;
+    if (reference === undefined) {
+      throw new ProductionProblem(
+        "selection_manifest.candidate_required",
+        "Complete Candidate Image generation before selecting an image.",
+      );
+    }
+    if (reference.revision !== expectedCandidateManifestRevision) {
+      throw new ProductionProblem(
+        "candidate_manifest.revision_stale",
+        "The Candidate Manifest changed before selection could start.",
+      );
+    }
+    const candidateManifest =
+      await this.readEpisodeCandidateManifestForSelectionAuthority(
+        openProject,
+        episode,
+        artifactVerification,
+      );
+    const selectionManifest =
+      await this.readEpisodeSelectionManifestWithAuthority(
+        openProject,
+        episode,
+        candidateManifest,
+      );
+    const current = await this.inspectVerifiedProject();
+    const currentEpisode = findEpisodeReference(current.manifest, episodeId);
+    if (
+      current.revision !== expectedProjectRevision ||
+      currentEpisode.candidateManifest?.revision !==
+        expectedCandidateManifestRevision ||
+      currentEpisode.candidateManifest?.sha256 !== candidateManifest.sha256
+    ) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Candidate Manifest changed while selection inputs were prepared.",
+      );
+    }
+    return {
+      projectId: openProject.manifest.id,
+      sourceId: episode.sourceId,
+      episodeId: episode.id,
+      projectRevision: openProject.revision,
+      candidateManifest,
+      selectionManifest,
+    };
+  }
+
+  async readEpisodeSelectionManifest(
+    episodeId: string,
+  ): Promise<StoredSelectionManifestArtifact | null> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    if (episode.candidateManifest === undefined) return null;
+    return (
+      await this.prepareEpisodeCandidateSelection(
+        episodeId,
+        openProject.revision,
+        episode.candidateManifest.revision,
+      )
+    ).selectionManifest;
+  }
+
+  private async readEpisodeCandidateManifestForSelectionAuthority(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    artifactVerification: Readonly<CandidateImageArtifactVerification> = {
+      kind: "all",
+    },
+  ): Promise<StoredCandidateManifestArtifact> {
+    const reference = episode.candidateManifest;
+    const promptReference = episode.promptManifest;
+    const storyboardReference = episode.storyboard;
+    if (
+      reference === undefined ||
+      promptReference === undefined ||
+      storyboardReference === undefined
+    ) {
+      throw candidateManifestInvalidProblem();
+    }
+    try {
+      const [storyboard, promptManifest, characterCatalog] = await Promise.all([
+        this.readEpisodeStoryboard(episode.id),
+        this.readEpisodePromptManifest(episode.id),
+        this.readCharacterDesignCatalog(episode.sourceId),
+      ]);
+      if (
+        storyboard === null ||
+        promptManifest === null ||
+        characterCatalog === null ||
+        storyboard.sha256 !== storyboardReference.sha256 ||
+        promptManifest.sha256 !== promptReference.sha256
+      ) {
+        throw candidateManifestInvalidProblem();
+      }
+      const imageGenerationConfigurationSha256 =
+        episodeImageGenerationConfigurationSha256(
+          openProject.manifest.imageGeneration,
+        );
+      if (
+        promptReference.imageGenerationConfigurationSha256 !==
+          imageGenerationConfigurationSha256 ||
+        reference.imageGenerationConfigurationSha256 !==
+          imageGenerationConfigurationSha256
+      ) {
+        throw candidateManifestInvalidProblem();
+      }
+      assertValidPromptManifest(promptManifest.document, {
+        projectId: openProject.manifest.id,
+        sourceId: episode.sourceId,
+        episodeId: episode.id,
+        storyboardSha256: storyboard.sha256,
+        characterDesignsSha256: referenceSourceCharacterDesignsSha256(
+          openProject.manifest,
+          episode.sourceId,
+        ),
+        imageGenerationConfigurationSha256,
+        storyboard: storyboard.document,
+        characterCatalog,
+        defaultImageModel: openProject.manifest.imageGeneration.model,
+        quality: "2k",
+      });
+      const allReferences = new Map<string, LocalReference>();
+      for (const design of characterCatalog.characterDesigns) {
+        for (const localReference of design.localReferences) {
+          if (allReferences.has(localReference.id)) {
+            throw candidateManifestInvalidProblem();
+          }
+          allReferences.set(localReference.id, localReference);
+        }
+      }
+      const usedReferenceIds = new Set(
+        promptManifest.document.prompts.flatMap(
+          ({ localReferenceIds }) => localReferenceIds,
+        ),
+      );
+      const referenceArtifactsById: Record<string, CandidateReferenceArtifact> =
+        {};
+      for (const referenceId of usedReferenceIds) {
+        const localReference = allReferences.get(referenceId);
+        if (localReference === undefined) {
+          throw candidateManifestInvalidProblem();
+        }
+        referenceArtifactsById[referenceId] =
+          await inspectProjectCandidateReferenceArtifact(
+            openProject.packagePath,
+            localReference,
+          );
+      }
+      const shotGenerationInputs = await Promise.all(
+        promptManifest.document.prompts.map(async (promptItem) => ({
+          shotId: promptItem.shotId,
+          inputHashes: await candidateGenerationInputHashes({
+            promptItem,
+            referenceArtifacts: promptItem.localReferenceIds.map(
+              (referenceId) => referenceArtifactsById[referenceId]!,
+            ),
+            imageGenerationConfigurationSha256,
+            adapterVersion: "jimeng-browser/v1",
+            requestedCandidates: 4,
+          }),
+        })),
+      );
+      const candidateManifest =
+        await this.readEpisodeCandidateManifestWithAuthority(
+          openProject,
+          episode,
+          shotGenerationInputs,
+          artifactVerification,
+        );
+      if (candidateManifest === null) {
+        throw candidateManifestInvalidProblem();
+      }
+      return candidateManifest;
+    } catch (error) {
+      throw asProjectProblem("candidate_manifest.invalid", error);
+    }
+  }
+
+  private async readEpisodeSelectionManifestWithAuthority(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    candidateManifest: StoredCandidateManifestArtifact,
+  ): Promise<StoredSelectionManifestArtifact | null> {
+    const reference = episode.selectionManifest;
+    if (reference === undefined) return null;
+    try {
+      if (
+        reference.candidateManifestRevision !==
+          candidateManifest.document.revision ||
+        reference.candidateManifestSha256 !== candidateManifest.sha256
+      ) {
+        throw selectionManifestInvalidProblem();
+      }
+      assertEpisodeSelectionManifestArtifactPath(
+        episode.id,
+        reference.relativePath,
+        reference.sha256,
+      );
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        reference.relativePath,
+        maximumSelectionManifestBytes,
+        reference.sha256,
+        "selection_manifest",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) throw selectionManifestInvalidProblem();
+      const document = assertValidSelectionManifestDocument(
+        JSON.parse(serialized),
+        {
+          candidateManifest: candidateManifest.document,
+          candidateManifestSha256: candidateManifest.sha256,
+          revision: reference.revision,
+        },
+      );
+      return {
+        document,
+        relativePath: reference.relativePath,
+        sha256: reference.sha256,
+      };
+    } catch (error) {
+      throw selectionManifestInvalidProblem(error);
+    }
   }
 
   private async readEpisodeCandidateRebaseSourceWithAuthority(
@@ -2975,6 +3465,9 @@ export class ProjectStore {
     openProject: OpenProject,
     episode: ProjectManifest["episodes"][number],
     shotGenerationInputs: PreparedEpisodeCandidateGeneration["shotGenerationInputs"],
+    artifactVerification: Readonly<CandidateImageArtifactVerification> = {
+      kind: "all",
+    },
   ): Promise<StoredCandidateManifestArtifact | null> {
     const reference = episode.candidateManifest;
     if (reference === undefined) return null;
@@ -3021,11 +3514,12 @@ export class ProjectStore {
           ),
         },
       );
-      await verifyCandidateManifestArtifacts(
-        openProject.packagePath,
-        document,
-        this.fileSystemBoundary,
-      );
+      if (artifactVerification.kind === "all") {
+        await this.verifyCandidateManifestArtifacts(
+          openProject.packagePath,
+          document,
+        );
+      }
       await this.inspectVerifiedProject();
       return {
         document,
@@ -3037,11 +3531,68 @@ export class ProjectStore {
     }
   }
 
+  private async verifyCandidateManifestArtifacts(
+    packagePath: string,
+    document: Readonly<CandidateManifestDocument>,
+  ): Promise<void> {
+    const rootIdentity = this.currentProjectRootIdentity;
+    if (rootIdentity === null) {
+      throw new ProductionProblem(
+        "project.not_open",
+        "No Project is currently open.",
+      );
+    }
+    try {
+      await this.candidateImageArtifactVerifier.verifyManifestArtifacts({
+        packagePath,
+        projectRootIdentity: {
+          device: rootIdentity.dev,
+          inode: rootIdentity.ino,
+        },
+        document,
+      });
+    } catch (error) {
+      throw candidateManifestInvalidProblem(error);
+    }
+  }
+
+  private async verifyCandidateManifestArtifact(
+    packagePath: string,
+    document: Readonly<CandidateManifestDocument>,
+    shotId: string,
+    candidate: Readonly<CandidateImage>,
+  ): Promise<void> {
+    const rootIdentity = this.currentProjectRootIdentity;
+    if (rootIdentity === null) {
+      throw new ProductionProblem(
+        "project.not_open",
+        "No Project is currently open.",
+      );
+    }
+    try {
+      await this.candidateImageArtifactVerifier.verifyArtifact(
+        {
+          packagePath,
+          projectRootIdentity: {
+            device: rootIdentity.dev,
+            inode: rootIdentity.ino,
+          },
+          document,
+        },
+        shotId,
+        candidate,
+      );
+    } catch (error) {
+      throw candidateManifestInvalidProblem(error);
+    }
+  }
+
   async publishEpisodeCandidateManifest(
     document: CandidateManifestDocument,
     expectedProjectRevision: string,
     updateDerivedState?: (
       stored: Readonly<StoredCandidateManifestArtifact>,
+      selection: Readonly<StoredSelectionManifestArtifact>,
     ) => Promise<unknown>,
   ): Promise<StoredCandidateManifestArtifact> {
     const prepared = await this.prepareEpisodeCandidateGeneration(
@@ -3049,6 +3600,33 @@ export class ProjectStore {
       expectedProjectRevision,
       document.promptManifestRevision,
     );
+    let previousSelectionManifest: StoredSelectionManifestArtifact | null =
+      null;
+    if (prepared.candidateManifest !== null) {
+      const current = await this.inspectVerifiedProject();
+      const currentEpisode = findEpisodeReference(
+        current.manifest,
+        document.episodeId,
+      );
+      if (
+        current.revision !== expectedProjectRevision ||
+        currentEpisode.candidateManifest?.revision !==
+          prepared.candidateManifest.document.revision ||
+        currentEpisode.candidateManifest.sha256 !==
+          prepared.candidateManifest.sha256
+      ) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Candidate Manifest changed before it could be replaced.",
+        );
+      }
+      previousSelectionManifest =
+        await this.readEpisodeSelectionManifestWithAuthority(
+          current,
+          currentEpisode,
+          prepared.candidateManifest,
+        );
+    }
     const expectedRevision =
       prepared.candidateManifest === null
         ? 1
@@ -3075,10 +3653,9 @@ export class ProjectStore {
         }),
       ),
     });
-    await verifyCandidateManifestArtifacts(
+    await this.verifyCandidateManifestArtifacts(
       (await this.inspectVerifiedProject()).packagePath,
       validated,
-      this.fileSystemBoundary,
     );
     const serialized = serializeBoundedEpisodeAgentDocument(
       validated,
@@ -3088,6 +3665,24 @@ export class ProjectStore {
     const artifact = await this.persistEpisodeCandidateManifestJson(
       validated.episodeId,
       serialized,
+    );
+    const selectionDocument = reconcileSelectionManifest({
+      candidateManifest: validated,
+      candidateManifestSha256: artifact.sha256,
+      revision:
+        previousSelectionManifest === null
+          ? 1
+          : previousSelectionManifest.document.revision + 1,
+      previousSelectionManifest: previousSelectionManifest?.document ?? null,
+    });
+    const serializedSelectionManifest = serializeBoundedEpisodeAgentDocument(
+      selectionDocument,
+      maximumSelectionManifestBytes,
+      "selection_manifest.resource_limit",
+    );
+    const selectionArtifact = await this.persistEpisodeSelectionManifestJson(
+      validated.episodeId,
+      serializedSelectionManifest,
     );
     try {
       const current = await this.inspectVerifiedProject();
@@ -3100,29 +3695,42 @@ export class ProjectStore {
       const manifest: ProjectManifest = {
         ...current.manifest,
         updatedAt: new Date().toISOString(),
-        episodes: current.manifest.episodes.map((episode) =>
-          episode.id === validated.episodeId
-            ? {
-                ...episode,
-                candidateManifest: {
-                  relativePath: artifact.relativePath,
-                  sha256: artifact.sha256,
-                  revision: validated.revision,
-                  promptManifestRevision: validated.promptManifestRevision,
-                  promptManifestSha256: validated.promptManifestSha256,
-                  imageGenerationConfigurationSha256:
-                    validated.imageGenerationConfigurationSha256,
-                },
-              }
-            : episode,
-        ),
+        episodes: current.manifest.episodes.map((episode) => {
+          if (episode.id !== validated.episodeId) return episode;
+          return {
+            ...episode,
+            candidateManifest: {
+              relativePath: artifact.relativePath,
+              sha256: artifact.sha256,
+              revision: validated.revision,
+              promptManifestRevision: validated.promptManifestRevision,
+              promptManifestSha256: validated.promptManifestSha256,
+              imageGenerationConfigurationSha256:
+                validated.imageGenerationConfigurationSha256,
+            },
+            selectionManifest: {
+              relativePath: selectionArtifact.relativePath,
+              sha256: selectionArtifact.sha256,
+              revision: selectionDocument.revision,
+              candidateManifestRevision:
+                selectionDocument.candidateManifestRevision,
+              candidateManifestSha256:
+                selectionDocument.candidateManifestSha256,
+            },
+          };
+        }),
       };
       assertProjectDocument(manifest);
       const stored = { document: validated, ...artifact };
+      const storedSelection = {
+        document: selectionDocument,
+        ...selectionArtifact,
+      };
       await this.replaceManifestWithDerivedState(
         manifest,
         expectedProjectRevision,
-        () => updateDerivedState?.(stored) ?? Promise.resolve(),
+        () =>
+          updateDerivedState?.(stored, storedSelection) ?? Promise.resolve(),
       );
       return stored;
     } catch (error) {
@@ -3176,6 +3784,145 @@ export class ProjectStore {
     }
   }
 
+  async publishEpisodeSelectionManifest(
+    document: SelectionManifestDocument,
+    expectedProjectRevision: string,
+    expectedCandidateManifestRevision: number,
+    updateDerivedState?: (
+      stored: Readonly<StoredSelectionManifestArtifact>,
+    ) => Promise<unknown>,
+  ): Promise<StoredSelectionManifestArtifact> {
+    const prepared = await this.prepareEpisodeCandidateSelection(
+      document.episodeId,
+      expectedProjectRevision,
+      expectedCandidateManifestRevision,
+    );
+    const expectedSelectionRevision =
+      prepared.selectionManifest === null
+        ? 1
+        : prepared.selectionManifest.document.revision + 1;
+    if (document.revision !== expectedSelectionRevision) {
+      throw new ProductionProblem(
+        "selection_manifest.revision_stale",
+        "The Selection Manifest changed before it could be saved.",
+      );
+    }
+    const validated = assertValidSelectionManifestDocument(document, {
+      candidateManifest: prepared.candidateManifest.document,
+      candidateManifestSha256: prepared.candidateManifest.sha256,
+      revision: expectedSelectionRevision,
+    });
+    const serialized = serializeBoundedEpisodeAgentDocument(
+      validated,
+      maximumSelectionManifestBytes,
+      "selection_manifest.resource_limit",
+    );
+    const artifact = await this.persistEpisodeSelectionManifestJson(
+      validated.episodeId,
+      serialized,
+    );
+    try {
+      const current = await this.inspectVerifiedProject();
+      if (current.revision !== expectedProjectRevision) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "The Project changed before the Selection Manifest could be saved.",
+        );
+      }
+      const currentEpisode = findEpisodeReference(
+        current.manifest,
+        validated.episodeId,
+      );
+      if (
+        currentEpisode.candidateManifest?.revision !==
+          expectedCandidateManifestRevision ||
+        currentEpisode.candidateManifest.sha256 !==
+          prepared.candidateManifest.sha256
+      ) {
+        throw new ProductionProblem(
+          "candidate_manifest.revision_stale",
+          "The Candidate Manifest changed before selection could be saved.",
+        );
+      }
+      const manifest: ProjectManifest = {
+        ...current.manifest,
+        updatedAt: new Date().toISOString(),
+        episodes: current.manifest.episodes.map((episode) =>
+          episode.id === validated.episodeId
+            ? {
+                ...episode,
+                selectionManifest: {
+                  relativePath: artifact.relativePath,
+                  sha256: artifact.sha256,
+                  revision: validated.revision,
+                  candidateManifestRevision:
+                    validated.candidateManifestRevision,
+                  candidateManifestSha256:
+                    validated.candidateManifestSha256,
+                },
+              }
+            : episode,
+        ),
+      };
+      assertProjectDocument(manifest);
+      const stored = { document: validated, ...artifact };
+      await this.replaceManifestWithDerivedState(
+        manifest,
+        expectedProjectRevision,
+        () => updateDerivedState?.(stored) ?? Promise.resolve(),
+      );
+      return stored;
+    } catch (error) {
+      throw asProjectProblem("selection_manifest.save_failed", error);
+    }
+  }
+
+  private async persistEpisodeSelectionManifestJson(
+    episodeId: string,
+    serialized: string,
+  ): Promise<{ relativePath: string; sha256: string }> {
+    const openProject = await this.inspectVerifiedProject();
+    findEpisodeReference(openProject.manifest, episodeId);
+    const episodeDirectory = join(openProject.packagePath, "episodes", episodeId);
+    await assertRealDirectory(episodeDirectory);
+    await createOrVerifyRealDirectory(join(episodeDirectory, "images"));
+    const artifactSha256 = sha256(serialized);
+    const base =
+      `episodes/${episodeId}/images/selection-manifest.${artifactSha256}`;
+    const standardPath = `${base}.json`;
+    try {
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        standardPath,
+        serialized,
+        maximumSelectionManifestBytes,
+        "selection_manifest",
+        this.fileSystemBoundary,
+      );
+      return { relativePath: standardPath, sha256: artifactSha256 };
+    } catch (error) {
+      if (
+        !(await isRetainedDamagedRegularFile(
+          join(openProject.packagePath, standardPath),
+          maximumSelectionManifestBytes,
+          artifactSha256,
+        ))
+      ) {
+        throw error;
+      }
+      const recoveryPath = `${base}.recovery-${randomUUID()}.json`;
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        recoveryPath,
+        serialized,
+        maximumSelectionManifestBytes,
+        "selection_manifest",
+        this.fileSystemBoundary,
+      );
+      return { relativePath: recoveryPath, sha256: artifactSha256 };
+    }
+  }
+
   async reconcileEpisodeImageGenerationNodes(
     episodeId: string,
     shots: readonly DagImageGenerationReconciliationShot[],
@@ -3194,6 +3941,96 @@ export class ProjectStore {
       episode.sourceId,
       episode.id,
       episode.promptManifest.sha256,
+      shots,
+    );
+  }
+
+  async reconcileEpisodeImageSelectionNodes(
+    episodeId: string,
+    candidateManifest: Readonly<StoredCandidateManifestArtifact>,
+    selectionManifest: Readonly<StoredSelectionManifestArtifact>,
+  ): Promise<DagStateDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    if (
+      candidateManifest.document.projectId !== openProject.manifest.id ||
+      candidateManifest.document.sourceId !== episode.sourceId ||
+      candidateManifest.document.episodeId !== episodeId ||
+      selectionManifest.document.projectId !== openProject.manifest.id ||
+      selectionManifest.document.sourceId !== episode.sourceId ||
+      selectionManifest.document.episodeId !== episodeId ||
+      selectionManifest.document.candidateManifestRevision !==
+        candidateManifest.document.revision ||
+      selectionManifest.document.candidateManifestSha256 !==
+        candidateManifest.sha256
+    ) {
+      throw new ProductionProblem(
+        "selection_manifest.authority_invalid",
+        "The Candidate selection no longer matches the current authority.",
+      );
+    }
+    const selectionByShotId = new Map(
+      selectionManifest.document.selections.map((selection) => [
+        selection.shotId,
+        selection,
+      ]),
+    );
+    const policySha256 = sha256Canonical({
+      contract: "image-selection-policy/v1",
+      selectionPolicy: selectionManifest.document.selectionPolicy,
+    });
+    const shots: DagImageSelectionReconciliationShot[] =
+      candidateManifest.document.shots.map((shot) => {
+        const selection = selectionByShotId.get(shot.shotId);
+        const selectedCandidate =
+          selection === undefined
+            ? undefined
+            : shot.candidates.find(
+                (candidate) =>
+                  candidate.id === selection.candidateId &&
+                  candidate.ordinal === selection.candidateOrdinal &&
+                  candidate.artifact.sha256 ===
+                    selection.candidateArtifactSha256,
+              );
+        if (
+          (shot.candidates.length === 0 && selection !== undefined) ||
+          (shot.candidates.length > 0 && selectedCandidate === undefined)
+        ) {
+          throw new ProductionProblem(
+            "selection_manifest.authority_invalid",
+            "The Candidate selection no longer matches the current authority.",
+          );
+        }
+        return {
+          shotId: shot.shotId,
+          inputHashes: {
+            generation_input_sha256: shot.generationInputSha256,
+            candidate_set_sha256: sha256Canonical({
+              contract: "candidate-set/v1",
+              candidates: shot.candidates.map((candidate) => ({
+                id: candidate.id,
+                ordinal: candidate.ordinal,
+                artifactId: candidate.artifact.artifactId,
+                sha256: candidate.artifact.sha256,
+              })),
+            }),
+            selection_policy_sha256: policySha256,
+          },
+          output:
+            selectedCandidate === undefined
+              ? null
+              : {
+                  name: "image_selection",
+                  artifactId: selectedCandidate.artifact.artifactId,
+                  sha256: selectedCandidate.artifact.sha256,
+                },
+        };
+      });
+    return this.dagStateStore.reconcileEpisodeImageSelectionNodes(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episodeId,
       shots,
     );
   }
@@ -3482,15 +4319,28 @@ export class ProjectStore {
           const {
             promptManifest: _stalePrompt,
             candidateManifest: _staleCandidates,
+            candidateRebaseSource: _existingCandidateRebaseSource,
+            selectionManifest: _staleSelectionManifest,
             ...withoutPrompt
           } = candidate;
           void _stalePrompt;
+          const candidateRebaseSource =
+            _staleCandidates ?? _existingCandidateRebaseSource;
           return {
             ...withoutPrompt,
-            ...(_staleCandidates === undefined
+            ...(candidateRebaseSource === undefined
               ? {}
               : {
-                  candidateRebaseSource: structuredClone(_staleCandidates),
+                  candidateRebaseSource: structuredClone(
+                    candidateRebaseSource,
+                  ),
+                  ...(_staleSelectionManifest === undefined
+                    ? {}
+                    : {
+                        selectionManifest: structuredClone(
+                          _staleSelectionManifest,
+                        ),
+                      }),
                 }),
             storyboard: {
               relativePath: artifact.relativePath,
@@ -3681,6 +4531,24 @@ export class ProjectStore {
       episode.candidateRebaseSource === undefined
         ? previousCandidateManifest
         : durableCandidateRebaseSource;
+    let selectionRebaseSource: StoredSelectionManifestArtifact | null = null;
+    if (candidateRebaseSource !== null && episode.selectionManifest !== undefined) {
+      try {
+        selectionRebaseSource =
+          await this.readEpisodeSelectionManifestWithAuthority(
+            openProject,
+            episode,
+            candidateRebaseSource,
+          );
+      } catch (error) {
+        if (
+          !(error instanceof ProductionProblem) ||
+          error.code !== "selection_manifest.invalid"
+        ) {
+          throw error;
+        }
+      }
+    }
     const serialized = serializeBoundedEpisodeAgentDocument(
       validated,
       maximumPromptManifestBytes,
@@ -3702,18 +4570,47 @@ export class ProjectStore {
       }
       let rebasedCandidateManifest: StoredCandidateManifestArtifact | null =
         null;
+      let rebasedSelectionManifest: StoredSelectionManifestArtifact | null =
+        null;
+      let rebasedShotGenerationInputs:
+        | PreparedEpisodeCandidateGeneration["shotGenerationInputs"]
+        | null = null;
       if (candidateRebaseSource !== null) {
         try {
-          rebasedCandidateManifest =
-            await this.persistRebasedEpisodeCandidateManifest(
-              prepared,
-              validated,
-              artifact.sha256,
-              candidateRebaseSource,
-            );
+          const rebased = await this.persistRebasedEpisodeCandidateManifest(
+            prepared,
+            validated,
+            artifact.sha256,
+            candidateRebaseSource,
+          );
+          rebasedCandidateManifest = rebased.manifest;
+          rebasedShotGenerationInputs = rebased.shotGenerationInputs;
         } catch (error) {
           if (!isCandidateRebaseSourceInvalid(error)) throw error;
         }
+      }
+      if (rebasedCandidateManifest !== null) {
+        const selectionDocument = reconcileSelectionManifest({
+          candidateManifest: rebasedCandidateManifest.document,
+          candidateManifestSha256: rebasedCandidateManifest.sha256,
+          revision:
+            selectionRebaseSource === null
+              ? 1
+              : selectionRebaseSource.document.revision + 1,
+          previousSelectionManifest: selectionRebaseSource?.document ?? null,
+        });
+        const selectionSerialized = serializeBoundedEpisodeAgentDocument(
+          selectionDocument,
+          maximumSelectionManifestBytes,
+          "selection_manifest.resource_limit",
+        );
+        rebasedSelectionManifest = {
+          document: selectionDocument,
+          ...(await this.persistEpisodeSelectionManifestJson(
+            document.episodeId,
+            selectionSerialized,
+          )),
+        };
       }
       const manifest: ProjectManifest = {
         ...current.manifest,
@@ -3723,10 +4620,12 @@ export class ProjectStore {
           const {
             candidateManifest: _staleCandidates,
             candidateRebaseSource: _consumedCandidateRebaseSource,
+            selectionManifest: _staleSelectionManifest,
             ...withoutCandidates
           } = candidate;
           void _staleCandidates;
           void _consumedCandidateRebaseSource;
+          void _staleSelectionManifest;
           return {
             ...withoutCandidates,
             promptManifest: {
@@ -3753,6 +4652,17 @@ export class ProjectStore {
                       rebasedCandidateManifest.document
                         .imageGenerationConfigurationSha256,
                   },
+                  selectionManifest: {
+                    relativePath: rebasedSelectionManifest!.relativePath,
+                    sha256: rebasedSelectionManifest!.sha256,
+                    revision: rebasedSelectionManifest!.document.revision,
+                    candidateManifestRevision:
+                      rebasedSelectionManifest!.document
+                        .candidateManifestRevision,
+                    candidateManifestSha256:
+                      rebasedSelectionManifest!.document
+                        .candidateManifestSha256,
+                  },
                 }),
           };
         }),
@@ -3762,12 +4672,48 @@ export class ProjectStore {
       await this.replaceManifestWithDerivedState(
         manifest,
         expectedProjectRevision,
-        () =>
-          this.markEpisodePromptCompilationSucceeded(
+        async () => {
+          await this.markEpisodePromptCompilationSucceeded(
             document.episodeId,
             inputHashes,
             stored,
-          ),
+          );
+          if (
+            rebasedCandidateManifest !== null &&
+            rebasedSelectionManifest !== null &&
+            rebasedShotGenerationInputs !== null
+          ) {
+            const candidateByShotId = new Map(
+              rebasedCandidateManifest.document.shots.map((shot) => [
+                shot.shotId,
+                shot,
+              ]),
+            );
+            await this.dagStateStore.reconcileEpisodeImageGenerationNodes(
+              openProject.packagePath,
+              openProject.manifest.id,
+              episode.sourceId,
+              episode.id,
+              stored.sha256,
+              rebasedShotGenerationInputs.map(({ shotId, inputHashes }) => ({
+                shotId,
+                inputHashes,
+                outputs: (candidateByShotId.get(shotId)?.candidates ?? []).map(
+                  ({ artifact: candidateArtifact }) => ({
+                    name: "candidate_image",
+                    artifactId: candidateArtifact.artifactId,
+                    sha256: candidateArtifact.sha256,
+                  }),
+                ),
+              })),
+            );
+            await this.reconcileEpisodeImageSelectionNodes(
+              episode.id,
+              rebasedCandidateManifest,
+              rebasedSelectionManifest,
+            );
+          }
+        },
       );
       return stored;
     } catch (error) {
@@ -3780,7 +4726,10 @@ export class ProjectStore {
     promptManifest: PromptManifestDocument,
     promptManifestSha256: string,
     previous: StoredCandidateManifestArtifact,
-  ): Promise<StoredCandidateManifestArtifact> {
+  ): Promise<{
+    manifest: StoredCandidateManifestArtifact;
+    shotGenerationInputs: PreparedEpisodeCandidateGeneration["shotGenerationInputs"];
+  }> {
     if (
       previous.document.projectId !== prepared.projectId ||
       previous.document.sourceId !== prepared.source.id ||
@@ -3790,10 +4739,9 @@ export class ProjectStore {
     ) {
       throw candidateManifestInvalidProblem();
     }
-    await verifyCandidateManifestArtifacts(
+    await this.verifyCandidateManifestArtifacts(
       prepared.packagePath,
       previous.document,
-      this.fileSystemBoundary,
     );
     const allReferences = new Map<string, LocalReference>();
     for (const design of prepared.characterCatalog.characterDesigns) {
@@ -3874,10 +4822,9 @@ export class ProjectStore {
         generationInputSha256: inputHashes.generation_input_sha256,
       })),
     });
-    await verifyCandidateManifestArtifacts(
+    await this.verifyCandidateManifestArtifacts(
       prepared.packagePath,
       validated,
-      this.fileSystemBoundary,
     );
     const serialized = serializeBoundedEpisodeAgentDocument(
       validated,
@@ -3888,7 +4835,10 @@ export class ProjectStore {
       prepared.episode.id,
       serialized,
     );
-    return { document: validated, ...artifact };
+    return {
+      manifest: { document: validated, ...artifact },
+      shotGenerationInputs,
+    };
   }
 
   private async persistEpisodeStoryboardJson(
@@ -3938,6 +4888,7 @@ export class ProjectStore {
     storyboard: StoredStoryboardArtifact<StoryboardDocument>;
     promptManifest: StoredStoryboardArtifact<PromptManifestDocument> | null;
     candidateManifest: StoredCandidateManifestArtifact | null;
+    selectionManifest: StoredSelectionManifestArtifact | null;
     imageGenerationDagState: EpisodeImageGenerationDagState | null;
     dagAuthority: DagEpisodeStoryboardAuthority;
     expectedCurrentAuthority: {
@@ -3960,7 +4911,8 @@ export class ProjectStore {
       (input.imageGenerationDagState !== null &&
         input.promptManifest === null) ||
       (input.candidateManifest !== null &&
-        input.imageGenerationDagState === null)
+        input.imageGenerationDagState === null) ||
+      (input.selectionManifest !== null && input.candidateManifest === null)
     ) {
       throw new ProductionProblem(
         "storyboard.retry_restore_failed",
@@ -4005,14 +4957,23 @@ export class ProjectStore {
         input.candidateManifest.sha256,
       );
     }
+    if (input.selectionManifest !== null) {
+      assertEpisodeSelectionManifestArtifactPath(
+        episode.id,
+        input.selectionManifest.relativePath,
+        input.selectionManifest.sha256,
+      );
+    }
     let storyboard: StoryboardDocument;
     let promptManifest: PromptManifestDocument | null;
     let candidateManifest: CandidateManifestDocument | null;
+    let selectionManifest: SelectionManifestDocument | null;
     try {
       const [
         serializedStoryboard,
         serializedPromptManifest,
         serializedCandidateManifest,
+        serializedSelectionManifest,
       ] =
         await Promise.all([
           readProjectStorageContentAddressedUtf8(
@@ -4043,11 +5004,24 @@ export class ProjectStore {
                 "candidate_manifest",
                 this.fileSystemBoundary,
               ),
+          input.selectionManifest === null
+            ? Promise.resolve(null)
+            : readProjectStorageContentAddressedUtf8(
+                openProject.packagePath,
+                input.selectionManifest.relativePath,
+                maximumSelectionManifestBytes,
+                input.selectionManifest.sha256,
+                "selection_manifest",
+                this.fileSystemBoundary,
+              ),
         ]);
       if (
         serializedStoryboard === null ||
         (input.promptManifest !== null && serializedPromptManifest === null) ||
-        (input.candidateManifest !== null && serializedCandidateManifest === null)
+        (input.candidateManifest !== null &&
+          serializedCandidateManifest === null) ||
+        (input.selectionManifest !== null &&
+          serializedSelectionManifest === null)
       ) {
         throw new ProductionProblem(
           "storyboard.retry_restore_failed",
@@ -4086,12 +5060,22 @@ export class ProjectStore {
               },
             );
       if (candidateManifest !== null) {
-        await verifyCandidateManifestArtifacts(
+        await this.verifyCandidateManifestArtifacts(
           openProject.packagePath,
           candidateManifest,
-          this.fileSystemBoundary,
         );
       }
+      selectionManifest =
+        input.selectionManifest === null || candidateManifest === null
+          ? null
+          : assertValidSelectionManifestDocument(
+              JSON.parse(serializedSelectionManifest!),
+              {
+                candidateManifest,
+                candidateManifestSha256: input.candidateManifest!.sha256,
+                revision: input.selectionManifest.document.revision,
+              },
+            );
     } catch (error) {
       if (error instanceof ProductionProblem) throw error;
       throw asProjectProblem("storyboard.retry_restore_failed", error);
@@ -4122,7 +5106,10 @@ export class ProjectStore {
           candidateManifest.promptManifestSha256 !==
             input.promptManifest?.sha256 ||
           candidateManifest.imageGenerationConfigurationSha256 !==
-            promptManifest.imageGenerationConfigurationSha256)
+            promptManifest.imageGenerationConfigurationSha256) ||
+      (input.selectionManifest === null
+        ? selectionManifest !== null
+        : selectionManifest === null)
     ) {
       throw new ProductionProblem(
         "storyboard.retry_restore_failed",
@@ -4138,11 +5125,13 @@ export class ProjectStore {
           promptManifest: discardedPromptManifest,
           candidateManifest: discardedCandidateManifest,
           candidateRebaseSource: discardedCandidateRebaseSource,
+          selectionManifest: discardedSelectionManifest,
           ...candidateWithoutPromptManifest
         } = candidate;
         void discardedPromptManifest;
         void discardedCandidateManifest;
         void discardedCandidateRebaseSource;
+        void discardedSelectionManifest;
         return {
           ...candidateWithoutPromptManifest,
           storyboard: {
@@ -4183,6 +5172,19 @@ export class ProjectStore {
                     candidateManifest.imageGenerationConfigurationSha256,
                 },
               }),
+          ...(input.selectionManifest === null || selectionManifest === null
+            ? {}
+            : {
+                selectionManifest: {
+                  relativePath: input.selectionManifest.relativePath,
+                  sha256: input.selectionManifest.sha256,
+                  revision: selectionManifest.revision,
+                  candidateManifestRevision:
+                    selectionManifest.candidateManifestRevision,
+                  candidateManifestSha256:
+                    selectionManifest.candidateManifestSha256,
+                },
+              }),
         };
       }),
     };
@@ -4191,15 +5193,26 @@ export class ProjectStore {
       await this.replaceManifestWithDerivedState(
         manifest,
         input.expectedProjectRevision,
-        () =>
-          this.dagStateStore.reconcileEpisodeStoryboardAuthority(
+        async () => {
+          await this.dagStateStore.reconcileEpisodeStoryboardAuthority(
             openProject.packagePath,
             openProject.manifest.id,
             episode.sourceId,
             episode.id,
             input.dagAuthority,
             input.imageGenerationDagState,
-          ),
+          );
+          if (
+            input.candidateManifest !== null &&
+            input.selectionManifest !== null
+          ) {
+            await this.reconcileEpisodeImageSelectionNodes(
+              episode.id,
+              input.candidateManifest,
+              input.selectionManifest,
+            );
+          }
+        },
       );
     } catch (error) {
       if (error instanceof ProductionProblem) throw error;
@@ -7411,11 +8424,13 @@ export class ProjectStore {
           promptManifest: _stalePromptManifest,
           candidateManifest: _staleCandidates,
           candidateRebaseSource: _staleCandidateRebaseSource,
+          selectionManifest: _staleSelectionManifest,
           ...withoutPrompt
         } = episode;
         void _stalePromptManifest;
         void _staleCandidates;
         void _staleCandidateRebaseSource;
+        void _staleSelectionManifest;
         return withoutPrompt;
       }),
     };
@@ -7744,6 +8759,8 @@ export class ProjectStore {
   }
 
   async close(): Promise<void> {
+    this.candidateImageArtifactVerifier.clear();
+    this.candidateSelectionAuthorityInspectionCache.clear();
     if (this.currentProject === null) {
       return;
     }
@@ -8060,6 +9077,8 @@ export class ProjectStore {
         if (dagStateChanged) {
           this.currentProject = committedProject;
           this.projectRecoveryRequired = true;
+          this.candidateImageArtifactVerifier.clear();
+          this.candidateSelectionAuthorityInspectionCache.clear();
           throw new ProductionProblem(
             "project.recovery_required",
             "Reopen the Project to verify a partially durable authority update.",
@@ -8080,6 +9099,8 @@ export class ProjectStore {
         } catch (rollbackError) {
           this.currentProject = committedProject;
           this.projectRecoveryRequired = true;
+          this.candidateImageArtifactVerifier.clear();
+          this.candidateSelectionAuthorityInspectionCache.clear();
           throw new ProductionProblem(
             "project.recovery_required",
             "The Project must be reopened to finish recovering a partial update.",
@@ -11122,6 +12143,7 @@ const maximumStoryboardDocumentBytes = 32 * 1024 * 1024;
 const maximumPromptWriterOutputBytes = 32 * 1024 * 1024;
 const maximumPromptManifestBytes = 32 * 1024 * 1024;
 const maximumCandidateManifestBytes = 32 * 1024 * 1024;
+const maximumSelectionManifestBytes = 32 * 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
 const maximumNarrationOverrideCharacters = 2_000_000;
 const maximumNarrationAudioBytes = 64 * 1024 * 1024;
@@ -11280,52 +12302,6 @@ export async function persistStagedCandidateImageArtifact(
   };
 }
 
-async function verifyCandidateManifestArtifacts(
-  packagePath: string,
-  document: CandidateManifestDocument,
-  boundary: Readonly<ProjectStoreFileSystemBoundary>,
-): Promise<void> {
-  for (const shot of document.shots) {
-    for (const candidate of shot.candidates) {
-      const path = join(packagePath, candidate.artifact.relativePath);
-      const identities = await captureProjectStorageDirectoryIdentities(
-        packagePath,
-        path,
-      );
-      await assertStorageDirectoryIdentities(identities);
-      await boundary.beforeProjectStoragePathOperation?.({
-        operation: "read",
-        purpose: "candidate_image",
-        relativePath: candidate.artifact.relativePath,
-      });
-      await assertStorageDirectoryIdentities(identities);
-      let bytes: Buffer;
-      try {
-        bytes = await readBoundedRegularFileBytes(
-          path,
-          CANDIDATE_IMAGE_CONTRACT_LIMITS.artifactBytes,
-          { requireSingleLink: true },
-        );
-      } catch (error) {
-        await assertStorageDirectoryIdentities(identities);
-        throw candidateManifestInvalidProblem(error);
-      }
-      await assertStorageDirectoryIdentities(identities);
-      const inspected = inspectCandidateImage(bytes);
-      if (
-        bytes.byteLength !== candidate.artifact.bytes ||
-        sha256(bytes) !== candidate.artifact.sha256 ||
-        inspected === null ||
-        inspected.mediaType !== candidate.artifact.mediaType ||
-        inspected.width !== candidate.artifact.width ||
-        inspected.height !== candidate.artifact.height
-      ) {
-        throw candidateManifestInvalidProblem();
-      }
-    }
-  }
-}
-
 function assertCandidateArtifactIdentity(
   episodeId: string,
   shotId: string,
@@ -11340,180 +12316,6 @@ function assertCandidateArtifactIdentity(
   ) {
     throw candidateImageInvalidProblem();
   }
-}
-
-function inspectCandidateImage(
-  bytes: Buffer,
-): { mediaType: CandidateImageMediaType; width: number; height: number } | null {
-  return inspectCandidatePng(bytes) ?? inspectCandidateJpeg(bytes);
-}
-
-function inspectCandidatePng(
-  bytes: Buffer,
-): { mediaType: "image/png"; width: number; height: number } | null {
-  if (
-    bytes.length < 45 ||
-    !bytes.subarray(0, 8).equals(
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    )
-  ) {
-    return null;
-  }
-  let offset = 8;
-  let dimensions: { width: number; height: number } | null = null;
-  let sawImageData = false;
-  while (offset < bytes.length) {
-    if (offset + 12 > bytes.length) return null;
-    const length = bytes.readUInt32BE(offset);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    const chunkEnd = dataEnd + 4;
-    if (dataEnd < dataStart || chunkEnd > bytes.length) return null;
-    const typeBytes = bytes.subarray(offset + 4, offset + 8);
-    if (
-      !typeBytes.every(
-        (value) =>
-          (value >= 0x41 && value <= 0x5a) ||
-          (value >= 0x61 && value <= 0x7a),
-      ) ||
-      candidateImageCrc32(bytes.subarray(offset + 4, dataEnd)) !==
-        bytes.readUInt32BE(dataEnd)
-    ) {
-      return null;
-    }
-    const type = typeBytes.toString("ascii");
-    if (dimensions === null) {
-      if (type !== "IHDR" || length !== 13) return null;
-      const width = bytes.readUInt32BE(dataStart);
-      const height = bytes.readUInt32BE(dataStart + 4);
-      const bitDepth = bytes[dataStart + 8];
-      const colorType = bytes[dataStart + 9];
-      if (
-        !validCandidateImageDimensions(width, height) ||
-        bitDepth === undefined ||
-        colorType === undefined ||
-        !candidatePngColorModeIsValid(bitDepth, colorType) ||
-        bytes[dataStart + 10] !== 0 ||
-        bytes[dataStart + 11] !== 0 ||
-        ![0, 1].includes(bytes[dataStart + 12] ?? -1)
-      ) {
-        return null;
-      }
-      dimensions = { width, height };
-    } else if (type === "IHDR") {
-      return null;
-    } else if (type === "IDAT") {
-      sawImageData = true;
-    } else if (type === "IEND") {
-      return length === 0 && sawImageData && chunkEnd === bytes.length
-        ? { mediaType: "image/png", ...dimensions }
-        : null;
-    }
-    offset = chunkEnd;
-  }
-  return null;
-}
-
-function candidatePngColorModeIsValid(
-  bitDepth: number,
-  colorType: number,
-): boolean {
-  const allowed = new Map<number, readonly number[]>([
-    [0, [1, 2, 4, 8, 16]],
-    [2, [8, 16]],
-    [3, [1, 2, 4, 8]],
-    [4, [8, 16]],
-    [6, [8, 16]],
-  ]);
-  return allowed.get(colorType)?.includes(bitDepth) ?? false;
-}
-
-function inspectCandidateJpeg(
-  bytes: Buffer,
-): { mediaType: "image/jpeg"; width: number; height: number } | null {
-  if (bytes.length < 14 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-    return null;
-  }
-  let offset = 2;
-  let dimensions: { width: number; height: number } | null = null;
-  let sawScan = false;
-  while (offset < bytes.length) {
-    if (bytes[offset] !== 0xff) return null;
-    while (bytes[offset] === 0xff) offset += 1;
-    const marker = bytes[offset];
-    offset += 1;
-    if (marker === undefined || marker === 0x00 || marker === 0xd8) return null;
-    if (marker === 0xd9) {
-      return dimensions !== null && sawScan && offset === bytes.length
-        ? { mediaType: "image/jpeg", ...dimensions }
-        : null;
-    }
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-    if (offset + 2 > bytes.length) return null;
-    const segmentLength = bytes.readUInt16BE(offset);
-    if (segmentLength < 2 || offset + segmentLength > bytes.length) return null;
-    const segmentData = offset + 2;
-    if (candidateJpegMarkerIsStartOfFrame(marker)) {
-      if (segmentLength < 8 || dimensions !== null) return null;
-      const height = bytes.readUInt16BE(segmentData + 1);
-      const width = bytes.readUInt16BE(segmentData + 3);
-      const components = bytes[segmentData + 5] ?? 0;
-      if (
-        !validCandidateImageDimensions(width, height) ||
-        components < 1 ||
-        components > 4 ||
-        segmentLength !== 8 + 3 * components
-      ) {
-        return null;
-      }
-      dimensions = { width, height };
-    }
-    offset += segmentLength;
-    if (marker !== 0xda) continue;
-    sawScan = true;
-    let foundMarker = false;
-    while (offset < bytes.length) {
-      if (bytes[offset] !== 0xff) {
-        offset += 1;
-        continue;
-      }
-      const scanMarkerStart = offset;
-      while (bytes[offset] === 0xff) offset += 1;
-      const scanMarker = bytes[offset];
-      if (scanMarker === 0x00) {
-        offset += 1;
-        continue;
-      }
-      if (scanMarker !== undefined && scanMarker >= 0xd0 && scanMarker <= 0xd7) {
-        offset += 1;
-        continue;
-      }
-      offset = scanMarkerStart;
-      foundMarker = true;
-      break;
-    }
-    if (!foundMarker) return null;
-  }
-  return null;
-}
-
-function candidateJpegMarkerIsStartOfFrame(marker: number): boolean {
-  return (
-    marker >= 0xc0 &&
-    marker <= 0xcf &&
-    ![0xc4, 0xc8, 0xcc].includes(marker)
-  );
-}
-
-function validCandidateImageDimensions(width: number, height: number): boolean {
-  return (
-    Number.isSafeInteger(width) &&
-    Number.isSafeInteger(height) &&
-    width > 0 &&
-    height > 0 &&
-    width <= CANDIDATE_IMAGE_CONTRACT_LIMITS.imageDimensionPixels &&
-    height <= CANDIDATE_IMAGE_CONTRACT_LIMITS.imageDimensionPixels
-  );
 }
 
 function candidateImageInvalidProblem(cause?: unknown): ProductionProblem {
@@ -11532,31 +12334,19 @@ function candidateManifestInvalidProblem(cause?: unknown): ProductionProblem {
   );
 }
 
+function selectionManifestInvalidProblem(cause?: unknown): ProductionProblem {
+  return new ProductionProblem(
+    "selection_manifest.invalid",
+    "The Selection Manifest is invalid or no longer matches the Candidate Manifest.",
+    { cause },
+  );
+}
+
 function isCandidateRebaseSourceInvalid(error: unknown): boolean {
   return (
     error instanceof ProductionProblem &&
     error.code === "candidate_manifest.invalid"
   );
-}
-
-const candidateImageCrcTable = Uint32Array.from(
-  { length: 256 },
-  (_, value) => {
-    let crc = value;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-    return crc >>> 0;
-  },
-);
-
-function candidateImageCrc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc =
-      (crc >>> 8) ^ candidateImageCrcTable[(crc ^ byte) & 0xff]!;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 async function readContentAddressedUtf8(
@@ -12231,6 +13021,26 @@ function assertEpisodeCandidateManifestArtifactPath(
     return;
   }
   throw candidateManifestInvalidProblem();
+}
+
+function assertEpisodeSelectionManifestArtifactPath(
+  episodeId: string,
+  relativePath: string,
+  expectedSha256: string,
+): void {
+  const standard =
+    `episodes/${episodeId}/images/selection-manifest.${expectedSha256}`;
+  if (relativePath === `${standard}.json`) return;
+  const recoveryPrefix = `${standard}.recovery-`;
+  if (
+    relativePath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
+      relativePath.slice(recoveryPrefix.length),
+    )
+  ) {
+    return;
+  }
+  throw selectionManifestInvalidProblem();
 }
 
 async function isRetainedDamagedRegularFile(

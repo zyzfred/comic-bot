@@ -44,6 +44,7 @@ import {
 } from "../narration/narration-adapter";
 import type {
   CommandReceipt,
+  EpisodeCandidateImageMediaReference,
   EventScope,
   ProductionCommand,
   ProductionEngine,
@@ -351,6 +352,12 @@ export class UtilityProductionEngine implements ProductionEngine {
   async execute<C extends ProductionCommand>(
     command: C,
   ): Promise<CommandReceipt<C>> {
+    if (
+      command.type === "episode.images.selection.set" &&
+      !isCandidateSelectionCommand(command)
+    ) {
+      throw invalidUtilityRequest();
+    }
     const opensProject =
       command.type === "project.create" || command.type === "project.open";
     const authorization: { current: PendingProjectAuthorization | null } = {
@@ -418,6 +425,12 @@ export class UtilityProductionEngine implements ProductionEngine {
   }
 
   async inspect<Q extends ProductionQuery>(query: Q): Promise<QueryResult<Q>> {
+    if (
+      query.type === "episode.candidate_image_media" &&
+      !isCandidateImageMediaQuery(query)
+    ) {
+      throw invalidUtilityRequest();
+    }
     const characterProjectIdentity =
       query.type === "source.character_designs"
         ? this.recoveryProjectIdentity
@@ -426,6 +439,12 @@ export class UtilityProductionEngine implements ProductionEngine {
       operation: "inspect",
       payload: query,
     });
+    if (query.type === "episode.candidate_image_media") {
+      return decodeCandidateImageMediaReference(
+        value,
+        query.input,
+      ) as QueryResult<Q>;
+    }
     if (query.type !== "source.character_designs") {
       return value as QueryResult<Q>;
     }
@@ -3006,6 +3025,191 @@ function hasExactKeys(
   return (
     actual.length === expectedKeys.length &&
     expectedKeys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function isCandidateSelectionCommand(
+  value: unknown,
+): value is Extract<
+  ProductionCommand,
+  { type: "episode.images.selection.set" }
+> {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["commandId", "input", "type"]) ||
+    value.type !== "episode.images.selection.set" ||
+    !isTransportIdentifier(value.commandId) ||
+    !isRecord(value.input) ||
+    !hasExactKeys(value.input, [
+      "candidateArtifactSha256",
+      "candidateId",
+      "candidateOrdinal",
+      "episodeId",
+      "expectedCandidateManifestRevision",
+      "expectedProjectRevision",
+      "expectedSelectionManifestRevision",
+      "generationInputSha256",
+      "shotId",
+    ]) ||
+    !isEpisodeIdentifier(value.input.episodeId) ||
+    !isShotIdentifier(value.input.shotId) ||
+    !isCandidateOrdinal(value.input.candidateOrdinal) ||
+    value.input.candidateId !==
+      candidateIdentifier(value.input.shotId, value.input.candidateOrdinal) ||
+    !isSha256(value.input.generationInputSha256) ||
+    !isSha256(value.input.candidateArtifactSha256) ||
+    !isSha256(value.input.expectedProjectRevision) ||
+    !isPositiveSafeInteger(value.input.expectedCandidateManifestRevision) ||
+    !isPositiveSafeInteger(value.input.expectedSelectionManifestRevision)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isCandidateImageMediaQuery(
+  value: unknown,
+): value is Extract<
+  ProductionQuery,
+  { type: "episode.candidate_image_media" }
+> {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["input", "type"]) ||
+    value.type !== "episode.candidate_image_media" ||
+    !isRecord(value.input) ||
+    !hasExactKeys(value.input, ["candidateId", "episodeId", "shotId"]) ||
+    !isEpisodeIdentifier(value.input.episodeId) ||
+    !isShotIdentifier(value.input.shotId) ||
+    candidateOrdinalFor(value.input.shotId, value.input.candidateId) === null
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function decodeCandidateImageMediaReference(
+  value: unknown,
+  expected: Extract<
+    ProductionQuery,
+    { type: "episode.candidate_image_media" }
+  >["input"],
+): EpisodeCandidateImageMediaReference {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "bytes",
+      "candidateId",
+      "candidateManifestRevision",
+      "episodeId",
+      "mediaType",
+      "projectRevision",
+      "relativePath",
+      "sha256",
+      "shotId",
+    ]) ||
+    value.episodeId !== expected.episodeId ||
+    value.shotId !== expected.shotId ||
+    value.candidateId !== expected.candidateId ||
+    !isSha256(value.projectRevision) ||
+    !isPositiveSafeInteger(value.candidateManifestRevision) ||
+    !isSha256(value.sha256) ||
+    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    typeof value.bytes !== "number" ||
+    !Number.isSafeInteger(value.bytes) ||
+    value.bytes <= 0 ||
+    value.bytes > maximumBrowserImageCandidateBytes
+  ) {
+    throw invalidCandidateImageMediaResponse();
+  }
+  const ordinal = candidateOrdinalFor(expected.shotId, expected.candidateId);
+  if (ordinal === null) {
+    throw invalidCandidateImageMediaResponse();
+  }
+  const extension = value.mediaType === "image/png" ? "png" : "jpg";
+  const relativePath =
+    `episodes/${expected.episodeId}/images/${expected.shotId}/` +
+    `candidate_${String(ordinal).padStart(2, "0")}.${value.sha256}.${extension}`;
+  if (value.relativePath !== relativePath) {
+    throw invalidCandidateImageMediaResponse();
+  }
+  return {
+    episodeId: expected.episodeId,
+    shotId: expected.shotId,
+    candidateId: expected.candidateId,
+    projectRevision: value.projectRevision,
+    candidateManifestRevision: value.candidateManifestRevision,
+    relativePath,
+    sha256: value.sha256,
+    mediaType: value.mediaType,
+    bytes: value.bytes,
+  };
+}
+
+function candidateOrdinalFor(
+  shotId: string,
+  candidateId: unknown,
+): 1 | 2 | 3 | 4 | null {
+  if (typeof candidateId !== "string") {
+    return null;
+  }
+  for (const ordinal of [1, 2, 3, 4] as const) {
+    if (candidateId === candidateIdentifier(shotId, ordinal)) {
+      return ordinal;
+    }
+  }
+  return null;
+}
+
+function candidateIdentifier(
+  shotId: string,
+  ordinal: 1 | 2 | 3 | 4,
+): string {
+  return (
+    `candidate_${shotId.slice("shot_".length)}_` +
+    String(ordinal).padStart(2, "0")
+  );
+}
+
+function isEpisodeIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^episode_[A-Za-z0-9_-]{1,152}$/u.test(value)
+  );
+}
+
+function isShotIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/u.test(value)
+  );
+}
+
+function isCandidateOrdinal(value: unknown): value is 1 | 2 | 3 | 4 {
+  return value === 1 || value === 2 || value === 3 || value === 4;
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) >= 1;
+}
+
+function invalidUtilityRequest(): ProductionProblem {
+  return new ProductionProblem(
+    "engine.request_invalid",
+    "The Production Engine request is invalid.",
+    { retryable: false },
+  );
+}
+
+function invalidCandidateImageMediaResponse(): ProductionProblem {
+  return new ProductionProblem(
+    "engine.response_invalid",
+    "The Production Engine returned an invalid response.",
+    { retryable: false },
   );
 }
 

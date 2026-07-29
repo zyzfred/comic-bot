@@ -33,12 +33,39 @@ test("the preload exposes Candidate Images through provider-neutral Episode and 
     expectedPromptManifestRevision: 2,
   };
   const retry = { ...generation, shotId: "shot_fixture_001" };
+  const selection = {
+    episodeId: episode.episodeId,
+    shotId: "shot_fixture_001",
+    generationInputSha256: "b".repeat(64),
+    candidateId: "candidate_fixture_001_04",
+    candidateOrdinal: 4 as const,
+    candidateArtifactSha256: "c".repeat(64),
+    expectedProjectRevision: "d".repeat(64),
+    expectedCandidateManifestRevision: 3,
+    expectedSelectionManifestRevision: 2,
+  };
+  const preview = {
+    episodeId: episode.episodeId,
+    shotId: selection.shotId,
+    candidateId: selection.candidateId,
+    expectedProjectRevision: selection.expectedProjectRevision,
+    expectedCandidateManifestRevision:
+      selection.expectedCandidateManifestRevision,
+    expectedCandidateSha256: selection.candidateArtifactSha256,
+  };
+  const release = {
+    mediaUrl:
+      "static-comic-media://image/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  };
 
   await api!.getEpisodeCandidateImages(episode);
   await api!.openEpisodeCandidateImageBrowser(generation);
   await api!.generateEpisodeCandidateImages(generation);
   await api!.continueEpisodeCandidateImages(generation);
   await api!.retryEpisodeCandidateImageShot(retry);
+  await api!.selectEpisodeCandidateImage(selection);
+  await api!.getEpisodeCandidateImagePreview(preview);
+  await api!.releaseEpisodeCandidateImagePreview(release);
 
   expect(electronBoundary.invoke.mock.calls).toEqual([
     [desktopChannels.episodeCandidateImages, episode],
@@ -46,5 +73,8 @@ test("the preload exposes Candidate Images through provider-neutral Episode and 
     [desktopChannels.episodeCandidateImagesGenerate, generation],
     [desktopChannels.episodeCandidateImagesContinue, generation],
     [desktopChannels.episodeCandidateImageShotRetry, retry],
+    [desktopChannels.episodeCandidateImageSelect, selection],
+    [desktopChannels.episodeCandidateImagePreview, preview],
+    [desktopChannels.episodeCandidateImagePreviewRelease, release],
   ]);
 });

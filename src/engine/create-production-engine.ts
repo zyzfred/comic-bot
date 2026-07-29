@@ -52,6 +52,7 @@ import type { BgmAdapter } from "../bgm/bgm-adapter";
 import { StoryboardCoordinator } from "../storyboard/storyboard-coordinator";
 import type { BrowserImageGenerator } from "../images/browser-image-generator";
 import { CandidateImageCoordinator } from "./candidate-image-coordinator";
+import { CandidateSelectionCoordinator } from "./candidate-selection-coordinator";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -75,6 +76,7 @@ class LocalProductionEngine implements ProductionEngine {
   private readonly bgmCoordinator: BgmCoordinator;
   private readonly storyboardCoordinator: StoryboardCoordinator;
   private readonly candidateImageCoordinator: CandidateImageCoordinator;
+  private readonly candidateSelectionCoordinator: CandidateSelectionCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
@@ -123,6 +125,9 @@ class LocalProductionEngine implements ProductionEngine {
       (type, episodeId, sourceId) =>
         this.emitEpisode(type, episodeId, sourceId),
     );
+    this.candidateSelectionCoordinator = new CandidateSelectionCoordinator(
+      projectStore,
+    );
   }
 
   async execute<C extends ProductionCommand>(
@@ -148,6 +153,7 @@ class LocalProductionEngine implements ProductionEngine {
             await this.narrationCoordinator.resume();
             await this.episodeTimelineCoordinator.resume();
             await this.candidateImageCoordinator.resume();
+            await this.candidateSelectionCoordinator.resume();
           } catch (error) {
             if (openedByThisCommand) {
               try {
@@ -249,6 +255,9 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "episode.images.shot.retry":
         await this.candidateImageCoordinator.retry(command.input);
+        break;
+      case "episode.images.selection.set":
+        await this.candidateSelectionCoordinator.select(command.input);
         break;
       case "source.import":
         {
@@ -430,8 +439,14 @@ class LocalProductionEngine implements ProductionEngine {
           query.input.episodeId,
         ) as Promise<QueryResult<Q>>;
       case "episode.candidate_images":
-        return this.candidateImageCoordinator.inspect(
+        return this.candidateSelectionCoordinator.project(
+          await this.candidateImageCoordinator.inspect(query.input.episodeId),
+        ) as Promise<QueryResult<Q>>;
+      case "episode.candidate_image_media":
+        return this.projectStore.inspectEpisodeCandidateImageMedia(
           query.input.episodeId,
+          query.input.shotId,
+          query.input.candidateId,
         ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
         return this.projectStore.inspectRuntimeIdentity() as Promise<

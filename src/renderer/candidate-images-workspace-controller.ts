@@ -2,10 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { EpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
 import type {
+  DesktopProblem,
   DesktopResult,
   GenerateEpisodeCandidateImagesRequest,
   StaticComicDesktopApi,
 } from "../shared/desktop-api";
+
+export type RetryFailedCandidateImageShotsResult =
+  | { ok: true; value: EpisodeCandidateImagesSnapshot }
+  | {
+      ok: false;
+      problem: DesktopProblem;
+      latestSnapshot: EpisodeCandidateImagesSnapshot;
+    };
 
 export interface CandidateImagesOperationIdentity {
   requestId: number;
@@ -15,7 +24,9 @@ export interface CandidateImagesOperationIdentity {
 
 export type CandidateImagesOperation =
   | { kind: "open_browser" | "generate" | "continue" }
+  | { kind: "retry_failures" }
   | { kind: "retry"; shotId: string }
+  | { kind: "select"; shotId: string; candidateId: string }
   | null;
 
 export type CandidateImagesProblemContext =
@@ -23,7 +34,9 @@ export type CandidateImagesProblemContext =
   | "open_browser"
   | "generate"
   | "continue"
-  | "retry";
+  | "retry_failures"
+  | "retry"
+  | "select";
 
 type CandidateImagesLoadBoundary = Pick<
   StaticComicDesktopApi,
@@ -48,6 +61,11 @@ type CandidateImagesContinueBoundary = Pick<
 type CandidateImageRetryBoundary = Pick<
   StaticComicDesktopApi,
   "retryEpisodeCandidateImageShot"
+>;
+
+type CandidateImageSelectBoundary = Pick<
+  StaticComicDesktopApi,
+  "selectEpisodeCandidateImage"
 >;
 
 export function loadCandidateImages(
@@ -98,6 +116,75 @@ export function retryCandidateImageShot(
     : boundary.retryEpisodeCandidateImageShot({ ...request, shotId });
 }
 
+export async function retryFailedCandidateImageShots(
+  boundary: CandidateImageRetryBoundary,
+  snapshot: EpisodeCandidateImagesSnapshot,
+): Promise<RetryFailedCandidateImageShotsResult> {
+  const retryableShotIds = [
+    ...new Set(
+      snapshot.shots
+        .filter(
+          (shot) =>
+            shot.status === "failed" && shot.problem?.retryable === true,
+        )
+        .map(({ shotId }) => shotId),
+    ),
+  ];
+  let currentSnapshot = snapshot;
+  for (const shotId of retryableShotIds) {
+    if (currentSnapshot.interaction !== null) break;
+    const stillRetryable = currentSnapshot.shots.some(
+      (shot) =>
+        shot.shotId === shotId &&
+        shot.status === "failed" &&
+        shot.problem?.retryable === true,
+    );
+    if (!stillRetryable) continue;
+    const result = await retryCandidateImageShot(
+      boundary,
+      currentSnapshot,
+      shotId,
+    );
+    if (!result.ok) {
+      return { ...result, latestSnapshot: currentSnapshot };
+    }
+    currentSnapshot = result.value;
+  }
+  return { ok: true, value: currentSnapshot };
+}
+
+export function selectCandidateImage(
+  boundary: CandidateImageSelectBoundary,
+  snapshot: EpisodeCandidateImagesSnapshot,
+  shotId: string,
+  candidateId: string,
+): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> {
+  const shot = snapshot.shots.find((candidate) => candidate.shotId === shotId);
+  const candidate = shot?.candidates.find(({ id }) => id === candidateId);
+  if (
+    shot === undefined ||
+    candidate === undefined ||
+    snapshot.candidateManifestRevision === null ||
+    snapshot.selectionManifestRevision === null
+  ) {
+    return Promise.resolve({
+      ok: false,
+      problem: { code: "images.selection_stale", retryable: true },
+    });
+  }
+  return boundary.selectEpisodeCandidateImage({
+    episodeId: snapshot.episodeId,
+    shotId,
+    generationInputSha256: shot.generationInputSha256,
+    candidateId,
+    candidateOrdinal: candidate.ordinal,
+    candidateArtifactSha256: candidate.sha256,
+    expectedProjectRevision: snapshot.projectRevision,
+    expectedCandidateManifestRevision: snapshot.candidateManifestRevision,
+    expectedSelectionManifestRevision: snapshot.selectionManifestRevision,
+  });
+}
+
 function generationRequestFor(
   snapshot: EpisodeCandidateImagesSnapshot,
 ): GenerateEpisodeCandidateImagesRequest | null {
@@ -140,7 +227,9 @@ export interface CandidateImagesWorkspaceController {
   openBrowser(): Promise<void>;
   generate(): Promise<void>;
   continueGeneration(): Promise<void>;
+  retryFailures(): Promise<void>;
   retryShot(shotId: string): Promise<void>;
+  selectCandidate(shotId: string, candidateId: string): Promise<void>;
 }
 
 export interface UseCandidateImagesWorkspaceOptions {
@@ -161,6 +250,9 @@ export function useCandidateImagesWorkspace({
   const [problemCode, setProblemCode] = useState<string | null>(null);
   const [problemContext, setProblemContext] =
     useState<CandidateImagesProblemContext | null>(null);
+  const snapshotOwnerRef = useRef<CandidateImagesOperationIdentity | null>(
+    null,
+  );
   const loadRequestRef = useRef(0);
   const operationRequestRef = useRef(0);
   const workspaceIdentityRef = useRef({
@@ -210,6 +302,10 @@ export function useCandidateImagesWorkspace({
   );
 
   const adopt = useCallback((next: EpisodeCandidateImagesSnapshot) => {
+    snapshotOwnerRef.current = {
+      requestId: operationRequestRef.current,
+      ...workspaceIdentityRef.current,
+    };
     setSnapshot(next);
     setProblemCode(null);
     setProblemContext(null);
@@ -220,6 +316,7 @@ export function useCandidateImagesWorkspace({
     const started = { ...workspaceIdentityRef.current };
     const requestId = ++loadRequestRef.current;
     if (started.episodeId === null) {
+      snapshotOwnerRef.current = null;
       setSnapshot(null);
       setProblemCode(null);
       setProblemContext(null);
@@ -279,6 +376,8 @@ export function useCandidateImagesWorkspace({
       invoke: () => Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>,
       fallbackProblemCode: string,
       notifyProjectChange = true,
+      failureSnapshot: () => EpisodeCandidateImagesSnapshot | null = () =>
+        null,
     ) => {
       const started = currentOperationIdentity(
         ++operationRequestRef.current,
@@ -292,6 +391,8 @@ export function useCandidateImagesWorkspace({
         const result = await invoke();
         if (!operationIsCurrent(started)) return;
         if (!result.ok) {
+          const partialSnapshot = failureSnapshot();
+          if (partialSnapshot !== null) adopt(partialSnapshot);
           problemOwnerRef.current = started;
           setProblemCode(result.problem.code);
           setProblemContext(nextOperation.kind);
@@ -320,8 +421,16 @@ export function useCandidateImagesWorkspace({
     ],
   );
 
+  const snapshotOwner = snapshotOwnerRef.current;
+  const snapshotBelongsToCurrentWorkspace =
+    snapshotOwner !== null &&
+    snapshotOwner.episodeId === selectedEpisodeId &&
+    snapshotOwner.projectRevision === projectRevision;
   const visibleSnapshot =
-    selectedEpisodeId !== null && snapshot?.episodeId === selectedEpisodeId
+    selectedEpisodeId !== null &&
+    snapshot?.episodeId === selectedEpisodeId &&
+    (snapshot.projectRevision === projectRevision ||
+      snapshotBelongsToCurrentWorkspace)
       ? snapshot
       : null;
   const visibleOperation = identityOwnerIsCurrent(operationOwnerRef.current)
@@ -408,6 +517,91 @@ export function useCandidateImagesWorkspace({
     [execute, visibleOperation, visibleSnapshot],
   );
 
+  const retryFailures = useCallback(async () => {
+    if (
+      visibleSnapshot === null ||
+      visibleOperation !== null ||
+      identityOwnerIsCurrent(operationOwnerRef.current) ||
+      visibleSnapshot.promptManifestRevision === null ||
+      visibleSnapshot.interaction !== null ||
+      !visibleSnapshot.shots.some(
+        (shot) =>
+          shot.status === "failed" && shot.problem?.retryable === true,
+      )
+    ) {
+      return;
+    }
+    let partialSnapshot: EpisodeCandidateImagesSnapshot | null = null;
+    let partialSnapshotAdopted = false;
+    await execute(
+      { kind: "retry_failures" },
+      async () => {
+        const result = await retryFailedCandidateImageShots(
+          window.staticComic,
+          visibleSnapshot,
+        );
+        if (
+          !result.ok &&
+          result.latestSnapshot.projectRevision !==
+            visibleSnapshot.projectRevision
+        ) {
+          partialSnapshot = result.latestSnapshot;
+        }
+        return result;
+      },
+      "images.shot_retry_failed",
+      true,
+      () => {
+        partialSnapshotAdopted = partialSnapshot !== null;
+        return partialSnapshot;
+      },
+    );
+    if (partialSnapshotAdopted) await notifyProjectStateChanged();
+  }, [
+    execute,
+    identityOwnerIsCurrent,
+    notifyProjectStateChanged,
+    visibleOperation,
+    visibleSnapshot,
+  ]);
+
+  const selectCandidate = useCallback(
+    async (shotId: string, candidateId: string) => {
+      if (
+        visibleSnapshot === null ||
+        visibleOperation !== null ||
+        visibleSnapshot.candidateManifestRevision === null ||
+        visibleSnapshot.selectionManifestRevision === null
+      ) {
+        return;
+      }
+      const shot = visibleSnapshot.shots.find(
+        (candidate) => candidate.shotId === shotId,
+      );
+      const candidate = shot?.candidates.find(({ id }) => id === candidateId);
+      if (
+        shot === undefined ||
+        candidate === undefined ||
+        (shot.selection?.candidateId === candidateId &&
+          shot.selection.mode === "manual")
+      ) {
+        return;
+      }
+      await execute(
+        { kind: "select", shotId, candidateId },
+        () =>
+          selectCandidateImage(
+            window.staticComic,
+            visibleSnapshot,
+            shotId,
+            candidateId,
+          ),
+        "images.selection_failed",
+      );
+    },
+    [execute, visibleOperation, visibleSnapshot],
+  );
+
   useEffect(
     () => () => {
       loadRequestRef.current += 1;
@@ -426,6 +620,8 @@ export function useCandidateImagesWorkspace({
     openBrowser,
     generate,
     continueGeneration,
+    retryFailures,
     retryShot,
+    selectCandidate,
   };
 }

@@ -1,0 +1,418 @@
+import { afterEach, expect, test, vi } from "vitest";
+
+import {
+  ProductionProblem,
+  type ProductionEngine,
+} from "../../src/engine/production-engine";
+import { registerProjectIpc } from "../../src/main/project-ipc";
+import { desktopChannels } from "../../src/shared/desktop-api";
+
+const electronBoundary = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: unknown[]) => unknown>(),
+}));
+
+vi.mock("electron", () => ({
+  BrowserWindow: {
+    getAllWindows: () => [],
+    getFocusedWindow: () => null,
+  },
+  dialog: { showOpenDialog: vi.fn() },
+  ipcMain: {
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      electronBoundary.handlers.set(channel, handler);
+    }),
+  },
+}));
+
+vi.mock("../../src/main/trusted-ipc", () => ({
+  isTrustedMainFrame: () => true,
+}));
+
+afterEach(() => {
+  electronBoundary.handlers.clear();
+});
+
+test("Candidate selection IPC persists one exact revision-bound choice and returns the overlaid snapshot", async () => {
+  const snapshot = candidateImagesSnapshot();
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_candidate_selection",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = candidateSelectionRequest();
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImageSelect)({}, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  expect(execute).toHaveBeenCalledWith({
+    type: "episode.images.selection.set",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "episode.candidate_images",
+    input: { episodeId: request.episodeId },
+  });
+});
+
+test("Candidate preview IPC grants only the current Utility authority as an opaque image capability", async () => {
+  const request = candidatePreviewRequest();
+  const authority = candidatePreviewAuthority();
+  const projectIdentity = {
+    projectId: "project_fixture_001",
+    packagePath: "/Users/private/fixture.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  const inspect = vi.fn(async (query: { type: string }) =>
+    query.type === "project.runtime_identity" ? projectIdentity : authority,
+  );
+  const grantCandidateImage = vi.fn().mockResolvedValue({
+    mediaUrl: "static-comic-media://image/0123456789abcdef0123456789abcdef",
+    mediaType: "image/png",
+    byteLength: 68,
+  });
+  const release = vi.fn();
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      grantCandidateImage,
+      release,
+      revokeAll: vi.fn(),
+    },
+  });
+
+  const result = await handler(desktopChannels.episodeCandidateImagePreview)(
+    {},
+    request,
+  );
+
+  expect(result).toEqual({
+    ok: true,
+    value: {
+      mediaUrl:
+        "static-comic-media://image/0123456789abcdef0123456789abcdef",
+      mediaType: "image/png",
+      byteLength: 68,
+    },
+  });
+  expect(JSON.stringify(result)).not.toMatch(/Users|relativePath|episodes\//u);
+  expect(grantCandidateImage).toHaveBeenCalledWith({
+    projectIdentity,
+    episodeId: request.episodeId,
+    shotId: request.shotId,
+    candidateId: request.candidateId,
+    relativePath: authority.relativePath,
+    sha256: request.expectedCandidateSha256,
+    mediaType: "image/png",
+    bytes: 68,
+  });
+  expect(inspect).toHaveBeenCalledWith({ type: "project.runtime_identity" });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "episode.candidate_image_media",
+    input: {
+      episodeId: request.episodeId,
+      shotId: request.shotId,
+      candidateId: request.candidateId,
+    },
+  });
+  expect(release).not.toHaveBeenCalled();
+});
+
+test("Candidate selection IPC rejects unknown fields and exposes only stable stale metadata", async () => {
+  const execute = vi.fn();
+  const inspect = vi.fn().mockResolvedValue(candidateImagesSnapshot());
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = candidateSelectionRequest();
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImageSelect)({}, {
+      ...request,
+      relativePath:
+        "/Users/private/fixture.staticcomic/episodes/episode_fixture_001/candidate.png",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).not.toHaveBeenCalled();
+
+  execute.mockRejectedValueOnce(
+    new ProductionProblem(
+      "selection_manifest.revision_stale",
+      "raw Utility failure at /Users/private/fixture.staticcomic",
+      { retryable: true },
+    ),
+  );
+  const stale = await handler(desktopChannels.episodeCandidateImageSelect)(
+    {},
+    request,
+  );
+  expect(stale).toEqual({
+    ok: false,
+    problem: {
+      code: "selection_manifest.revision_stale",
+      retryable: true,
+    },
+  });
+  expect(JSON.stringify(stale)).not.toMatch(/raw Utility|\/Users\/private/u);
+  expect(inspect).not.toHaveBeenCalled();
+});
+
+test("Candidate preview IPC fails closed on stale CAS and revokes a grant if authority changes", async () => {
+  const request = candidatePreviewRequest();
+  const authority = candidatePreviewAuthority();
+  const projectIdentity = {
+    projectId: "project_fixture_001",
+    packagePath: "/Users/private/fixture.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  let mediaReads = 0;
+  const inspect = vi.fn(async (query: { type: string }) => {
+    if (query.type === "project.runtime_identity") return projectIdentity;
+    mediaReads += 1;
+    return mediaReads === 1
+      ? authority
+      : { ...authority, projectRevision: "e".repeat(64) };
+  });
+  const mediaUrl =
+    "static-comic-media://image/fedcba9876543210fedcba9876543210";
+  const grantCandidateImage = vi.fn().mockResolvedValue({
+    mediaUrl,
+    mediaType: authority.mediaType,
+    byteLength: authority.bytes,
+  });
+  const release = vi.fn();
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      grantCandidateImage,
+      release,
+      revokeAll: vi.fn(),
+    },
+  });
+
+  const result = await handler(desktopChannels.episodeCandidateImagePreview)(
+    {},
+    request,
+  );
+
+  expect(result).toEqual({
+    ok: false,
+    problem: { code: "images.preview_stale", retryable: true },
+  });
+  expect(grantCandidateImage).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledWith(mediaUrl);
+  expect(JSON.stringify(result)).not.toMatch(/Users|relativePath|episodes\//u);
+
+  mediaReads = 0;
+  inspect.mockImplementation(async (query: { type: string }) =>
+    query.type === "project.runtime_identity" ? projectIdentity : authority,
+  );
+  grantCandidateImage.mockClear();
+  release.mockClear();
+  const staleRequest = {
+    ...request,
+    expectedCandidateManifestRevision: 1,
+  };
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePreview)({}, staleRequest),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "images.preview_stale", retryable: true },
+  });
+  expect(grantCandidateImage).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+});
+
+test("Candidate preview IPC rejects extra request or Utility fields without exposing a path", async () => {
+  const request = candidatePreviewRequest();
+  const inspect = vi.fn().mockResolvedValue({
+    ...candidatePreviewAuthority(),
+    packagePath: "/Users/private/fixture.staticcomic",
+  });
+  const grantCandidateImage = vi.fn();
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      grantCandidateImage,
+      release: vi.fn(),
+      revokeAll: vi.fn(),
+    },
+  });
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePreview)({}, {
+      ...request,
+      ordinal: 1,
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(inspect).not.toHaveBeenCalled();
+
+  const identity = {
+    projectId: "project_fixture_001",
+    packagePath: "/Users/private/fixture.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  inspect.mockImplementation(async (query: { type: string }) =>
+    query.type === "project.runtime_identity"
+      ? identity
+      : {
+          ...candidatePreviewAuthority(),
+          packagePath: "/Users/private/fixture.staticcomic",
+        },
+  );
+  const malformed = await handler(
+    desktopChannels.episodeCandidateImagePreview,
+  )({}, request);
+  expect(malformed).toEqual({
+    ok: false,
+    problem: { code: "images.preview_unavailable" },
+  });
+  expect(JSON.stringify(malformed)).not.toContain("/Users/private");
+  expect(grantCandidateImage).not.toHaveBeenCalled();
+});
+
+test("Candidate preview release accepts only an opaque image token", async () => {
+  const release = vi.fn();
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect: vi.fn() }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      grantCandidateImage: vi.fn(),
+      release,
+      revokeAll: vi.fn(),
+    },
+  });
+  const mediaUrl =
+    "static-comic-media://image/0123456789abcdef0123456789abcdef";
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePreviewRelease)(
+      {},
+      { mediaUrl },
+    ),
+  ).resolves.toEqual({ ok: true, value: null });
+  expect(release).toHaveBeenCalledWith(mediaUrl);
+
+  release.mockClear();
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePreviewRelease)({}, {
+      mediaUrl: "static-comic-media://audio/0123456789abcdef0123456789abcdef",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(release).not.toHaveBeenCalled();
+});
+
+function handler(channel: string): (...args: unknown[]) => unknown {
+  const registered = electronBoundary.handlers.get(channel);
+  expect(registered, channel).toBeDefined();
+  return registered!;
+}
+
+function engineWith(overrides: {
+  execute: ReturnType<typeof vi.fn>;
+  inspect: ReturnType<typeof vi.fn>;
+}): ProductionEngine & { retryRecovery(): Promise<null> } {
+  return {
+    ...overrides,
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+}
+
+function candidateSelectionRequest() {
+  return {
+    episodeId: "episode_fixture_001",
+    shotId: "shot_fixture_001",
+    generationInputSha256: "c".repeat(64),
+    candidateId: "candidate_fixture_001_01",
+    candidateOrdinal: 1 as const,
+    candidateArtifactSha256: "d".repeat(64),
+    expectedProjectRevision: "a".repeat(64),
+    expectedCandidateManifestRevision: 2,
+    expectedSelectionManifestRevision: 1,
+  };
+}
+
+function candidatePreviewRequest() {
+  return {
+    episodeId: "episode_fixture_001",
+    shotId: "shot_fixture_001",
+    candidateId: "candidate_fixture_001_01",
+    expectedProjectRevision: "a".repeat(64),
+    expectedCandidateManifestRevision: 2,
+    expectedCandidateSha256: "d".repeat(64),
+  };
+}
+
+function candidatePreviewAuthority() {
+  const request = candidatePreviewRequest();
+  return {
+    episodeId: request.episodeId,
+    shotId: request.shotId,
+    candidateId: request.candidateId,
+    projectRevision: request.expectedProjectRevision,
+    candidateManifestRevision: request.expectedCandidateManifestRevision,
+    relativePath:
+      `episodes/${request.episodeId}/images/${request.shotId}/` +
+      `candidate_01.${request.expectedCandidateSha256}.png`,
+    sha256: request.expectedCandidateSha256,
+    mediaType: "image/png" as const,
+    bytes: 68,
+  };
+}
+
+function candidateImagesSnapshot() {
+  return {
+    projectRevision: "b".repeat(64),
+    episodeId: "episode_fixture_001",
+    promptManifestRevision: 1,
+    candidateManifestRevision: 2,
+    selectionManifestRevision: 2,
+    status: "partial",
+    requestedCandidates: 4,
+    totalShotCount: 1,
+    completedShotCount: 1,
+    shots: [
+      {
+        shotId: "shot_fixture_001",
+        prompt: "仙侠写实漫画，少年踏入山门",
+        negativePrompt: "文字，水印，模糊",
+        model: "jimeng-4.5",
+        sourceRatio: "3:4",
+        generationInputSha256: "c".repeat(64),
+        status: "partial",
+        attempts: 1,
+        candidates: [
+          {
+            id: "candidate_fixture_001_01",
+            ordinal: 1,
+            sha256: "d".repeat(64),
+            mediaType: "image/png",
+            bytes: 68,
+            width: 1,
+            height: 1,
+          },
+        ],
+        failedOrdinals: [2, 3, 4],
+        selection: {
+          candidateId: "candidate_fixture_001_01",
+          ordinal: 1,
+          sha256: "d".repeat(64),
+          mode: "manual",
+        },
+        problem: null,
+      },
+    ],
+    interaction: null,
+  };
+}

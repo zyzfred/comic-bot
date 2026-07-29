@@ -19,6 +19,11 @@ const mocks = vi.hoisted(() => ({ fork: vi.fn() }));
 vi.mock("electron", () => ({ utilityProcess: { fork: mocks.fork } }));
 
 import { UtilityProductionEngine } from "../../src/engine/utility-production-engine";
+import type {
+  EpisodeCandidateImageMediaReference,
+  ProductionCommand,
+  ProductionQuery,
+} from "../../src/engine/production-engine";
 import {
   productionUtilityProtocolVersion,
   type ProductionUtilityResponse,
@@ -567,6 +572,202 @@ test("Main transports the provider-neutral browser-open command to Utility with 
   }
 });
 
+test("Main transports one exact revision-bound Candidate selection command", async () => {
+  const child = new CandidateTransportUtilityProcess(
+    fixtureRuntimeIdentity("selection_transport"),
+    fixtureCandidateMediaReference(),
+  );
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const command = fixtureCandidateSelectionCommand();
+
+  try {
+    await startEngine(engine, child);
+
+    await expect(engine.execute(command)).resolves.toEqual({
+      commandId: command.commandId,
+      status: "accepted",
+    });
+
+    const request = candidateTransportRequest(
+      child,
+      "execute",
+      command.type,
+    );
+    expect(request).toEqual({
+      kind: "request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: expect.stringMatching(/^[0-9a-f-]+$/u),
+      operation: "execute",
+      payload: command,
+    });
+    expect(JSON.stringify(request)).not.toMatch(
+      /packagePath|stagingPath|jimeng|provider/u,
+    );
+  } finally {
+    await engine.shutdown();
+  }
+});
+
+test.each([
+  {
+    label: "command",
+    command: {
+      ...fixtureCandidateSelectionCommand(),
+      provider: "jimeng",
+    },
+  },
+  {
+    label: "input",
+    command: {
+      ...fixtureCandidateSelectionCommand(),
+      input: {
+        ...fixtureCandidateSelectionCommand().input,
+        relativePath: "/private/candidate.png",
+      },
+    },
+  },
+])("Candidate selection rejects an extra $label key before transport", async ({ command }) => {
+  const child = new CandidateTransportUtilityProcess(
+    fixtureRuntimeIdentity("selection_rejected"),
+    fixtureCandidateMediaReference(),
+  );
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+
+  try {
+    await startEngine(engine, child);
+
+    await expect(
+      engine.execute(command as unknown as ProductionCommand),
+    ).rejects.toMatchObject({
+      code: "engine.request_invalid",
+      retryable: false,
+    });
+    expect(
+      child.posted.filter(
+        (message) =>
+          isRecord(message) &&
+          message.kind === "request" &&
+          message.operation === "execute" &&
+          isRecord(message.payload) &&
+          message.payload.type === "episode.images.selection.set",
+      ),
+    ).toEqual([]);
+  } finally {
+    await engine.shutdown();
+  }
+});
+
+test("Main-only Candidate media query is exact and returns a sanitized descriptor", async () => {
+  const reference = fixtureCandidateMediaReference();
+  const child = new CandidateTransportUtilityProcess(
+    fixtureRuntimeIdentity("media_transport"),
+    reference,
+  );
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const query = fixtureCandidateMediaQuery();
+
+  try {
+    await startEngine(engine, child);
+
+    const result = await engine.inspect(query);
+
+    expect(result).toEqual(reference);
+    expect(result).not.toBe(reference);
+    expect(candidateTransportRequest(child, "inspect", query.type)).toEqual({
+      kind: "request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: expect.stringMatching(/^[0-9a-f-]+$/u),
+      operation: "inspect",
+      payload: query,
+    });
+    expect(JSON.stringify(result)).not.toMatch(
+      /packagePath|stagingPath|jimeng|provider/u,
+    );
+  } finally {
+    await engine.shutdown();
+  }
+});
+
+test("Candidate media query rejects an extra request key before transport", async () => {
+  const reference = fixtureCandidateMediaReference();
+  const child = new CandidateTransportUtilityProcess(
+    fixtureRuntimeIdentity("media_request_rejected"),
+    reference,
+  );
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  const malformed = {
+    ...fixtureCandidateMediaQuery(),
+    input: {
+      ...fixtureCandidateMediaQuery().input,
+      expectedCandidateSha256: reference.sha256,
+    },
+  } as unknown as ProductionQuery;
+
+  try {
+    await startEngine(engine, child);
+
+    await expect(engine.inspect(malformed)).rejects.toMatchObject({
+      code: "engine.request_invalid",
+      retryable: false,
+    });
+    expect(
+      child.posted.filter(
+        (message) =>
+          isRecord(message) &&
+          message.kind === "request" &&
+          message.operation === "inspect" &&
+          isRecord(message.payload) &&
+          message.payload.type === "episode.candidate_image_media",
+      ),
+    ).toEqual([]);
+  } finally {
+    await engine.shutdown();
+  }
+});
+
+test.each([
+  {
+    label: "extra key",
+    reference: { ...fixtureCandidateMediaReference(), packagePath: "/private" },
+  },
+  {
+    label: "unbound path",
+    reference: {
+      ...fixtureCandidateMediaReference(),
+      relativePath: "episodes/episode_other/images/shot_other/candidate.png",
+    },
+  },
+  {
+    label: "mismatched identity",
+    reference: {
+      ...fixtureCandidateMediaReference(),
+      candidateId: "candidate_fixture_001_02",
+    },
+  },
+])("Candidate media rejects a descriptor with $label", async ({ reference }) => {
+  const child = new CandidateTransportUtilityProcess(
+    fixtureRuntimeIdentity("media_response_rejected"),
+    reference,
+  );
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+
+  try {
+    await startEngine(engine, child);
+
+    await expect(engine.inspect(fixtureCandidateMediaQuery())).rejects.toMatchObject({
+      code: "engine.response_invalid",
+      retryable: false,
+    });
+  } finally {
+    await engine.shutdown();
+  }
+});
+
 test("closing the open Project immediately drains Main-owned browser leases", async () => {
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-utility-image-close-"),
@@ -1026,6 +1227,63 @@ class FakeUtilityProcess extends EventEmitter {
   }
 }
 
+class CandidateTransportUtilityProcess extends FakeUtilityProcess {
+  constructor(
+    identity: ConstructorParameters<typeof FakeUtilityProcess>[0],
+    private readonly candidateMediaReference: unknown,
+  ) {
+    super(identity);
+  }
+
+  override postMessage(message: unknown): void {
+    super.postMessage(message);
+    if (
+      !isRecord(message) ||
+      message.kind !== "request" ||
+      typeof message.id !== "string" ||
+      !isRecord(message.payload)
+    ) {
+      return;
+    }
+    const requestId = message.id;
+    const payload = message.payload;
+    if (
+      message.operation === "execute" &&
+      payload.type === "episode.images.selection.set" &&
+      typeof payload.commandId === "string"
+    ) {
+      const commandId = payload.commandId;
+      queueMicrotask(() =>
+        this.emit("message", {
+          kind: "response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: requestId,
+          ok: true,
+          value: {
+            commandId,
+            status: "accepted",
+          },
+        } satisfies ProductionUtilityResponse),
+      );
+      return;
+    }
+    if (
+      message.operation === "inspect" &&
+      payload.type === "episode.candidate_image_media"
+    ) {
+      queueMicrotask(() =>
+        this.emit("message", {
+          kind: "response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: requestId,
+          ok: true,
+          value: this.candidateMediaReference,
+        } satisfies ProductionUtilityResponse),
+      );
+    }
+  }
+}
+
 class FixtureJimengAutomation implements JimengBrowserAutomation {
   readonly adapterVersion = "jimeng-browser/v1" as const;
   readonly generationRequests: JimengBrowserAutomationGenerationRequest[] = [];
@@ -1122,6 +1380,39 @@ async function startAndAuthorize(
   });
 }
 
+async function startEngine(
+  engine: UtilityProductionEngine,
+  child: FakeUtilityProcess,
+): Promise<void> {
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+}
+
+function candidateTransportRequest(
+  child: FakeUtilityProcess,
+  operation: "execute" | "inspect",
+  type:
+    | "episode.images.selection.set"
+    | "episode.candidate_image_media",
+): Record<string, unknown> {
+  const request = child.posted.find(
+    (message): message is Record<string, unknown> =>
+      isRecord(message) &&
+      message.kind === "request" &&
+      message.operation === operation &&
+      isRecord(message.payload) &&
+      message.payload.type === type,
+  );
+  if (request === undefined) {
+    throw new Error(`Expected Utility transport request for ${type}.`);
+  }
+  return request;
+}
+
 function browserResponse(
   child: FakeUtilityProcess,
   id: string,
@@ -1154,6 +1445,75 @@ function fixturePortableRequest() {
     negativePrompt: "水印",
     requestedCandidates: 4 as const,
     referenceArtifacts: [],
+  };
+}
+
+type CandidateSelectionCommand = Extract<
+  ProductionCommand,
+  { type: "episode.images.selection.set" }
+>;
+
+function fixtureCandidateSelectionCommand(): CandidateSelectionCommand {
+  return {
+    type: "episode.images.selection.set",
+    commandId: "command_select_candidate_fixture_001_01",
+    input: {
+      episodeId: "episode_fixture_001",
+      shotId: "shot_fixture_001",
+      generationInputSha256: "b".repeat(64),
+      candidateId: "candidate_fixture_001_01",
+      candidateOrdinal: 1,
+      candidateArtifactSha256: "c".repeat(64),
+      expectedProjectRevision: "a".repeat(64),
+      expectedCandidateManifestRevision: 2,
+      expectedSelectionManifestRevision: 1,
+    },
+  };
+}
+
+type CandidateMediaQuery = Extract<
+  ProductionQuery,
+  { type: "episode.candidate_image_media" }
+>;
+
+function fixtureCandidateMediaQuery(): CandidateMediaQuery {
+  return {
+    type: "episode.candidate_image_media",
+    input: {
+      episodeId: "episode_fixture_001",
+      shotId: "shot_fixture_001",
+      candidateId: "candidate_fixture_001_01",
+    },
+  };
+}
+
+function fixtureCandidateMediaReference(): EpisodeCandidateImageMediaReference {
+  const query = fixtureCandidateMediaQuery();
+  const sha256 = "c".repeat(64);
+  return {
+    ...query.input,
+    projectRevision: "a".repeat(64),
+    candidateManifestRevision: 2,
+    relativePath:
+      `episodes/${query.input.episodeId}/images/${query.input.shotId}/` +
+      `candidate_01.${sha256}.png`,
+    sha256,
+    mediaType: "image/png",
+    bytes: 68,
+  };
+}
+
+function fixtureRuntimeIdentity(label: string): {
+  projectId: string;
+  packagePath: string;
+  device: string;
+  inode: string;
+} {
+  return {
+    projectId: `project_${label}`,
+    packagePath: `/private/tmp/${label}.staticcomic`,
+    device: "1",
+    inode: "2",
   };
 }
 

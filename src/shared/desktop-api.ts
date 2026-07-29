@@ -90,6 +90,10 @@ export const desktopChannels = {
   episodeCandidateImagesGenerate: "episode.candidate-images.generate",
   episodeCandidateImagesContinue: "episode.candidate-images.continue",
   episodeCandidateImageShotRetry: "episode.candidate-images.shot-retry",
+  episodeCandidateImageSelect: "episode.candidate-images.select",
+  episodeCandidateImagePreview: "episode.candidate-images.preview",
+  episodeCandidateImagePreviewRelease:
+    "episode.candidate-images.preview-release",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -297,6 +301,37 @@ export interface RetryEpisodeCandidateImageShotRequest
   shotId: string;
 }
 
+export interface SelectEpisodeCandidateImageRequest
+  extends EpisodeCandidateImagesRequest {
+  shotId: string;
+  generationInputSha256: string;
+  candidateId: string;
+  candidateOrdinal: 1 | 2 | 3 | 4;
+  candidateArtifactSha256: string;
+  expectedProjectRevision: string;
+  expectedCandidateManifestRevision: number;
+  expectedSelectionManifestRevision: number;
+}
+
+export interface EpisodeCandidateImagePreviewRequest
+  extends EpisodeCandidateImagesRequest {
+  shotId: string;
+  candidateId: string;
+  expectedProjectRevision: string;
+  expectedCandidateManifestRevision: number;
+  expectedCandidateSha256: string;
+}
+
+export interface EpisodeCandidateImagePreviewHandle {
+  mediaUrl: string;
+  mediaType: "image/png" | "image/jpeg";
+  byteLength: number;
+}
+
+export interface ReleaseEpisodeCandidateImagePreviewRequest {
+  mediaUrl: string;
+}
+
 export interface RunEpisodeTimelinesRequest {
   sourceId: string;
   expectedProjectRevision: string;
@@ -502,6 +537,15 @@ export interface StaticComicDesktopApi {
   retryEpisodeCandidateImageShot(
     request: RetryEpisodeCandidateImageShotRequest
   ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  selectEpisodeCandidateImage(
+    request: SelectEpisodeCandidateImageRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  getEpisodeCandidateImagePreview(
+    request: EpisodeCandidateImagePreviewRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagePreviewHandle>>;
+  releaseEpisodeCandidateImagePreview(
+    request: ReleaseEpisodeCandidateImagePreviewRequest
+  ): Promise<DesktopResult<null>>;
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;

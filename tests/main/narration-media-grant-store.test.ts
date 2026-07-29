@@ -85,6 +85,91 @@ test("a verified Project audio artifact is exposed as a revocable range-aware op
   }
 });
 
+test("a media response serves the verified snapshot when the live inode is overwritten after headers", async () => {
+  const packagePath = await mkdtemp(join(tmpdir(), "static-comic-media-race-"));
+  const relativePath = "sources/narration/narration_generation_race.audio.mp3";
+  const audioPath = join(packagePath, ...relativePath.split("/"));
+  await import("node:fs/promises").then(({ mkdir }) =>
+    mkdir(join(packagePath, "sources/narration"), { recursive: true }),
+  );
+  const audioBytes = Buffer.alloc(8 * 1024 * 1024, 0x31);
+  audioBytes.set([0x49, 0x44, 0x33], 0);
+  const tampered = Buffer.alloc(audioBytes.byteLength, 0x62);
+  const store = new NarrationMediaGrantStore();
+
+  try {
+    await writeFile(audioPath, audioBytes);
+    const root = await lstat(packagePath, { bigint: true });
+    const grant = await store.grant({
+      projectIdentity: {
+        packagePath,
+        device: root.dev.toString(),
+        inode: root.ino.toString(),
+      },
+      relativePath,
+      sha256: createHash("sha256").update(audioBytes).digest("hex"),
+      mediaType: "audio/mpeg",
+    });
+
+    const response = await store.handle(new Request(grant.playbackUrl));
+    expect(response.status).toBe(200);
+    await writeFile(audioPath, tampered);
+
+    const responseBytes = Buffer.from(await response.arrayBuffer());
+    expect(responseBytes.byteLength).toBe(audioBytes.byteLength);
+    expect(createHash("sha256").update(responseBytes).digest("hex")).toBe(
+      createHash("sha256").update(audioBytes).digest("hex"),
+    );
+  } finally {
+    store.revokeAll();
+    await rm(packagePath, { recursive: true, force: true });
+  }
+});
+
+test("audio snapshot grants enforce total count and byte budgets", async () => {
+  const packagePath = await mkdtemp(join(tmpdir(), "static-comic-audio-budget-"));
+  const relativePath = "sources/narration/narration_generation_budget.audio.mp3";
+  const audioPath = join(packagePath, ...relativePath.split("/"));
+  await import("node:fs/promises").then(({ mkdir }) =>
+    mkdir(join(packagePath, "sources/narration"), { recursive: true }),
+  );
+  const audioBytes = Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3, 4, 5]);
+  await writeFile(audioPath, audioBytes);
+  const root = await lstat(packagePath, { bigint: true });
+  const input = {
+    projectIdentity: {
+      packagePath,
+      device: root.dev.toString(),
+      inode: root.ino.toString(),
+    },
+    relativePath,
+    sha256: createHash("sha256").update(audioBytes).digest("hex"),
+    mediaType: "audio/mpeg" as const,
+  };
+  const countBounded = new NarrationMediaGrantStore({
+    maximumAudioGrantCount: 1,
+    maximumAudioGrantBytes: audioBytes.byteLength * 2,
+  });
+  const byteBounded = new NarrationMediaGrantStore({
+    maximumAudioGrantCount: 2,
+    maximumAudioGrantBytes: audioBytes.byteLength - 1,
+  });
+
+  try {
+    const first = await countBounded.grant(input);
+    await expect(countBounded.grant(input)).rejects.toThrow(/budget/u);
+    countBounded.release(first.playbackUrl);
+    await expect(countBounded.grant(input)).resolves.toMatchObject({
+      byteLength: audioBytes.byteLength,
+    });
+    await expect(byteBounded.grant(input)).rejects.toThrow(/budget/u);
+  } finally {
+    countBounded.revokeAll();
+    byteBounded.revokeAll();
+    await rm(packagePath, { recursive: true, force: true });
+  }
+});
+
 test("media fetch CORS supports opaque packaged and development origins without credentials", async () => {
   const packagePath = await mkdtemp(join(tmpdir(), "static-comic-media-cors-"));
   const relativePath = "sources/narration/narration_generation_cors.audio.mp3";

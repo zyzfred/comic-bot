@@ -274,10 +274,13 @@ Copy:
 
 ### Image stage
 
-- virtualized shot list;
+- truly virtualized Shot list and two-column grid; only the visible window and two overscan rows are mounted;
 - candidate grid with ordinal `1`–`4`;
 - first successful candidate visibly marked `默认`;
 - user-selected candidate marked `已选择`;
+- mutually exclusive filters: `全部`, `缺图`, `生成失败`, `默认`, `手动`;
+- arrow keys move a local browsing focus without writing Project state; click or `Return` explicitly saves the focused candidate;
+- Candidate previews use Main-owned opaque `static-comic-media://image/<token>` grants only for the virtualized visible window; Renderer never receives a Project path or image bytes;
 - generation queue and Chrome state;
 - toolbar actions: `打开 Chrome`, `开始生图`, `继续生图`, `重试失败项`.
 

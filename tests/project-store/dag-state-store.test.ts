@@ -18,6 +18,7 @@ import {
   type DagEpisodeStoryboardAuthority,
   type DagImageGenerationCheckpoint,
   type DagImageGenerationInputHashes,
+  type DagImageSelectionInputHashes,
   type DagNarrationAlignmentInputHashes,
   type DagPromptCompilationInputHashes,
   type DagStateDocument,
@@ -2997,6 +2998,447 @@ test("P120 checkpoints one browser takeover and retries only the failed Shot", a
   expect(
     retried.nodes.find(({ scope }) => scope.shotId === "shot_002"),
   ).toMatchObject({ status: "running", attempts: 2 });
+});
+
+test("P130 changes only one Shot selection and stales render descendants", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_image_selection_dag";
+  const sourceId = "source_image_selection_dag";
+  const episodeId = "episode_image_selection_dag";
+  const store = new DagStateStore({
+    now: (() => {
+      let minute = 0;
+      return () =>
+        `2026-07-29T09:${String(minute++).padStart(2, "0")}:00.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardAuthority(episodeId),
+  );
+
+  const firstGeneration = imageGenerationInputHashes("1");
+  const secondGeneration = imageGenerationInputHashes("2");
+  const firstCandidate = {
+    name: "candidate_image",
+    artifactId: "artifact_shot_001_candidate_01",
+    sha256: "3".repeat(64),
+  } as const;
+  const alternateCandidate = {
+    name: "candidate_image",
+    artifactId: "artifact_shot_001_candidate_04",
+    sha256: "4".repeat(64),
+  } as const;
+  const secondCandidate = {
+    name: "candidate_image",
+    artifactId: "artifact_shot_002_candidate_02",
+    sha256: "5".repeat(64),
+  } as const;
+  await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "d".repeat(64),
+    [
+      {
+        shotId: "shot_001",
+        inputHashes: firstGeneration,
+        outputs: [firstCandidate, alternateCandidate],
+      },
+      {
+        shotId: "shot_002",
+        inputHashes: secondGeneration,
+        outputs: [secondCandidate],
+      },
+    ],
+  );
+
+  const firstSelection: DagImageSelectionInputHashes = {
+    generation_input_sha256: firstGeneration.generation_input_sha256,
+    candidate_set_sha256: "6".repeat(64),
+    selection_policy_sha256: "7".repeat(64),
+  };
+  const secondSelection: DagImageSelectionInputHashes = {
+    generation_input_sha256: secondGeneration.generation_input_sha256,
+    candidate_set_sha256: "8".repeat(64),
+    selection_policy_sha256: "7".repeat(64),
+  };
+  const selected = await store.reconcileEpisodeImageSelectionNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    [
+      {
+        shotId: "shot_001",
+        inputHashes: firstSelection,
+        output: {
+          name: "image_selection",
+          artifactId: firstCandidate.artifactId,
+          sha256: firstCandidate.sha256,
+        },
+      },
+      {
+        shotId: "shot_002",
+        inputHashes: secondSelection,
+        output: {
+          name: "image_selection",
+          artifactId: secondCandidate.artifactId,
+          sha256: secondCandidate.sha256,
+        },
+      },
+    ],
+  );
+  expect(
+    selected.nodes
+      .filter(({ type }) => type === "images.select_default")
+      .map(({ scope, status, dependencies, outputs }) => ({
+        shotId: scope.shotId,
+        status,
+        dependencies,
+        outputs,
+      })),
+  ).toEqual([
+    {
+      shotId: "shot_001",
+      status: "succeeded",
+      dependencies: [`node_images_generate_${episodeId}_shot_001`],
+      outputs: [
+        {
+          name: "image_selection",
+          artifactId: firstCandidate.artifactId,
+          sha256: firstCandidate.sha256,
+        },
+      ],
+    },
+    {
+      shotId: "shot_002",
+      status: "succeeded",
+      dependencies: [`node_images_generate_${episodeId}_shot_002`],
+      outputs: [
+        {
+          name: "image_selection",
+          artifactId: secondCandidate.artifactId,
+          sha256: secondCandidate.sha256,
+        },
+      ],
+    },
+  ]);
+
+  const firstSelectionBefore = selected.nodes.find(
+    ({ type, scope }) =>
+      type === "images.select_default" && scope.shotId === "shot_001",
+  )!;
+  const secondSelectionBefore = selected.nodes.find(
+    ({ type, scope }) =>
+      type === "images.select_default" && scope.shotId === "shot_002",
+  )!;
+  const generationNodesBefore = selected.nodes.filter(
+    ({ type }) => type === "images.generate",
+  );
+  const promptBefore = selected.nodes.find(
+    ({ type }) => type === "prompts.compile",
+  );
+  const renderNode = {
+    id: `node_timeline_compile_final_${episodeId}`,
+    type: "timeline.compile_final",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [firstSelectionBefore.id, secondSelectionBefore.id],
+    status: "succeeded",
+    executor: "local",
+    resourceClass: "project_writer",
+    inputHashes: { selection_manifest_sha256: "9".repeat(64) },
+    outputs: [
+      {
+        name: "final_timeline",
+        artifactId: `artifact_final_timeline_${episodeId}`,
+        sha256: "a".repeat(64),
+      },
+    ],
+    attempts: 1,
+    maxAttempts: 3,
+    startedAt: "2026-07-29T09:10:00.000Z",
+    finishedAt: "2026-07-29T09:11:00.000Z",
+  } as const;
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson({ ...selected, nodes: [...selected.nodes, renderNode] }),
+    "utf8",
+  );
+
+  const changed = await store.reconcileEpisodeImageSelectionNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    [
+      {
+        shotId: "shot_001",
+        inputHashes: firstSelection,
+        output: {
+          name: "image_selection",
+          artifactId: alternateCandidate.artifactId,
+          sha256: alternateCandidate.sha256,
+        },
+      },
+      {
+        shotId: "shot_002",
+        inputHashes: secondSelection,
+        output: {
+          name: "image_selection",
+          artifactId: secondCandidate.artifactId,
+          sha256: secondCandidate.sha256,
+        },
+      },
+    ],
+  );
+
+  expect(
+    changed.nodes.find(
+      ({ type, scope }) =>
+        type === "images.select_default" && scope.shotId === "shot_001",
+    ),
+  ).toMatchObject({
+    status: "succeeded",
+    inputHashes: firstSelection,
+    outputs: [
+      {
+        name: "image_selection",
+        artifactId: alternateCandidate.artifactId,
+        sha256: alternateCandidate.sha256,
+      },
+    ],
+  });
+  expect(
+    changed.nodes.find(
+      ({ type, scope }) =>
+        type === "images.select_default" && scope.shotId === "shot_002",
+    ),
+  ).toEqual(secondSelectionBefore);
+  expect(changed.nodes.filter(({ type }) => type === "images.generate")).toEqual(
+    generationNodesBefore,
+  );
+  expect(changed.nodes.find(({ type }) => type === "prompts.compile")).toEqual(
+    promptBefore,
+  );
+  expect(
+    changed.nodes.find(({ type }) => type === "timeline.compile_final"),
+  ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
+
+  const candidatesChanged = await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "d".repeat(64),
+    [
+      {
+        shotId: "shot_001",
+        inputHashes: firstGeneration,
+        outputs: [alternateCandidate],
+      },
+      {
+        shotId: "shot_002",
+        inputHashes: secondGeneration,
+        outputs: [secondCandidate],
+      },
+    ],
+  );
+  expect(
+    candidatesChanged.nodes.find(
+      ({ type, scope }) =>
+        type === "images.select_default" && scope.shotId === "shot_001",
+    ),
+  ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
+  expect(
+    candidatesChanged.nodes.find(
+      ({ type, scope }) =>
+        type === "images.select_default" && scope.shotId === "shot_002",
+    ),
+  ).toEqual(secondSelectionBefore);
+  expect(
+    candidatesChanged.nodes.find(({ type }) => type === "prompts.compile"),
+  ).toEqual(promptBefore);
+});
+
+test("P130 reconciles a large Shot set with one node index and linear lookups", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_image_selection_scale";
+  const sourceId = "source_image_selection_scale";
+  const episodeId = "episode_image_selection_scale";
+  const finishedAt = "2026-07-29T10:00:00.000Z";
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  const setupStore = new DagStateStore({ now: () => finishedAt });
+  const storyboardReady = await setupStore.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardAuthority(episodeId),
+  );
+  const shotCount = 256;
+  const reconciliations: Array<{
+    shotId: string;
+    inputHashes: DagImageSelectionInputHashes;
+    output: {
+      name: "image_selection";
+      artifactId: string;
+      sha256: string;
+    };
+  }> = [];
+  const imageNodes: DagStateDocument["nodes"] = [];
+  for (let index = 0; index < shotCount; index += 1) {
+    const suffix = String(index + 1).padStart(4, "0");
+    const shotId = `shot_scale_${suffix}`;
+    const generationInputSha256 = (index + 1)
+      .toString(16)
+      .padStart(64, "0");
+    const firstSha256 = (shotCount + index + 1)
+      .toString(16)
+      .padStart(64, "0");
+    const alternateSha256 = (shotCount * 2 + index + 1)
+      .toString(16)
+      .padStart(64, "0");
+    const generationInput: DagImageGenerationInputHashes = {
+      generation_input_sha256: generationInputSha256,
+      prompt_item_sha256: "3".repeat(64),
+      reference_assets_sha256: "4".repeat(64),
+      image_generation_configuration_sha256: "5".repeat(64),
+      browser_adapter_sha256: "6".repeat(64),
+      candidate_contract_sha256: "7".repeat(64),
+    };
+    const selectionInput: DagImageSelectionInputHashes = {
+      generation_input_sha256: generationInputSha256,
+      candidate_set_sha256: (shotCount * 3 + index + 1)
+        .toString(16)
+        .padStart(64, "0"),
+      selection_policy_sha256: "8".repeat(64),
+    };
+    const firstArtifactId = `artifact_${shotId}_candidate_01`;
+    const alternateArtifactId = `artifact_${shotId}_candidate_04`;
+    const generationNodeId = `node_images_generate_${episodeId}_${shotId}`;
+    imageNodes.push(
+      {
+        id: generationNodeId,
+        type: "images.generate",
+        version: 1,
+        scope: { projectId, sourceId, episodeId, shotId },
+        dependencies: [`node_prompts_compile_${episodeId}`],
+        status: "succeeded",
+        executor: "external",
+        resourceClass: "chrome",
+        inputHashes: generationInput,
+        outputs: [
+          {
+            name: "candidate_image",
+            artifactId: firstArtifactId,
+            sha256: firstSha256,
+          },
+          {
+            name: "candidate_image",
+            artifactId: alternateArtifactId,
+            sha256: alternateSha256,
+          },
+        ],
+        attempts: 1,
+        maxAttempts: 3,
+        finishedAt,
+      },
+      {
+        id: `node_images_select_${episodeId}_${shotId}`,
+        type: "images.select_default",
+        version: 1,
+        scope: { projectId, sourceId, episodeId, shotId },
+        dependencies: [generationNodeId],
+        status: "succeeded",
+        executor: "local",
+        resourceClass: "project_writer",
+        inputHashes: selectionInput,
+        outputs: [
+          {
+            name: "image_selection",
+            artifactId: firstArtifactId,
+            sha256: firstSha256,
+          },
+        ],
+        attempts: 1,
+        maxAttempts: 1,
+        finishedAt,
+      },
+    );
+    reconciliations.push({
+      shotId,
+      inputHashes: selectionInput,
+      output: {
+        name: "image_selection",
+        artifactId: alternateArtifactId,
+        sha256: alternateSha256,
+      },
+    });
+  }
+  const document: DagStateDocument = {
+    ...storyboardReady,
+    nodes: [...storyboardReady.nodes, ...imageNodes],
+  };
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(document),
+    "utf8",
+  );
+  const operationCounts = new Map<string, number>();
+  const store = new DagStateStore({
+    now: () => "2026-07-29T10:01:00.000Z",
+    onOperation: (operation, count) => {
+      operationCounts.set(
+        operation,
+        (operationCounts.get(operation) ?? 0) + count,
+      );
+    },
+  });
+
+  const reconciled = await store.reconcileEpisodeImageSelectionNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    reconciliations,
+  );
+
+  const dependencyCount = document.nodes.reduce(
+    (count, node) => count + node.dependencies.length,
+    0,
+  );
+  expect(operationCounts).toEqual(
+    new Map([
+      ["dag.read", 1],
+      ["dag.node_indexed", document.nodes.length],
+      ["dag.dependency_indexed", dependencyCount],
+      ["dag.image_selection_lookup", shotCount * 2],
+      ["dag.write", 1],
+    ]),
+  );
+  expect(
+    reconciled.nodes
+      .filter(({ type }) => type === "images.select_default")
+      .every(
+        ({ outputs }) =>
+          outputs[0]?.artifactId.endsWith("candidate_04") === true,
+      ),
+  ).toBe(true);
 });
 
 test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate changes", async () => {

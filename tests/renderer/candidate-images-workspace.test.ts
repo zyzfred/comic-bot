@@ -13,6 +13,7 @@ const waitingSnapshot = {
   episodeId: "episode_fixture",
   promptManifestRevision: 3,
   candidateManifestRevision: null,
+  selectionManifestRevision: null,
   status: "waiting_for_user",
   requestedCandidates: 4,
   totalShotCount: 1,
@@ -29,6 +30,7 @@ const waitingSnapshot = {
       attempts: 1,
       candidates: [],
       failedOrdinals: [],
+      selection: null,
       problem: null,
     },
   ],
@@ -56,7 +58,9 @@ test("人工验证接管是工作台唯一高优先级提示，并分离打开 C
       onContinue: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
       onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
     }),
   );
 
@@ -92,12 +96,108 @@ test("常规生图工具栏允许无状态打开专用 Chrome", () => {
       onContinue: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
       onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
     }),
   );
 
   expect(markup).toContain(">打开 Chrome<");
   expect(markup).toContain(">开始生图<");
+});
+
+test("候选画廊工具栏只在存在可重试的失败镜头时启用批量重试", () => {
+  const failedSnapshot = {
+    ...waitingSnapshot,
+    status: "failed" as const,
+    interaction: null,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "failed" as const,
+        problem: { code: "images.generation_failed", retryable: true },
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const props = {
+    snapshot: failedSnapshot,
+    episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+    selectedEpisodeId: "episode_fixture",
+    loading: false,
+    operation: null,
+    problemCode: null,
+    problemContext: null,
+    onSelectEpisode: vi.fn(),
+    onGenerate: vi.fn(),
+    onOpenBrowser: vi.fn(),
+    onContinue: vi.fn(),
+    onReload: vi.fn(),
+    onReopenProject: vi.fn(),
+    onRetryFailures: vi.fn(),
+    onRetryShot: vi.fn(),
+    onSelectCandidate: vi.fn(),
+  };
+
+  const enabled = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, props),
+  );
+  const disabled = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      ...props,
+      snapshot: {
+        ...failedSnapshot,
+        shots: [
+          {
+            ...failedSnapshot.shots[0]!,
+            problem: { code: "images.page_changed", retryable: false },
+          },
+        ],
+      },
+    }),
+  );
+  const retrying = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      ...props,
+      operation: { kind: "retry_failures" },
+    }),
+  );
+  const waitingForVerification = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      ...props,
+      snapshot: {
+        ...failedSnapshot,
+        status: "waiting_for_user",
+        totalShotCount: 2,
+        shots: [
+          {
+            ...failedSnapshot.shots[0]!,
+            status: "waiting_for_user",
+            problem: null,
+          },
+          {
+            ...failedSnapshot.shots[0]!,
+            shotId: "shot_second",
+          },
+        ],
+        interaction: {
+          id: "interaction_login",
+          shotId: "shot_first",
+          kind: "login_required",
+        },
+      },
+    }),
+  );
+
+  expect(enabled).toContain(">重试失败项<");
+  expect(enabled).not.toContain('disabled="">重试失败项<');
+  expect(disabled).toContain('disabled="">重试失败项<');
+  expect(retrying).toContain('disabled="">正在重试失败镜头…<');
+  expect(waitingForVerification).toContain(
+    'disabled="">重试失败项<',
+  );
+  expect(waitingForVerification).toContain(
+    '<button type="button" disabled="">重试本镜头</button>',
+  );
 });
 
 test("提交确认中断后明确进入人工核对且不会暗示自动重投", () => {
@@ -123,7 +223,9 @@ test("提交确认中断后明确进入人工核对且不会暗示自动重投",
       onContinue: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
       onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
     }),
   );
 
@@ -187,7 +289,9 @@ test("胶片接触表在无图片 URL 时密集呈现候选序号、尺寸、短
       onContinue: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
       onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
     }),
   );
 
@@ -232,7 +336,9 @@ test("不可重试的失败镜头显示具体中文恢复指引且不消耗重�
       onContinue: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
       onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
     }),
   );
 
@@ -262,7 +368,9 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
         onContinue: vi.fn(),
         onReload: vi.fn(),
         onReopenProject: vi.fn(),
+        onRetryFailures: vi.fn(),
         onRetryShot: vi.fn(),
+        onSelectCandidate: vi.fn(),
         ...input,
       }),
     );
@@ -328,4 +436,87 @@ test("生图阶段的默认检查器直接定位当前阻断 Shot 而不引入�
   expect(markup).toContain("9:16");
   expect(markup).toContain("0 张候选图");
   expect(markup).not.toContain("shot_first");
+});
+
+test("候选画廊呈现双视图、互斥筛选、默认与手动选择标记", () => {
+  const candidate = (shotId: string, ordinal: 1 | 2) => ({
+    id: `${shotId}-candidate-${ordinal}`,
+    ordinal,
+    sha256: String(ordinal).repeat(64),
+    mediaType: "image/png" as const,
+    bytes: 128,
+    width: 1_024,
+    height: 1_536,
+  });
+  const snapshot = {
+    ...waitingSnapshot,
+    candidateManifestRevision: 4,
+    selectionManifestRevision: 2,
+    status: "ready" as const,
+    totalShotCount: 2,
+    completedShotCount: 2,
+    interaction: null,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "ready" as const,
+        candidates: [candidate("shot_first", 1)],
+        selection: {
+          candidateId: "shot_first-candidate-1",
+          ordinal: 1 as const,
+          sha256: "1".repeat(64),
+          mode: "default" as const,
+        },
+      },
+      {
+        ...waitingSnapshot.shots[0]!,
+        shotId: "shot_second",
+        status: "ready" as const,
+        generationInputSha256: "c".repeat(64),
+        candidates: [candidate("shot_second", 2)],
+        selection: {
+          candidateId: "shot_second-candidate-2",
+          ordinal: 2 as const,
+          sha256: "2".repeat(64),
+          mode: "manual" as const,
+        },
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: null,
+      problemCode: null,
+      problemContext: null,
+      onSelectEpisode: vi.fn(),
+      onGenerate: vi.fn(),
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain('aria-label="显示方式"');
+  expect(markup).toContain('aria-pressed="true">列表');
+  expect(markup).toContain(">网格</button>");
+  expect(markup).toContain('aria-label="筛选镜头"');
+  expect(markup).toContain(">全部 2</button>");
+  expect(markup).toContain(">缺图 0</button>");
+  expect(markup).toContain(">生成失败 0</button>");
+  expect(markup).toContain(">默认 1</button>");
+  expect(markup).toContain(">手动 1</button>");
+  expect(markup).toContain('data-selection-mode="default"');
+  expect(markup).toContain('data-selection-mode="manual"');
+  expect(markup).toContain('aria-keyshortcuts="Enter"');
+  expect(markup).toContain("正在载入预览…");
+  expect(markup).not.toContain("shot_first-candidate-1");
 });

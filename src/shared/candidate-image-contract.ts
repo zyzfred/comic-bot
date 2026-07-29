@@ -12,6 +12,7 @@ export const CANDIDATE_IMAGE_CONTRACT_LIMITS = {
   candidatesPerShot: 4,
   artifactBytes: 32 * 1024 * 1024,
   imageDimensionPixels: 8_192,
+  imageAreaPixels: 16 * 1024 * 1024,
   aggregateArtifactBytes: 64 * 1024 * 1024 * 1024,
   valueDepth: 16,
   valueNodes: 250_000,

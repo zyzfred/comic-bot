@@ -251,7 +251,8 @@
         "storyboard": { "$ref": "#/$defs/episodeStoryboardRef" },
         "promptManifest": { "$ref": "#/$defs/episodePromptManifestRef" },
         "candidateManifest": { "$ref": "#/$defs/episodeCandidateManifestRef" },
-        "candidateRebaseSource": { "$ref": "#/$defs/episodeCandidateManifestRef" }
+        "candidateRebaseSource": { "$ref": "#/$defs/episodeCandidateManifestRef" },
+        "selectionManifest": { "$ref": "#/$defs/episodeSelectionManifestRef" }
       }
     },
     "episodeStoryboardRef": {
@@ -304,6 +305,22 @@
         "promptManifestRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "promptManifestSha256": { "$ref": "#/$defs/sha256" },
         "imageGenerationConfigurationSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "episodeSelectionManifestRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativePath", "sha256", "revision", "candidateManifestRevision", "candidateManifestSha256"],
+      "properties": {
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/images/selection-manifest\\.[a-f0-9]{64}(?:\\.recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\\.json$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "candidateManifestRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "candidateManifestSha256": { "$ref": "#/$defs/sha256" }
       }
     },
     "episodeBgmRef": {

@@ -21,6 +21,7 @@ import {
 } from "../../src/images/browser-image-generator";
 import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
 import { ProjectStore } from "../../src/project-store/project-store";
+import type { CandidateImageStorageWorkObservation } from "../../src/project-store/candidate-image-artifact-verifier";
 import { assertValidEpisodeCandidateImagesSnapshot } from "../../src/shared/candidate-image-api";
 import { assertValidEpisodeStoryboardSnapshot } from "../../src/shared/storyboard-api";
 
@@ -336,6 +337,178 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     },
   });
   expect(browser.generateCalls).toHaveLength(callsBeforeNoopRun);
+
+  const restoredShot = restored.shots.find(
+    ({ candidates }) => candidates.length > 0,
+  )!;
+  const restoredCandidate = restoredShot.candidates[0]!;
+  const extension =
+    restoredCandidate.mediaType === "image/png" ? "png" : "jpg";
+  const candidatePath = join(
+    fixture.packagePath,
+    "episodes",
+    fixture.episodeId,
+    "images",
+    restoredShot.shotId,
+    `candidate_${String(restoredCandidate.ordinal).padStart(2, "0")}.` +
+      `${restoredCandidate.sha256}.${extension}`,
+  );
+  await reopened.execute({
+    type: "project.close",
+    commandId: "command_close_before_active_candidate_tamper",
+  });
+  const tamperedCandidate = await readFile(candidatePath);
+  tamperedCandidate[tamperedCandidate.length - 1] =
+    (tamperedCandidate.at(-1) ?? 0) ^ 0x01;
+  await writeFile(candidatePath, tamperedCandidate);
+  const rejectedReopen = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+  });
+  engines.push(rejectedReopen);
+
+  await expect(
+    rejectedReopen.execute({
+      type: "project.open",
+      commandId: "command_reject_tampered_active_candidate",
+      input: { packagePath: fixture.packagePath },
+    }),
+  ).rejects.toMatchObject({ code: "candidate_manifest.invalid" });
+});
+
+test("Candidate selection defaults to ordinal one and a manual choice changes only P130", async () => {
+  const candidateImageStorageWork: CandidateImageStorageWorkObservation[] = [];
+  const projectStore = new ProjectStore({
+    onCandidateImageStorageWork(observation) {
+      candidateImageStorageWork.push({ ...observation });
+    },
+  });
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [4, 2, 1, 3]);
+  }
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_for_selection",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  candidateImageStorageWork.length = 0;
+  const defaults = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidateImageStorageWork).toEqual([]);
+  expect(defaults.selectionManifestRevision).toBe(3);
+  expect(defaults.shots.map(({ selection }) => selection)).toEqual([
+    {
+      candidateId: "candidate_001_01",
+      ordinal: 1,
+      sha256: expect.any(String),
+      mode: "default",
+    },
+    {
+      candidateId: "candidate_002_01",
+      ordinal: 1,
+      sha256: expect.any(String),
+      mode: "default",
+    },
+    {
+      candidateId: "candidate_003_01",
+      ordinal: 1,
+      sha256: expect.any(String),
+      mode: "default",
+    },
+  ]);
+  const previewAuthority = await fixture.engine.inspect({
+    type: "episode.candidate_image_media",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: defaults.shots[0]!.shotId,
+      candidateId: defaults.shots[0]!.candidates[0]!.id,
+    },
+  });
+  expect(previewAuthority).toMatchObject({
+    episodeId: fixture.episodeId,
+    shotId: defaults.shots[0]!.shotId,
+    candidateId: defaults.shots[0]!.candidates[0]!.id,
+    projectRevision: defaults.projectRevision,
+    candidateManifestRevision: defaults.candidateManifestRevision,
+    sha256: defaults.shots[0]!.candidates[0]!.sha256,
+    mediaType: defaults.shots[0]!.candidates[0]!.mediaType,
+    bytes: defaults.shots[0]!.candidates[0]!.bytes,
+  });
+  expect(previewAuthority.relativePath).toMatch(
+    /^episodes\/episode_[a-z0-9_-]+\/images\/shot_[a-z0-9_-]+\/candidate_[a-z0-9_-]+\.[a-f0-9]{64}\.(?:png|jpg)$/u,
+  );
+  const beforeDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  const target = defaults.shots[0]!;
+  const alternate = target.candidates.find(({ ordinal }) => ordinal === 4)!;
+
+  await fixture.engine.execute({
+    type: "episode.images.selection.set",
+    commandId: "command_select_candidate_four",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: target.shotId,
+      generationInputSha256: target.generationInputSha256,
+      candidateId: alternate.id,
+      candidateOrdinal: alternate.ordinal,
+      candidateArtifactSha256: alternate.sha256,
+      expectedProjectRevision: defaults.projectRevision,
+      expectedCandidateManifestRevision: defaults.candidateManifestRevision!,
+      expectedSelectionManifestRevision: defaults.selectionManifestRevision!,
+    },
+  });
+  const selected = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(selected.shots[0]!.selection).toEqual({
+    candidateId: alternate.id,
+    ordinal: 4,
+    sha256: alternate.sha256,
+    mode: "manual",
+  });
+  expect(selected.shots.slice(1).map(({ selection }) => selection?.ordinal)).toEqual([
+    1,
+    1,
+  ]);
+
+  const afterDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  for (const type of ["prompts.compile", "images.generate"]) {
+    expect(afterDag.nodes.filter((node) => node.type === type)).toEqual(
+      beforeDag.nodes.filter((node) => node.type === type),
+    );
+  }
+  const beforeSelections = beforeDag.nodes.filter(
+    (node) => node.type === "images.select_default",
+  );
+  const afterSelections = afterDag.nodes.filter(
+    (node) => node.type === "images.select_default",
+  );
+  expect(afterSelections[0]).not.toEqual(beforeSelections[0]);
+  expect(afterSelections.slice(1)).toEqual(beforeSelections.slice(1));
 });
 
 test("Candidate Image generation persists both paid-submission checkpoints before advancing the browser", async () => {
@@ -1656,11 +1829,40 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
       expectedPromptManifestRevision: storyboard.promptManifestRevision!,
     },
   });
-  const candidatesBefore = await fixture.engine.inspect({
+  let candidatesBefore = await fixture.engine.inspect({
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
   expect(candidatesBefore.status).toBe("ready");
+  const manuallySelected = candidatesBefore.shots[0]!.candidates.find(
+    ({ ordinal }) => ordinal === 4,
+  )!;
+  await fixture.engine.execute({
+    type: "episode.images.selection.set",
+    commandId: "command_select_candidate_before_semantic_invalidation",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: candidatesBefore.shots[0]!.shotId,
+      generationInputSha256:
+        candidatesBefore.shots[0]!.generationInputSha256,
+      candidateId: manuallySelected.id,
+      candidateOrdinal: manuallySelected.ordinal,
+      candidateArtifactSha256: manuallySelected.sha256,
+      expectedProjectRevision: candidatesBefore.projectRevision,
+      expectedCandidateManifestRevision:
+        candidatesBefore.candidateManifestRevision!,
+      expectedSelectionManifestRevision:
+        candidatesBefore.selectionManifestRevision!,
+    },
+  });
+  candidatesBefore = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidatesBefore.shots[0]!.selection).toMatchObject({
+    candidateId: manuallySelected.id,
+    mode: "manual",
+  });
 
   await fixture.engine.execute({
     type: "episode.storyboard.shot.save",
@@ -1693,6 +1895,11 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
         promptManifestSha256: string;
         imageGenerationConfigurationSha256: string;
       };
+      selectionManifest?: {
+        revision: number;
+        candidateManifestRevision: number;
+        candidateManifestSha256: string;
+      };
     }>;
   };
   const invalidatedEpisode = invalidatedManifest.episodes.find(
@@ -1704,6 +1911,40 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
     revision: candidatesBefore.candidateManifestRevision,
     promptManifestRevision: candidatesBefore.promptManifestRevision,
   });
+  expect(invalidatedEpisode.selectionManifest).toMatchObject({
+    revision: candidatesBefore.selectionManifestRevision,
+    candidateManifestRevision: candidatesBefore.candidateManifestRevision,
+    candidateManifestSha256: invalidatedEpisode.candidateRebaseSource!.sha256,
+  });
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_edit_storyboard_again_before_prompt_regeneration",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: invalidated.projectRevision,
+      expectedStoryboardRevision: invalidated.storyboardRevision!,
+      patch: { action: "少年突然拔剑跃过山门" },
+    },
+  });
+  const invalidatedAgain = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(invalidatedAgain.promptManifestRevision).toBeNull();
+  const invalidatedAgainManifest = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as typeof invalidatedManifest;
+  const invalidatedAgainEpisode = invalidatedAgainManifest.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!;
+  expect(invalidatedAgainEpisode.candidateRebaseSource).toEqual(
+    invalidatedEpisode.candidateRebaseSource,
+  );
+  expect(invalidatedAgainEpisode.selectionManifest).toEqual(
+    invalidatedEpisode.selectionManifest,
+  );
 
   const promptRunsBeforeReopen = fixture.agentRunner.promptCompilationRunCount;
   await fixture.engine.execute({
@@ -1765,6 +2006,36 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
   expect(candidatesAfter.candidateManifestRevision).toBe(
     candidatesBefore.candidateManifestRevision! + 1,
   );
+  expect(candidatesAfter.shots[0]!.selection).toMatchObject({
+    candidateId: manuallySelected.id,
+    ordinal: 4,
+    mode: "manual",
+  });
+  expect(candidatesAfter.shots[1]!.selection).toBeNull();
+  expect(candidatesAfter.shots[2]!.selection).toMatchObject({
+    ordinal: 1,
+    mode: "default",
+  });
+  const rebasedDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as {
+    nodes: Array<{
+      type: string;
+      scope: { shotId?: string };
+      status: string;
+      outputs: Array<{ sha256: string }>;
+    }>;
+  };
+  const statusFor = (type: string, shotId: string) =>
+    rebasedDag.nodes.find(
+      (node) => node.type === type && node.scope.shotId === shotId,
+    )?.status;
+  expect(statusFor("images.generate", "shot_001")).toBe("succeeded");
+  expect(statusFor("images.generate", "shot_002")).toBe("ready");
+  expect(statusFor("images.generate", "shot_003")).toBe("succeeded");
+  expect(statusFor("images.select_default", "shot_001")).toBe("succeeded");
+  expect(statusFor("images.select_default", "shot_002")).toBe("pending");
+  expect(statusFor("images.select_default", "shot_003")).toBe("succeeded");
   expect(browser.generateCalls).toHaveLength(9);
 
   const regeneratedManifest = JSON.parse(
@@ -2252,6 +2523,13 @@ test("a Prompt Manifest persistence failure restores the previous Storyboard Pro
         promptManifestSha256: string;
         imageGenerationConfigurationSha256: string;
       };
+      selectionManifest?: {
+        relativePath: string;
+        sha256: string;
+        revision: number;
+        candidateManifestRevision: number;
+        candidateManifestSha256: string;
+      };
     }>;
   };
   const refsBefore = structuredClone(
@@ -2309,6 +2587,10 @@ test("a Prompt Manifest persistence failure restores the previous Storyboard Pro
     manifestAfter.episodes.find(({ id }) => id === fixture.episodeId)!
       .candidateManifest,
   ).toEqual(refsBefore.candidateManifest);
+  expect(
+    manifestAfter.episodes.find(({ id }) => id === fixture.episodeId)!
+      .selectionManifest,
+  ).toEqual(refsBefore.selectionManifest);
 });
 
 test("a delayed failed Shot save never rolls back a newer successful authority", async () => {

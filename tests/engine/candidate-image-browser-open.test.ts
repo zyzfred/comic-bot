@@ -170,6 +170,7 @@ test("the latest Candidate snapshot stays read-only when its generation DAG has 
 function readOnlyCandidateAuthorityStore(
   overrides: {
     prepare?: ReturnType<typeof vi.fn>;
+    inspectAuthority?: ReturnType<typeof vi.fn>;
     inspectStoryboardDag?: ReturnType<typeof vi.fn>;
     inspect?: ReturnType<typeof vi.fn>;
     inspectImageDag?: ReturnType<typeof vi.fn>;
@@ -187,6 +188,12 @@ function readOnlyCandidateAuthorityStore(
     [
       "prepareEpisodeCandidateGeneration",
       overrides.prepare ?? vi.fn().mockResolvedValue({}),
+    ],
+    [
+      "inspectEpisodeCandidateGenerationAuthority",
+      overrides.inspectAuthority ??
+        overrides.prepare ??
+        vi.fn().mockResolvedValue({}),
     ],
     [
       "inspectEpisodeImageGenerationDagState",

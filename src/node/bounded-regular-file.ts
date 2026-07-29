@@ -20,7 +20,7 @@ export class BoundedRegularFileProblem extends Error {
   }
 }
 
-interface FileSnapshot {
+export interface BoundedRegularFileIdentity {
   changedAtNanoseconds: bigint;
   device: bigint;
   hardLinkCount: bigint;
@@ -32,6 +32,11 @@ interface FileSnapshot {
 export interface BoundedRegularFileReadOptions {
   requireSingleLink?: boolean;
   signal?: AbortSignal;
+}
+
+export interface BoundedRegularFileReadResult {
+  bytes: Buffer;
+  identity: BoundedRegularFileIdentity;
 }
 
 export async function readBoundedRegularFileUtf8(
@@ -49,13 +54,23 @@ export async function readBoundedRegularFileBytes(
   maximumBytes: number,
   options: Readonly<BoundedRegularFileReadOptions> = {}
 ): Promise<Buffer> {
+  return (
+    await readBoundedRegularFileBytesWithIdentity(path, maximumBytes, options)
+  ).bytes;
+}
+
+export async function readBoundedRegularFileBytesWithIdentity(
+  path: string,
+  maximumBytes: number,
+  options: Readonly<BoundedRegularFileReadOptions> = {}
+): Promise<BoundedRegularFileReadResult> {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
     throw new RangeError("maximumBytes must be a non-negative safe integer.");
   }
   options.signal?.throwIfAborted();
 
   const handle = await openWithoutFollowing(path);
-  let snapshot: FileSnapshot;
+  let snapshot: BoundedRegularFileIdentity;
   let contents: Buffer;
   try {
     options.signal?.throwIfAborted();
@@ -119,7 +134,56 @@ export async function readBoundedRegularFileBytes(
       finalPathMetadata.isSymbolicLink() ? "symlink" : "changed"
     );
   }
-  return contents;
+  return { bytes: contents, identity: snapshot };
+}
+
+export async function inspectBoundedRegularFileIdentity(
+  path: string,
+  maximumBytes: number,
+  options: Readonly<BoundedRegularFileReadOptions> = {}
+): Promise<BoundedRegularFileIdentity> {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+    throw new RangeError("maximumBytes must be a non-negative safe integer.");
+  }
+  options.signal?.throwIfAborted();
+
+  const handle = await openWithoutFollowing(path);
+  let snapshot: BoundedRegularFileIdentity;
+  try {
+    options.signal?.throwIfAborted();
+    const openedMetadata = await handle.stat({ bigint: true });
+    if (
+      !openedMetadata.isFile() ||
+      violatesLinkPolicy(openedMetadata, options)
+    ) {
+      throw new BoundedRegularFileProblem("not_regular");
+    }
+    if (openedMetadata.size > BigInt(maximumBytes)) {
+      throw new BoundedRegularFileProblem("too_large");
+    }
+    snapshot = snapshotFile(openedMetadata);
+  } catch (error) {
+    if (error instanceof BoundedRegularFileProblem) {
+      throw error;
+    }
+    throw new BoundedRegularFileProblem("unavailable", { cause: error });
+  } finally {
+    await handle.close();
+  }
+
+  options.signal?.throwIfAborted();
+  const finalPathMetadata = await inspectCurrentPath(path);
+  if (
+    finalPathMetadata.isSymbolicLink() ||
+    !finalPathMetadata.isFile() ||
+    violatesLinkPolicy(finalPathMetadata, options) ||
+    !matchesSnapshot(finalPathMetadata, snapshot)
+  ) {
+    throw new BoundedRegularFileProblem(
+      finalPathMetadata.isSymbolicLink() ? "symlink" : "changed"
+    );
+  }
+  return snapshot;
 }
 
 async function inspectCurrentPath(path: string): Promise<BigIntStats> {
@@ -153,7 +217,7 @@ async function openWithoutFollowing(path: string) {
   }
 }
 
-function snapshotFile(metadata: BigIntStats): FileSnapshot {
+function snapshotFile(metadata: BigIntStats): BoundedRegularFileIdentity {
   return {
     changedAtNanoseconds: metadata.ctimeNs,
     device: metadata.dev,
@@ -166,7 +230,7 @@ function snapshotFile(metadata: BigIntStats): FileSnapshot {
 
 function matchesSnapshot(
   metadata: BigIntStats,
-  snapshot: FileSnapshot
+  snapshot: BoundedRegularFileIdentity
 ): boolean {
   return (
     metadata.dev === snapshot.device &&

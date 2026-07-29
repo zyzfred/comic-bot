@@ -220,6 +220,19 @@ export interface DagImageGenerationReconciliationShot {
   outputs: DagArtifactOutput[];
 }
 
+export interface DagImageSelectionInputHashes
+  extends Record<string, string> {
+  generation_input_sha256: string;
+  candidate_set_sha256: string;
+  selection_policy_sha256: string;
+}
+
+export interface DagImageSelectionReconciliationShot {
+  shotId: string;
+  inputHashes: DagImageSelectionInputHashes;
+  output: DagArtifactOutput | null;
+}
+
 export interface DagEpisodeStoryboardAuthority {
   storyboard: {
     inputHashes: DagStoryboardInputHashes;
@@ -345,6 +358,7 @@ export interface DagStateStoreOptions {
       | "dag.write"
       | "dag.node_indexed"
       | "dag.dependency_indexed"
+      | "dag.image_selection_lookup"
       | "dag.source_lookup",
     count: number,
   ): void;
@@ -447,6 +461,11 @@ const imageGenerationInputKeys = [
   "image_generation_configuration_sha256",
   "prompt_item_sha256",
   "reference_assets_sha256",
+] as const;
+const imageSelectionInputKeys = [
+  "candidate_set_sha256",
+  "generation_input_sha256",
+  "selection_policy_sha256",
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
@@ -3379,22 +3398,23 @@ export class DagStateStore {
           desiredById.set(nodeId, desired);
         }
         const currentShotNodeIds = new Set(desiredById.keys());
-        const nodes = document.nodes.map((node): DagStateNode => {
-          const desired = desiredById.get(node.id);
-          if (desired !== undefined) {
-            desiredById.delete(node.id);
-            return desired;
-          }
+        let nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+        );
+        const removedById = new Map<string, DagStateNode>();
+        for (const node of nodes) {
           if (
             node.type === "images.generate" &&
             node.scope.episodeId === episodeId &&
             !currentShotNodeIds.has(node.id)
           ) {
-            return staleReconciledNode(node);
+            removedById.set(node.id, staleReconciledNode(node));
           }
-          return node;
-        });
-        nodes.push(...desiredById.values());
+        }
+        if (removedById.size > 0) {
+          nodes = replaceAndStaleTransitiveNodes(nodes, removedById);
+        }
         const activeNodeIds = new Set(
           nodes
             .filter(
@@ -3429,6 +3449,130 @@ export class DagStateStore {
           serializeDagState(next),
           serializeDagState(document),
         );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async reconcileEpisodeImageSelectionNodes(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shots: readonly DagImageSelectionReconciliationShot[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    if (
+      shots.length < 1 ||
+      shots.length > 4_096 ||
+      new Set(shots.map(({ shotId }) => shotId)).size !== shots.length
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    for (const shot of shots) {
+      assertShotId(shot.shotId);
+      assertImageSelectionInputHashes(shot.inputHashes);
+      if (shot.output !== null) {
+        assertImageSelectionOutput(shot.output);
+      }
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const finishedAt = this.now();
+        const nodeIndex = indexDagNodes(document.nodes);
+        this.options.onOperation?.(
+          "dag.node_indexed",
+          document.nodes.length,
+        );
+        this.options.onOperation?.(
+          "dag.dependency_indexed",
+          nodeIndex.dependencyCount,
+        );
+        this.options.onOperation?.(
+          "dag.image_selection_lookup",
+          shots.length * 2,
+        );
+        const desiredById = new Map<string, DagStateNode>();
+        for (const shot of shots) {
+          const generation = imageGenerationNodeFor(
+            document,
+            sourceId,
+            episodeId,
+            shot.shotId,
+            nodeIndex.nodeById,
+          );
+          if (
+            generation.inputHashes.generation_input_sha256 !==
+            shot.inputHashes.generation_input_sha256
+          ) {
+            throw new DagStateStoreProblem("dag_state.conflict");
+          }
+          const nodeId = imageSelectionNodeId(episodeId, shot.shotId);
+          const existing =
+            nodeIndex.nodeById.get(nodeId) ??
+            imageSelectionNode(projectId, sourceId, episodeId, shot.shotId);
+          let desired: DagStateNode;
+          if (shot.output === null) {
+            desired = resetReconciledNode(existing, "pending");
+          } else {
+            if (
+              generation.status !== "succeeded" ||
+              !generation.outputs.some(
+                ({ artifactId, sha256 }) =>
+                  artifactId === shot.output!.artifactId &&
+                  sha256 === shot.output!.sha256,
+              )
+            ) {
+              throw new DagStateStoreProblem("dag_state.conflict");
+            }
+            desired = reconcileSucceededNode(
+              existing,
+              shot.inputHashes,
+              [shot.output],
+              finishedAt,
+              true,
+            );
+          }
+          desiredById.set(nodeId, desired);
+        }
+        const currentShotNodeIds = new Set(desiredById.keys());
+        let nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          desiredById,
+          nodeIndex,
+        );
+        const removedById = new Map<string, DagStateNode>();
+        for (const node of nodes) {
+          if (
+            node.type === "images.select_default" &&
+            node.scope.episodeId === episodeId &&
+            !currentShotNodeIds.has(node.id)
+          ) {
+            removedById.set(node.id, staleReconciledNode(node));
+          }
+        }
+        if (removedById.size > 0) {
+          nodes = replaceAndStaleTransitiveNodes(nodes, removedById);
+        }
+        if (equalJson(nodes, document.nodes)) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        this.options.onOperation?.("dag.write", 1);
         return next;
       } catch (error) {
         throw asDagStateProblem(error);
@@ -5223,6 +5367,19 @@ function assertNodeExecutionState(node: DagStateNode): void {
     if (node.status === "succeeded") {
       assertCandidateImageOutputs(node.outputs, false);
     }
+  } else if (node.type === "images.select_default") {
+    if (["ready", "succeeded"].includes(node.status)) {
+      assertImageSelectionInputHashes(
+        node.inputHashes as DagImageSelectionInputHashes,
+      );
+    }
+    if (
+      node.status === "succeeded" &&
+      (node.outputs.length !== 1 ||
+        node.outputs[0]!.name !== "image_selection")
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -5395,6 +5552,22 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
         !equalJson(node.dependencies, [promptCompilationNodeId(episodeId)]) ||
         node.executor !== "external" ||
         node.resourceClass !== "chrome"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "images.select_default") {
+      const episodeId = node.scope.episodeId;
+      const shotId = node.scope.shotId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        shotId === undefined ||
+        node.id !== imageSelectionNodeId(episodeId, shotId) ||
+        !equalJson(node.dependencies, [
+          imageGenerationNodeId(episodeId, shotId),
+        ]) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "project_writer"
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
@@ -5766,6 +5939,19 @@ function assertImageGenerationInputHashes(
   }
 }
 
+function assertImageSelectionInputHashes(
+  value: DagImageSelectionInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== imageSelectionInputKeys.length ||
+    keys.some((key, index) => key !== imageSelectionInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
 function assertImageGenerationCheckpoint(
   value: unknown,
   expectedShotId?: string,
@@ -5898,6 +6084,13 @@ function assertCandidateImageOutputs(
     if (output.name !== "candidate_image") {
       throw new DagStateStoreProblem("dag_state.invalid");
     }
+  }
+}
+
+function assertImageSelectionOutput(output: DagArtifactOutput): void {
+  assertArtifactOutput(output);
+  if (output.name !== "image_selection") {
+    throw new DagStateStoreProblem("dag_state.invalid");
   }
 }
 
@@ -6619,20 +6812,50 @@ function transitiveDependants(
   return affected;
 }
 
+interface DagNodeIndex {
+  nodeById: ReadonlyMap<string, DagStateNode>;
+  dependantsById: ReadonlyMap<string, readonly string[]>;
+  dependencyCount: number;
+}
+
+function indexDagNodes(nodes: readonly DagStateNode[]): DagNodeIndex {
+  const nodeById = new Map<string, DagStateNode>();
+  const dependantsById = new Map<string, string[]>();
+  let dependencyCount = 0;
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+    for (const dependency of node.dependencies) {
+      const dependants = dependantsById.get(dependency) ?? [];
+      dependants.push(node.id);
+      dependantsById.set(dependency, dependants);
+      dependencyCount += 1;
+    }
+  }
+  return { nodeById, dependantsById, dependencyCount };
+}
+
 function replaceAndStaleTransitiveNodes(
   nodes: readonly DagStateNode[],
   desiredById: ReadonlyMap<string, DagStateNode>,
+  nodeIndex: DagNodeIndex = indexDagNodes(nodes),
 ): DagStateNode[] {
-  const currentById = new Map(nodes.map((node) => [node.id, node]));
   const affectedNodeIds = new Set<string>();
+  const queue: string[] = [];
   for (const [nodeId, desired] of desiredById) {
-    const current = currentById.get(nodeId);
+    const current = nodeIndex.nodeById.get(nodeId);
     if (current !== undefined && equalJson(current, desired)) {
       continue;
     }
-    for (const affected of transitiveDependants(nodes, nodeId)) {
-      if (!desiredById.has(affected)) {
-        affectedNodeIds.add(affected);
+    if (!affectedNodeIds.has(nodeId)) {
+      affectedNodeIds.add(nodeId);
+      queue.push(nodeId);
+    }
+  }
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const dependant of nodeIndex.dependantsById.get(queue[index]!) ?? []) {
+      if (!affectedNodeIds.has(dependant)) {
+        affectedNodeIds.add(dependant);
+        queue.push(dependant);
       }
     }
   }
@@ -6808,6 +7031,10 @@ function promptCompilationNodeId(episodeId: string): string {
 
 function imageGenerationNodeId(episodeId: string, shotId: string): string {
   return `node_images_generate_${episodeId}_${shotId}`;
+}
+
+function imageSelectionNodeId(episodeId: string, shotId: string): string {
+  return `node_images_select_${episodeId}_${shotId}`;
 }
 
 function narrationAlignmentNode(
@@ -7008,15 +7235,38 @@ function imageGenerationNode(
   };
 }
 
+function imageSelectionNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+  shotId: string,
+): DagStateNode {
+  return {
+    id: imageSelectionNodeId(episodeId, shotId),
+    type: "images.select_default",
+    version: 1,
+    scope: { projectId, sourceId, episodeId, shotId },
+    dependencies: [imageGenerationNodeId(episodeId, shotId)],
+    status: "pending",
+    executor: "local",
+    resourceClass: "project_writer",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 1,
+  };
+}
+
 function imageGenerationNodeFor(
   document: DagStateDocument,
   sourceId: string,
   episodeId: string,
   shotId: string,
+  nodeById?: ReadonlyMap<string, DagStateNode>,
 ): DagStateNode {
-  const node = document.nodes.find(
-    ({ id }) => id === imageGenerationNodeId(episodeId, shotId),
-  );
+  const nodeId = imageGenerationNodeId(episodeId, shotId);
+  const node =
+    nodeById?.get(nodeId) ?? document.nodes.find(({ id }) => id === nodeId);
   if (
     node === undefined ||
     node.scope.sourceId !== sourceId ||

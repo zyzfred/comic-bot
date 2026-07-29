@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/selection-manifest.schema.json",
+  "title": "Episode Selection Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "sourceId",
+    "episodeId",
+    "revision",
+    "candidateManifestRevision",
+    "candidateManifestSha256",
+    "selectionPolicy",
+    "selections"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "projectId": { "$ref": "#/$defs/projectId" },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "episodeId": { "$ref": "#/$defs/episodeId" },
+    "revision": { "$ref": "#/$defs/revision" },
+    "candidateManifestRevision": { "$ref": "#/$defs/revision" },
+    "candidateManifestSha256": { "$ref": "#/$defs/sha256" },
+    "selectionPolicy": { "const": "first_successful" },
+    "selections": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/selection" }
+    }
+  },
+  "$defs": {
+    "projectId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^project_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "sourceId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "episodeId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^episode_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "shotId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^shot_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "candidateId": {
+      "type": "string",
+      "maxLength": 192,
+      "pattern": "^candidate_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shotId",
+        "generationInputSha256",
+        "candidateId",
+        "candidateOrdinal",
+        "candidateArtifactSha256",
+        "selectionMode"
+      ],
+      "properties": {
+        "shotId": { "$ref": "#/$defs/shotId" },
+        "generationInputSha256": { "$ref": "#/$defs/sha256" },
+        "candidateId": { "$ref": "#/$defs/candidateId" },
+        "candidateOrdinal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "candidateArtifactSha256": { "$ref": "#/$defs/sha256" },
+        "selectionMode": { "enum": ["default", "manual"] }
+      }
+    }
+  }
+}
