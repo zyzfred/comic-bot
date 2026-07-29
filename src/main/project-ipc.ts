@@ -8,6 +8,7 @@ import copy from "../../docs/copy.zh-CN.json";
 import type {
   CharacterDesignCommandReceipt,
   EpisodeCandidateImageMediaReference,
+  EpisodeRenderMediaReference,
   ProjectRuntimeIdentity,
   ProductionEngine
 } from "../engine/production-engine";
@@ -49,6 +50,13 @@ import type {
   RetryEpisodeCandidateImageShotRequest,
   EpisodeCandidateImagePreviewHandle,
   EpisodeCandidateImagePreviewRequest,
+  EpisodeRenderRequest,
+  EpisodeRenderVideoHandle,
+  EpisodeRenderVideoRequest,
+  EpisodeRenderSnapshot,
+  StartEpisodeRenderRequest,
+  CancelEpisodeRenderRequest,
+  ReleaseEpisodeRenderVideoRequest,
   ReleaseEpisodeCandidateImagePreviewRequest,
   SelectEpisodeCandidateImageRequest,
   SaveSourceNarrationRequest,
@@ -91,6 +99,10 @@ import {
 } from "../shared/storyboard-api";
 import { assertValidEpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
 import { CANDIDATE_IMAGE_CONTRACT_LIMITS } from "../shared/candidate-image-contract";
+import {
+  assertValidEpisodeRenderMediaReference,
+  assertValidEpisodeRenderSnapshot,
+} from "../shared/render-api";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
@@ -221,7 +233,9 @@ export function registerProjectIpc(
       NarrationMediaGrantStore,
       "grant" | "release" | "revokeAll"
     > &
-      Partial<Pick<NarrationMediaGrantStore, "grantCandidateImage">>;
+      Partial<
+        Pick<NarrationMediaGrantStore, "grantCandidateImage" | "grantVideo">
+      >;
   } = {},
 ): void {
   let selectedCreateDirectory: string | null = null;
@@ -1089,6 +1103,165 @@ export function registerProjectIpc(
       if (
         !isTrustedMainFrame(event) ||
         !isReleaseEpisodeCandidateImagePreviewRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      options.narrationMediaGrants?.release(request.mediaUrl);
+      return { ok: true, value: null };
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeRender,
+    async (
+      event,
+      request: EpisodeRenderRequest,
+    ): Promise<DesktopResult<EpisodeRenderSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeRenderRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await inspectEpisodeRender(engine, request) };
+      } catch (error) {
+        return problemResult(error, "render.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeRenderStart,
+    async (
+      event,
+      request: StartEpisodeRenderRequest,
+    ): Promise<DesktopResult<EpisodeRenderSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isStartEpisodeRenderRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.render.start",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return { ok: true, value: await inspectEpisodeRender(engine, request) };
+      } catch (error) {
+        return problemResult(error, "render.start_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeRenderCancel,
+    async (
+      event,
+      request: CancelEpisodeRenderRequest,
+    ): Promise<DesktopResult<EpisodeRenderSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isCancelEpisodeRenderRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.render.cancel",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return { ok: true, value: await inspectEpisodeRender(engine, request) };
+      } catch (error) {
+        return problemResult(error, "render.cancel_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeRenderVideo,
+    async (
+      event,
+      request: EpisodeRenderVideoRequest,
+    ): Promise<DesktopResult<EpisodeRenderVideoHandle>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeRenderVideoRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        if (options.narrationMediaGrants?.grantVideo === undefined) {
+          throw new ProductionProblem(
+            "render.video_unavailable",
+            "Episode render video protocol is unavailable.",
+            { retryable: true },
+          );
+        }
+        const identityBefore = projectRuntimeIdentityProjection(
+          await engine.inspect({ type: "project.runtime_identity" }),
+        );
+        const authorityBefore = episodeRenderMediaAuthorityProjection(
+          await engine.inspect({
+            type: "episode.render_media",
+            input: { episodeId: request.episodeId, kind: request.kind },
+          }),
+          request,
+        );
+        const identityBeforeGrant = projectRuntimeIdentityProjection(
+          await engine.inspect({ type: "project.runtime_identity" }),
+        );
+        assertEpisodeRenderVideoAuthority(
+          request,
+          identityBefore,
+          authorityBefore,
+          identityBeforeGrant,
+          authorityBefore,
+        );
+
+        const granted = await options.narrationMediaGrants.grantVideo({
+          projectIdentity: identityBeforeGrant,
+          episodeId: authorityBefore.episodeId,
+          kind: authorityBefore.kind,
+          relativePath: authorityBefore.relativePath,
+          sha256: authorityBefore.sha256,
+          bytes: authorityBefore.bytes,
+        });
+        try {
+          const identityAfterGrant = projectRuntimeIdentityProjection(
+            await engine.inspect({ type: "project.runtime_identity" }),
+          );
+          const authorityAfterGrant = episodeRenderMediaAuthorityProjection(
+            await engine.inspect({
+              type: "episode.render_media",
+              input: { episodeId: request.episodeId, kind: request.kind },
+            }),
+            request,
+          );
+          assertEpisodeRenderVideoAuthority(
+            request,
+            identityBeforeGrant,
+            authorityBefore,
+            identityAfterGrant,
+            authorityAfterGrant,
+          );
+          return {
+            ok: true,
+            value: episodeRenderVideoHandleProjection(
+              granted,
+              authorityAfterGrant,
+            ),
+          };
+        } catch (error) {
+          options.narrationMediaGrants.release(granted.mediaUrl);
+          throw error;
+        }
+      } catch (error) {
+        return problemResult(error, "render.video_unavailable");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeRenderVideoRelease,
+    async (
+      event,
+      request: ReleaseEpisodeRenderVideoRequest,
+    ): Promise<DesktopResult<null>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isReleaseEpisodeRenderVideoRequest(request)
       ) {
         return rejectedRequest();
       }
@@ -2004,6 +2177,83 @@ function isReleaseEpisodeCandidateImagePreviewRequest(
     hasExactObjectKeys(value, ["mediaUrl"]) &&
     typeof value.mediaUrl === "string" &&
     /^static-comic-media:\/\/image\/[a-f0-9]{32}$/u.test(value.mediaUrl)
+  );
+}
+
+function isEpisodeRenderRequest(
+  value: unknown,
+): value is EpisodeRenderRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isStartEpisodeRenderRequest(
+  value: unknown,
+): value is StartEpisodeRenderRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedCandidateManifestRevision",
+      "expectedProjectRevision",
+      "expectedSelectionManifestRevision",
+      "expectedTimelineRevision",
+      "target",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    (value.target === "preview" || value.target === "final") &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isPositiveSafeInteger(value.expectedTimelineRevision) &&
+    isPositiveSafeInteger(value.expectedCandidateManifestRevision) &&
+    isPositiveSafeInteger(value.expectedSelectionManifestRevision)
+  );
+}
+
+function isCancelEpisodeRenderRequest(
+  value: unknown,
+): value is CancelEpisodeRenderRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId", "runId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.runId === "string" &&
+    /^[A-Za-z][A-Za-z0-9._-]{0,191}$/u.test(value.runId)
+  );
+}
+
+function isEpisodeRenderVideoRequest(
+  value: unknown,
+): value is EpisodeRenderVideoRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedSha256",
+      "expectedTimelineRevision",
+      "kind",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    (value.kind === "preview" || value.kind === "final") &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isPositiveSafeInteger(value.expectedTimelineRevision) &&
+    typeof value.expectedSha256 === "string" &&
+    sha256Pattern.test(value.expectedSha256)
+  );
+}
+
+function isReleaseEpisodeRenderVideoRequest(
+  value: unknown,
+): value is ReleaseEpisodeRenderVideoRequest {
+  return (
+    hasExactObjectKeys(value, ["mediaUrl"]) &&
+    typeof value.mediaUrl === "string" &&
+    /^static-comic-media:\/\/video\/[a-f0-9]{32}$/u.test(value.mediaUrl)
   );
 }
 
@@ -3010,6 +3260,17 @@ async function inspectEpisodeCandidateImages(
   return assertValidEpisodeCandidateImagesSnapshot(value, request.episodeId);
 }
 
+async function inspectEpisodeRender(
+  engine: ProductionEngine,
+  request: EpisodeRenderRequest,
+): Promise<EpisodeRenderSnapshot> {
+  const value = await engine.inspect({
+    type: "episode.render",
+    input: { episodeId: request.episodeId },
+  });
+  return assertValidEpisodeRenderSnapshot(value, request.episodeId);
+}
+
 function candidateImageMediaQueryInput(
   request: EpisodeCandidateImagePreviewRequest,
 ): {
@@ -3157,6 +3418,77 @@ function candidateImagePreviewHandleProjection(
     value.byteLength !== authority.bytes
   ) {
     throw new TypeError("Invalid Candidate Image preview handle.");
+  }
+  return {
+    mediaUrl: value.mediaUrl,
+    mediaType: value.mediaType,
+    byteLength: value.byteLength,
+  };
+}
+
+function episodeRenderMediaAuthorityProjection(
+  value: unknown,
+  request: EpisodeRenderVideoRequest,
+): EpisodeRenderMediaReference {
+  return assertValidEpisodeRenderMediaReference(value, {
+    episodeId: request.episodeId,
+    kind: request.kind,
+  });
+}
+
+function assertEpisodeRenderVideoAuthority(
+  request: EpisodeRenderVideoRequest,
+  identityBefore: ProjectRuntimeIdentity,
+  authorityBefore: EpisodeRenderMediaReference,
+  identityAfter: ProjectRuntimeIdentity,
+  authorityAfter: EpisodeRenderMediaReference,
+): void {
+  if (
+    !sameRuntimeIdentity(identityBefore, identityAfter) ||
+    !sameEpisodeRenderMediaAuthority(authorityBefore, authorityAfter) ||
+    authorityAfter.projectRevision !== request.expectedProjectRevision ||
+    authorityAfter.timelineRevision !== request.expectedTimelineRevision ||
+    authorityAfter.sha256 !== request.expectedSha256
+  ) {
+    throw new ProductionProblem(
+      "render.video_stale",
+      "Episode render video authority changed.",
+      { retryable: true },
+    );
+  }
+}
+
+function sameEpisodeRenderMediaAuthority(
+  left: EpisodeRenderMediaReference,
+  right: EpisodeRenderMediaReference,
+): boolean {
+  return (
+    left.episodeId === right.episodeId &&
+    left.kind === right.kind &&
+    left.projectRevision === right.projectRevision &&
+    left.timelineRevision === right.timelineRevision &&
+    left.renderManifestRevision === right.renderManifestRevision &&
+    left.relativePath === right.relativePath &&
+    left.sha256 === right.sha256 &&
+    left.bytes === right.bytes &&
+    left.mediaType === right.mediaType
+  );
+}
+
+function episodeRenderVideoHandleProjection(
+  value: unknown,
+  authority: EpisodeRenderMediaReference,
+): EpisodeRenderVideoHandle {
+  if (
+    !hasExactObjectKeys(value, ["byteLength", "mediaType", "mediaUrl"]) ||
+    typeof value.mediaUrl !== "string" ||
+    !/^static-comic-media:\/\/video\/[a-f0-9]{32}$/u.test(value.mediaUrl) ||
+    value.mediaType !== "video/mp4" ||
+    value.mediaType !== authority.mediaType ||
+    typeof value.byteLength !== "number" ||
+    value.byteLength !== authority.bytes
+  ) {
+    throw new TypeError("Invalid Episode render video handle.");
   }
   return {
     mediaUrl: value.mediaUrl,

@@ -48,6 +48,12 @@ import type {
   StoryboardShotPatch,
 } from "./storyboard-api";
 import type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
+import type {
+  CancelEpisodeRenderInput,
+  EpisodeRenderSnapshot,
+  EpisodeRenderTarget,
+  StartEpisodeRenderInput,
+} from "./render-api";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 export type {
@@ -60,6 +66,7 @@ export type {
   StoryboardShotPatch,
 } from "./storyboard-api";
 export type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
+export type { EpisodeRenderSnapshot } from "./render-api";
 
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
@@ -94,6 +101,11 @@ export const desktopChannels = {
   episodeCandidateImagePreview: "episode.candidate-images.preview",
   episodeCandidateImagePreviewRelease:
     "episode.candidate-images.preview-release",
+  episodeRender: "episode.render",
+  episodeRenderStart: "episode.render.start",
+  episodeRenderCancel: "episode.render.cancel",
+  episodeRenderVideo: "episode.render.video",
+  episodeRenderVideoRelease: "episode.render.video-release",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -332,6 +344,31 @@ export interface ReleaseEpisodeCandidateImagePreviewRequest {
   mediaUrl: string;
 }
 
+export interface EpisodeRenderRequest {
+  episodeId: string;
+}
+
+export type StartEpisodeRenderRequest = StartEpisodeRenderInput;
+
+export type CancelEpisodeRenderRequest = CancelEpisodeRenderInput;
+
+export interface EpisodeRenderVideoRequest extends EpisodeRenderRequest {
+  kind: EpisodeRenderTarget;
+  expectedProjectRevision: string;
+  expectedTimelineRevision: number;
+  expectedSha256: string;
+}
+
+export interface EpisodeRenderVideoHandle {
+  mediaUrl: string;
+  mediaType: "video/mp4";
+  byteLength: number;
+}
+
+export interface ReleaseEpisodeRenderVideoRequest {
+  mediaUrl: string;
+}
+
 export interface RunEpisodeTimelinesRequest {
   sourceId: string;
   expectedProjectRevision: string;
@@ -457,6 +494,7 @@ export interface DesktopProductionEvent {
   projectId: string;
   occurredAt: string;
   sourceId?: string;
+  episodeId?: string;
   phase?: ScriptAnalysisProgressPhase;
 }
 
@@ -545,6 +583,21 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<EpisodeCandidateImagePreviewHandle>>;
   releaseEpisodeCandidateImagePreview(
     request: ReleaseEpisodeCandidateImagePreviewRequest
+  ): Promise<DesktopResult<null>>;
+  getEpisodeRender(
+    request: EpisodeRenderRequest
+  ): Promise<DesktopResult<EpisodeRenderSnapshot>>;
+  startEpisodeRender(
+    request: StartEpisodeRenderRequest
+  ): Promise<DesktopResult<EpisodeRenderSnapshot>>;
+  cancelEpisodeRender(
+    request: CancelEpisodeRenderRequest
+  ): Promise<DesktopResult<EpisodeRenderSnapshot>>;
+  getEpisodeRenderVideo(
+    request: EpisodeRenderVideoRequest
+  ): Promise<DesktopResult<EpisodeRenderVideoHandle>>;
+  releaseEpisodeRenderVideo(
+    request: ReleaseEpisodeRenderVideoRequest
   ): Promise<DesktopResult<null>>;
   getSourceNarration(
     request: SourceNarrationRequest

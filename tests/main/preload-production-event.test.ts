@@ -47,10 +47,10 @@ test("the preload Production Event listener forwards typed events and cleans up 
     | undefined;
   const productionEvent: DesktopProductionEvent = {
     cursor: 9,
-    type: "script.analysis.progress",
+    type: "episode.render.progress",
     projectId: "project_fixture",
     sourceId: "source_fixture",
-    phase: "saving",
+    episodeId: "episode_fixture",
     occurredAt: "2026-07-28T00:00:00.000Z"
   };
 

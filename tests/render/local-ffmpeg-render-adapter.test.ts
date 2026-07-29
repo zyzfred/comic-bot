@@ -1,0 +1,315 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+
+import { expect, test } from "vitest";
+
+import { LocalFfmpegRenderAdapter } from "../../src/render/local-ffmpeg-render-adapter";
+import type {
+  RenderIntermediate,
+  RenderRequest,
+} from "../../src/render/render-adapter";
+
+test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles", async () => {
+  const stagingDirectory = await mkdtemp(
+    join(tmpdir(), "static-comic-render-adapter-"),
+  );
+  const image = solidOneBitPng(160, 90);
+  const audio = constantWave({
+    durationFrames: 30,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  const subtitles = Buffer.from(
+    "1\n00:00:00,000 --> 00:00:00,900\n字幕测试\n",
+    "utf8",
+  );
+  await writeFile(join(stagingDirectory, "shot_0001.png"), image);
+  await writeFile(join(stagingDirectory, "rough-mix.wav"), audio);
+  await writeFile(join(stagingDirectory, "subtitles.srt"), subtitles);
+
+  try {
+    const adapter = await LocalFfmpegRenderAdapter.discover({
+      searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+      operationTimeoutMs: 30_000,
+    });
+    const output = await adapter.render({
+      kind: "final",
+      stagingDirectory,
+      outputRelativePath: "final.mp4",
+      fps: 30,
+      primaryAspectRatio: "16:9",
+      width: 2_560,
+      height: 1_440,
+      durationFrames: 30,
+      audio: {
+        relativePath: "rough-mix.wav",
+        sha256: sha256(audio),
+        mediaType: "audio/wav",
+      },
+      subtitles: {
+        relativePath: "subtitles.srt",
+        sha256: sha256(subtitles),
+      },
+      shots: [
+        renderShot("push", 0, 7, "a", {
+          type: "slow_push_in",
+          startCrop: { x: 0, y: 0, width: 1, height: 1 },
+          endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+          easing: "linear",
+        }),
+        renderShot("pull", 7, 15, "b", {
+          type: "slow_pull_out",
+          startCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+          endCrop: { x: 0, y: 0, width: 1, height: 1 },
+          easing: "ease_in_out",
+        }),
+        renderShot("pan_h", 15, 22, "c", {
+          type: "pan_horizontal",
+          startCrop: { x: 0, y: 0.1, width: 0.8, height: 0.8 },
+          endCrop: { x: 0.2, y: 0.1, width: 0.8, height: 0.8 },
+          easing: "linear",
+        }),
+        renderShot("pan_v", 22, 30, "d", {
+          type: "pan_vertical",
+          startCrop: { x: 0.1, y: 0, width: 0.8, height: 0.8 },
+          endCrop: { x: 0.1, y: 0.2, width: 0.8, height: 0.8 },
+          easing: "ease_in_out",
+        }),
+      ],
+      reusableIntermediates: [],
+    });
+
+    expect(output).toMatchObject({
+      relativePath: "final.mp4",
+      mediaType: "video/mp4",
+      width: 2_560,
+      height: 1_440,
+      fps: 30,
+      durationFrames: 30,
+      videoCodec: "h264",
+      audioCodec: "aac",
+      subtitleCodec: "mov_text",
+      hasAudio: true,
+      hasSubtitles: true,
+    });
+    expect(output.bytes).toBeGreaterThan(0);
+    expect(output.sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(output.intermediates).toHaveLength(4);
+  } finally {
+    await rm(stagingDirectory, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("an aborted render resumes from its verified Shot intermediate", async () => {
+  const stagingDirectory = await mkdtemp(
+    join(tmpdir(), "static-comic-render-resume-"),
+  );
+  const image = solidOneBitPng(160, 90);
+  const audio = constantWave({
+    durationFrames: 30,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  const subtitles = Buffer.from(
+    "1\n00:00:00,000 --> 00:00:00,900\n续渲测试\n",
+    "utf8",
+  );
+  await writeFile(join(stagingDirectory, "shot_0001.png"), image);
+  await writeFile(join(stagingDirectory, "rough-mix.wav"), audio);
+  await writeFile(join(stagingDirectory, "subtitles.srt"), subtitles);
+
+  try {
+    const adapter = await LocalFfmpegRenderAdapter.discover({
+      searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+      operationTimeoutMs: 30_000,
+    });
+    const request: RenderRequest = {
+      kind: "preview",
+      stagingDirectory,
+      outputRelativePath: "preview.mp4",
+      fps: 30,
+      primaryAspectRatio: "16:9",
+      width: 2_560,
+      height: 1_440,
+      durationFrames: 30,
+      audio: {
+        relativePath: "rough-mix.wav",
+        sha256: sha256(audio),
+        mediaType: "audio/wav",
+      },
+      subtitles: {
+        relativePath: "subtitles.srt",
+        sha256: sha256(subtitles),
+      },
+      shots: [
+        renderShot("resume_1", 0, 15, "e", {
+          type: "slow_push_in",
+          startCrop: { x: 0, y: 0, width: 1, height: 1 },
+          endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+          easing: "linear",
+        }),
+        renderShot("resume_2", 15, 30, "f", {
+          type: "pan_horizontal",
+          startCrop: { x: 0, y: 0.1, width: 0.8, height: 0.8 },
+          endCrop: { x: 0.2, y: 0.1, width: 0.8, height: 0.8 },
+          easing: "linear",
+        }),
+      ],
+      reusableIntermediates: [],
+    };
+    const controller = new AbortController();
+    let checkpoint: RenderIntermediate | undefined;
+
+    await expect(
+      adapter.render(
+        {
+          ...request,
+          onIntermediate: async (intermediate) => {
+            checkpoint = intermediate;
+            controller.abort();
+          },
+        },
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ code: "render.aborted", retryable: true });
+    expect(checkpoint).toMatchObject({
+      shotId: "shot_fixture_resume_1",
+      inputIdentity: "e".repeat(64),
+      durationFrames: 15,
+    });
+
+    const newlyRendered: RenderIntermediate[] = [];
+    const resumed = await adapter.render({
+      ...request,
+      reusableIntermediates: [checkpoint!],
+      onIntermediate: async (intermediate) => {
+        newlyRendered.push(intermediate);
+      },
+    });
+
+    expect(resumed.intermediates[0]).toEqual(checkpoint);
+    expect(newlyRendered.map(({ shotId }) => shotId)).toEqual([
+      "shot_fixture_resume_2",
+    ]);
+    expect(resumed).toMatchObject({
+      kind: "preview",
+      durationFrames: 30,
+      hasAudio: true,
+      hasSubtitles: true,
+    });
+  } finally {
+    await rm(stagingDirectory, { recursive: true, force: true });
+  }
+}, 30_000);
+
+function renderShot(
+  id: string,
+  startFrame: number,
+  endFrame: number,
+  identityDigit: string,
+  motion: {
+    type:
+      | "slow_push_in"
+      | "slow_pull_out"
+      | "pan_horizontal"
+      | "pan_vertical";
+    startCrop: { x: number; y: number; width: number; height: number };
+    endCrop: { x: number; y: number; width: number; height: number };
+    easing: "linear" | "ease_in_out";
+  },
+) {
+  return {
+    shotId: `shot_fixture_${id}`,
+    inputIdentity: identityDigit.repeat(64),
+    startFrame,
+    endFrame,
+    image: {
+      relativePath: "shot_0001.png",
+      sha256: sha256(solidOneBitPng(160, 90)),
+      mediaType: "image/png" as const,
+      width: 160,
+      height: 90,
+    },
+    motion,
+  };
+}
+
+function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function constantWave(options: {
+  durationFrames: number;
+  sampleRateHz: number;
+  channels: number;
+}): Buffer {
+  const sampleFrames = Math.round(
+    (options.durationFrames * options.sampleRateHz) / 30,
+  );
+  const pcm = Buffer.alloc(sampleFrames * options.channels * 2);
+  for (let frame = 0; frame < sampleFrames; frame += 1) {
+    const value = Math.round(Math.sin((frame / options.sampleRateHz) * 880 * Math.PI * 2) * 1_200);
+    for (let channel = 0; channel < options.channels; channel += 1) {
+      pcm.writeInt16LE(value, (frame * options.channels + channel) * 2);
+    }
+  }
+  const header = Buffer.alloc(44);
+  const blockAlign = options.channels * 2;
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + pcm.byteLength, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(options.channels, 22);
+  header.writeUInt32LE(options.sampleRateHz, 24);
+  header.writeUInt32LE(options.sampleRateHz * blockAlign, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(pcm.byteLength, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+function solidOneBitPng(width: number, height: number): Buffer {
+  const signature = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 1;
+  header[9] = 0;
+  const scanlineBytes = Math.ceil(width / 8) + 1;
+  const imageData = deflateSync(Buffer.alloc(scanlineBytes * height));
+  return Buffer.concat([
+    signature,
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", imageData),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBytes = Buffer.from(type, "ascii");
+  const chunk = Buffer.alloc(12 + data.byteLength);
+  chunk.writeUInt32BE(data.byteLength, 0);
+  typeBytes.copy(chunk, 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), 8 + data.length);
+  return chunk;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 8) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}

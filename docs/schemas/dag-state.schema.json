@@ -79,7 +79,7 @@
       "allOf": [
         {
           "if": {
-            "properties": { "status": { "enum": ["pending", "ready", "stale"] } },
+            "properties": { "status": { "enum": ["pending", "stale"] } },
             "required": ["status"]
           },
           "then": {
@@ -95,17 +95,49 @@
         },
         {
           "if": {
+            "properties": { "status": { "const": "ready" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "cacheKey": false,
+              "startedAt": false,
+              "finishedAt": false,
+              "checkpoint": false,
+              "problem": false
+            }
+          }
+        },
+        {
+          "if": {
             "properties": { "status": { "const": "running" } },
             "required": ["status"]
           },
           "then": {
             "properties": {
-              "outputs": { "type": "array", "maxItems": 0 },
               "attempts": { "type": "integer", "minimum": 1 },
               "finishedAt": false,
               "problem": false
             },
-            "required": ["startedAt"]
+            "required": ["startedAt"],
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "type": { "const": "video.render" } },
+                  "required": ["type"]
+                },
+                "then": {
+                  "properties": {
+                    "outputs": { "type": "array", "maxItems": 2 }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "outputs": { "type": "array", "maxItems": 0 }
+                  }
+                }
+              }
+            ]
           }
         },
         {
@@ -129,10 +161,27 @@
           },
           "then": {
             "properties": {
-              "outputs": { "type": "array", "maxItems": 0 },
               "attempts": { "type": "integer", "minimum": 1 }
             },
-            "required": ["startedAt", "finishedAt", "problem"]
+            "required": ["startedAt", "finishedAt", "problem"],
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "type": { "const": "video.render" } },
+                  "required": ["type"]
+                },
+                "then": {
+                  "properties": {
+                    "outputs": { "type": "array", "maxItems": 2 }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "outputs": { "type": "array", "maxItems": 0 }
+                  }
+                }
+              }
+            ]
           }
         }
       ]

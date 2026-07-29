@@ -29,8 +29,8 @@ import {
   createStoryboardDocument,
 } from "../../src/shared/storyboard-contract";
 
-it("uses utility protocol v14 for Candidate selection and media queries", () => {
-  expect(productionUtilityProtocolVersion).toBe(14);
+it("uses utility protocol v16 for refreshed Render tools and media queries", () => {
+  expect(productionUtilityProtocolVersion).toBe(16);
 });
 
 class FakeUtilityProcess extends EventEmitter {

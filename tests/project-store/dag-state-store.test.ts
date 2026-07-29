@@ -23,6 +23,8 @@ import {
   type DagPromptCompilationInputHashes,
   type DagStateDocument,
   type DagStoryboardInputHashes,
+  type DagVideoRenderCheckpoint,
+  type DagVideoRenderInputHashes,
 } from "../../src/project-store/dag-state-store";
 import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
 
@@ -3157,7 +3159,15 @@ test("P130 changes only one Shot selection and stales render descendants", async
     status: "succeeded",
     executor: "local",
     resourceClass: "project_writer",
-    inputHashes: { selection_manifest_sha256: "9".repeat(64) },
+    inputHashes: {
+      base_timeline_sha256: "7".repeat(64),
+      srt_sha256: "c".repeat(64),
+      rough_mix_sha256: "9".repeat(64),
+      storyboard_sha256: "2".repeat(64),
+      candidate_manifest_sha256: "8".repeat(64),
+      selection_manifest_sha256: "9".repeat(64),
+      final_timeline_contract_sha256: "b".repeat(64),
+    },
     outputs: [
       {
         name: "final_timeline",
@@ -3170,9 +3180,38 @@ test("P130 changes only one Shot selection and stales render descendants", async
     startedAt: "2026-07-29T09:10:00.000Z",
     finishedAt: "2026-07-29T09:11:00.000Z",
   } as const;
+  const videoNode = {
+    id: `node_video_render_${episodeId}`,
+    type: "video.render",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [renderNode.id],
+    status: "succeeded",
+    executor: "local",
+    resourceClass: "render",
+    inputHashes: {
+      final_timeline_sha256: renderNode.outputs[0].sha256,
+      render_configuration_sha256: "d".repeat(64),
+      render_adapter_sha256: "e".repeat(64),
+    },
+    outputs: [
+      {
+        name: "final_mp4",
+        artifactId: `artifact_final_video_${episodeId}`,
+        sha256: "f".repeat(64),
+      },
+    ],
+    attempts: 1,
+    maxAttempts: 3,
+    startedAt: "2026-07-29T09:12:00.000Z",
+    finishedAt: "2026-07-29T09:13:00.000Z",
+  } as const;
   await writeFile(
     join(packagePath, "dag/state.json"),
-    canonicalJson({ ...selected, nodes: [...selected.nodes, renderNode] }),
+    canonicalJson({
+      ...selected,
+      nodes: [...selected.nodes, renderNode, videoNode],
+    }),
     "utf8",
   );
 
@@ -3234,6 +3273,9 @@ test("P130 changes only one Shot selection and stales render descendants", async
   expect(
     changed.nodes.find(({ type }) => type === "timeline.compile_final"),
   ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
+  expect(changed.nodes.find(({ type }) => type === "video.render")).toMatchObject(
+    { status: "stale", inputHashes: {}, outputs: [] },
+  );
 
   const candidatesChanged = await store.reconcileEpisodeImageGenerationNodes(
     packagePath,
@@ -3439,6 +3481,578 @@ test("P130 reconciles a large Shot set with one node index and linear lookups", 
           outputs[0]?.artifactId.endsWith("candidate_04") === true,
       ),
   ).toBe(true);
+});
+
+test("P140 waits for every Episode selection and reconciles one verified final Timeline before P150 becomes ready", async () => {
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    selectionNodeIds,
+  } = await createImageSelectedDagFixture();
+  const inputHashes = {
+    base_timeline_sha256: "7".repeat(64),
+    srt_sha256: "c".repeat(64),
+    rough_mix_sha256: "9".repeat(64),
+    storyboard_sha256: "2".repeat(64),
+    candidate_manifest_sha256: "3".repeat(64),
+    selection_manifest_sha256: "4".repeat(64),
+    final_timeline_contract_sha256: "5".repeat(64),
+  } as const;
+
+  const ready = await store.reconcileEpisodeFinalTimelineNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    null,
+  );
+
+  expect(
+    ready.nodes.find(({ type }) => type === "timeline.compile_final"),
+  ).toMatchObject({
+    id: `node_timeline_compile_final_${episodeId}`,
+    dependencies: selectionNodeIds,
+    status: "ready",
+    inputHashes,
+    outputs: [],
+    attempts: 0,
+  });
+  expect(ready.nodes.find(({ type }) => type === "video.render")).toMatchObject({
+    id: `node_video_render_${episodeId}`,
+    dependencies: [`node_timeline_compile_final_${episodeId}`],
+    status: "pending",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+  });
+
+  const output = {
+    name: "final_timeline",
+    artifactId: `artifact_final_timeline_${episodeId}`,
+    sha256: "6".repeat(64),
+  } as const;
+  const reconciled = await store.reconcileEpisodeFinalTimelineNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    output,
+  );
+
+  expect(
+    reconciled.nodes.find(({ type }) => type === "timeline.compile_final"),
+  ).toMatchObject({
+    status: "succeeded",
+    inputHashes,
+    outputs: [output],
+    attempts: 1,
+  });
+  expect(
+    reconciled.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "ready", inputHashes: {}, outputs: [], attempts: 0 });
+});
+
+test("P140 stays pending until every Episode P130 selection is succeeded", async () => {
+  const { packagePath, projectId, sourceId, episodeId, store } =
+    await createImageSelectedDagFixture();
+  const selected = await store.inspect(packagePath, projectId);
+  const selections = selected.nodes
+    .filter(({ type }) => type === "images.select_default")
+    .sort((left, right) => left.id.localeCompare(right.id));
+  await store.reconcileEpisodeImageSelectionNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    selections.map((node, index) => ({
+      shotId: node.scope.shotId!,
+      inputHashes: node.inputHashes as DagImageSelectionInputHashes,
+      output: index === 0 ? node.outputs[0]! : null,
+    })),
+  );
+  const inputHashes = {
+    base_timeline_sha256: "7".repeat(64),
+    srt_sha256: "c".repeat(64),
+    rough_mix_sha256: "9".repeat(64),
+    storyboard_sha256: "2".repeat(64),
+    candidate_manifest_sha256: "3".repeat(64),
+    selection_manifest_sha256: "4".repeat(64),
+    final_timeline_contract_sha256: "5".repeat(64),
+  } as const;
+  const pending = await store.reconcileEpisodeFinalTimelineNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    null,
+  );
+  expect(
+    pending.nodes.find(({ type }) => type === "timeline.compile_final"),
+  ).toMatchObject({
+    status: "pending",
+    dependencies: selections.map(({ id }) => id),
+    inputHashes,
+  });
+  expect(pending.nodes.find(({ type }) => type === "video.render")).toMatchObject(
+    { status: "pending", inputHashes: {}, outputs: [] },
+  );
+  await expect(
+    store.reconcileEpisodeFinalTimelineNode(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      {
+        name: "final_timeline",
+        artifactId: `artifact_final_timeline_${episodeId}`,
+        sha256: "6".repeat(64),
+      },
+    ),
+  ).rejects.toMatchObject({ code: "dag_state.conflict" });
+});
+
+test("P150 starts from its exact render inputs and advances a bounded resumable checkpoint", async () => {
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    finalTimelineOutput,
+  } = await createFinalTimelineDagFixture();
+  const inputHashes = videoRenderInputHashes(finalTimelineOutput.sha256);
+  const checkpoint: DagVideoRenderCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    target: "final",
+    completedShotIntermediates: [],
+  };
+
+  const ready = await store.reconcileEpisodeVideoRenderNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    [],
+  );
+  expect(ready.nodes.find(({ type }) => type === "video.render")).toMatchObject({
+    status: "ready",
+    inputHashes,
+    attempts: 0,
+  });
+
+  const running = await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    checkpoint,
+  );
+  expect(
+    running.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({
+    status: "running",
+    inputHashes,
+    outputs: [],
+    attempts: 1,
+    checkpoint,
+  });
+
+  const advancedCheckpoint: DagVideoRenderCheckpoint = {
+    ...checkpoint,
+    completedShotIntermediates: [
+      {
+        shotId: "shot_001",
+        artifactId: "artifact_render_intermediate_shot_001",
+        sha256: "b".repeat(64),
+      },
+    ],
+  };
+  const checkpointed = await store.updateEpisodeVideoRenderCheckpoint(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    advancedCheckpoint,
+  );
+  expect(
+    checkpointed.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({
+    status: "running",
+    attempts: 1,
+    checkpoint: advancedCheckpoint,
+  });
+});
+
+test("P150 exposes preview artifacts as ready work and only final output succeeds the render", async () => {
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    finalTimelineOutput,
+  } = await createFinalTimelineDagFixture();
+  const inputHashes = videoRenderInputHashes(finalTimelineOutput.sha256);
+  await store.reconcileEpisodeVideoRenderNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    [],
+  );
+  const previewCheckpoint: DagVideoRenderCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    target: "preview",
+    completedShotIntermediates: [],
+  };
+  await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    previewCheckpoint,
+  );
+  const previewOutputs = [
+    {
+      name: "preview_mp4",
+      artifactId: `artifact_preview_${episodeId}`,
+      sha256: "b".repeat(64),
+    },
+    {
+      name: "render_manifest",
+      artifactId: `artifact_render_manifest_${episodeId}`,
+      sha256: "c".repeat(64),
+    },
+  ] as const;
+
+  const previewReady = await store.markEpisodeVideoPreviewReady(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    previewOutputs,
+  );
+  const previewNode = previewReady.nodes.find(
+    ({ type }) => type === "video.render",
+  );
+  expect(previewNode).toMatchObject({
+    status: "ready",
+    inputHashes,
+    outputs: previewOutputs,
+    attempts: 1,
+  });
+  expect(previewNode).not.toHaveProperty("checkpoint");
+
+  const finalCheckpoint: DagVideoRenderCheckpoint = {
+    ...previewCheckpoint,
+    target: "final",
+  };
+  const finalRunning = await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    finalCheckpoint,
+  );
+  expect(
+    finalRunning.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({
+    status: "running",
+    outputs: previewOutputs,
+    attempts: 1,
+  });
+
+  const cancelledFinal = await store.markEpisodeVideoRenderCancelled(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    {
+      code: "render.user_cancelled",
+      messageKey: "render.cancelled",
+      severity: "error",
+      retryable: true,
+    },
+  );
+  expect(
+    cancelledFinal.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "cancelled", outputs: previewOutputs });
+
+  const finalRetried = await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    finalCheckpoint,
+  );
+  expect(
+    finalRetried.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "running", outputs: previewOutputs, attempts: 2 });
+
+  const finalOutput = {
+    name: "final_mp4",
+    artifactId: `artifact_final_video_${episodeId}`,
+    sha256: "d".repeat(64),
+  } as const;
+  const succeeded = await store.markEpisodeVideoRenderSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    [...previewOutputs, finalOutput],
+  );
+  const succeededNode = succeeded.nodes.find(
+    ({ type }) => type === "video.render",
+  );
+  expect(succeededNode).toMatchObject({
+    status: "succeeded",
+    inputHashes,
+    outputs: [...previewOutputs, finalOutput],
+    attempts: 2,
+  });
+  expect(succeededNode).not.toHaveProperty("checkpoint");
+});
+
+test("P150 preserves resumable failures and cancellations while a changed input resets attempts and stales descendants", async () => {
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    finalTimelineOutput,
+  } = await createFinalTimelineDagFixture();
+  const inputHashes = videoRenderInputHashes(finalTimelineOutput.sha256);
+  const checkpoint: DagVideoRenderCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    target: "final",
+    completedShotIntermediates: [
+      {
+        shotId: "shot_001",
+        artifactId: "artifact_resume_render_shot_001",
+        sha256: "b".repeat(64),
+      },
+    ],
+  };
+  await store.reconcileEpisodeVideoRenderNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    [],
+  );
+  await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    checkpoint,
+  );
+  const failure = {
+    code: "render.ffmpeg_failed",
+    messageKey: "render.failed",
+    severity: "error",
+    retryable: true,
+  } as const;
+  const failed = await store.markEpisodeVideoRenderFailed(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    failure,
+  );
+  expect(failed.nodes.find(({ type }) => type === "video.render")).toMatchObject({
+    status: "failed",
+    attempts: 1,
+    checkpoint,
+    problem: failure,
+  });
+
+  const retried = await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    checkpoint,
+  );
+  expect(
+    retried.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "running", attempts: 2, checkpoint });
+  const cancellation = {
+    code: "render.user_cancelled",
+    messageKey: "render.cancelled",
+    severity: "error",
+    retryable: true,
+  } as const;
+  const cancelled = await store.markEpisodeVideoRenderCancelled(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    cancellation,
+  );
+  expect(
+    cancelled.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({
+    status: "cancelled",
+    attempts: 2,
+    checkpoint,
+    problem: cancellation,
+  });
+
+  const renderNodeId = `node_video_render_${episodeId}`;
+  const deliveryNode = {
+    id: `node_delivery_package_${episodeId}`,
+    type: "delivery.package",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [renderNodeId],
+    status: "ready",
+    executor: "local",
+    resourceClass: "project_writer",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  } as const;
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson({
+      ...cancelled,
+      nodes: [...cancelled.nodes, deliveryNode],
+    }),
+    "utf8",
+  );
+  const changedInput: DagVideoRenderInputHashes = {
+    ...inputHashes,
+    render_configuration_sha256: "e".repeat(64),
+  };
+  const changed = await store.reconcileEpisodeVideoRenderNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    changedInput,
+    [],
+  );
+  expect(changed.nodes.find(({ id }) => id === renderNodeId)).toMatchObject({
+    status: "ready",
+    inputHashes: changedInput,
+    attempts: 0,
+  });
+  expect(
+    changed.nodes.find(({ type }) => type === "delivery.package"),
+  ).toMatchObject({ status: "stale", inputHashes: {}, outputs: [] });
+
+  const restarted = await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    changedInput,
+    { ...checkpoint, baselineProjectRevision: "f".repeat(64) },
+  );
+  expect(
+    restarted.nodes.find(({ type }) => type === "video.render"),
+  ).toMatchObject({ status: "running", attempts: 1 });
+});
+
+test("P150 rejects oversized or regressive checkpoints without changing persisted state", async () => {
+  const {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    finalTimelineOutput,
+  } = await createFinalTimelineDagFixture();
+  const inputHashes = videoRenderInputHashes(finalTimelineOutput.sha256);
+  const ready = await store.reconcileEpisodeVideoRenderNode(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    [],
+  );
+  const oversized = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    target: "final",
+    completedShotIntermediates: Array.from({ length: 4_097 }, (_, index) => ({
+      shotId: `shot_${String(index).padStart(4, "0")}`,
+      artifactId: `artifact_render_${String(index).padStart(4, "0")}`,
+      sha256: index.toString(16).padStart(64, "0"),
+    })),
+  } as const;
+  await expect(
+    store.markEpisodeVideoRenderRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      oversized as unknown as DagVideoRenderCheckpoint,
+    ),
+  ).rejects.toMatchObject({ code: "dag_state.invalid" });
+  await expect(store.inspect(packagePath, projectId)).resolves.toEqual(ready);
+
+  const checkpoint: DagVideoRenderCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    target: "final",
+    completedShotIntermediates: [
+      {
+        shotId: "shot_001",
+        artifactId: "artifact_render_checkpoint_shot_001",
+        sha256: "b".repeat(64),
+      },
+    ],
+  };
+  const running = await store.markEpisodeVideoRenderRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    checkpoint,
+  );
+  await expect(
+    store.updateEpisodeVideoRenderCheckpoint(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      { ...checkpoint, completedShotIntermediates: [] },
+    ),
+  ).rejects.toMatchObject({ code: "dag_state.conflict" });
+  await expect(store.inspect(packagePath, projectId)).resolves.toEqual(running);
 });
 
 test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate changes", async () => {
@@ -3834,6 +4448,146 @@ function imageGenerationInputHashes(
     browser_adapter_sha256: "6".repeat(64),
     candidate_contract_sha256: "7".repeat(64),
   };
+}
+
+function videoRenderInputHashes(
+  finalTimelineSha256: string,
+): DagVideoRenderInputHashes {
+  return {
+    final_timeline_sha256: finalTimelineSha256,
+    render_configuration_sha256: "8".repeat(64),
+    render_adapter_sha256: "9".repeat(64),
+  };
+}
+
+async function createImageSelectedDagFixture() {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_final_timeline_dag";
+  const sourceId = "source_final_timeline_dag";
+  const episodeId = "episode_final_timeline_dag";
+  const store = new DagStateStore({
+    now: (() => {
+      let minute = 0;
+      return () =>
+        `2026-07-29T11:${String(minute++).padStart(2, "0")}:00.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardAuthority(episodeId),
+  );
+
+  const firstGeneration = imageGenerationInputHashes("1");
+  const secondGeneration = imageGenerationInputHashes("2");
+  const firstCandidate = {
+    name: "candidate_image",
+    artifactId: "artifact_final_timeline_shot_001_candidate_01",
+    sha256: "3".repeat(64),
+  } as const;
+  const secondCandidate = {
+    name: "candidate_image",
+    artifactId: "artifact_final_timeline_shot_002_candidate_01",
+    sha256: "4".repeat(64),
+  } as const;
+  await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "d".repeat(64),
+    [
+      {
+        shotId: "shot_001",
+        inputHashes: firstGeneration,
+        outputs: [firstCandidate],
+      },
+      {
+        shotId: "shot_002",
+        inputHashes: secondGeneration,
+        outputs: [secondCandidate],
+      },
+    ],
+  );
+  const selected = await store.reconcileEpisodeImageSelectionNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    [
+      {
+        shotId: "shot_001",
+        inputHashes: {
+          generation_input_sha256: firstGeneration.generation_input_sha256,
+          candidate_set_sha256: "5".repeat(64),
+          selection_policy_sha256: "6".repeat(64),
+        },
+        output: {
+          name: "image_selection",
+          artifactId: firstCandidate.artifactId,
+          sha256: firstCandidate.sha256,
+        },
+      },
+      {
+        shotId: "shot_002",
+        inputHashes: {
+          generation_input_sha256: secondGeneration.generation_input_sha256,
+          candidate_set_sha256: "7".repeat(64),
+          selection_policy_sha256: "6".repeat(64),
+        },
+        output: {
+          name: "image_selection",
+          artifactId: secondCandidate.artifactId,
+          sha256: secondCandidate.sha256,
+        },
+      },
+    ],
+  );
+
+  return {
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    store,
+    selectionNodeIds: selected.nodes
+      .filter(({ type }) => type === "images.select_default")
+      .map(({ id }) => id)
+      .sort(),
+  };
+}
+
+async function createFinalTimelineDagFixture() {
+  const fixture = await createImageSelectedDagFixture();
+  const finalTimelineOutput = {
+    name: "final_timeline",
+    artifactId: `artifact_final_timeline_${fixture.episodeId}`,
+    sha256: "6".repeat(64),
+  } as const;
+  await fixture.store.reconcileEpisodeFinalTimelineNode(
+    fixture.packagePath,
+    fixture.projectId,
+    fixture.sourceId,
+    fixture.episodeId,
+    {
+      base_timeline_sha256: "7".repeat(64),
+      srt_sha256: "c".repeat(64),
+      rough_mix_sha256: "9".repeat(64),
+      storyboard_sha256: "2".repeat(64),
+      candidate_manifest_sha256: "3".repeat(64),
+      selection_manifest_sha256: "4".repeat(64),
+      final_timeline_contract_sha256: "5".repeat(64),
+    },
+    finalTimelineOutput,
+  );
+  return { ...fixture, finalTimelineOutput };
 }
 
 function storyboardReadyDag(

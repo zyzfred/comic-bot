@@ -74,6 +74,11 @@ import {
   CandidateImagesWorkspace,
 } from "./candidate-images-workspace";
 import { useCandidateImagesWorkspace } from "./candidate-images-workspace-controller";
+import { FinalWorkspace } from "./final-workspace";
+import {
+  useFinalWorkspace,
+  type FinalRenderSelectionAuthority,
+} from "./final-workspace-controller";
 import {
   canReuseNarrationInvalidationConfirmation,
   currentNarrationProjectRevision,
@@ -173,6 +178,94 @@ export const defaultAgentTerminalStartRequest = {
 } as const satisfies StartAgentTerminalRequest;
 
 export const maximumAgentTerminalOutputCharacters = 65_536;
+
+export function finalSelectionAuthorityFor(
+  snapshot: {
+    episodeId: string;
+    candidateManifestRevision: number | null;
+    selectionManifestRevision: number | null;
+  } | null,
+  selectedEpisodeId: string | null,
+): FinalRenderSelectionAuthority {
+  if (
+    snapshot === null ||
+    selectedEpisodeId === null ||
+    snapshot.episodeId !== selectedEpisodeId
+  ) {
+    return {
+      candidateManifestRevision: null,
+      selectionManifestRevision: null,
+    };
+  }
+  return {
+    candidateManifestRevision: snapshot.candidateManifestRevision,
+    selectionManifestRevision: snapshot.selectionManifestRevision,
+  };
+}
+
+export interface FinalWorkspaceStageBoundaryProps {
+  workspaceView: "stage" | "episodes" | "characters" | "settings";
+  selectedStage: StageKey;
+  episodeId: string | null;
+  projectRevision: string;
+  candidateManifestRevision: number | null;
+  selectionManifestRevision: number | null;
+  candidateImagesLoading: boolean;
+  onProjectStateChanged?(): void | Promise<void>;
+}
+
+type ActiveFinalWorkspaceStageProps = Omit<
+  FinalWorkspaceStageBoundaryProps,
+  "workspaceView" | "selectedStage"
+>;
+
+function ActiveFinalWorkspaceStage({
+  episodeId,
+  projectRevision,
+  candidateManifestRevision,
+  selectionManifestRevision,
+  candidateImagesLoading,
+  onProjectStateChanged,
+}: ActiveFinalWorkspaceStageProps) {
+  const finalWorkspace = useFinalWorkspace({
+    episodeId,
+    projectRevision,
+    candidateManifestRevision,
+    selectionManifestRevision,
+    ...(onProjectStateChanged === undefined
+      ? {}
+      : { onProjectStateChanged }),
+  });
+
+  return (
+    <FinalWorkspace
+      snapshot={finalWorkspace.snapshot}
+      loading={finalWorkspace.loading || candidateImagesLoading}
+      operation={finalWorkspace.operation}
+      problemCode={finalWorkspace.problemCode}
+      videoUrl={finalWorkspace.videoUrl}
+      videoKind={finalWorkspace.videoKind}
+      safeAreaEnabled={finalWorkspace.safeAreaEnabled}
+      onGeneratePreview={() => void finalWorkspace.generatePreview()}
+      onRenderFinal={() => void finalWorkspace.renderFinal()}
+      onCancel={() => void finalWorkspace.cancel()}
+      onRetry={() => void finalWorkspace.retry()}
+      onReload={() => void finalWorkspace.reload()}
+      onToggleSafeArea={finalWorkspace.toggleSafeArea}
+    />
+  );
+}
+
+export function FinalWorkspaceStageBoundary({
+  workspaceView,
+  selectedStage,
+  ...activeProps
+}: FinalWorkspaceStageBoundaryProps) {
+  if (workspaceView !== "stage" || selectedStage !== "stage.final") {
+    return null;
+  }
+  return <ActiveFinalWorkspaceStage {...activeProps} />;
+}
 
 const inspectorWidths = {
   minimum: 280,
@@ -2751,6 +2844,10 @@ function ProjectWorkspace({
       await scriptWorkspace.refreshProjectSources();
     },
   });
+  const finalSelectionAuthority = finalSelectionAuthorityFor(
+    candidateImagesWorkspace.snapshot,
+    episodeWorkspace.selectedEpisodeId,
+  );
   const episodeProblemCode = episodeReviewProblemForRhythm(
     episodeWorkspace.problemCode,
     episodeWorkspace.problemContext,
@@ -3270,6 +3367,27 @@ function ProjectWorkspace({
                   candidateId,
                 )
               }
+            />
+          ) : selectedStage === "stage.final" ? (
+            <FinalWorkspaceStageBoundary
+              workspaceView={workspaceView}
+              selectedStage={selectedStage}
+              episodeId={episodeWorkspace.selectedEpisodeId}
+              projectRevision={
+                candidateImagesWorkspace.snapshot?.projectRevision ??
+                episodeWorkspace.review?.projectRevision ??
+                scriptWorkspace.projectRevision
+              }
+              candidateManifestRevision={
+                finalSelectionAuthority.candidateManifestRevision
+              }
+              selectionManifestRevision={
+                finalSelectionAuthority.selectionManifestRevision
+              }
+              candidateImagesLoading={candidateImagesWorkspace.loading}
+              onProjectStateChanged={async () => {
+                await scriptWorkspace.refreshProjectSources();
+              }}
             />
           ) : (
             <section

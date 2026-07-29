@@ -233,6 +233,35 @@ export interface DagImageSelectionReconciliationShot {
   output: DagArtifactOutput | null;
 }
 
+export interface DagFinalTimelineInputHashes extends Record<string, string> {
+  base_timeline_sha256: string;
+  srt_sha256: string;
+  rough_mix_sha256: string;
+  storyboard_sha256: string;
+  candidate_manifest_sha256: string;
+  selection_manifest_sha256: string;
+  final_timeline_contract_sha256: string;
+}
+
+export interface DagVideoRenderInputHashes extends Record<string, string> {
+  final_timeline_sha256: string;
+  render_configuration_sha256: string;
+  render_adapter_sha256: string;
+}
+
+export interface DagVideoRenderCompletedShotIntermediate {
+  shotId: string;
+  artifactId: string;
+  sha256: string;
+}
+
+export interface DagVideoRenderCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  target: "preview" | "final";
+  completedShotIntermediates: DagVideoRenderCompletedShotIntermediate[];
+}
+
 export interface DagEpisodeStoryboardAuthority {
   storyboard: {
     inputHashes: DagStoryboardInputHashes;
@@ -466,6 +495,20 @@ const imageSelectionInputKeys = [
   "candidate_set_sha256",
   "generation_input_sha256",
   "selection_policy_sha256",
+] as const;
+const finalTimelineInputKeys = [
+  "base_timeline_sha256",
+  "candidate_manifest_sha256",
+  "final_timeline_contract_sha256",
+  "rough_mix_sha256",
+  "selection_manifest_sha256",
+  "srt_sha256",
+  "storyboard_sha256",
+] as const;
+const videoRenderInputKeys = [
+  "final_timeline_sha256",
+  "render_adapter_sha256",
+  "render_configuration_sha256",
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
@@ -3580,6 +3623,612 @@ export class DagStateStore {
     });
   }
 
+  async reconcileEpisodeFinalTimelineNode(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagFinalTimelineInputHashes,
+    output: DagArtifactOutput | null,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertFinalTimelineInputHashes(inputHashes);
+    if (output !== null) {
+      assertFinalTimelineOutput(output);
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const selections = document.nodes
+          .filter(
+            ({ type, scope }) =>
+              type === "images.select_default" &&
+              scope.sourceId === sourceId &&
+              scope.episodeId === episodeId,
+          )
+          .sort((left, right) => compareCodeUnits(left.id, right.id));
+        if (selections.length < 1 || selections.length > 4_096) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const dependencies = selections.map(({ id }) => id);
+        const selectionsSucceeded = selections.every(
+          ({ status }) => status === "succeeded",
+        );
+        if (output !== null && !selectionsSucceeded) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+
+        const finishedAt = this.now();
+        const finalTimelineId = finalTimelineNodeId(episodeId);
+        const currentFinalTimeline =
+          document.nodes.find(({ id }) => id === finalTimelineId) ??
+          finalTimelineNode(
+            projectId,
+            sourceId,
+            episodeId,
+            dependencies,
+          );
+        const finalTimelineBase = {
+          ...currentFinalTimeline,
+          dependencies,
+        };
+        const desiredFinalTimeline =
+          output === null
+            ? {
+                ...withoutDerivedExecutionState(finalTimelineBase),
+                status: selectionsSucceeded ? "ready" as const : "pending" as const,
+                inputHashes: { ...inputHashes },
+                outputs: [],
+                attempts: equalJson(
+                  currentFinalTimeline.inputHashes,
+                  inputHashes,
+                )
+                  ? currentFinalTimeline.attempts
+                  : 0,
+              }
+            : reconcileSucceededNode(
+                finalTimelineBase,
+                inputHashes,
+                [output],
+                finishedAt,
+                false,
+              );
+
+        const renderId = videoRenderNodeId(episodeId);
+        const currentRender =
+          document.nodes.find(({ id }) => id === renderId) ??
+          videoRenderNode(projectId, sourceId, episodeId);
+        let desiredRender: DagStateNode;
+        if (desiredFinalTimeline.status !== "succeeded") {
+          desiredRender = resetReconciledNode(currentRender, "pending");
+        } else if (
+          currentRender.status !== "pending" &&
+          currentRender.inputHashes.final_timeline_sha256 ===
+            desiredFinalTimeline.outputs[0]!.sha256
+        ) {
+          desiredRender = currentRender;
+        } else {
+          desiredRender = resetReconciledNode(currentRender, "ready");
+        }
+
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([
+            [finalTimelineId, desiredFinalTimeline],
+            [renderId, desiredRender],
+          ]),
+        );
+        if (equalJson(nodes, document.nodes)) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async reconcileEpisodeVideoRenderNode(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertVideoRenderInputHashes(inputHashes);
+    if (outputs.length > 0) {
+      if (outputs.some(({ name }) => name === "final_mp4")) {
+        assertFinalVideoOutputs(outputs);
+      } else {
+        assertVideoPreviewOutputs(outputs);
+      }
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertFinalTimelineAuthority(
+          document,
+          sourceId,
+          episodeId,
+          inputHashes.final_timeline_sha256,
+        );
+        const node = videoRenderNodeFor(document, sourceId, episodeId);
+        const sameInput = equalJson(node.inputHashes, inputHashes);
+        let desired: DagStateNode;
+        if (outputs.some(({ name }) => name === "final_mp4")) {
+          desired = reconcileSucceededNode(
+            sameInput ? node : { ...node, attempts: 0 },
+            inputHashes,
+            outputs,
+            this.now(),
+            true,
+          );
+        } else if (outputs.length > 0) {
+          desired = {
+            ...withoutDerivedExecutionState(node),
+            status: "ready",
+            inputHashes: { ...inputHashes },
+            outputs: outputs.map((output) => ({ ...output })),
+            attempts: sameInput ? Math.max(1, node.attempts) : 1,
+          };
+        } else if (
+          sameInput &&
+          ["ready", "running", "failed", "cancelled"].includes(node.status)
+        ) {
+          desired = node;
+        } else {
+          desired = {
+                ...withoutDerivedExecutionState(node),
+                status: "ready",
+                inputHashes: { ...inputHashes },
+                outputs: [],
+                attempts: sameInput ? node.attempts : 0,
+              };
+        }
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([[node.id, desired]]),
+        );
+        if (equalJson(nodes, document.nodes)) {
+          return document;
+        }
+        const updatedAt = this.now();
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeVideoRenderRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    checkpoint: DagVideoRenderCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertVideoRenderInputHashes(inputHashes);
+    assertVideoRenderCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertFinalTimelineAuthority(
+          document,
+          sourceId,
+          episodeId,
+          inputHashes.final_timeline_sha256,
+        );
+        const node = videoRenderNodeFor(document, sourceId, episodeId);
+        if (
+          node.status === "running" &&
+          equalJson(node.inputHashes, inputHashes) &&
+          equalJson(node.checkpoint, checkpoint)
+        ) {
+          return document;
+        }
+        const retriesCurrentInput = equalJson(node.inputHashes, inputHashes);
+        let retriesCurrentTarget = false;
+        if (retriesCurrentInput && node.checkpoint !== undefined) {
+          assertVideoRenderCheckpoint(node.checkpoint);
+          retriesCurrentTarget = node.checkpoint.target === checkpoint.target;
+        } else if (
+          retriesCurrentInput &&
+          node.status === "ready" &&
+          node.outputs.length > 0 &&
+          checkpoint.target === "preview"
+        ) {
+          assertVideoPreviewOutputs(node.outputs);
+          retriesCurrentTarget = true;
+        }
+        if (
+          !["ready", "failed", "stale", "cancelled"].includes(node.status) ||
+          (retriesCurrentTarget && node.attempts >= node.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        let committedOutputs: DagArtifactOutput[] = [];
+        if (
+          retriesCurrentInput &&
+          checkpoint.target === "final" &&
+          node.outputs.length > 0
+        ) {
+          assertVideoPreviewOutputs(node.outputs);
+          committedOutputs = node.outputs.map((output) => ({ ...output }));
+        }
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "running",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical(inputHashes),
+          outputs: committedOutputs,
+          attempts: retriesCurrentTarget ? node.attempts + 1 : 1,
+          startedAt,
+          checkpoint: structuredClone(checkpoint),
+        };
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([[node.id, desired]]),
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async updateEpisodeVideoRenderCheckpoint(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    checkpoint: DagVideoRenderCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertVideoRenderInputHashes(inputHashes);
+    assertVideoRenderCheckpoint(checkpoint);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = videoRenderNodeFor(document, sourceId, episodeId);
+        if (
+          node.status !== "running" ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          node.checkpoint === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertVideoRenderCheckpoint(node.checkpoint);
+        if (
+          node.checkpoint.baselineProjectRevision !==
+            checkpoint.baselineProjectRevision ||
+          node.checkpoint.target !== checkpoint.target ||
+          !videoRenderCheckpointProgresses(node.checkpoint, checkpoint)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (equalJson(node.checkpoint, checkpoint)) {
+          return document;
+        }
+        const updatedAt = this.now();
+        const nodes = document.nodes.map((candidate): DagStateNode =>
+          candidate.id === node.id
+            ? { ...candidate, checkpoint: structuredClone(checkpoint) }
+            : candidate,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeVideoPreviewReady(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertVideoRenderInputHashes(inputHashes);
+    assertVideoPreviewOutputs(outputs);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertFinalTimelineAuthority(
+          document,
+          sourceId,
+          episodeId,
+          inputHashes.final_timeline_sha256,
+        );
+        const node = videoRenderNodeFor(document, sourceId, episodeId);
+        if (
+          node.status === "ready" &&
+          equalJson(node.inputHashes, inputHashes) &&
+          equalJson(node.outputs, outputs)
+        ) {
+          return document;
+        }
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          node.checkpoint === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertVideoRenderCheckpoint(node.checkpoint);
+        if (node.checkpoint.target !== "preview") {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "ready",
+          inputHashes: { ...inputHashes },
+          outputs: outputs.map((output) => ({ ...output })),
+          attempts: node.attempts,
+        };
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([[node.id, desired]]),
+        );
+        const updatedAt = this.now();
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeVideoRenderSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertVideoRenderInputHashes(inputHashes);
+    assertFinalVideoOutputs(outputs);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertFinalTimelineAuthority(
+          document,
+          sourceId,
+          episodeId,
+          inputHashes.final_timeline_sha256,
+        );
+        const node = videoRenderNodeFor(document, sourceId, episodeId);
+        if (
+          node.status === "succeeded" &&
+          equalJson(node.inputHashes, inputHashes) &&
+          equalJson(node.outputs, outputs)
+        ) {
+          return document;
+        }
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          node.checkpoint === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertVideoRenderCheckpoint(node.checkpoint);
+        if (node.checkpoint.target !== "final") {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), node.startedAt);
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "succeeded",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical({ inputHashes, outputs }),
+          outputs: outputs.map((output) => ({ ...output })),
+          attempts: node.attempts,
+          startedAt: node.startedAt,
+          finishedAt,
+        };
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([[node.id, desired]]),
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeVideoRenderFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertVideoRenderProblem(problem, "failed");
+    return this.markEpisodeVideoRenderTerminalProblem(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      "failed",
+      problem,
+    );
+  }
+
+  async markEpisodeVideoRenderCancelled(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertVideoRenderProblem(problem, "cancelled");
+    return this.markEpisodeVideoRenderTerminalProblem(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      "cancelled",
+      problem,
+    );
+  }
+
+  private async markEpisodeVideoRenderTerminalProblem(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    inputHashes: DagVideoRenderInputHashes,
+    status: "failed" | "cancelled",
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertVideoRenderInputHashes(inputHashes);
+    assertVideoRenderProblem(problem, status);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertFinalTimelineAuthority(
+          document,
+          sourceId,
+          episodeId,
+          inputHashes.final_timeline_sha256,
+        );
+        const node = videoRenderNodeFor(document, sourceId, episodeId);
+        if (
+          node.status === status &&
+          equalJson(node.inputHashes, inputHashes) &&
+          equalJson(node.problem, problem)
+        ) {
+          return document;
+        }
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          node.checkpoint === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertVideoRenderCheckpoint(node.checkpoint);
+        const finishedAt = terminalTimestamp(this.now(), node.startedAt);
+        const desired: DagStateNode = {
+          ...node,
+          status,
+          finishedAt,
+          problem: { ...problem },
+        };
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([[node.id, desired]]),
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async markEpisodeImageGenerationRunning(
     packagePath: string,
     projectId: string,
@@ -5156,6 +5805,13 @@ function assertNodeExecutionState(node: DagStateNode): void {
   ) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
+  if (
+    node.status === "ready" &&
+    node.type !== "video.render" &&
+    node.outputs.length > 0
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
   if (node.type === "narration.synthesize") {
     if (node.status === "running" || node.status === "succeeded") {
       const checkpoint = validateNarrationCheckpoint(node.checkpoint);
@@ -5377,8 +6033,45 @@ function assertNodeExecutionState(node: DagStateNode): void {
       node.status === "succeeded" &&
       (node.outputs.length !== 1 ||
         node.outputs[0]!.name !== "image_selection")
-    ) {
+      ) {
       throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  } else if (node.type === "timeline.compile_final") {
+    if (["pending", "ready", "succeeded"].includes(node.status)) {
+      assertFinalTimelineInputHashes(
+        node.inputHashes as DagFinalTimelineInputHashes,
+      );
+    }
+    if (node.status === "succeeded") {
+      if (node.outputs.length !== 1) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+      assertFinalTimelineOutput(node.outputs[0]!);
+    }
+  } else if (node.type === "video.render") {
+    if (Object.keys(node.inputHashes).length > 0) {
+      assertVideoRenderInputHashes(
+        node.inputHashes as DagVideoRenderInputHashes,
+      );
+    }
+    if (["running", "failed", "cancelled"].includes(node.status)) {
+      assertVideoRenderCheckpoint(node.checkpoint);
+      const checkpoint = node.checkpoint;
+      if (node.outputs.length > 0) {
+        if (checkpoint.target !== "final") {
+          throw new DagStateStoreProblem("dag_state.invalid");
+        }
+        assertVideoPreviewOutputs(node.outputs);
+      }
+    }
+    if (node.status === "failed" || node.status === "cancelled") {
+      assertVideoRenderProblem(node.problem!, node.status);
+    }
+    if (node.status === "ready" && node.outputs.length > 0) {
+      assertVideoPreviewOutputs(node.outputs);
+    }
+    if (node.status === "succeeded") {
+      assertFinalVideoOutputs(node.outputs);
     }
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
@@ -5568,6 +6261,42 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
         ]) ||
         node.executor !== "local" ||
         node.resourceClass !== "project_writer"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "timeline.compile_final") {
+      const episodeId = node.scope.episodeId;
+      const expectedDependencies = nodes
+        .filter(
+          ({ type, scope }) =>
+            type === "images.select_default" &&
+            scope.sourceId === sourceId &&
+            scope.episodeId === episodeId,
+        )
+        .map(({ id }) => id)
+        .sort(compareCodeUnits);
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.scope.shotId !== undefined ||
+        node.id !== finalTimelineNodeId(episodeId) ||
+        expectedDependencies.length < 1 ||
+        !equalJson(node.dependencies, expectedDependencies) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "project_writer"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+    } else if (node.type === "video.render") {
+      const episodeId = node.scope.episodeId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        node.scope.shotId !== undefined ||
+        node.id !== videoRenderNodeId(episodeId) ||
+        !equalJson(node.dependencies, [finalTimelineNodeId(episodeId)]) ||
+        node.executor !== "local" ||
+        node.resourceClass !== "render"
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
@@ -5952,6 +6681,101 @@ function assertImageSelectionInputHashes(
   }
 }
 
+function assertFinalTimelineInputHashes(
+  value: DagFinalTimelineInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== finalTimelineInputKeys.length ||
+    keys.some((key, index) => key !== finalTimelineInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertVideoRenderInputHashes(
+  value: DagVideoRenderInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== videoRenderInputKeys.length ||
+    keys.some((key, index) => key !== videoRenderInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertVideoRenderCheckpoint(
+  value: unknown,
+): asserts value is DagVideoRenderCheckpoint {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  const checkpoint = value as Record<string, unknown>;
+  if (
+    Object.keys(checkpoint).sort(compareCodeUnits).join(",") !==
+      "baselineProjectRevision,completedShotIntermediates,schemaVersion,target" ||
+    checkpoint.schemaVersion !== 1 ||
+    typeof checkpoint.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(checkpoint.baselineProjectRevision) ||
+    !["preview", "final"].includes(checkpoint.target as string) ||
+    !Array.isArray(checkpoint.completedShotIntermediates) ||
+    checkpoint.completedShotIntermediates.length > 4_096
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  let previousShotId: string | undefined;
+  for (const intermediate of checkpoint.completedShotIntermediates) {
+    if (
+      intermediate === null ||
+      typeof intermediate !== "object" ||
+      Array.isArray(intermediate) ||
+      Object.getPrototypeOf(intermediate) !== Object.prototype
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    const record = intermediate as Record<string, unknown>;
+    if (
+      Object.keys(record).sort(compareCodeUnits).join(",") !==
+        "artifactId,sha256,shotId" ||
+      typeof record.shotId !== "string" ||
+      typeof record.artifactId !== "string" ||
+      !/^artifact_[A-Za-z0-9_-]{1,151}$/u.test(record.artifactId) ||
+      typeof record.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(record.sha256)
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    assertShotId(record.shotId);
+    if (
+      previousShotId !== undefined &&
+      compareCodeUnits(previousShotId, record.shotId) >= 0
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    previousShotId = record.shotId;
+  }
+}
+
+function videoRenderCheckpointProgresses(
+  previous: DagVideoRenderCheckpoint,
+  next: DagVideoRenderCheckpoint,
+): boolean {
+  const nextByShotId = new Map(
+    next.completedShotIntermediates.map((item) => [item.shotId, item]),
+  );
+  return previous.completedShotIntermediates.every((item) =>
+    equalJson(nextByShotId.get(item.shotId), item),
+  );
+}
+
 function assertImageGenerationCheckpoint(
   value: unknown,
   expectedShotId?: string,
@@ -6094,6 +6918,53 @@ function assertImageSelectionOutput(output: DagArtifactOutput): void {
   }
 }
 
+function assertFinalTimelineOutput(output: DagArtifactOutput): void {
+  assertArtifactOutput(output);
+  if (output.name !== "final_timeline") {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertVideoPreviewOutputs(
+  outputs: readonly DagArtifactOutput[],
+): void {
+  assertNamedRenderOutputs(outputs, ["preview_mp4", "render_manifest"]);
+}
+
+function assertFinalVideoOutputs(outputs: readonly DagArtifactOutput[]): void {
+  if (
+    outputs.length < 1 ||
+    outputs.length > 3 ||
+    !outputs.some(({ name }) => name === "final_mp4") ||
+    outputs.some(
+      ({ name }) =>
+        !["preview_mp4", "render_manifest", "final_mp4"].includes(name),
+    ) ||
+    new Set(outputs.map(({ name }) => name)).size !== outputs.length ||
+    new Set(outputs.map(({ artifactId }) => artifactId)).size !== outputs.length
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  outputs.forEach(assertArtifactOutput);
+}
+
+function assertNamedRenderOutputs(
+  outputs: readonly DagArtifactOutput[],
+  expectedNames: readonly string[],
+): void {
+  if (
+    outputs.length !== expectedNames.length ||
+    !equalJson(
+      outputs.map(({ name }) => name).sort(compareCodeUnits),
+      [...expectedNames].sort(compareCodeUnits),
+    ) ||
+    new Set(outputs.map(({ artifactId }) => artifactId)).size !== outputs.length
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  outputs.forEach(assertArtifactOutput);
+}
+
 function assertImageGenerationProblem(problem: DagStateProblem): void {
   if (
     problem === null ||
@@ -6118,6 +6989,27 @@ function assertImageGenerationProblem(problem: DagStateProblem): void {
   }
 }
 
+function assertVideoRenderProblem(
+  problem: DagStateProblem,
+  status: "failed" | "cancelled",
+): void {
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    typeof problem.code !== "string" ||
+    !/^render\.[a-z0-9_.-]{1,120}$/u.test(problem.code) ||
+    problem.messageKey !==
+      (status === "failed" ? "render.failed" : "render.cancelled") ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean" ||
+    problem.detailsRedacted !== undefined
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
 function assertPromptManifestAuthority(
   document: DagStateDocument,
   sourceId: string,
@@ -6134,6 +7026,26 @@ function assertPromptManifestAuthority(
       ({ name, sha256 }) =>
         name === "prompt_manifest" && sha256 === promptManifestSha256,
     )
+  ) {
+    throw new DagStateStoreProblem("dag_state.conflict");
+  }
+}
+
+function assertFinalTimelineAuthority(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+  finalTimelineSha256: string,
+): void {
+  const timeline = document.nodes.find(
+    ({ id }) => id === finalTimelineNodeId(episodeId),
+  );
+  if (
+    timeline?.scope.sourceId !== sourceId ||
+    timeline.status !== "succeeded" ||
+    timeline.outputs.length !== 1 ||
+    timeline.outputs[0]!.name !== "final_timeline" ||
+    timeline.outputs[0]!.sha256 !== finalTimelineSha256
   ) {
     throw new DagStateStoreProblem("dag_state.conflict");
   }
@@ -7037,6 +7949,14 @@ function imageSelectionNodeId(episodeId: string, shotId: string): string {
   return `node_images_select_${episodeId}_${shotId}`;
 }
 
+function finalTimelineNodeId(episodeId: string): string {
+  return `node_timeline_compile_final_${episodeId}`;
+}
+
+function videoRenderNodeId(episodeId: string): string {
+  return `node_video_render_${episodeId}`;
+}
+
 function narrationAlignmentNode(
   projectId: string,
   sourceId: string,
@@ -7257,6 +8177,49 @@ function imageSelectionNode(
   };
 }
 
+function finalTimelineNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+  dependencies: readonly string[],
+): DagStateNode {
+  return {
+    id: finalTimelineNodeId(episodeId),
+    type: "timeline.compile_final",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [...dependencies],
+    status: "pending",
+    executor: "local",
+    resourceClass: "project_writer",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function videoRenderNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  return {
+    id: videoRenderNodeId(episodeId),
+    type: "video.render",
+    version: 1,
+    scope: { projectId, sourceId, episodeId },
+    dependencies: [finalTimelineNodeId(episodeId)],
+    status: "pending",
+    executor: "local",
+    resourceClass: "render",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
 function imageGenerationNodeFor(
   document: DagStateDocument,
   sourceId: string,
@@ -7272,6 +8235,25 @@ function imageGenerationNodeFor(
     node.scope.sourceId !== sourceId ||
     node.scope.episodeId !== episodeId ||
     node.scope.shotId !== shotId
+  ) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return node;
+}
+
+function videoRenderNodeFor(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+): DagStateNode {
+  const node = document.nodes.find(
+    ({ id }) => id === videoRenderNodeId(episodeId),
+  );
+  if (
+    node === undefined ||
+    node.scope.sourceId !== sourceId ||
+    node.scope.episodeId !== episodeId ||
+    node.scope.shotId !== undefined
   ) {
     throw new DagStateStoreProblem("dag_state.not_found");
   }

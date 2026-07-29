@@ -22,12 +22,17 @@ const defaultMaximumImageGrantCount = 64;
 const defaultMaximumImageGrantBytes = 1024 * 1024 * 1024;
 const defaultMaximumAudioGrantCount = 8;
 const defaultMaximumAudioGrantBytes = 1024 * 1024 * 1024;
+const maximumVideoArtifactBytes = 64 * 1024 * 1024 * 1024;
+const defaultMaximumVideoGrantCount = 2;
+const defaultMaximumVideoGrantBytes = 2 * maximumVideoArtifactBytes;
 
 export interface NarrationMediaGrantStoreOptions {
   maximumAudioGrantCount?: number;
   maximumAudioGrantBytes?: number;
   maximumImageGrantCount?: number;
   maximumImageGrantBytes?: number;
+  maximumVideoGrantCount?: number;
+  maximumVideoGrantBytes?: number;
 }
 
 interface ProjectMediaIdentity {
@@ -66,6 +71,21 @@ export interface NarrationPlaybackHandle {
   byteLength: number;
 }
 
+export interface RenderVideoMediaGrantInput {
+  projectIdentity: ProjectMediaIdentity;
+  episodeId: string;
+  kind: "preview" | "final";
+  relativePath: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface RenderVideoMediaHandle {
+  mediaUrl: string;
+  mediaType: "video/mp4";
+  byteLength: number;
+}
+
 interface FileSnapshot {
   device: bigint;
   inode: bigint;
@@ -82,18 +102,20 @@ interface DirectoryIdentity {
 }
 
 interface NarrationMediaGrant {
-  kind: "audio" | "image";
+  kind: "audio" | "image" | "video";
   path: string;
   projectIdentity: ProjectMediaIdentity;
   relativePath: string;
   parentIdentities: readonly DirectoryIdentity[];
   mediaType:
     | NarrationPlaybackHandle["mediaType"]
-    | CandidateImageMediaHandle["mediaType"];
+    | CandidateImageMediaHandle["mediaType"]
+    | RenderVideoMediaHandle["mediaType"];
   snapshot: FileSnapshot;
   content: { kind: "anonymous_file"; handle: FileHandle };
   reservedAudioBytes: number;
   reservedImageBytes: number;
+  reservedVideoBytes: number;
   activeStreams: Set<Readable>;
   timeout: ReturnType<typeof setTimeout>;
 }
@@ -105,10 +127,14 @@ export class NarrationMediaGrantStore {
   readonly #maximumImageGrantBytes: number;
   readonly #maximumAudioGrantCount: number;
   readonly #maximumAudioGrantBytes: number;
+  readonly #maximumVideoGrantCount: number;
+  readonly #maximumVideoGrantBytes: number;
   #activeImageGrantCount = 0;
   #activeImageGrantBytes = 0;
   #activeAudioGrantCount = 0;
   #activeAudioGrantBytes = 0;
+  #activeVideoGrantCount = 0;
+  #activeVideoGrantBytes = 0;
 
   constructor(
     options: Readonly<NarrationMediaGrantStoreOptions> = {},
@@ -129,6 +155,14 @@ export class NarrationMediaGrantStore {
       options.maximumImageGrantBytes,
       defaultMaximumImageGrantBytes,
     );
+    this.#maximumVideoGrantCount = positiveSafeIntegerOrDefault(
+      options.maximumVideoGrantCount,
+      defaultMaximumVideoGrantCount,
+    );
+    this.#maximumVideoGrantBytes = positiveSafeIntegerOrDefault(
+      options.maximumVideoGrantBytes,
+      defaultMaximumVideoGrantBytes,
+    );
   }
 
   async grant(input: NarrationMediaGrantInput): Promise<NarrationPlaybackHandle> {
@@ -137,7 +171,7 @@ export class NarrationMediaGrantStore {
     }
     const maximumBytes = assertProjectAudioReference(input);
     await assertProjectIdentity(input.projectIdentity);
-    const parentIdentities = await captureRealAudioParents(
+    const parentIdentities = await captureRealMediaParents(
       input.projectIdentity.packagePath,
       input.relativePath,
     );
@@ -157,7 +191,7 @@ export class NarrationMediaGrantStore {
       reservationHeld = true;
       verified = await openAndVerify(path, source, input.sha256);
       await assertProjectIdentity(input.projectIdentity);
-      await assertRealAudioParentsMatch(
+      await assertRealMediaParentsMatch(
         input.projectIdentity.packagePath,
         input.relativePath,
         parentIdentities,
@@ -180,6 +214,7 @@ export class NarrationMediaGrantStore {
         content: verified.content,
         reservedAudioBytes: reservedBytes,
         reservedImageBytes: 0,
+        reservedVideoBytes: 0,
         activeStreams: new Set(),
         timeout,
       });
@@ -211,7 +246,7 @@ export class NarrationMediaGrantStore {
     let committed = false;
     try {
       await assertProjectIdentity(input.projectIdentity);
-      const parentIdentities = await captureRealAudioParents(
+      const parentIdentities = await captureRealMediaParents(
         input.projectIdentity.packagePath,
         input.relativePath,
       );
@@ -221,7 +256,7 @@ export class NarrationMediaGrantStore {
       );
       verified = await openAndVerifyCandidateImage(path, input);
       await assertProjectIdentity(input.projectIdentity);
-      await assertRealAudioParentsMatch(
+      await assertRealMediaParentsMatch(
         input.projectIdentity.packagePath,
         input.relativePath,
         parentIdentities,
@@ -244,6 +279,7 @@ export class NarrationMediaGrantStore {
         content: verified.content,
         reservedAudioBytes: 0,
         reservedImageBytes: input.bytes,
+        reservedVideoBytes: 0,
         activeStreams: new Set(),
         timeout,
       });
@@ -258,6 +294,73 @@ export class NarrationMediaGrantStore {
       throw error;
     } finally {
       if (!committed) this.#releaseImageReservation(input.bytes);
+    }
+  }
+
+  async grantVideo(
+    input: Readonly<RenderVideoMediaGrantInput>,
+  ): Promise<RenderVideoMediaHandle> {
+    assertRenderVideoReference(input);
+    await assertProjectIdentity(input.projectIdentity);
+    const parentIdentities = await captureRealMediaParents(
+      input.projectIdentity.packagePath,
+      input.relativePath,
+    );
+    const path = join(
+      input.projectIdentity.packagePath,
+      ...input.relativePath.split("/"),
+    );
+    let source: OpenVideoSource | undefined;
+    let verified: Awaited<ReturnType<typeof openAndVerifyVideo>> | undefined;
+    let reservationHeld = false;
+    let committed = false;
+    try {
+      source = await openSupportedVideoSource(path, input.bytes);
+      this.#reserveVideoGrant(input.bytes);
+      reservationHeld = true;
+      verified = await openAndVerifyVideo(path, source, input.sha256);
+      await assertProjectIdentity(input.projectIdentity);
+      await assertRealMediaParentsMatch(
+        input.projectIdentity.packagePath,
+        input.relativePath,
+        parentIdentities,
+      );
+      const token = randomUUID().replaceAll("-", "");
+      const mediaUrl = `${narrationMediaScheme}://video/${token}`;
+      const timeout = setTimeout(
+        () => this.release(mediaUrl),
+        grantTtlMilliseconds,
+      );
+      timeout.unref?.();
+      this.#grants.set(token, {
+        kind: "video",
+        path,
+        projectIdentity: { ...input.projectIdentity },
+        relativePath: input.relativePath,
+        parentIdentities,
+        mediaType: "video/mp4",
+        snapshot: verified.snapshot,
+        content: verified.content,
+        reservedAudioBytes: 0,
+        reservedImageBytes: 0,
+        reservedVideoBytes: input.bytes,
+        activeStreams: new Set(),
+        timeout,
+      });
+      committed = true;
+      return {
+        mediaUrl,
+        mediaType: "video/mp4",
+        byteLength: Number(verified.snapshot.size),
+      };
+    } catch (error) {
+      await verified?.content.handle.close().catch(() => undefined);
+      throw error;
+    } finally {
+      await source?.handle.close().catch(() => undefined);
+      if (reservationHeld && !committed) {
+        this.#releaseVideoReservation(input.bytes);
+      }
     }
   }
 
@@ -306,7 +409,7 @@ export class NarrationMediaGrantStore {
     let handle: FileHandle | undefined;
     try {
       await assertProjectIdentity(grant.projectIdentity);
-      await assertRealAudioParentsMatch(
+      await assertRealMediaParentsMatch(
         grant.projectIdentity.packagePath,
         grant.relativePath,
         grant.parentIdentities,
@@ -327,7 +430,7 @@ export class NarrationMediaGrantStore {
         });
       }
       await assertProjectIdentity(grant.projectIdentity);
-      await assertRealAudioParentsMatch(
+      await assertRealMediaParentsMatch(
         grant.projectIdentity.packagePath,
         grant.relativePath,
         grant.parentIdentities,
@@ -411,6 +514,8 @@ export class NarrationMediaGrantStore {
     void grant.content.handle.close().catch(() => undefined);
     if (grant.kind === "image") {
       this.#releaseImageReservation(grant.reservedImageBytes);
+    } else if (grant.kind === "video") {
+      this.#releaseVideoReservation(grant.reservedVideoBytes);
     } else {
       this.#releaseAudioReservation(grant.reservedAudioBytes);
     }
@@ -459,6 +564,28 @@ export class NarrationMediaGrantStore {
       this.#activeImageGrantBytes - byteLength,
     );
   }
+
+  #reserveVideoGrant(byteLength: number): void {
+    if (
+      this.#activeVideoGrantCount >= this.#maximumVideoGrantCount ||
+      this.#activeVideoGrantBytes + byteLength > this.#maximumVideoGrantBytes
+    ) {
+      throw new Error("Video grant budget exceeded.");
+    }
+    this.#activeVideoGrantCount += 1;
+    this.#activeVideoGrantBytes += byteLength;
+  }
+
+  #releaseVideoReservation(byteLength: number): void {
+    this.#activeVideoGrantCount = Math.max(
+      0,
+      this.#activeVideoGrantCount - 1,
+    );
+    this.#activeVideoGrantBytes = Math.max(
+      0,
+      this.#activeVideoGrantBytes - byteLength,
+    );
+  }
 }
 
 function narrationMediaCorsHeaders(
@@ -475,6 +602,11 @@ function narrationMediaCorsHeaders(
 }
 
 interface OpenAudioSource {
+  handle: FileHandle;
+  snapshot: FileSnapshot;
+}
+
+interface OpenVideoSource {
   handle: FileHandle;
   snapshot: FileSnapshot;
 }
@@ -496,6 +628,32 @@ async function openSupportedAudioSource(
       metadata.size > BigInt(maximumBytes)
     ) {
       throw new Error("Audio artifact is not a supported regular file.");
+    }
+    return { handle, snapshot: snapshot(metadata) };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function openSupportedVideoSource(
+  path: string,
+  expectedBytes: number,
+): Promise<OpenVideoSource> {
+  const handle = await open(
+    path,
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
+  try {
+    const metadata = await handle.stat({ bigint: true });
+    if (
+      !metadata.isFile() ||
+      metadata.nlink !== 1n ||
+      metadata.size !== BigInt(expectedBytes) ||
+      metadata.size <= 0n ||
+      metadata.size > BigInt(maximumVideoArtifactBytes)
+    ) {
+      throw new Error("Video artifact is not a supported regular file.");
     }
     return { handle, snapshot: snapshot(metadata) };
   } catch (error) {
@@ -562,6 +720,90 @@ async function openAndVerify(
     await immutableHandle?.close().catch(() => undefined);
     throw error;
   }
+}
+
+async function openAndVerifyVideo(
+  path: string,
+  source: OpenVideoSource,
+  expectedSha256: string,
+): Promise<{
+  snapshot: FileSnapshot;
+  content: { kind: "anonymous_file"; handle: FileHandle };
+}> {
+  let immutableHandle: FileHandle | undefined;
+  try {
+    const hash = createHash("sha256");
+    const signature = Buffer.alloc(16);
+    let signatureBytes = 0;
+    immutableHandle = await createAnonymousMediaSnapshot();
+    const chunk = Buffer.allocUnsafe(readChunkBytes);
+    let offset = 0;
+    while (offset < Number(source.snapshot.size)) {
+      const read = await source.handle.read(
+        chunk,
+        0,
+        Math.min(chunk.byteLength, Number(source.snapshot.size) - offset),
+        offset,
+      );
+      if (read.bytesRead <= 0) {
+        throw new Error("Video artifact changed while it was verified.");
+      }
+      if (signatureBytes < signature.byteLength) {
+        const copied = Math.min(
+          signature.byteLength - signatureBytes,
+          read.bytesRead,
+        );
+        chunk.copy(signature, signatureBytes, 0, copied);
+        signatureBytes += copied;
+      }
+      hash.update(chunk.subarray(0, read.bytesRead));
+      await writeAllAt(
+        immutableHandle,
+        chunk.subarray(0, read.bytesRead),
+        offset,
+      );
+      offset += read.bytesRead;
+    }
+    const after = await source.handle.stat({ bigint: true });
+    if (
+      !matchesSnapshot(after, source.snapshot) ||
+      hash.digest("hex") !== expectedSha256
+    ) {
+      throw new Error("Video artifact checksum does not match.");
+    }
+    if (!hasVideoMp4Signature(signature, signatureBytes, source.snapshot.size)) {
+      throw new Error("Video artifact is not an MP4 file.");
+    }
+    const currentPath = await lstat(path, { bigint: true });
+    if (
+      currentPath.isSymbolicLink() ||
+      !matchesSnapshot(currentPath, source.snapshot)
+    ) {
+      throw new Error("Video artifact path changed.");
+    }
+    await immutableHandle.sync();
+    return {
+      snapshot: source.snapshot,
+      content: { kind: "anonymous_file", handle: immutableHandle },
+    };
+  } catch (error) {
+    await immutableHandle?.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+function hasVideoMp4Signature(
+  signature: Buffer,
+  signatureBytes: number,
+  totalBytes: bigint,
+): boolean {
+  if (signatureBytes < 16) return false;
+  const firstBoxBytes = signature.readUInt32BE(0);
+  return (
+    firstBoxBytes >= 16 &&
+    BigInt(firstBoxBytes) <= totalBytes &&
+    signature.subarray(4, 8).equals(Buffer.from("ftyp", "ascii"))
+  );
 }
 
 async function openAndVerifyCandidateImage(
@@ -699,7 +941,7 @@ async function assertProjectIdentity(identity: ProjectMediaIdentity) {
   }
 }
 
-async function captureRealAudioParents(
+async function captureRealMediaParents(
   packagePath: string,
   relativePath: string,
 ): Promise<readonly DirectoryIdentity[]> {
@@ -710,7 +952,7 @@ async function captureRealAudioParents(
     const path = join(packagePath, ...segments);
     const metadata = await lstat(path, { bigint: true });
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-      throw new Error("Audio storage path is not a real directory.");
+      throw new Error("Media storage path is not a real directory.");
     }
     identities.push({
       relativePath: segments.join("/"),
@@ -721,14 +963,14 @@ async function captureRealAudioParents(
   return identities;
 }
 
-async function assertRealAudioParentsMatch(
+async function assertRealMediaParentsMatch(
   packagePath: string,
   relativePath: string,
   expected: readonly DirectoryIdentity[],
 ): Promise<void> {
   const parentSegments = relativePath.split("/").slice(0, -1);
   if (parentSegments.length !== expected.length) {
-    throw new Error("Audio storage path identity changed.");
+    throw new Error("Media storage path identity changed.");
   }
   for (let length = 1; length <= parentSegments.length; length += 1) {
     const segments = parentSegments.slice(0, length);
@@ -746,7 +988,7 @@ async function assertRealAudioParentsMatch(
       metadata.dev !== identity.device ||
       metadata.ino !== identity.inode
     ) {
-      throw new Error("Audio storage path identity changed.");
+      throw new Error("Media storage path identity changed.");
     }
   }
 }
@@ -813,6 +1055,24 @@ function assertCandidateImageReference(
   throw new Error("Invalid Candidate Image authority.");
 }
 
+function assertRenderVideoReference(
+  input: Readonly<RenderVideoMediaGrantInput>,
+): void {
+  if (
+    !/^episode_[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(input.episodeId) ||
+    input.episodeId.length > 160 ||
+    (input.kind !== "preview" && input.kind !== "final") ||
+    !/^[a-f0-9]{64}$/u.test(input.sha256) ||
+    !Number.isSafeInteger(input.bytes) ||
+    input.bytes <= 0 ||
+    input.bytes > maximumVideoArtifactBytes ||
+    input.relativePath !==
+      `episodes/${input.episodeId}/renders/${input.kind}.mp4`
+  ) {
+    throw new Error("Invalid Episode render authority.");
+  }
+}
+
 function assertMediaTypeMatchesExtension(
   mediaType: NarrationMediaGrantInput["mediaType"],
   extension: string | undefined,
@@ -829,12 +1089,14 @@ function assertMediaTypeMatchesExtension(
 
 function addressFromMediaUrl(
   value: string,
-): { kind: "audio" | "image"; token: string } | null {
+): { kind: "audio" | "image" | "video"; token: string } | null {
   try {
     const url = new URL(value);
     if (
       url.protocol !== `${narrationMediaScheme}:` ||
-      (url.hostname !== "audio" && url.hostname !== "image") ||
+      (url.hostname !== "audio" &&
+        url.hostname !== "image" &&
+        url.hostname !== "video") ||
       !/^\/[a-f0-9]{32}$/u.test(url.pathname) ||
       url.search.length > 0 ||
       url.hash.length > 0 ||
@@ -844,7 +1106,7 @@ function addressFromMediaUrl(
       return null;
     }
     return {
-      kind: url.hostname,
+      kind: url.hostname as "audio" | "image" | "video",
       token: url.pathname.slice(1),
     };
   } catch {

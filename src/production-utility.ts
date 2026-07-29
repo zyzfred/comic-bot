@@ -3,6 +3,8 @@ import { RemoteBatchAgentRunner } from "./engine/remote-batch-agent-runner";
 import { RemoteNarrationAdapter } from "./narration/remote-narration-adapter";
 import { RemoteBrowserImageGenerator } from "./images/remote-browser-image-generator";
 import { LocalBgmAdapter } from "./bgm/local-bgm-adapter";
+import { LocalFfmpegRenderAdapter } from "./render/local-ffmpeg-render-adapter";
+import { RefreshableRenderAdapter } from "./render/refreshable-render-adapter";
 import {
   ProductionProblem,
   type ProductionEngine,
@@ -34,10 +36,12 @@ const browserImageGenerator = new RemoteBrowserImageGenerator((message) =>
 );
 let engine: ProductionEngine;
 let bgmAdapter: LocalBgmAdapter | null = null;
+const renderAdapter = new RefreshableRenderAdapter();
 let operationQueue = Promise.resolve();
 let shuttingDown = false;
 let shutdownPromise: Promise<void> | null = null;
 const bgmDiscoveryController = new AbortController();
+const renderDiscoveryController = new AbortController();
 const eventSubscriptions = new Map<string, AsyncIterator<ProductionEvent>>();
 
 let initializationPromise: Promise<void> = Promise.resolve();
@@ -46,6 +50,10 @@ initializationPromise = initializeProductionUtility();
 void initializationPromise;
 
 async function initializeProductionUtility(): Promise<void> {
+  const renderDiscovery = LocalFfmpegRenderAdapter.discover({
+    preflightTimeoutMs: 3_000,
+    signal: renderDiscoveryController.signal,
+  }).catch(() => null);
   let discoveredAdapter: LocalBgmAdapter;
   try {
     discoveredAdapter = await LocalBgmAdapter.discover({
@@ -60,16 +68,22 @@ async function initializeProductionUtility(): Promise<void> {
     // surface bgm.tools_missing through the persisted P80 setup wait.
     discoveredAdapter = new LocalBgmAdapter();
   }
+  const discoveredRenderAdapter = await renderDiscovery;
   if (shuttingDown) {
     discoveredAdapter.cancel();
+    discoveredRenderAdapter?.cancel();
     return;
   }
   bgmAdapter = discoveredAdapter;
+  if (discoveredRenderAdapter !== null) {
+    renderAdapter.replace(discoveredRenderAdapter);
+  }
   engine = createProductionEngine({
     agentRunner: batchAgentRunner,
     narrationAdapter,
     bgmAdapter,
-    browserImageGenerator
+    browserImageGenerator,
+    renderAdapter,
   });
   const ready: ProductionUtilityMessage = {
     kind: "ready",
@@ -136,7 +150,9 @@ function receiveParentMessage({ data }: Electron.MessageEvent): void {
 function startShutdown(id: string): void {
   shuttingDown = true;
   bgmDiscoveryController.abort();
+  renderDiscoveryController.abort();
   bgmAdapter?.cancel();
+  renderAdapter.cancel();
   shutdownPromise ??= completeShutdown();
   void shutdownPromise.then(() => {
     try {
@@ -154,6 +170,7 @@ function startShutdown(id: string): void {
 async function completeShutdown(): Promise<void> {
   await initializationPromise.catch(() => undefined);
   bgmAdapter?.cancel();
+  renderAdapter.cancel();
   await operationQueue.catch(() => undefined);
   const cancellations: Promise<unknown>[] = [];
   for (const iterator of eventSubscriptions.values()) {
@@ -171,7 +188,9 @@ async function completeShutdown(): Promise<void> {
 
 process.once("exit", () => {
   bgmDiscoveryController.abort();
+  renderDiscoveryController.abort();
   bgmAdapter?.cancel();
+  renderAdapter?.cancel();
   batchAgentRunner.close();
   narrationAdapter.close();
   void browserImageGenerator.close().catch(() => undefined);
@@ -183,6 +202,25 @@ async function handleRequest(
   try {
     let value: unknown;
     switch (request.operation) {
+      case "refresh-render-tools":
+        try {
+          if (!renderAdapter.available) {
+            renderAdapter.replace(
+              await LocalFfmpegRenderAdapter.discover({
+                preflightTimeoutMs: 3_000,
+                signal: renderDiscoveryController.signal,
+              }),
+            );
+          }
+          value = null;
+        } catch (error) {
+          throw new ProductionProblem(
+            "render.tools_missing",
+            "Local video rendering tools are unavailable.",
+            { retryable: true, cause: error },
+          );
+        }
+        break;
       case "execute":
         value = await engine.execute(request.payload);
         break;
@@ -357,10 +395,13 @@ function isParentMessage(
       "id" in value &&
       typeof value.id === "string" &&
       "operation" in value &&
-      (value.operation === "execute" || value.operation === "inspect") &&
+      (value.operation === "execute" ||
+        value.operation === "inspect" ||
+        value.operation === "refresh-render-tools") &&
       "payload" in value &&
-      typeof value.payload === "object" &&
-      value.payload !== null
+      (value.operation === "refresh-render-tools"
+        ? value.payload === null
+        : typeof value.payload === "object" && value.payload !== null)
     );
   }
   if (value.kind === "subscribe" || value.kind === "unsubscribe") {

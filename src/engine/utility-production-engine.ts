@@ -32,6 +32,10 @@ import {
   type CharacterIdentityInvalidationImpact,
 } from "../shared/character-design-contract";
 import {
+  assertValidEpisodeRenderMediaReference,
+  assertValidEpisodeRenderSnapshot,
+} from "../shared/render-api";
+import {
   assertNarrationRequest,
   assertNarrationTaskIdentifier,
   isStagingNarrationAdapter,
@@ -358,6 +362,19 @@ export class UtilityProductionEngine implements ProductionEngine {
     ) {
       throw invalidUtilityRequest();
     }
+    if (
+      (command.type === "episode.render.start" ||
+        command.type === "episode.render.cancel") &&
+      !isEpisodeRenderCommand(command)
+    ) {
+      throw invalidUtilityRequest();
+    }
+    if (command.type === "episode.render.start") {
+      await this.request<null>({
+        operation: "refresh-render-tools",
+        payload: null,
+      });
+    }
     const opensProject =
       command.type === "project.create" || command.type === "project.open";
     const authorization: { current: PendingProjectAuthorization | null } = {
@@ -431,6 +448,13 @@ export class UtilityProductionEngine implements ProductionEngine {
     ) {
       throw invalidUtilityRequest();
     }
+    if (
+      (query.type === "episode.render" ||
+        query.type === "episode.render_media") &&
+      !isEpisodeRenderQuery(query)
+    ) {
+      throw invalidUtilityRequest();
+    }
     const characterProjectIdentity =
       query.type === "source.character_designs"
         ? this.recoveryProjectIdentity
@@ -444,6 +468,26 @@ export class UtilityProductionEngine implements ProductionEngine {
         value,
         query.input,
       ) as QueryResult<Q>;
+    }
+    if (query.type === "episode.render") {
+      try {
+        return assertValidEpisodeRenderSnapshot(
+          value,
+          query.input.episodeId,
+        ) as QueryResult<Q>;
+      } catch (error) {
+        throw invalidUtilityResponse(error);
+      }
+    }
+    if (query.type === "episode.render_media") {
+      try {
+        return assertValidEpisodeRenderMediaReference(
+          value,
+          query.input,
+        ) as QueryResult<Q>;
+      } catch (error) {
+        throw invalidUtilityResponse(error);
+      }
     }
     if (query.type !== "source.character_designs") {
       return value as QueryResult<Q>;
@@ -3086,6 +3130,69 @@ function isCandidateImageMediaQuery(
     return false;
   }
   return true;
+}
+
+function isEpisodeRenderCommand(
+  value: unknown,
+): value is Extract<
+  ProductionCommand,
+  { type: "episode.render.start" | "episode.render.cancel" }
+> {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["commandId", "input", "type"]) ||
+    !isTransportIdentifier(value.commandId) ||
+    !isRecord(value.input) ||
+    !isEpisodeIdentifier(value.input.episodeId)
+  ) {
+    return false;
+  }
+  if (value.type === "episode.render.start") {
+    return (
+      hasExactKeys(value.input, [
+        "episodeId",
+        "expectedCandidateManifestRevision",
+        "expectedProjectRevision",
+        "expectedSelectionManifestRevision",
+        "expectedTimelineRevision",
+        "target",
+      ]) &&
+      (value.input.target === "preview" || value.input.target === "final") &&
+      isSha256(value.input.expectedProjectRevision) &&
+      isPositiveSafeInteger(value.input.expectedTimelineRevision) &&
+      isPositiveSafeInteger(value.input.expectedCandidateManifestRevision) &&
+      isPositiveSafeInteger(value.input.expectedSelectionManifestRevision)
+    );
+  }
+  return (
+    value.type === "episode.render.cancel" &&
+    hasExactKeys(value.input, ["episodeId", "runId"]) &&
+    isTransportIdentifier(value.input.runId)
+  );
+}
+
+function isEpisodeRenderQuery(
+  value: unknown,
+): value is Extract<
+  ProductionQuery,
+  { type: "episode.render" | "episode.render_media" }
+> {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["input", "type"]) ||
+    !isRecord(value.input) ||
+    !isEpisodeIdentifier(value.input.episodeId)
+  ) {
+    return false;
+  }
+  if (value.type === "episode.render") {
+    return hasExactKeys(value.input, ["episodeId"]);
+  }
+  return (
+    value.type === "episode.render_media" &&
+    hasExactKeys(value.input, ["episodeId", "kind"]) &&
+    (value.input.kind === "preview" || value.input.kind === "final")
+  );
 }
 
 function decodeCandidateImageMediaReference(

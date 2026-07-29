@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,12 @@ import {
 import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
 import { ProjectStore } from "../../src/project-store/project-store";
 import type { CandidateImageStorageWorkObservation } from "../../src/project-store/candidate-image-artifact-verifier";
+import type {
+  RenderAdapter,
+  RenderIntermediate,
+  RenderOutput,
+  RenderRequest,
+} from "../../src/render/render-adapter";
 import { assertValidEpisodeCandidateImagesSnapshot } from "../../src/shared/candidate-image-api";
 import { assertValidEpisodeStoryboardSnapshot } from "../../src/shared/storyboard-api";
 
@@ -509,6 +515,112 @@ test("Candidate selection defaults to ordinal one and a manual choice changes on
   );
   expect(afterSelections[0]).not.toEqual(beforeSelections[0]);
   expect(afterSelections.slice(1)).toEqual(beforeSelections.slice(1));
+});
+
+test("preview rendering crosses the real Project package and DAG boundary and survives reopen", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const renderAdapter = new PackageFixtureRenderAdapter();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    renderAdapter,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_for_real_render",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const candidates = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidates).toMatchObject({
+    status: "ready",
+    completedShotCount: 3,
+    selectionManifestRevision: 3,
+  });
+
+  await fixture.engine.execute({
+    type: "episode.render.start",
+    commandId: "command_render_real_project_preview",
+    input: {
+      episodeId: fixture.episodeId,
+      target: "preview",
+      expectedProjectRevision: candidates.projectRevision,
+      expectedTimelineRevision: storyboard.timelineRevision,
+      expectedCandidateManifestRevision: candidates.candidateManifestRevision!,
+      expectedSelectionManifestRevision: candidates.selectionManifestRevision!,
+    },
+  });
+  await vi.waitFor(async () => {
+    const snapshot = await fixture.engine.inspect({
+      type: "episode.render",
+      input: { episodeId: fixture.episodeId },
+    });
+    expect(snapshot).toMatchObject({
+      status: "ready",
+      runId: null,
+      preview: { kind: "preview", frameCount: 300 },
+      problem: null,
+    });
+  });
+  expect(renderAdapter.renderCalls).toBe(1);
+  const dag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  expect(
+    dag.nodes.find(
+      (node) =>
+        node.type === "video.render" &&
+        (node.scope as Record<string, unknown> | undefined)?.episodeId ===
+          fixture.episodeId,
+    ),
+  ).toMatchObject({
+    status: "ready",
+    outputs: expect.arrayContaining([
+      expect.objectContaining({ name: "preview_mp4" }),
+      expect.objectContaining({ name: "render_manifest" }),
+    ]),
+  });
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_real_render_project",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+    renderAdapter,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_real_render_project",
+    input: { packagePath: fixture.packagePath },
+  });
+  await expect(
+    reopened.inspect({
+      type: "episode.render",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "ready",
+    preview: { kind: "preview", frameCount: 300 },
+  });
 });
 
 test("Candidate Image generation persists both paid-submission checkpoints before advancing the browser", async () => {
@@ -3353,6 +3465,7 @@ async function createStoryboardFixture(
   options: {
     projectStore?: ProjectStore;
     browserImageGenerator?: BrowserImageGenerator;
+    renderAdapter?: RenderAdapter;
     spokenText?: string;
     narrationSentences?: string[];
     useAllNarrationSegments?: boolean;
@@ -3446,6 +3559,9 @@ async function createStoryboardFixture(
     ...(options.browserImageGenerator === undefined
       ? {}
       : { browserImageGenerator: options.browserImageGenerator }),
+    ...(options.renderAdapter === undefined
+      ? {}
+      : { renderAdapter: options.renderAdapter }),
   });
   engines.push(engine);
 
@@ -3643,6 +3759,69 @@ const candidateFixturePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
+
+class PackageFixtureRenderAdapter implements RenderAdapter {
+  readonly renderVersion = "package-fixture-render/v1";
+  renderCalls = 0;
+
+  async render(request: RenderRequest): Promise<RenderOutput> {
+    this.renderCalls += 1;
+    await mkdir(join(request.stagingDirectory, "render-intermediates"), {
+      recursive: true,
+    });
+    const intermediates: RenderIntermediate[] = [];
+    for (const [index, shot] of request.shots.entries()) {
+      const relativePath =
+        `render-intermediates/shot-${String(index + 1).padStart(5, "0")}-` +
+        `${shot.inputIdentity.slice(0, 24)}.mp4`;
+      const bytes = Buffer.from(`package-render-shot-${shot.shotId}`, "utf8");
+      await writeFile(join(request.stagingDirectory, relativePath), bytes, {
+        mode: 0o600,
+      });
+      const intermediate: RenderIntermediate = {
+        kind: "shot",
+        shotId: shot.shotId,
+        inputIdentity: shot.inputIdentity,
+        relativePath,
+        mediaType: "video/mp4",
+        bytes: bytes.byteLength,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        width: request.width,
+        height: request.height,
+        fps: 30,
+        durationFrames: shot.endFrame - shot.startFrame,
+        videoCodec: "h264",
+      };
+      intermediates.push(intermediate);
+      await request.onIntermediate?.(intermediate);
+    }
+    const outputBytes = Buffer.from("package-render-preview", "utf8");
+    await writeFile(
+      join(request.stagingDirectory, request.outputRelativePath),
+      outputBytes,
+      { mode: 0o600 },
+    );
+    return {
+      kind: request.kind,
+      relativePath: request.outputRelativePath,
+      mediaType: "video/mp4",
+      bytes: outputBytes.byteLength,
+      sha256: createHash("sha256").update(outputBytes).digest("hex"),
+      width: request.width,
+      height: request.height,
+      fps: 30,
+      durationFrames: request.durationFrames,
+      videoCodec: "h264",
+      audioCodec: "aac",
+      subtitleCodec: "mov_text",
+      hasAudio: true,
+      hasSubtitles: true,
+      intermediates,
+    };
+  }
+
+  cancel(): void {}
+}
 
 class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   readonly adapterVersion = "jimeng-browser/v1" as const;

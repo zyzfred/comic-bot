@@ -152,6 +152,8 @@ flowchart LR
 - `prompt-manifest.schema.json` — JiMeng-ready Prompt items bound to Storyboard and Character Design authority.
 - `candidate-manifest.schema.json` — immutable successful Candidate Images and their per-Shot generation lineage.
 - `selection-manifest.schema.json` — deterministic defaults and explicit user selections bound to one Candidate Manifest authority.
+- `final-timeline.schema.json` — immutable 30-fps render authority binding exact Timeline, SRT, rough mix, Storyboard, Candidate, and Selection inputs.
+- `render-manifest.schema.json` — content-addressed Shot intermediates plus verified preview/final output metadata bound to one Final Timeline and renderer fingerprint.
 - `beat-map.schema.json` — local BGM analysis.
 - `agent-profile.schema.json` — portable CLI Installation/model/Skill role binding with Secret Slot requirements, but no secret values, resolved paths, environment mappings, or grants.
 - `agent-run.schema.json` — redacted execution record.
@@ -212,7 +214,20 @@ flowchart LR
 - Main projects content-addressed tracks as bounded `bgm_track_nn` IDs. Renderer plan and audition requests use only those IDs; Main resolves them against the current Project and Timeline revisions before the Engine can save or grant media access. Renderer receives no BGM Project path, media checksum, or content-addressed artifact ID.
 - A P80/P90 crash reopens as a retryable `bgm.analysis_interrupted` or `bgm.rough_mix_interrupted` problem. Missing local tools persist a `waiting_for_user` state with actionable Chinese setup copy; no successful artifact is fabricated.
 
-## 10. Migration
+## 10. Final Timeline and render authority
+
+- P140 compiles one immutable `final-timeline/v1` document from the exact P70 Timeline/SRT, P90 rough mix, Storyboard, Candidate Manifest, and Selection Manifest revisions and SHA-256 values. It fixes 30 fps, the Project's single Primary Aspect Ratio, exact 2K dimensions, frame duration, Manual Padding frames, selected image metadata, and normalized motion for every contiguous Shot.
+- A selected image is renderable only when its Candidate ID, ordinal, generation-input hash, artifact ID, relative path, byte size, dimensions, media type, and content hash all match current authority. Missing, linked, oversized, replaced, or checksum-invalid input fails before local rendering and never becomes an FFmpeg path error.
+- `render-manifest/v1` binds the Final Timeline hash, adapter fingerprint, target-independent render configuration, each Shot input identity, each verified intermediate, and at most one preview plus one final output. Shot intermediates are reusable only when every identity, hash, size, frame count, codec, dimension, and fixed Project path matches.
+- Reopen never accepts a Final Timeline or Render Manifest merely because its schema, filename, and own checksum agree. P140 reconstructs strict validation expectations from the current Timeline, Storyboard, Candidate Manifest, and Selection Manifest; P150 binds adapter/configuration to the current `video.render` DAG inputs and derives frame, dimension, codec, audio, and subtitle expectations from that verified Final Timeline. A re-signed self-consistent document with different selected Candidate, adapter, or frame metadata is withheld and its derived DAG authority is reconciled.
+- Preview and final are independently named fixed outputs. A final run retains the current preview authority while running, failed, or cancelled; final success retains both. Target-specific attempt counts prevent preview work from consuming the final retry budget.
+- Output authority requires exact Timeline frame count and duration, constant 30 fps, Primary-Aspect-Ratio 2K dimensions, H.264 video, 48 kHz stereo AAC audio, and `mov_text` subtitles. The visible burn-in and embedded subtitle track derive from the same bound SRT, while audio consumes the exact P90 rough mix without moving narration frames.
+- Public render snapshots contain summaries only. `activeTarget` is non-null only for `preparing`/`running`; `retryTarget` is non-null only for `failed`/`cancelled`. Project-relative paths and manifest hashes stay inside Main/Utility. Renderer playback receives only a revision- and checksum-bound opaque video capability.
+- An accepted render start is asynchronous: `preparing` covers Final Timeline compilation and bounded media staging, remains inspectable through the Utility queue, and is cancellable before FFmpeg begins. A pre-begin failure/cancellation or terminal DAG write failure never produces `running` with a null public `runId`: the current coordinator projects a bounded per-Episode `failed`/`cancelled` recovery state until an exact retry durably begins. Project reopen discards that memory-only projection after storage recovery converts any abandoned running node to its persisted interrupted state.
+- Cancellation is per run, not adapter lifetime. Verified Shot checkpoints survive cancellation and reopen; a same-input retry reuses them. Manual Padding is an exact, non-blocking gap warning, may exceed the short Source's actual Timeline duration, and never changes the locked narration or Timeline duration.
+- JiMeng browser authentication, cookies, and provider state are P120 concerns and are forbidden from Final Timeline, Render Manifest, DAG render checkpoints, public render snapshots, and local P140/P150 prerequisites.
+
+## 11. Migration
 
 The Project Store owns migrations. Opening a newer unsupported schema is read-only and shows a clear upgrade requirement. Opening an older supported schema creates a backup of the affected document, migrates into a temporary file, validates the new version, and then atomically replaces it. Provider Adapters never migrate domain documents.
 

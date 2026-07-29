@@ -293,11 +293,19 @@ Verification state:
 
 ### Final stage
 
-- video preview;
-- final Timeline summary;
-- subtitle safe-area toggle;
-- render and export status;
+- dark contact-sheet workspace with one playable opaque video surface;
+- final Timeline summary for duration, Shot count, subtitle count, Primary Aspect Ratio, 2K dimensions, and CFR 30;
+- local subtitle safe-area toggle that never edits Timeline or SRT authority;
+- Shot-level progress plus mutually exclusive preview/final/cancel operations;
+- exact non-blocking Manual Padding warning;
+- failed/cancelled retry uses the persisted target after restart;
+- an already published preview remains playable while final rendering runs, fails, or is cancelled;
+- video playback authorization is requested only while the Final stage is visible and is released when the user leaves it;
+- initial workspace read failure hides generation actions and offers only `重新载入`;
+- missing local video tools offer `再试一次`; that action re-runs tool discovery and the same render target without restarting the application;
 - Delivery Bundle checklist.
+
+Local preview and final rendering never ask for JiMeng login. Browser authentication appears only when Candidate generation needs the dedicated JiMeng session: the app checks readiness, opens the dedicated browser for login or verification, and resumes after the user confirms completion. Cookies and credentials remain browser-owned and never appear in Project state or Final-stage requests.
 
 Copy:
 

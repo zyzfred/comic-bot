@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/render-manifest.schema.json",
+  "title": "Episode Render Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "sourceId",
+    "episodeId",
+    "revision",
+    "finalTimelineRevision",
+    "finalTimelineSha256",
+    "renderInputSha256",
+    "adapter",
+    "intermediates",
+    "outputs"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "projectId": { "$ref": "#/$defs/projectId" },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "episodeId": { "$ref": "#/$defs/episodeId" },
+    "revision": { "$ref": "#/$defs/revision" },
+    "finalTimelineRevision": { "$ref": "#/$defs/revision" },
+    "finalTimelineSha256": { "$ref": "#/$defs/sha256" },
+    "renderInputSha256": { "$ref": "#/$defs/sha256" },
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fingerprintSha256", "configurationSha256"],
+      "properties": {
+        "fingerprintSha256": { "$ref": "#/$defs/sha256" },
+        "configurationSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "intermediates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/intermediate" }
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/output" }
+    }
+  },
+  "$defs": {
+    "projectId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^project_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "sourceId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "episodeId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^episode_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "shotId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^shot_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "positiveFrame": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1296000
+    },
+    "width": { "enum": [1440, 2560] },
+    "height": { "enum": [1440, 2560] },
+    "intermediate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shotId",
+        "inputSha256",
+        "relativePath",
+        "sha256",
+        "bytes",
+        "frameCount",
+        "fps",
+        "width",
+        "height",
+        "videoCodec"
+      ],
+      "properties": {
+        "shotId": { "$ref": "#/$defs/shotId" },
+        "inputSha256": { "$ref": "#/$defs/sha256" },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9][A-Za-z0-9._-]*/renders/intermediates/shot_[A-Za-z0-9][A-Za-z0-9._-]*\\.[a-f0-9]{64}\\.mp4$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967296
+        },
+        "frameCount": { "$ref": "#/$defs/positiveFrame" },
+        "fps": { "const": 30 },
+        "width": { "$ref": "#/$defs/width" },
+        "height": { "$ref": "#/$defs/height" },
+        "videoCodec": { "const": "h264" }
+      }
+    },
+    "audioMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["present", "codec", "sampleRateHz", "channels"],
+      "properties": {
+        "present": { "const": true },
+        "codec": { "const": "aac" },
+        "sampleRateHz": { "const": 48000 },
+        "channels": { "const": 2 }
+      }
+    },
+    "subtitleMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["present", "codec"],
+      "properties": {
+        "present": { "const": true },
+        "codec": { "const": "mov_text" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "relativePath",
+        "sha256",
+        "bytes",
+        "frameCount",
+        "fps",
+        "width",
+        "height",
+        "videoCodec",
+        "audio",
+        "subtitles"
+      ],
+      "properties": {
+        "kind": { "enum": ["preview", "final"] },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9][A-Za-z0-9._-]*/renders/(?:preview|final)\\.mp4$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 68719476736
+        },
+        "frameCount": { "$ref": "#/$defs/positiveFrame" },
+        "fps": { "const": 30 },
+        "width": { "$ref": "#/$defs/width" },
+        "height": { "$ref": "#/$defs/height" },
+        "videoCodec": { "const": "h264" },
+        "audio": { "$ref": "#/$defs/audioMetadata" },
+        "subtitles": { "$ref": "#/$defs/subtitleMetadata" }
+      }
+    }
+  }
+}

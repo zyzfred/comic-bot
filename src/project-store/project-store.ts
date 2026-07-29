@@ -15,7 +15,14 @@ import {
   unlink,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, dirname, extname, join, relative } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+} from "node:path";
 
 import { ProductionProblem } from "../engine/production-engine";
 import type { ProjectRuntimeIdentity } from "../engine/production-engine";
@@ -24,6 +31,15 @@ import {
   readBoundedRegularFileBytes,
   readBoundedRegularFileUtf8,
 } from "../node/bounded-regular-file";
+import {
+  CopyBoundedRegularFileProblem,
+  copyBoundedRegularFile,
+} from "../node/copy-bounded-regular-file";
+import type {
+  RenderIntermediate,
+  RenderOutput,
+  RenderRequest,
+} from "../render/render-adapter";
 import { inspectCandidateImage } from "../images/candidate-image-file";
 import {
   assertStableDirectoryChain,
@@ -139,6 +155,19 @@ import {
   type SelectionManifestDocument,
 } from "../shared/candidate-selection-contract";
 import {
+  FINAL_TIMELINE_SCHEMA_ID,
+  RENDER_CONTRACT_LIMITS,
+  assertValidFinalTimelineDocument,
+  assertValidRenderManifestDocument,
+  buildFinalTimelineDocument,
+  buildRenderManifestDocument,
+  finalTimelineInputSha256,
+  renderShotInputSha256,
+  type FinalTimelineDocument,
+  type RenderManifestDocument,
+  type RenderOutputMetadata,
+} from "../shared/render-contract";
+import {
   readLocalReferenceCandidate,
   maximumLocalReferenceBytes,
 } from "../characters/local-reference-import";
@@ -171,6 +200,9 @@ import {
   type DagImageGenerationInputHashes,
   type DagImageGenerationReconciliationShot,
   type DagImageSelectionReconciliationShot,
+  type DagFinalTimelineInputHashes,
+  type DagVideoRenderCheckpoint,
+  type DagVideoRenderInputHashes,
   type DagPendingInteraction,
   type DagStateDocument,
   type DagStateNode,
@@ -526,7 +558,11 @@ export type ProjectStorageArtifactPurpose =
   | "prompt_manifest"
   | "candidate_image"
   | "candidate_manifest"
-  | "selection_manifest";
+  | "selection_manifest"
+  | "final_timeline"
+  | "render_manifest"
+  | "render_intermediate"
+  | "render_output";
 
 export interface StagedCandidateImageDescriptor {
   stagingToken: string;
@@ -596,6 +632,80 @@ export interface PreparedEpisodeCandidateSelection {
   projectRevision: string;
   candidateManifest: StoredCandidateManifestArtifact;
   selectionManifest: StoredSelectionManifestArtifact | null;
+}
+
+export interface StoredFinalTimelineArtifact {
+  document: FinalTimelineDocument;
+  relativePath: string;
+  sha256: string;
+}
+
+export interface EpisodeRenderWarning {
+  code: "render.manual_padding";
+  manualPaddingFrames: number;
+  blocking: false;
+}
+
+export interface PreparedEpisodeFinalTimeline {
+  projectId: string;
+  sourceId: string;
+  episodeId: string;
+  projectRevision: string;
+  timelineRevision: number;
+  candidateManifestRevision: number;
+  selectionManifestRevision: number;
+  finalTimeline: StoredFinalTimelineArtifact;
+  warning: EpisodeRenderWarning | null;
+}
+
+export interface StagedEpisodeVideoRender {
+  projectId: string;
+  sourceId: string;
+  episodeId: string;
+  projectRevision: string;
+  timelineRevision: number;
+  target: "preview" | "final";
+  finalTimeline: StoredFinalTimelineArtifact;
+  adapterFingerprintSha256: string;
+  renderConfigurationSha256: string;
+  renderManifestRevision: number;
+  retainedRenderOutputs: RenderOutputMetadata[];
+  inputHashes: DagVideoRenderInputHashes;
+  checkpoint: DagVideoRenderCheckpoint;
+  request: RenderRequest;
+  warning: EpisodeRenderWarning | null;
+}
+
+export interface StoredEpisodeRenderOutput {
+  kind: "preview" | "final";
+  relativePath: string;
+  sha256: string;
+  bytes: number;
+  frameCount: number;
+  width: 1_440 | 2_560;
+  height: 1_440 | 2_560;
+  fps: 30;
+}
+
+export interface StoredEpisodeRenderState {
+  projectRevision: string;
+  timelineRevision: number;
+  episodeId: string;
+  status:
+    | "not_started"
+    | "ready"
+    | "running"
+    | "failed"
+    | "cancelled"
+    | "complete";
+  activeTarget: "preview" | "final" | null;
+  retryTarget: "preview" | "final" | null;
+  completedShotCount: number;
+  finalTimeline: StoredFinalTimelineArtifact | null;
+  preview: StoredEpisodeRenderOutput | null;
+  final: StoredEpisodeRenderOutput | null;
+  problem: null | { code: string; retryable: boolean };
+  warning: EpisodeRenderWarning | null;
 }
 
 export interface PreparedEpisodeCandidateGeneration {
@@ -676,6 +786,14 @@ export interface ProjectStoreFileSystemBoundary {
   onCandidateImageStorageWork?(
     observation: Readonly<CandidateImageStorageWorkObservation>,
   ): void;
+  beforeRenderIntermediateStageCopy?(access: {
+    shotId: string;
+    relativePath: string;
+  }): void | Promise<void>;
+  afterRenderIntermediatePublishLink?(access: {
+    shotId: string;
+    relativePath: string;
+  }): void | Promise<void>;
   beforeBundledAgentMigrationWrite?(access: {
     phase: "upgrade" | "rollback";
     relativePath: string;
@@ -885,6 +1003,7 @@ export class ProjectStore {
       await this.reconcileEpisodeStoryboardAuthorities(
         resolveCharacterDesignerRuntime,
       );
+      await this.reconcileEpisodeRenderAuthorities();
       await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
       return this.currentProject;
     } catch (error) {
@@ -3234,6 +3353,1603 @@ export class ProjectStore {
         episode.candidateManifest.revision,
       )
     ).selectionManifest;
+  }
+
+  async compileEpisodeFinalTimeline(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+    expectedCandidateManifestRevision: number;
+    expectedSelectionManifestRevision: number;
+  }): Promise<PreparedEpisodeFinalTimeline> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = assertEpisodeFinalTimelineRequestAuthority(
+      openProject,
+      input,
+    );
+    let storyboardPrepared: PreparedEpisodeStoryboardGeneration;
+    let candidatePrepared: PreparedEpisodeCandidateSelection;
+    try {
+      [storyboardPrepared, candidatePrepared] = await Promise.all([
+        this.prepareEpisodeStoryboardGeneration(
+          episode.id,
+          openProject.revision,
+          episode.timelineRevision,
+        ),
+        this.inspectEpisodeCandidateSelectionAuthority(
+          episode.id,
+          openProject.revision,
+          input.expectedCandidateManifestRevision,
+        ),
+      ]);
+    } catch (error) {
+      throw asEpisodeRenderInputProblem(error);
+    }
+    const storyboard = storyboardPrepared.storyboard;
+    const selectionManifest = candidatePrepared.selectionManifest;
+    const roughMix = episode.bgm?.roughMix;
+    if (
+      storyboard === null ||
+      selectionManifest === null ||
+      roughMix === undefined ||
+      storyboard.sha256 !== episode.storyboard?.sha256 ||
+      storyboardPrepared.timelineSha256 !== episode.timelineSha256 ||
+      storyboardPrepared.roughMixSha256 !== roughMix.sha256 ||
+      candidatePrepared.candidateManifest.sha256 !==
+        episode.candidateManifest?.sha256 ||
+      selectionManifest.sha256 !== episode.selectionManifest?.sha256 ||
+      selectionManifest.document.revision !==
+        input.expectedSelectionManifestRevision
+    ) {
+      throw renderInputsMissingProblem();
+    }
+
+    try {
+      await Promise.all([
+        inspectProjectRenderRegularFile(
+          openProject.packagePath,
+          episode.srtPath,
+          episode.srtSha256,
+          maximumEpisodeSrtBytes,
+        ),
+        inspectProjectRenderRegularFile(
+          openProject.packagePath,
+          roughMix.relativePath,
+          roughMix.sha256,
+          maximumBgmAudioBytes,
+        ),
+      ]);
+    } catch (error) {
+      throw asEpisodeRenderInputProblem(error);
+    }
+
+    const finalTimelineBase = {
+      baseTimeline: {
+        document: storyboardPrepared.timeline,
+        sha256: episode.timelineSha256,
+      },
+      srt: {
+        relativePath: episode.srtPath,
+        sha256: episode.srtSha256,
+      },
+      roughMix: {
+        relativePath: roughMix.relativePath,
+        sha256: roughMix.sha256,
+        durationFrames: roughMix.durationFrames,
+        sampleRateHz: roughMix.sampleRateHz,
+        channels: roughMix.channels,
+      },
+      storyboard: {
+        document: storyboard.document,
+        sha256: storyboard.sha256,
+      },
+      candidateManifest: {
+        document: candidatePrepared.candidateManifest.document,
+        sha256: candidatePrepared.candidateManifest.sha256,
+      },
+      selectionManifest: {
+        document: selectionManifest.document,
+        sha256: selectionManifest.sha256,
+      },
+    } as const;
+    const inputSha256 = await finalTimelineInputSha256({
+      revision: 1,
+      ...finalTimelineBase,
+    });
+    const previous = await this.readCurrentEpisodeFinalTimeline(
+      openProject,
+      episode,
+    );
+    const revision =
+      previous === null
+        ? 1
+        : previous.document.inputSha256 === inputSha256
+          ? previous.document.revision
+          : previous.document.revision + 1;
+    let document: FinalTimelineDocument;
+    try {
+      document = await buildFinalTimelineDocument({
+        revision,
+        ...finalTimelineBase,
+      });
+      for (const shot of document.shots) {
+        const verified = await inspectProjectRenderRegularFile(
+          openProject.packagePath,
+          shot.selectedImage.relativePath,
+          shot.selectedImage.sha256,
+          RENDER_CONTRACT_LIMITS.selectedImageBytes,
+        );
+        if (verified.bytes !== shot.selectedImage.bytes) {
+          throw renderInputsMissingProblem();
+        }
+      }
+    } catch (error) {
+      throw asEpisodeRenderInputProblem(error);
+    }
+    const serialized = serializeBoundedEpisodeAgentDocument(
+      document,
+      maximumFinalTimelineBytes,
+      "render.final_timeline_resource_limit",
+    );
+    const artifactSha256 = sha256(serialized);
+    const relativePath =
+      `episodes/${episode.id}/renders/` +
+      `final-timeline.${artifactSha256}.json`;
+
+    try {
+      await ensureEpisodeRenderDirectories(openProject.packagePath, episode.id);
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        relativePath,
+        serialized,
+        maximumFinalTimelineBytes,
+        "final_timeline",
+        this.fileSystemBoundary,
+      );
+      await this.assertPreparedEpisodeRenderAuthority({
+        projectId: openProject.manifest.id,
+        sourceId: episode.sourceId,
+        episodeId: episode.id,
+        projectRevision: openProject.revision,
+        timelineRevision: episode.timelineRevision,
+        candidateManifestRevision: input.expectedCandidateManifestRevision,
+        selectionManifestRevision: input.expectedSelectionManifestRevision,
+      });
+      const inputHashes: DagFinalTimelineInputHashes = {
+        base_timeline_sha256: episode.timelineSha256,
+        srt_sha256: episode.srtSha256,
+        rough_mix_sha256: roughMix.sha256,
+        storyboard_sha256: storyboard.sha256,
+        candidate_manifest_sha256:
+          candidatePrepared.candidateManifest.sha256,
+        selection_manifest_sha256: selectionManifest.sha256,
+        final_timeline_contract_sha256: sha256Canonical({
+          schemaId: FINAL_TIMELINE_SCHEMA_ID,
+          contract: "project-store-final-timeline/v1",
+        }),
+      };
+      await this.dagStateStore.reconcileEpisodeFinalTimelineNode(
+        openProject.packagePath,
+        openProject.manifest.id,
+        episode.sourceId,
+        episode.id,
+        inputHashes,
+        {
+          name: "final_timeline",
+          artifactId: `artifact_final_timeline_${artifactSha256}`,
+          sha256: artifactSha256,
+        },
+      );
+    } catch (error) {
+      throw asProjectProblem("render.final_timeline_save_failed", error);
+    }
+    const warning = renderWarningFor(document.manualPaddingFrames);
+    return {
+      projectId: openProject.manifest.id,
+      sourceId: episode.sourceId,
+      episodeId: episode.id,
+      projectRevision: openProject.revision,
+      timelineRevision: episode.timelineRevision,
+      candidateManifestRevision: input.expectedCandidateManifestRevision,
+      selectionManifestRevision: input.expectedSelectionManifestRevision,
+      finalTimeline: { document, relativePath, sha256: artifactSha256 },
+      warning,
+    };
+  }
+
+  async stageEpisodeVideoRender(input: {
+    prepared: PreparedEpisodeFinalTimeline;
+    target: "preview" | "final";
+    stagingDirectory: string;
+    adapterFingerprintSha256: string;
+    renderConfigurationSha256: string;
+    signal?: AbortSignal;
+  }): Promise<StagedEpisodeVideoRender> {
+    assertSha256Value(input.adapterFingerprintSha256, "render.adapter_invalid");
+    assertSha256Value(
+      input.renderConfigurationSha256,
+      "render.configuration_invalid",
+    );
+    if (input.target !== "preview" && input.target !== "final") {
+      throw new ProductionProblem(
+        "render.request_invalid",
+        "渲染目标无效。",
+      );
+    }
+    const { openProject, episode } =
+      await this.assertPreparedEpisodeRenderAuthority(input.prepared);
+    await this.assertStoredFinalTimelineAuthority(
+      openProject,
+      episode,
+      input.prepared.finalTimeline,
+    );
+    const relativeToProject = relative(
+      openProject.packagePath,
+      input.stagingDirectory,
+    );
+    if (
+      !isAbsolute(input.stagingDirectory) ||
+      !basename(input.stagingDirectory).startsWith("static-comic-render-") ||
+      relativeToProject.length === 0 ||
+      (!relativeToProject.startsWith("../") &&
+        relativeToProject !== ".." &&
+        !isAbsolute(relativeToProject))
+    ) {
+      throw new ProductionProblem(
+        "render.stage_invalid",
+        "渲染临时空间不可用。",
+      );
+    }
+    let rootMetadata;
+    try {
+      rootMetadata = await lstat(input.stagingDirectory, { bigint: true });
+    } catch (error) {
+      throw new ProductionProblem(
+        "render.stage_invalid",
+        "渲染临时空间不可用。",
+        { cause: error },
+      );
+    }
+    if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory()) {
+      throw new ProductionProblem(
+        "render.stage_invalid",
+        "渲染临时空间不可用。",
+      );
+    }
+    const shotsDirectory = join(input.stagingDirectory, "shots");
+    try {
+      await mkdir(shotsDirectory, { mode: 0o700 });
+    } catch (error) {
+      throw new ProductionProblem(
+        "render.stage_invalid",
+        "渲染临时空间不是空目录。",
+        { cause: error },
+      );
+    }
+    await assertRenderStagingRootIdentity(
+      input.stagingDirectory,
+      rootMetadata.dev,
+      rootMetadata.ino,
+    );
+
+    const finalTimeline = input.prepared.finalTimeline.document;
+    const audioRelativePath = "rough-mix.wav";
+    const subtitleRelativePath = "subtitles.srt";
+    try {
+      await copyBoundedRegularFile({
+        sourcePath: join(
+          openProject.packagePath,
+          finalTimeline.bindings.roughMix.relativePath,
+        ),
+        destinationPath: join(input.stagingDirectory, audioRelativePath),
+        expectedSha256: finalTimeline.bindings.roughMix.sha256,
+        maximumBytes: maximumBgmAudioBytes,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      await copyBoundedRegularFile({
+        sourcePath: join(
+          openProject.packagePath,
+          finalTimeline.bindings.srt.relativePath,
+        ),
+        destinationPath: join(input.stagingDirectory, subtitleRelativePath),
+        expectedSha256: finalTimeline.bindings.srt.sha256,
+        maximumBytes: maximumEpisodeSrtBytes,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      for (const [index, shot] of finalTimeline.shots.entries()) {
+        const extension =
+          shot.selectedImage.mediaType === "image/png" ? "png" : "jpg";
+        const stagedRelativePath =
+          `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`;
+        await copyBoundedRegularFile({
+          sourcePath: join(
+            openProject.packagePath,
+            shot.selectedImage.relativePath,
+          ),
+          destinationPath: join(input.stagingDirectory, stagedRelativePath),
+          expectedSha256: shot.selectedImage.sha256,
+          expectedBytes: shot.selectedImage.bytes,
+          maximumBytes: RENDER_CONTRACT_LIMITS.selectedImageBytes,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+      }
+    } catch (error) {
+      throw asEpisodeRenderInputProblem(error);
+    }
+    await assertRenderStagingRootIdentity(
+      input.stagingDirectory,
+      rootMetadata.dev,
+      rootMetadata.ino,
+    );
+    await this.assertPreparedEpisodeRenderAuthority(input.prepared);
+
+    const shots = await Promise.all(
+      finalTimeline.shots.map(async (shot, index) => {
+        const extension =
+          shot.selectedImage.mediaType === "image/png" ? "png" : "jpg";
+        return {
+          shotId: shot.shotId,
+          inputIdentity: await renderShotInputSha256({
+            shot,
+            fps: finalTimeline.fps,
+            width: finalTimeline.width,
+            height: finalTimeline.height,
+            adapterFingerprintSha256: input.adapterFingerprintSha256,
+            renderConfigurationSha256: input.renderConfigurationSha256,
+          }),
+          startFrame: shot.startFrame,
+          endFrame: shot.endFrame,
+          image: {
+            relativePath:
+              `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`,
+            sha256: shot.selectedImage.sha256,
+            mediaType: shot.selectedImage.mediaType,
+            width: shot.selectedImage.width,
+            height: shot.selectedImage.height,
+          },
+          motion: structuredClone(shot.motion),
+        };
+      }),
+    );
+    const inputHashes: DagVideoRenderInputHashes = {
+      final_timeline_sha256: input.prepared.finalTimeline.sha256,
+      render_configuration_sha256: input.renderConfigurationSha256,
+      render_adapter_sha256: input.adapterFingerprintSha256,
+    };
+    const previousRenderManifest =
+      await this.readCurrentEpisodeRenderManifest(
+        openProject,
+        episode,
+        input.prepared.finalTimeline,
+      );
+    const retainedRenderOutputs =
+      input.target === "final" && previousRenderManifest !== null
+        ? await this.readRetainedEpisodePreviewMetadata(
+            openProject,
+            episode,
+            previousRenderManifest.document,
+            input.adapterFingerprintSha256,
+            input.renderConfigurationSha256,
+          )
+        : [];
+    const reusable = await this.stageReusableEpisodeRenderIntermediates({
+      openProject,
+      episode,
+      finalTimeline: input.prepared.finalTimeline,
+      inputHashes,
+      shots,
+      stagingDirectory: input.stagingDirectory,
+      previousRenderManifest: previousRenderManifest?.document ?? null,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    await assertRenderStagingRootIdentity(
+      input.stagingDirectory,
+      rootMetadata.dev,
+      rootMetadata.ino,
+    );
+    await this.assertStoredFinalTimelineAuthority(
+      openProject,
+      episode,
+      input.prepared.finalTimeline,
+    );
+    const checkpoint: DagVideoRenderCheckpoint = {
+      schemaVersion: 1,
+      baselineProjectRevision: openProject.revision,
+      target: input.target,
+      completedShotIntermediates: reusable.checkpointItems,
+    };
+    return {
+      projectId: openProject.manifest.id,
+      sourceId: episode.sourceId,
+      episodeId: episode.id,
+      projectRevision: openProject.revision,
+      timelineRevision: episode.timelineRevision,
+      target: input.target,
+      finalTimeline: input.prepared.finalTimeline,
+      adapterFingerprintSha256: input.adapterFingerprintSha256,
+      renderConfigurationSha256: input.renderConfigurationSha256,
+      renderManifestRevision:
+        previousRenderManifest === null
+          ? 1
+          : previousRenderManifest.document.revision + 1,
+      retainedRenderOutputs,
+      inputHashes,
+      checkpoint,
+      request: {
+        kind: input.target,
+        stagingDirectory: input.stagingDirectory,
+        outputRelativePath:
+          input.target === "preview" ? "preview.mp4" : "final.mp4",
+        fps: 30,
+        primaryAspectRatio: finalTimeline.primaryAspectRatio,
+        width: finalTimeline.width,
+        height: finalTimeline.height,
+        durationFrames: finalTimeline.durationFrames,
+        audio: {
+          relativePath: audioRelativePath,
+          sha256: finalTimeline.bindings.roughMix.sha256,
+          mediaType: "audio/wav",
+        },
+        subtitles: {
+          relativePath: subtitleRelativePath,
+          sha256: finalTimeline.bindings.srt.sha256,
+        },
+        shots,
+        reusableIntermediates: reusable.artifacts,
+      },
+      warning: input.prepared.warning,
+    };
+  }
+
+  async beginEpisodeVideoRender(
+    staged: StagedEpisodeVideoRender,
+  ): Promise<void> {
+    const { openProject, episode } =
+      await this.assertStagedEpisodeRenderAuthority(staged);
+    await this.dagStateStore.reconcileEpisodeVideoRenderNode(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      staged.inputHashes,
+      [],
+    );
+    await this.dagStateStore.markEpisodeVideoRenderRunning(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      staged.inputHashes,
+      staged.checkpoint,
+    );
+  }
+
+  async persistEpisodeRenderIntermediate(
+    staged: StagedEpisodeVideoRender,
+    artifact: Readonly<RenderIntermediate>,
+  ): Promise<RenderIntermediate> {
+    const { openProject, episode } =
+      await this.assertStagedEpisodeRenderAuthority(staged);
+    const shotIndex = staged.request.shots.findIndex(
+      ({ shotId }) => shotId === artifact.shotId,
+    );
+    const shot = staged.request.shots[shotIndex];
+    const expectedRelativePath =
+      shot === undefined
+        ? ""
+        : renderAdapterIntermediateRelativePath(
+            shotIndex,
+            shot.inputIdentity,
+          );
+    if (
+      artifact.kind !== "shot" ||
+      shot === undefined ||
+      artifact.inputIdentity !== shot.inputIdentity ||
+      artifact.relativePath !== expectedRelativePath ||
+      artifact.mediaType !== "video/mp4" ||
+      artifact.width !== staged.finalTimeline.document.width ||
+      artifact.height !== staged.finalTimeline.document.height ||
+      artifact.fps !== 30 ||
+      artifact.durationFrames !== shot.endFrame - shot.startFrame ||
+      artifact.videoCodec !== "h264" ||
+      !Number.isSafeInteger(artifact.bytes) ||
+      artifact.bytes < 1 ||
+      artifact.bytes > RENDER_CONTRACT_LIMITS.intermediateBytes ||
+      !isRenderSha256(artifact.sha256)
+    ) {
+      throw new ProductionProblem(
+        "render.intermediate_invalid",
+        "渲染中间片段无效，请重试。",
+        { retryable: true },
+      );
+    }
+    const destinationRelativePath =
+      `episodes/${episode.id}/renders/intermediates/` +
+      `${artifact.shotId}.${artifact.inputIdentity}.mp4`;
+    try {
+      await publishContentAddressedRenderFile({
+        packagePath: openProject.packagePath,
+        sourcePath: join(
+          staged.request.stagingDirectory,
+          artifact.relativePath,
+        ),
+        shotId: artifact.shotId,
+        destinationRelativePath,
+        expectedSha256: artifact.sha256,
+        expectedBytes: artifact.bytes,
+        maximumBytes: RENDER_CONTRACT_LIMITS.intermediateBytes,
+        boundary: this.fileSystemBoundary,
+      });
+      await this.assertStagedEpisodeRenderAuthority(staged);
+      const completed = [
+        ...staged.checkpoint.completedShotIntermediates.filter(
+          ({ shotId }) => shotId !== artifact.shotId,
+        ),
+        {
+          shotId: artifact.shotId,
+          artifactId: `artifact_render_intermediate_${artifact.sha256}`,
+          sha256: artifact.sha256,
+        },
+      ].sort((left, right) => compareCodeUnits(left.shotId, right.shotId));
+      const checkpoint: DagVideoRenderCheckpoint = {
+        ...staged.checkpoint,
+        completedShotIntermediates: completed,
+      };
+      if (
+        JSON.stringify(checkpoint) !== JSON.stringify(staged.checkpoint)
+      ) {
+        await this.dagStateStore.updateEpisodeVideoRenderCheckpoint(
+          openProject.packagePath,
+          openProject.manifest.id,
+          episode.sourceId,
+          episode.id,
+          staged.inputHashes,
+          checkpoint,
+        );
+        staged.checkpoint = checkpoint;
+      }
+    } catch (error) {
+      if (error instanceof ProductionProblem) throw error;
+      throw new ProductionProblem(
+        "render.intermediate_save_failed",
+        "渲染中间片段无法保存，请重试。",
+        { cause: error, retryable: true },
+      );
+    }
+    return { ...artifact };
+  }
+
+  async publishEpisodeVideoRender(input: {
+    staged: StagedEpisodeVideoRender;
+    output: Readonly<RenderOutput>;
+  }): Promise<StoredEpisodeRenderState> {
+    const { staged, output } = input;
+    const { openProject, episode } =
+      await this.assertStagedEpisodeRenderAuthority(staged);
+    assertEpisodeRenderOutput(staged, output);
+    for (const intermediate of output.intermediates) {
+      await this.persistEpisodeRenderIntermediate(staged, intermediate);
+    }
+    if (
+      staged.checkpoint.completedShotIntermediates.length !==
+      staged.finalTimeline.document.shots.length
+    ) {
+      throw new ProductionProblem(
+        "render.intermediate_invalid",
+        "渲染中间片段不完整，请重试。",
+        { retryable: true },
+      );
+    }
+    const currentRenderManifest =
+      staged.target === "final" && staged.retainedRenderOutputs.length > 0
+        ? await this.readCurrentEpisodeRenderManifest(
+            openProject,
+            episode,
+            staged.finalTimeline,
+          )
+        : null;
+    const retainedRenderOutputs =
+      currentRenderManifest === null
+        ? []
+        : await this.readRetainedEpisodePreviewMetadata(
+            openProject,
+            episode,
+            currentRenderManifest.document,
+            staged.adapterFingerprintSha256,
+            staged.renderConfigurationSha256,
+          );
+    const manifest = await buildRenderManifestDocument({
+      revision: staged.renderManifestRevision,
+      finalTimeline: staged.finalTimeline,
+      adapterFingerprintSha256: staged.adapterFingerprintSha256,
+      renderConfigurationSha256: staged.renderConfigurationSha256,
+      intermediates: output.intermediates.map((intermediate) => ({
+        shotId: intermediate.shotId,
+        sha256: intermediate.sha256,
+        bytes: intermediate.bytes,
+        frameCount: intermediate.durationFrames,
+        fps: intermediate.fps,
+        width: intermediate.width as 1_440 | 2_560,
+        height: intermediate.height as 1_440 | 2_560,
+        videoCodec: intermediate.videoCodec,
+      })),
+      outputs: [
+        ...retainedRenderOutputs,
+        renderOutputMetadata(output),
+      ],
+    });
+    const serializedManifest = serializeBoundedEpisodeAgentDocument(
+      manifest,
+      maximumRenderManifestBytes,
+      "render.manifest_resource_limit",
+    );
+    const manifestSha256 = sha256(serializedManifest);
+    const manifestRelativePath =
+      `episodes/${episode.id}/renders/` +
+      `render-manifest.${manifestSha256}.json`;
+    const outputRelativePath =
+      `episodes/${episode.id}/renders/${staged.target}.mp4`;
+    const outputs: DagArtifactOutput[] = [
+      ...retainedRenderOutputs.map(
+        (retained): DagArtifactOutput => ({
+          name:
+            retained.kind === "preview" ? "preview_mp4" : "final_mp4",
+          artifactId: `artifact_${retained.kind}_mp4_${retained.sha256}`,
+          sha256: retained.sha256,
+        }),
+      ),
+      {
+        name: staged.target === "preview" ? "preview_mp4" : "final_mp4",
+        artifactId: `artifact_${staged.target}_mp4_${output.sha256}`,
+        sha256: output.sha256,
+      },
+      {
+        name: "render_manifest",
+        artifactId: `artifact_render_manifest_${manifestSha256}`,
+        sha256: manifestSha256,
+      },
+    ];
+    try {
+      await createOrVerifyProjectStorageFile(
+        openProject.packagePath,
+        manifestRelativePath,
+        serializedManifest,
+        maximumRenderManifestBytes,
+        "render_manifest",
+        this.fileSystemBoundary,
+      );
+      await atomicPublishRenderOutput({
+        packagePath: openProject.packagePath,
+        sourcePath: join(
+          staged.request.stagingDirectory,
+          staged.request.outputRelativePath,
+        ),
+        destinationRelativePath: outputRelativePath,
+        expectedSha256: output.sha256,
+        expectedBytes: output.bytes,
+        maximumBytes: RENDER_CONTRACT_LIMITS.outputBytes,
+        onPublished: async () => {
+          await this.assertStagedEpisodeRenderAuthority(staged);
+          if (staged.target === "preview") {
+            await this.dagStateStore.markEpisodeVideoPreviewReady(
+              openProject.packagePath,
+              openProject.manifest.id,
+              episode.sourceId,
+              episode.id,
+              staged.inputHashes,
+              outputs,
+            );
+          } else {
+            await this.dagStateStore.markEpisodeVideoRenderSucceeded(
+              openProject.packagePath,
+              openProject.manifest.id,
+              episode.sourceId,
+              episode.id,
+              staged.inputHashes,
+              outputs,
+            );
+          }
+        },
+      });
+    } catch (error) {
+      if (error instanceof ProductionProblem) throw error;
+      throw asProjectProblem("render.output_save_failed", error);
+    }
+    return this.inspectEpisodeRender(episode.id);
+  }
+
+  async failEpisodeVideoRender(
+    staged: StagedEpisodeVideoRender,
+    problem: { code: string; retryable: boolean },
+  ): Promise<void> {
+    const { openProject, episode } =
+      await this.inspectStagedEpisodeRenderTerminalContext(staged);
+    await this.dagStateStore.markEpisodeVideoRenderFailed(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      staged.inputHashes,
+      {
+        code: /^render\.[a-z0-9_.-]{1,120}$/u.test(problem.code)
+          ? problem.code
+          : "render.failed",
+        messageKey: "render.failed",
+        severity: "error",
+        retryable: problem.retryable,
+      },
+    );
+  }
+
+  async cancelEpisodeVideoRender(
+    staged: StagedEpisodeVideoRender,
+  ): Promise<void> {
+    const { openProject, episode } =
+      await this.inspectStagedEpisodeRenderTerminalContext(staged);
+    await this.dagStateStore.markEpisodeVideoRenderCancelled(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      staged.inputHashes,
+      {
+        code: "render.cancelled",
+        messageKey: "render.cancelled",
+        severity: "error",
+        retryable: true,
+      },
+    );
+  }
+
+  async inspectEpisodeRender(
+    episodeId: string,
+  ): Promise<StoredEpisodeRenderState> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const dag = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const finalTimeline = await this.readCurrentEpisodeFinalTimeline(
+      openProject,
+      episode,
+      dag,
+    );
+    const renderNode = dag.nodes.find(
+      ({ type, scope }) =>
+        type === "video.render" && scope.episodeId === episode.id,
+    );
+    const manifest =
+      finalTimeline === null
+        ? null
+        : await this.readCurrentEpisodeRenderManifest(
+            openProject,
+            episode,
+            finalTimeline,
+            dag,
+          );
+    const outputs = await inspectStoredEpisodeRenderOutputs(
+      openProject.packagePath,
+      episode.id,
+      renderNode,
+      manifest?.document ?? null,
+    );
+    return {
+      projectRevision: openProject.revision,
+      timelineRevision: episode.timelineRevision,
+      episodeId: episode.id,
+      status:
+        renderNode === undefined || renderNode.status === "pending"
+          ? finalTimeline === null
+            ? "not_started"
+            : "ready"
+          : renderNode.status === "succeeded"
+            ? "complete"
+            : renderNode.status === "stale" ||
+                renderNode.status === "waiting_for_user" ||
+                renderNode.status === "skipped"
+              ? "ready"
+              : renderNode.status,
+      activeTarget:
+        renderNode?.status !== "running" || renderNode.checkpoint === undefined
+          ? null
+          : (renderNode.checkpoint as DagVideoRenderCheckpoint).target,
+      retryTarget:
+        (renderNode?.status !== "failed" &&
+          renderNode?.status !== "cancelled") ||
+        renderNode.checkpoint === undefined
+          ? null
+          : (renderNode.checkpoint as DagVideoRenderCheckpoint).target,
+      completedShotCount:
+        renderNode?.checkpoint === undefined
+          ? 0
+          : (renderNode.checkpoint as DagVideoRenderCheckpoint)
+              .completedShotIntermediates.length,
+      finalTimeline,
+      preview: outputs.preview,
+      final: outputs.final,
+      problem:
+        renderNode?.problem === undefined
+          ? null
+          : {
+              code: renderNode.problem.code,
+              retryable: renderNode.problem.retryable,
+            },
+      warning: renderWarningFor(episode.manualPaddingFrames),
+    };
+  }
+
+  async inspectEpisodeRenderMedia(
+    episodeId: string,
+    kind: "preview" | "final",
+  ): Promise<{
+    episodeId: string;
+    kind: "preview" | "final";
+    projectRevision: string;
+    timelineRevision: number;
+    renderManifestRevision: number;
+    relativePath: string;
+    sha256: string;
+    bytes: number;
+  }> {
+    if (kind !== "preview" && kind !== "final") {
+      throw new ProductionProblem(
+        "render.media_not_found",
+        "成片媒体不存在。",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(openProject.manifest, episodeId);
+    const dag = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const renderNode = dag.nodes.find(
+      ({ type, scope }) =>
+        type === "video.render" && scope.episodeId === episode.id,
+    );
+    const namedOutput = renderNode?.outputs.find(
+      ({ name }) => name === (kind === "preview" ? "preview_mp4" : "final_mp4"),
+    );
+    const finalTimeline = await this.readCurrentEpisodeFinalTimeline(
+      openProject,
+      episode,
+      dag,
+    );
+    if (namedOutput === undefined || finalTimeline === null) {
+      throw new ProductionProblem(
+        "render.media_not_found",
+        kind === "preview"
+          ? "预览尚未生成。"
+          : "成片尚未生成。",
+      );
+    }
+    const manifest = await this.readCurrentEpisodeRenderManifest(
+      openProject,
+      episode,
+      finalTimeline,
+      dag,
+    );
+    const output = manifest?.document.outputs.find(
+      (candidate) => candidate.kind === kind,
+    );
+    if (manifest === null || output === undefined) {
+      throw new ProductionProblem(
+        "render.media_invalid",
+        "成片媒体权威无法验证。请重新渲染。",
+        { retryable: true },
+      );
+    }
+    const expectedRelativePath =
+      `episodes/${episode.id}/renders/${kind}.mp4`;
+    try {
+      if (
+        output.relativePath !== expectedRelativePath ||
+        output.sha256 !== namedOutput.sha256
+      ) {
+        throw new Error("render output authority mismatch");
+      }
+      const verified = await inspectProjectRenderRegularFile(
+        openProject.packagePath,
+        expectedRelativePath,
+        output.sha256,
+        RENDER_CONTRACT_LIMITS.outputBytes,
+      );
+      if (verified.bytes !== output.bytes) {
+        throw new Error("render output size mismatch");
+      }
+      const current = await this.inspectVerifiedProject();
+      if (current.revision !== openProject.revision) {
+        throw new ProductionProblem(
+          "project.revision_stale",
+          "项目已更新。请重试。",
+          { retryable: true },
+        );
+      }
+      return {
+        episodeId: episode.id,
+        kind,
+        projectRevision: openProject.revision,
+        timelineRevision: episode.timelineRevision,
+        renderManifestRevision: manifest.document.revision,
+        relativePath: output.relativePath,
+        sha256: output.sha256,
+        bytes: output.bytes,
+      };
+    } catch (error) {
+      if (error instanceof ProductionProblem) throw error;
+      throw new ProductionProblem(
+        "render.media_invalid",
+        "成片媒体已损坏或发生变化。请重新渲染。",
+        { cause: error, retryable: true },
+      );
+    }
+  }
+
+  private async assertPreparedEpisodeRenderAuthority(
+    prepared: Pick<
+      PreparedEpisodeFinalTimeline,
+      | "projectId"
+      | "sourceId"
+      | "episodeId"
+      | "projectRevision"
+      | "timelineRevision"
+      | "candidateManifestRevision"
+      | "selectionManifestRevision"
+    >,
+  ): Promise<{
+    openProject: OpenProject;
+    episode: ProjectManifest["episodes"][number];
+  }> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      prepared.episodeId,
+    );
+    if (
+      openProject.manifest.id !== prepared.projectId ||
+      openProject.revision !== prepared.projectRevision ||
+      episode.sourceId !== prepared.sourceId ||
+      episode.timelineRevision !== prepared.timelineRevision ||
+      episode.candidateManifest?.revision !==
+        prepared.candidateManifestRevision ||
+      episode.selectionManifest?.revision !==
+        prepared.selectionManifestRevision
+    ) {
+      throw new ProductionProblem(
+        "render.inputs_changed",
+        "时间线或选图已更新。请重新打开“成片”后再试。",
+        { retryable: true },
+      );
+    }
+    return { openProject, episode };
+  }
+
+  private async assertStagedEpisodeRenderAuthority(
+    staged: StagedEpisodeVideoRender,
+  ): Promise<{
+    openProject: OpenProject;
+    episode: ProjectManifest["episodes"][number];
+  }> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      staged.episodeId,
+    );
+    const timeline = staged.finalTimeline.document;
+    if (
+      openProject.manifest.id !== staged.projectId ||
+      openProject.revision !== staged.projectRevision ||
+      episode.sourceId !== staged.sourceId ||
+      episode.timelineRevision !== staged.timelineRevision ||
+      episode.timelineSha256 !== timeline.bindings.baseTimeline.sha256 ||
+      episode.srtSha256 !== timeline.bindings.srt.sha256 ||
+      episode.bgm?.roughMix?.sha256 !== timeline.bindings.roughMix.sha256 ||
+      episode.storyboard?.sha256 !== timeline.bindings.storyboard.sha256 ||
+      episode.candidateManifest?.sha256 !==
+        timeline.bindings.candidateManifest.sha256 ||
+      episode.selectionManifest?.sha256 !==
+        timeline.bindings.selectionManifest.sha256 ||
+      staged.inputHashes.final_timeline_sha256 !== staged.finalTimeline.sha256 ||
+      staged.inputHashes.render_configuration_sha256 !==
+        staged.renderConfigurationSha256 ||
+      staged.inputHashes.render_adapter_sha256 !==
+        staged.adapterFingerprintSha256
+    ) {
+      throw new ProductionProblem(
+        "render.inputs_changed",
+        "渲染输入已更新。请重新打开“成片”后再试。",
+        { retryable: true },
+      );
+    }
+    await this.assertStoredFinalTimelineAuthority(
+      openProject,
+      episode,
+      staged.finalTimeline,
+    );
+    return { openProject, episode };
+  }
+
+  /**
+   * A terminal transition is conditional on the current DAG run, not on the
+   * Project-wide revision that existed when rendering began. Unrelated Project
+   * edits must not strand that run as `running`; the DAG mutation still checks
+   * the exact Final Timeline and render-input hashes atomically.
+   */
+  private async inspectStagedEpisodeRenderTerminalContext(
+    staged: Pick<
+      StagedEpisodeVideoRender,
+      "episodeId" | "projectId" | "sourceId"
+    >,
+  ): Promise<{
+    openProject: OpenProject;
+    episode: ProjectManifest["episodes"][number];
+  }> {
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      staged.episodeId,
+    );
+    if (
+      openProject.manifest.id !== staged.projectId ||
+      episode.sourceId !== staged.sourceId
+    ) {
+      throw new ProductionProblem(
+        "render.inputs_changed",
+        "渲染输入已更新。请重新打开“成片”后再试。",
+        { retryable: true },
+      );
+    }
+    return { openProject, episode };
+  }
+
+  private async assertStoredFinalTimelineAuthority(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    artifact: Readonly<StoredFinalTimelineArtifact>,
+  ): Promise<void> {
+    const expectedPath =
+      `episodes/${episode.id}/renders/` +
+      `final-timeline.${artifact.sha256}.json`;
+    if (artifact.relativePath !== expectedPath) {
+      throw renderInputsMissingProblem();
+    }
+    let serialized: string | null;
+    let stored: FinalTimelineDocument;
+    try {
+      serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        artifact.relativePath,
+        maximumFinalTimelineBytes,
+        artifact.sha256,
+        "final_timeline",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) throw renderInputsMissingProblem();
+      stored = await assertValidFinalTimelineDocument(JSON.parse(serialized));
+    } catch (error) {
+      throw asEpisodeRenderInputProblem(error);
+    }
+    if (
+      JSON.stringify(stored) !== JSON.stringify(artifact.document) ||
+      stored.projectId !== openProject.manifest.id ||
+      stored.sourceId !== episode.sourceId ||
+      stored.episodeId !== episode.id ||
+      stored.bindings.baseTimeline.sha256 !== episode.timelineSha256 ||
+      stored.bindings.srt.sha256 !== episode.srtSha256 ||
+      stored.bindings.roughMix.sha256 !== episode.bgm?.roughMix?.sha256 ||
+      stored.bindings.storyboard.sha256 !== episode.storyboard?.sha256 ||
+      stored.bindings.candidateManifest.sha256 !==
+        episode.candidateManifest?.sha256 ||
+      stored.bindings.selectionManifest.sha256 !==
+        episode.selectionManifest?.sha256
+    ) {
+      throw renderInputsMissingProblem();
+    }
+    const dag = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const node = dag.nodes.find(
+      ({ type, scope }) =>
+        type === "timeline.compile_final" && scope.episodeId === episode.id,
+    );
+    if (
+      node?.status !== "succeeded" ||
+      !node.outputs.some(
+        ({ name, sha256: outputSha256 }) =>
+          name === "final_timeline" && outputSha256 === artifact.sha256,
+      )
+    ) {
+      throw new ProductionProblem(
+        "render.inputs_changed",
+        "最终时间线已更新。请重试。",
+        { retryable: true },
+      );
+    }
+  }
+
+  private async readCurrentEpisodeFinalTimeline(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    inspectedDag?: DagStateDocument,
+  ): Promise<StoredFinalTimelineArtifact | null> {
+    try {
+      const dag =
+        inspectedDag ??
+        (await this.dagStateStore.inspect(
+          openProject.packagePath,
+          openProject.manifest.id,
+        ));
+      const node = dag.nodes.find(
+        ({ type, scope }) =>
+          type === "timeline.compile_final" && scope.episodeId === episode.id,
+      );
+      const output =
+        node?.status === "succeeded"
+          ? node.outputs.find(({ name }) => name === "final_timeline")
+          : undefined;
+      if (output === undefined) return null;
+      const relativePath =
+        `episodes/${episode.id}/renders/final-timeline.${output.sha256}.json`;
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        relativePath,
+        maximumFinalTimelineBytes,
+        output.sha256,
+        "final_timeline",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) return null;
+      const parsed = await assertValidFinalTimelineDocument(
+        JSON.parse(serialized),
+      );
+      const [storyboardPrepared, candidatePrepared] = await Promise.all([
+        this.prepareEpisodeStoryboardGeneration(
+          episode.id,
+          openProject.revision,
+          episode.timelineRevision,
+        ),
+        this.inspectEpisodeCandidateSelectionAuthority(
+          episode.id,
+          openProject.revision,
+          episode.candidateManifest?.revision ?? -1,
+        ),
+      ]);
+      const storyboard = storyboardPrepared.storyboard;
+      const selectionManifest = candidatePrepared.selectionManifest;
+      const roughMix = episode.bgm?.roughMix;
+      if (
+        storyboard === null ||
+        selectionManifest === null ||
+        roughMix === undefined ||
+        storyboard.sha256 !== episode.storyboard?.sha256 ||
+        storyboardPrepared.timelineSha256 !== episode.timelineSha256 ||
+        storyboardPrepared.roughMixSha256 !== roughMix.sha256 ||
+        candidatePrepared.candidateManifest.sha256 !==
+          episode.candidateManifest?.sha256 ||
+        selectionManifest.sha256 !== episode.selectionManifest?.sha256
+      ) {
+        return null;
+      }
+      const document = await assertValidFinalTimelineDocument(parsed, {
+        revision: parsed.revision,
+        baseTimeline: {
+          document: storyboardPrepared.timeline,
+          sha256: episode.timelineSha256,
+        },
+        srt: {
+          relativePath: episode.srtPath,
+          sha256: episode.srtSha256,
+        },
+        roughMix: {
+          relativePath: roughMix.relativePath,
+          sha256: roughMix.sha256,
+          durationFrames: roughMix.durationFrames,
+          sampleRateHz: roughMix.sampleRateHz,
+          channels: roughMix.channels,
+        },
+        storyboard: {
+          document: storyboard.document,
+          sha256: storyboard.sha256,
+        },
+        candidateManifest: {
+          document: candidatePrepared.candidateManifest.document,
+          sha256: candidatePrepared.candidateManifest.sha256,
+        },
+        selectionManifest: {
+          document: selectionManifest.document,
+          sha256: selectionManifest.sha256,
+        },
+      });
+      if (
+        document.projectId !== openProject.manifest.id ||
+        document.sourceId !== episode.sourceId ||
+        document.episodeId !== episode.id ||
+        document.bindings.baseTimeline.sha256 !== episode.timelineSha256 ||
+        document.bindings.srt.sha256 !== episode.srtSha256 ||
+        document.bindings.roughMix.sha256 !== episode.bgm?.roughMix?.sha256 ||
+        document.bindings.storyboard.sha256 !== episode.storyboard?.sha256 ||
+        document.bindings.candidateManifest.sha256 !==
+          episode.candidateManifest?.sha256 ||
+        document.bindings.selectionManifest.sha256 !==
+          episode.selectionManifest?.sha256
+      ) {
+        return null;
+      }
+      return { document, relativePath, sha256: output.sha256 };
+    } catch {
+      return null;
+    }
+  }
+
+  private async stageReusableEpisodeRenderIntermediates(input: {
+    openProject: OpenProject;
+    episode: ProjectManifest["episodes"][number];
+    finalTimeline: StoredFinalTimelineArtifact;
+    inputHashes: DagVideoRenderInputHashes;
+    shots: RenderRequest["shots"];
+    stagingDirectory: string;
+    previousRenderManifest: RenderManifestDocument | null;
+    signal?: AbortSignal;
+  }): Promise<{
+    artifacts: RenderIntermediate[];
+    checkpointItems: DagVideoRenderCheckpoint["completedShotIntermediates"];
+  }> {
+    const dag = await this.dagStateStore.inspect(
+      input.openProject.packagePath,
+      input.openProject.manifest.id,
+    );
+    const renderNode = dag.nodes.find(
+      ({ type, scope }) =>
+        type === "video.render" && scope.episodeId === input.episode.id,
+    );
+    const nodeInputMatches =
+      renderNode?.inputHashes.final_timeline_sha256 ===
+        input.inputHashes.final_timeline_sha256 &&
+      renderNode.inputHashes.render_configuration_sha256 ===
+        input.inputHashes.render_configuration_sha256 &&
+      renderNode.inputHashes.render_adapter_sha256 ===
+        input.inputHashes.render_adapter_sha256;
+    const priorCheckpoint =
+      nodeInputMatches && renderNode?.checkpoint !== undefined
+        ? (renderNode.checkpoint as DagVideoRenderCheckpoint)
+        : null;
+    const checkpointByShotId = new Map(
+      (priorCheckpoint?.completedShotIntermediates ?? []).map((item) => [
+        item.shotId,
+        item,
+      ]),
+    );
+    const manifestByShotId = new Map(
+      (input.previousRenderManifest?.finalTimelineSha256 ===
+        input.finalTimeline.sha256 &&
+      input.previousRenderManifest.adapter.fingerprintSha256 ===
+        input.inputHashes.render_adapter_sha256 &&
+      input.previousRenderManifest.adapter.configurationSha256 ===
+        input.inputHashes.render_configuration_sha256
+        ? input.previousRenderManifest.intermediates
+        : []
+      ).map((item) => [item.shotId, item]),
+    );
+    if (checkpointByShotId.size === 0 && manifestByShotId.size === 0) {
+      return { artifacts: [], checkpointItems: [] };
+    }
+
+    const reusableDirectory = join(
+      input.stagingDirectory,
+      "render-intermediates",
+    );
+    try {
+      await mkdir(reusableDirectory, { mode: 0o700 });
+    } catch (error) {
+      throw new ProductionProblem(
+        "render.stage_invalid",
+        "渲染临时空间不是空目录。",
+        { cause: error },
+      );
+    }
+    const artifacts: RenderIntermediate[] = [];
+    const checkpointItems: DagVideoRenderCheckpoint["completedShotIntermediates"] =
+      [];
+    for (const [index, shot] of input.shots.entries()) {
+      const manifestItem = manifestByShotId.get(shot.shotId);
+      const checkpointItem = checkpointByShotId.get(shot.shotId);
+      if (
+        manifestItem !== undefined &&
+        manifestItem.inputSha256 !== shot.inputIdentity
+      ) {
+        continue;
+      }
+      const sha256 = manifestItem?.sha256 ?? checkpointItem?.sha256;
+      if (sha256 === undefined || !isRenderSha256(sha256)) continue;
+      const packageRelativePath =
+        `episodes/${input.episode.id}/renders/intermediates/` +
+        `${shot.shotId}.${shot.inputIdentity}.mp4`;
+      if (
+        manifestItem !== undefined &&
+        manifestItem.relativePath !== packageRelativePath
+      ) {
+        continue;
+      }
+      const stagingRelativePath = renderAdapterIntermediateRelativePath(
+        index,
+        shot.inputIdentity,
+      );
+      try {
+        await this.fileSystemBoundary.beforeRenderIntermediateStageCopy?.({
+          shotId: shot.shotId,
+          relativePath: packageRelativePath,
+        });
+        input.signal?.throwIfAborted();
+        const copied = await copyBoundedRegularFile({
+          sourcePath: join(input.openProject.packagePath, packageRelativePath),
+          destinationPath: join(
+            input.stagingDirectory,
+            stagingRelativePath,
+          ),
+          expectedSha256: sha256,
+          ...(manifestItem === undefined
+            ? {}
+            : { expectedBytes: manifestItem.bytes }),
+          maximumBytes: RENDER_CONTRACT_LIMITS.intermediateBytes,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+        const artifact: RenderIntermediate = {
+          kind: "shot",
+          shotId: shot.shotId,
+          inputIdentity: shot.inputIdentity,
+          relativePath: stagingRelativePath,
+          mediaType: "video/mp4",
+          bytes: copied.byteLength,
+          sha256,
+          width: input.finalTimeline.document.width,
+          height: input.finalTimeline.document.height,
+          fps: 30,
+          durationFrames: shot.endFrame - shot.startFrame,
+          videoCodec: "h264",
+        };
+        artifacts.push(artifact);
+        checkpointItems.push({
+          shotId: shot.shotId,
+          artifactId:
+            checkpointItem?.artifactId ??
+            `artifact_render_intermediate_${sha256}`,
+          sha256,
+        });
+      } catch (error) {
+        if (
+          input.signal?.aborted === true ||
+          (error instanceof CopyBoundedRegularFileProblem &&
+            error.code === "copy_bounded.aborted")
+        ) {
+          throw error;
+        }
+        // A stale or damaged cache entry is ignored; the adapter regenerates it.
+      }
+    }
+    checkpointItems.sort((left, right) =>
+      compareCodeUnits(left.shotId, right.shotId),
+    );
+    return { artifacts, checkpointItems };
+  }
+
+  private async readCurrentEpisodeRenderManifest(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    finalTimeline: Readonly<StoredFinalTimelineArtifact>,
+    inspectedDag?: DagStateDocument,
+  ): Promise<{
+    document: RenderManifestDocument;
+    relativePath: string;
+    sha256: string;
+  } | null> {
+    try {
+      const dag =
+        inspectedDag ??
+        (await this.dagStateStore.inspect(
+          openProject.packagePath,
+          openProject.manifest.id,
+        ));
+      const node = dag.nodes.find(
+        ({ type, scope }) =>
+          type === "video.render" && scope.episodeId === episode.id,
+      );
+      const output = node?.outputs.find(
+        ({ name }) => name === "render_manifest",
+      );
+      if (output === undefined) return null;
+      const relativePath =
+        `episodes/${episode.id}/renders/render-manifest.${output.sha256}.json`;
+      const serialized = await readProjectStorageContentAddressedUtf8(
+        openProject.packagePath,
+        relativePath,
+        maximumRenderManifestBytes,
+        output.sha256,
+        "render_manifest",
+        this.fileSystemBoundary,
+      );
+      if (serialized === null) return null;
+      const parsed = await assertValidRenderManifestDocument(
+        JSON.parse(serialized),
+      );
+      const adapterFingerprintSha256 =
+        node?.inputHashes.render_adapter_sha256;
+      const renderConfigurationSha256 =
+        node?.inputHashes.render_configuration_sha256;
+      if (
+        node?.inputHashes.final_timeline_sha256 !== finalTimeline.sha256 ||
+        !isRenderSha256(adapterFingerprintSha256) ||
+        !isRenderSha256(renderConfigurationSha256)
+      ) {
+        return null;
+      }
+      const document = await assertValidRenderManifestDocument(parsed, {
+        revision: parsed.revision,
+        finalTimeline,
+        adapterFingerprintSha256,
+        renderConfigurationSha256,
+        intermediates: parsed.intermediates.map(
+          ({
+            inputSha256: _inputSha256,
+            relativePath: _relativePath,
+            ...metadata
+          }) => metadata,
+        ),
+        outputs: parsed.outputs.map(
+          ({ relativePath: _relativePath, ...metadata }) => metadata,
+        ),
+      });
+      if (
+        document.projectId !== openProject.manifest.id ||
+        document.sourceId !== episode.sourceId ||
+        document.episodeId !== episode.id ||
+        document.finalTimelineSha256 !== finalTimeline.sha256
+      ) {
+        return null;
+      }
+      return { document, relativePath, sha256: output.sha256 };
+    } catch {
+      return null;
+    }
+  }
+
+  private async readRetainedEpisodePreviewMetadata(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    manifest: RenderManifestDocument,
+    adapterFingerprintSha256: string,
+    renderConfigurationSha256: string,
+  ): Promise<RenderOutputMetadata[]> {
+    if (
+      manifest.adapter.fingerprintSha256 !== adapterFingerprintSha256 ||
+      manifest.adapter.configurationSha256 !== renderConfigurationSha256
+    ) {
+      return [];
+    }
+    const preview = manifest.outputs.find(({ kind }) => kind === "preview");
+    if (preview === undefined) return [];
+    try {
+      const dag = await this.dagStateStore.inspect(
+        openProject.packagePath,
+        openProject.manifest.id,
+      );
+      const renderNode = dag.nodes.find(
+        ({ type, scope }) =>
+          type === "video.render" && scope.episodeId === episode.id,
+      );
+      if (
+        !renderNode?.outputs.some(
+          ({ name, sha256: outputSha256 }) =>
+            name === "preview_mp4" && outputSha256 === preview.sha256,
+        )
+      ) {
+        return [];
+      }
+      const verified = await inspectProjectRenderRegularFile(
+        openProject.packagePath,
+        preview.relativePath,
+        preview.sha256,
+        RENDER_CONTRACT_LIMITS.outputBytes,
+      );
+      return verified.bytes === preview.bytes
+        ? [renderManifestOutputMetadata(preview)]
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async reconcileEpisodeRenderAuthorities(): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    for (const episode of openProject.manifest.episodes) {
+      let dag = await this.dagStateStore.inspect(
+        openProject.packagePath,
+        openProject.manifest.id,
+      );
+      const finalNode = dag.nodes.find(
+        ({ type, scope }) =>
+          type === "timeline.compile_final" && scope.episodeId === episode.id,
+      );
+      if (finalNode === undefined) continue;
+      const finalTimeline = await this.readCurrentEpisodeFinalTimeline(
+        openProject,
+        episode,
+        dag,
+      );
+      if (finalNode.status === "succeeded" && finalTimeline === null) {
+        try {
+          await this.dagStateStore.reconcileEpisodeFinalTimelineNode(
+            openProject.packagePath,
+            openProject.manifest.id,
+            episode.sourceId,
+            episode.id,
+            finalNode.inputHashes as DagFinalTimelineInputHashes,
+            null,
+          );
+        } catch {
+          // Damaged derived render state stays unavailable without blocking open.
+        }
+        continue;
+      }
+      if (finalTimeline === null) continue;
+      dag = await this.dagStateStore.inspect(
+        openProject.packagePath,
+        openProject.manifest.id,
+      );
+      const renderNode = dag.nodes.find(
+        ({ type, scope }) =>
+          type === "video.render" && scope.episodeId === episode.id,
+      );
+      if (renderNode === undefined) continue;
+      const inputHashes = renderNode.inputHashes as DagVideoRenderInputHashes;
+      if (renderNode.status === "running") {
+        try {
+          await this.dagStateStore.markEpisodeVideoRenderCancelled(
+            openProject.packagePath,
+            openProject.manifest.id,
+            episode.sourceId,
+            episode.id,
+            inputHashes,
+            {
+              code: "render.interrupted",
+              messageKey: "render.cancelled",
+              severity: "error",
+              retryable: true,
+            },
+          );
+        } catch {
+          // The next explicit retry still revalidates every persisted input.
+        }
+        continue;
+      }
+      if (renderNode.status !== "succeeded") continue;
+      const manifest = await this.readCurrentEpisodeRenderManifest(
+        openProject,
+        episode,
+        finalTimeline,
+        dag,
+      );
+      const outputs = await inspectStoredEpisodeRenderOutputs(
+        openProject.packagePath,
+        episode.id,
+        renderNode,
+        manifest?.document ?? null,
+      );
+      if (manifest !== null && outputs.final !== null) continue;
+      try {
+        await this.dagStateStore.reconcileEpisodeVideoRenderNode(
+          openProject.packagePath,
+          openProject.manifest.id,
+          episode.sourceId,
+          episode.id,
+          inputHashes,
+          [],
+        );
+      } catch {
+        // Invalid derived media is withheld even if reconciliation cannot write.
+      }
+    }
   }
 
   private async readEpisodeCandidateManifestForSelectionAuthority(
@@ -10503,8 +12219,48 @@ function productionStageStates(
     "stage.rhythm": rhythmStageState(state),
     "stage.storyboard": storyboardStageState(state),
     "stage.images": imageGenerationStageState(state),
-    "stage.final": "notStarted",
+    "stage.final": finalStageState(state),
   };
+}
+
+function finalStageState(state: DagStateDocument): ProductionStageState {
+  const episodeIds = [
+    ...new Set(
+      state.nodes
+        .filter(
+          ({ type, scope }) =>
+            type === "images.select_default" &&
+            scope.episodeId !== undefined,
+        )
+        .map(({ scope }) => scope.episodeId!),
+    ),
+  ];
+  return aggregateStageStates(
+    episodeIds.map((episodeId): ProductionStageState => {
+      const selections = state.nodes.filter(
+        ({ type, scope }) =>
+          type === "images.select_default" &&
+          scope.episodeId === episodeId,
+      );
+      if (!selections.every(({ status }) => status === "succeeded")) {
+        return aggregateStageStates(selections.map(dagNodeStageState));
+      }
+      const finalTimeline = state.nodes.find(
+        ({ type, scope }) =>
+          type === "timeline.compile_final" &&
+          scope.episodeId === episodeId,
+      );
+      if (finalTimeline === undefined) return "ready";
+      if (finalTimeline.status !== "succeeded") {
+        return dagNodeStageState(finalTimeline);
+      }
+      const render = state.nodes.find(
+        ({ type, scope }) =>
+          type === "video.render" && scope.episodeId === episodeId,
+      );
+      return render === undefined ? "ready" : dagNodeStageState(render);
+    }),
+  );
 }
 
 function rhythmStageState(state: DagStateDocument): ProductionStageState {
@@ -12144,6 +13900,9 @@ const maximumPromptWriterOutputBytes = 32 * 1024 * 1024;
 const maximumPromptManifestBytes = 32 * 1024 * 1024;
 const maximumCandidateManifestBytes = 32 * 1024 * 1024;
 const maximumSelectionManifestBytes = 32 * 1024 * 1024;
+const maximumEpisodeSrtBytes = 32 * 1024 * 1024;
+const maximumFinalTimelineBytes = 32 * 1024 * 1024;
+const maximumRenderManifestBytes = 32 * 1024 * 1024;
 const maximumNarrationOverrideBytes = 4 * 1024 * 1024;
 const maximumNarrationOverrideCharacters = 2_000_000;
 const maximumNarrationAudioBytes = 64 * 1024 * 1024;
@@ -12162,6 +13921,737 @@ const bgmAudioStageName =
 const activeBgmAudioStageOwners = new Map<string, symbol>();
 const maximumBeatMapBytes = 32 * 1024 * 1024;
 const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+function assertEpisodeFinalTimelineRequestAuthority(
+  openProject: OpenProject,
+  input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+    expectedCandidateManifestRevision: number;
+    expectedSelectionManifestRevision: number;
+  },
+): ProjectManifest["episodes"][number] {
+  if (openProject.revision !== input.expectedProjectRevision) {
+    throw new ProductionProblem(
+      "project.revision_stale",
+      "项目已更新。请重新打开“成片”后再试。",
+      { retryable: true },
+    );
+  }
+  const episode = findEpisodeReference(openProject.manifest, input.episodeId);
+  if (
+    episode.timelineRevision !== input.expectedTimelineRevision ||
+    episode.candidateManifest?.revision !==
+      input.expectedCandidateManifestRevision ||
+    episode.selectionManifest?.revision !==
+      input.expectedSelectionManifestRevision
+  ) {
+    throw new ProductionProblem(
+      "render.inputs_changed",
+      "时间线或选图已更新。请确认后重试。",
+      { retryable: true },
+    );
+  }
+  return episode;
+}
+
+function renderInputsMissingProblem(cause?: unknown): ProductionProblem {
+  return new ProductionProblem(
+    "render.inputs_missing",
+    "所选图片或渲染素材缺失。请返回“候选图”确认选择后重试。",
+    { cause, retryable: true },
+  );
+}
+
+function asEpisodeRenderInputProblem(error: unknown): ProductionProblem {
+  if (
+    error instanceof CopyBoundedRegularFileProblem &&
+    error.code === "copy_bounded.aborted"
+  ) {
+    return new ProductionProblem(
+      "render.cancelled",
+      "已取消渲染。",
+      { cause: error, retryable: true },
+    );
+  }
+  if (
+    error instanceof ProductionProblem &&
+    [
+      "project.revision_stale",
+      "project.root_changed",
+      "project.recovery_required",
+      "render.inputs_changed",
+      "render.inputs_missing",
+    ].includes(error.code)
+  ) {
+    return error;
+  }
+  if (
+    error instanceof CopyBoundedRegularFileProblem ||
+    error instanceof BoundedRegularFileProblem ||
+    (error instanceof ProductionProblem &&
+      [
+        "candidate_manifest.invalid",
+        "selection_manifest.invalid",
+        "selection_manifest.candidate_required",
+        "selection_manifest.authority_invalid",
+        "storyboard.inputs_required",
+        "storyboard.rough_mix_required",
+        "bgm.mix_invalid",
+      ].includes(error.code)) ||
+    isMissingPathError(error)
+  ) {
+    return renderInputsMissingProblem(error);
+  }
+  return new ProductionProblem(
+    "render.input_invalid",
+    "渲染素材无法验证。请检查时间线与选图后重试。",
+    { cause: error, retryable: true },
+  );
+}
+
+function renderWarningFor(
+  manualPaddingFrames: number,
+): EpisodeRenderWarning | null {
+  return manualPaddingFrames > 0
+    ? {
+        code: "render.manual_padding",
+        manualPaddingFrames,
+        blocking: false,
+      }
+    : null;
+}
+
+function assertSha256Value(value: string, code: string): void {
+  if (!isRenderSha256(value)) {
+    throw new ProductionProblem(code, "渲染配置无效。");
+  }
+}
+
+function isRenderSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+async function ensureEpisodeRenderDirectories(
+  packagePath: string,
+  episodeId: string,
+): Promise<void> {
+  await assertRealDirectory(packagePath);
+  await assertRealDirectory(join(packagePath, "episodes"));
+  const episodeDirectory = join(packagePath, "episodes", episodeId);
+  await assertRealDirectory(episodeDirectory);
+  const renderDirectory = join(episodeDirectory, "renders");
+  await createOrVerifyRealDirectory(renderDirectory);
+  await createOrVerifyRealDirectory(join(renderDirectory, "intermediates"));
+}
+
+async function inspectProjectRenderRegularFile(
+  packagePath: string,
+  relativePath: string,
+  expectedSha256: string,
+  maximumBytes: number,
+  minimumBytes = 1,
+  requireSingleLink = true,
+): Promise<{
+  bytes: number;
+  sha256: string;
+  identity: Readonly<{
+    device: bigint;
+    inode: bigint;
+    hardLinkCount: bigint;
+  }>;
+}> {
+  if (
+    !isRenderSha256(expectedSha256) ||
+    !Number.isSafeInteger(maximumBytes) ||
+    maximumBytes < 1 ||
+    !Number.isSafeInteger(minimumBytes) ||
+    minimumBytes < 0
+  ) {
+    throw new BoundedRegularFileProblem("not_regular");
+  }
+  const absolutePath = join(packagePath, relativePath);
+  const identities = await captureProjectStorageDirectoryIdentities(
+    packagePath,
+    absolutePath,
+  );
+  await assertStorageDirectoryIdentities(identities);
+  const verified = await inspectBgmAudioFile(absolutePath, maximumBytes, {
+    purpose: "published_audio",
+    boundary: {},
+    requireSingleLink,
+  });
+  await assertStorageDirectoryIdentities(identities);
+  if (
+    verified.byteLength < minimumBytes ||
+    verified.sha256 !== expectedSha256
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+  return {
+    bytes: verified.byteLength,
+    sha256: verified.sha256,
+    identity: {
+      device: verified.identity.device,
+      inode: verified.identity.inode,
+      hardLinkCount: verified.identity.hardLinkCount,
+    },
+  };
+}
+
+function renderAdapterIntermediateRelativePath(
+  zeroBasedIndex: number,
+  inputIdentity: string,
+): string {
+  return (
+    `render-intermediates/shot-${String(zeroBasedIndex + 1).padStart(5, "0")}-` +
+    `${inputIdentity.slice(0, 24)}.mp4`
+  );
+}
+
+async function assertRenderStagingRootIdentity(
+  path: string,
+  device: bigint,
+  inode: bigint,
+): Promise<void> {
+  try {
+    const metadata = await lstat(path, { bigint: true });
+    if (
+      !metadata.isSymbolicLink() &&
+      metadata.isDirectory() &&
+      metadata.dev === device &&
+      metadata.ino === inode
+    ) {
+      return;
+    }
+  } catch {
+    // Mapped to one stable Product problem below.
+  }
+  throw new ProductionProblem(
+    "render.stage_invalid",
+    "渲染临时空间已发生变化。请重试。",
+    { retryable: true },
+  );
+}
+
+async function publishContentAddressedRenderFile(input: {
+  packagePath: string;
+  sourcePath: string;
+  shotId: string;
+  destinationRelativePath: string;
+  expectedSha256: string;
+  expectedBytes: number;
+  maximumBytes: number;
+  boundary: Readonly<ProjectStoreFileSystemBoundary>;
+}): Promise<void> {
+  const destinationPath = join(
+    input.packagePath,
+    input.destinationRelativePath,
+  );
+  const directory = dirname(destinationPath);
+  const identities = await captureProjectStorageDirectoryIdentities(
+    input.packagePath,
+    destinationPath,
+  );
+  await assertStorageDirectoryIdentities(identities);
+  const existing = await lstatBigIntIfPresent(destinationPath);
+  if (existing !== null) {
+    if (existing.nlink === 2n) {
+      await recoverInterruptedRenderIntermediatePublish({
+        ...input,
+        destinationPath,
+        identities,
+      });
+      return;
+    }
+    const verified = await inspectProjectRenderRegularFile(
+      input.packagePath,
+      input.destinationRelativePath,
+      input.expectedSha256,
+      input.maximumBytes,
+    );
+    if (verified.bytes !== input.expectedBytes) {
+      throw new BoundedRegularFileProblem("changed");
+    }
+    return;
+  }
+  const stagePath = join(
+    directory,
+    `${renderIntermediatePublishStagePrefix(input.destinationRelativePath)}` +
+      randomUUID(),
+  );
+  let stageIdentity: { device: bigint; inode: bigint } | null = null;
+  let linked = false;
+  try {
+    await copyBoundedRegularFile({
+      sourcePath: input.sourcePath,
+      destinationPath: stagePath,
+      expectedSha256: input.expectedSha256,
+      expectedBytes: input.expectedBytes,
+      maximumBytes: input.maximumBytes,
+    });
+    const staged = await lstat(stagePath, { bigint: true });
+    if (
+      staged.isSymbolicLink() ||
+      !staged.isFile() ||
+      staged.nlink !== 1n ||
+      staged.size !== BigInt(input.expectedBytes)
+    ) {
+      throw new BoundedRegularFileProblem("not_regular");
+    }
+    stageIdentity = { device: staged.dev, inode: staged.ino };
+    await assertStorageDirectoryIdentities(identities);
+    await link(stagePath, destinationPath);
+    linked = true;
+    // Make the no-overwrite publication durable before dropping its stage
+    // alias. A process interruption here leaves one recognizable nlink=2
+    // pair that an exact retry can converge safely.
+    await syncDirectory(directory);
+    await input.boundary.afterRenderIntermediatePublishLink?.({
+      shotId: input.shotId,
+      relativePath: input.destinationRelativePath,
+    });
+    await assertStorageDirectoryIdentities(identities);
+    if (
+      !(await unlinkReservedRenderIntermediatePublishStage(
+        stagePath,
+        destinationPath,
+        stageIdentity,
+        2n,
+      ))
+    ) {
+      throw new BoundedRegularFileProblem("changed");
+    }
+    await syncDirectory(directory);
+    const verified = await inspectProjectRenderRegularFile(
+      input.packagePath,
+      input.destinationRelativePath,
+      input.expectedSha256,
+      input.maximumBytes,
+    );
+    if (verified.bytes !== input.expectedBytes) {
+      throw new BoundedRegularFileProblem("changed");
+    }
+    await assertStorageDirectoryIdentities(identities);
+  } catch (error) {
+    if (!linked && stageIdentity !== null) {
+      try {
+        if (
+          !(await unlinkReservedRenderIntermediatePublishStage(
+            stagePath,
+            null,
+            stageIdentity,
+            1n,
+          ))
+        ) {
+          throw new Error(
+            "The unpublished render intermediate stage changed.",
+          );
+        }
+        await syncDirectory(directory);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError]);
+      }
+    }
+    throw error;
+  }
+}
+
+const renderIntermediatePublishStageUuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const maximumRenderIntermediatePublishStageMatches = 64;
+
+function renderIntermediatePublishStagePrefix(
+  destinationRelativePath: string,
+): string {
+  return (
+    `.render-intermediate-publish-` +
+    `${sha256(destinationRelativePath).slice(0, 32)}-`
+  );
+}
+
+async function recoverInterruptedRenderIntermediatePublish(input: {
+  packagePath: string;
+  destinationRelativePath: string;
+  expectedSha256: string;
+  expectedBytes: number;
+  maximumBytes: number;
+  destinationPath: string;
+  identities: readonly SourceStorageDirectoryIdentity[];
+}): Promise<void> {
+  const destination = await inspectProjectRenderRegularFile(
+    input.packagePath,
+    input.destinationRelativePath,
+    input.expectedSha256,
+    input.maximumBytes,
+    1,
+    false,
+  );
+  if (
+    destination.bytes !== input.expectedBytes ||
+    destination.identity.hardLinkCount !== 2n
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+  const directory = dirname(input.destinationPath);
+  const stagePrefix = renderIntermediatePublishStagePrefix(
+    input.destinationRelativePath,
+  );
+  const matchingAliases: string[] = [];
+  let reservedStageMatches = 0;
+  const entries = await opendir(directory);
+  for await (const entry of entries) {
+    if (!entry.name.startsWith(stagePrefix)) continue;
+    const suffix = entry.name.slice(stagePrefix.length);
+    if (!renderIntermediatePublishStageUuid.test(suffix)) continue;
+    reservedStageMatches += 1;
+    if (
+      reservedStageMatches > maximumRenderIntermediatePublishStageMatches
+    ) {
+      throw new BoundedRegularFileProblem("not_regular");
+    }
+    const stagePath = join(directory, entry.name);
+    const staged = await lstatBigIntIfPresent(stagePath);
+    if (
+      staged !== null &&
+      !staged.isSymbolicLink() &&
+      staged.isFile() &&
+      staged.nlink === 2n &&
+      staged.dev === destination.identity.device &&
+      staged.ino === destination.identity.inode
+    ) {
+      matchingAliases.push(stagePath);
+    }
+  }
+  if (matchingAliases.length !== 1) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+  await assertStorageDirectoryIdentities(input.identities);
+  // The destination entry is already durable. Node does not expose
+  // unlinkat(2), so removal is confined to the strictly named, inactive
+  // stage alias after both paths have been matched by inode.
+  if (
+    !(await unlinkReservedRenderIntermediatePublishStage(
+      matchingAliases[0]!,
+      input.destinationPath,
+      {
+        device: destination.identity.device,
+        inode: destination.identity.inode,
+      },
+      2n,
+    ))
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+  await syncDirectory(directory);
+  await assertStorageDirectoryIdentities(input.identities);
+  const recovered = await inspectProjectRenderRegularFile(
+    input.packagePath,
+    input.destinationRelativePath,
+    input.expectedSha256,
+    input.maximumBytes,
+  );
+  if (
+    recovered.bytes !== input.expectedBytes ||
+    recovered.identity.device !== destination.identity.device ||
+    recovered.identity.inode !== destination.identity.inode
+  ) {
+    throw new BoundedRegularFileProblem("changed");
+  }
+}
+
+async function unlinkReservedRenderIntermediatePublishStage(
+  stagePath: string,
+  destinationPath: string | null,
+  expected: Readonly<{ device: bigint; inode: bigint }>,
+  expectedLinkCount: bigint,
+): Promise<boolean> {
+  const stageName = basename(stagePath);
+  if (!stageName.startsWith(".render-intermediate-publish-")) return false;
+  const stage = await lstatBigIntIfPresent(stagePath);
+  if (
+    stage === null ||
+    stage.isSymbolicLink() ||
+    !stage.isFile() ||
+    stage.nlink !== expectedLinkCount ||
+    stage.dev !== expected.device ||
+    stage.ino !== expected.inode
+  ) {
+    return false;
+  }
+  if (destinationPath !== null) {
+    const destination = await lstatBigIntIfPresent(destinationPath);
+    if (
+      destination === null ||
+      destination.isSymbolicLink() ||
+      !destination.isFile() ||
+      destination.nlink !== expectedLinkCount ||
+      destination.dev !== expected.device ||
+      destination.ino !== expected.inode
+    ) {
+      return false;
+    }
+  }
+  await unlink(stagePath);
+  const [removed, destination] = await Promise.all([
+    lstatBigIntIfPresent(stagePath),
+    destinationPath === null
+      ? Promise.resolve(null)
+      : lstatBigIntIfPresent(destinationPath),
+  ]);
+  return (
+    removed === null &&
+    (destinationPath === null ||
+      (destination !== null &&
+        !destination.isSymbolicLink() &&
+        destination.isFile() &&
+        destination.nlink === expectedLinkCount - 1n &&
+        destination.dev === expected.device &&
+        destination.ino === expected.inode))
+  );
+}
+
+async function atomicPublishRenderOutput(input: {
+  packagePath: string;
+  sourcePath: string;
+  destinationRelativePath: string;
+  expectedSha256: string;
+  expectedBytes: number;
+  maximumBytes: number;
+  onPublished: () => Promise<void>;
+}): Promise<void> {
+  const destinationPath = join(
+    input.packagePath,
+    input.destinationRelativePath,
+  );
+  const directory = dirname(destinationPath);
+  const identities = await captureProjectStorageDirectoryIdentities(
+    input.packagePath,
+    destinationPath,
+  );
+  const temporaryPath = join(
+    directory,
+    `.${basename(destinationPath)}.publish-${randomUUID()}`,
+  );
+  const rollbackPath = join(
+    directory,
+    `.${basename(destinationPath)}.rollback-${randomUUID()}`,
+  );
+  let rollbackLinked = false;
+  let publishedIdentity: { device: bigint; inode: bigint } | null = null;
+  let outputPublished = false;
+  try {
+    await copyBoundedRegularFile({
+      sourcePath: input.sourcePath,
+      destinationPath: temporaryPath,
+      expectedSha256: input.expectedSha256,
+      expectedBytes: input.expectedBytes,
+      maximumBytes: input.maximumBytes,
+    });
+    await assertStorageDirectoryIdentities(identities);
+    const current = await lstatBigIntIfPresent(destinationPath);
+    if (
+      current !== null &&
+      (current.isSymbolicLink() || !current.isFile() || current.nlink !== 1n)
+    ) {
+      throw new BoundedRegularFileProblem("not_regular");
+    }
+    if (current !== null) {
+      await link(destinationPath, rollbackPath);
+      rollbackLinked = true;
+    }
+    const temporary = await lstat(temporaryPath, { bigint: true });
+    if (
+      temporary.isSymbolicLink() ||
+      !temporary.isFile() ||
+      temporary.nlink !== 1n
+    ) {
+      throw new BoundedRegularFileProblem("not_regular");
+    }
+    publishedIdentity = {
+      device: temporary.dev,
+      inode: temporary.ino,
+    };
+    await rename(temporaryPath, destinationPath);
+    outputPublished = true;
+    try {
+      await syncDirectory(directory);
+      await input.onPublished();
+    } catch (error) {
+      try {
+        if (rollbackLinked) {
+          await rename(rollbackPath, destinationPath);
+          rollbackLinked = false;
+        } else {
+          const published = await lstatBigIntIfPresent(destinationPath);
+          if (
+            published === null ||
+            published.isSymbolicLink() ||
+            !published.isFile() ||
+            publishedIdentity === null ||
+            published.dev !== publishedIdentity.device ||
+            published.ino !== publishedIdentity.inode
+          ) {
+            throw new Error(
+              "The failed render output changed before rollback.",
+            );
+          }
+          await unlink(destinationPath);
+        }
+        outputPublished = false;
+        await syncDirectory(directory);
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError]);
+      }
+      throw error;
+    }
+    if (rollbackLinked) {
+      await unlinkIfPresent(rollbackPath).catch(() => undefined);
+      rollbackLinked = false;
+      await syncDirectory(directory);
+    }
+  } catch (error) {
+    if (!outputPublished) {
+      await unlinkIfPresent(temporaryPath);
+    }
+    if (rollbackLinked && !outputPublished) {
+      await unlinkIfPresent(rollbackPath);
+    }
+    throw error;
+  }
+}
+
+function assertEpisodeRenderOutput(
+  staged: Readonly<StagedEpisodeVideoRender>,
+  output: Readonly<RenderOutput>,
+): void {
+  const timeline = staged.finalTimeline.document;
+  const expectedRelativePath =
+    staged.target === "preview" ? "preview.mp4" : "final.mp4";
+  if (
+    output.kind !== staged.target ||
+    output.relativePath !== expectedRelativePath ||
+    output.mediaType !== "video/mp4" ||
+    !Number.isSafeInteger(output.bytes) ||
+    output.bytes < 1 ||
+    output.bytes > RENDER_CONTRACT_LIMITS.outputBytes ||
+    !isRenderSha256(output.sha256) ||
+    output.width !== timeline.width ||
+    output.height !== timeline.height ||
+    output.fps !== 30 ||
+    output.durationFrames !== timeline.durationFrames ||
+    output.videoCodec !== "h264" ||
+    output.audioCodec !== "aac" ||
+    output.subtitleCodec !== "mov_text" ||
+    output.hasAudio !== true ||
+    output.hasSubtitles !== true ||
+    output.intermediates.length !== timeline.shots.length ||
+    new Set(output.intermediates.map(({ shotId }) => shotId)).size !==
+      timeline.shots.length
+  ) {
+    throw new ProductionProblem(
+      "render.output_invalid",
+      "渲染输出无法验证。请重试。",
+      { retryable: true },
+    );
+  }
+}
+
+function renderOutputMetadata(output: Readonly<RenderOutput>) {
+  return {
+    kind: output.kind,
+    sha256: output.sha256,
+    bytes: output.bytes,
+    frameCount: output.durationFrames,
+    fps: output.fps,
+    width: output.width as 1_440 | 2_560,
+    height: output.height as 1_440 | 2_560,
+    videoCodec: output.videoCodec,
+    audio: {
+      present: true as const,
+      codec: output.audioCodec,
+      sampleRateHz: 48_000 as const,
+      channels: 2 as const,
+    },
+    subtitles: {
+      present: true as const,
+      codec: output.subtitleCodec,
+    },
+  };
+}
+
+function renderManifestOutputMetadata(
+  output: RenderManifestDocument["outputs"][number],
+): RenderOutputMetadata {
+  return {
+    kind: output.kind,
+    sha256: output.sha256,
+    bytes: output.bytes,
+    frameCount: output.frameCount,
+    fps: output.fps,
+    width: output.width,
+    height: output.height,
+    videoCodec: output.videoCodec,
+    audio: { ...output.audio },
+    subtitles: { ...output.subtitles },
+  };
+}
+
+async function inspectStoredEpisodeRenderOutputs(
+  packagePath: string,
+  episodeId: string,
+  node: DagStateNode | undefined,
+  manifest: RenderManifestDocument | null,
+): Promise<{
+  preview: StoredEpisodeRenderOutput | null;
+  final: StoredEpisodeRenderOutput | null;
+}> {
+  const inspected: {
+    preview: StoredEpisodeRenderOutput | null;
+    final: StoredEpisodeRenderOutput | null;
+  } = { preview: null, final: null };
+  if (node === undefined || manifest === null) return inspected;
+  for (const output of manifest.outputs) {
+    const outputName = output.kind === "preview" ? "preview_mp4" : "final_mp4";
+    if (
+      !node.outputs.some(
+        ({ name, sha256: outputSha256 }) =>
+          name === outputName && outputSha256 === output.sha256,
+      )
+    ) {
+      continue;
+    }
+    try {
+      const expectedPath = `episodes/${episodeId}/renders/${output.kind}.mp4`;
+      if (output.relativePath !== expectedPath) continue;
+      const verified = await inspectProjectRenderRegularFile(
+        packagePath,
+        output.relativePath,
+        output.sha256,
+        RENDER_CONTRACT_LIMITS.outputBytes,
+      );
+      if (verified.bytes !== output.bytes) continue;
+      inspected[output.kind] = {
+        kind: output.kind,
+        relativePath: output.relativePath,
+        sha256: output.sha256,
+        bytes: output.bytes,
+        frameCount: output.frameCount,
+        width: output.width,
+        height: output.height,
+        fps: output.fps,
+      };
+    } catch {
+      // Invalid derived media stays unavailable; authority is never guessed.
+    }
+  }
+  return inspected;
+}
 
 export async function inspectProjectCandidateReferenceArtifact(
   packagePath: string,

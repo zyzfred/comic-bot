@@ -135,7 +135,7 @@ Preview identity includes the normalized voice, preferred/effective rate, pauses
 ### Render Engine
 
 **Interface:** render an Episode Timeline into a preview or final delivery and inspect output metadata.
-**Hides:** crop math, motion filters, audio ducking, subtitle burn-in, FFmpeg filter graphs, temporary intermediates, and encoding.
+**Hides:** crop math, motion filters, subtitle burn-in, FFmpeg filter graphs, temporary intermediates, and encoding. Narration-led ducking is already fixed in the verified P90 rough mix; rendering consumes that exact audio authority without retiming narration.
 
 ### Secret Store
 
@@ -398,6 +398,8 @@ For each Storyboard Shot, the Timeline provides source image, crop-safe region, 
 - horizontal pan;
 - vertical pan.
 
+P140 first compiles an immutable Final Timeline bound by revision and SHA-256 to the exact base Timeline, SRT, P90 rough mix, Storyboard, Candidate Manifest, and Selection Manifest. Missing or mismatched selected images fail as a stable, actionable render problem before FFmpeg starts.
+
 The Render Engine builds deterministic 30-fps transforms, respecting the Primary Aspect Ratio and subtitle safe area. It combines:
 
 - selected images;
@@ -406,7 +408,17 @@ The Render Engine builds deterministic 30-fps transforms, respecting the Primary
 - SRT-derived subtitle track;
 - transitions limited to cuts and audio fades for version one.
 
-The final MP4 is validated with ffprobe-compatible metadata for dimensions, duration, frame rate, codecs, and audio presence before packaging.
+The local adapter launches discovered FFmpeg/ffprobe executables directly, with a minimal environment and bounded output, timeout, file-size, duration, and Shot limits. It never constructs a shell command. Every Shot intermediate is probed, hashed, and published under its exact render-input identity; cancellation retains verified intermediates, and an exact-input retry reuses them. Preview and final outputs share those Shot identities, while target-specific retry counters prevent a preview attempt from consuming the final-render budget.
+
+Render start is an acceptance boundary, not a synchronous media-copy boundary. The coordinator returns the run ID immediately, performs Final Timeline compilation and bounded media staging in the background, and exposes `preparing` while the Utility queue remains available for inspect and cancel requests. Cancellation aborts staged copies before FFmpeg starts and resolves to a legal retryable `cancelled` projection. Before each accepted start, Utility retries FFmpeg discovery only when no local adapter is available, so installing the tools can recover in the same application session without restarting the Project or production engine.
+
+The final MP4 is validated with ffprobe-compatible metadata for exact 2K dimensions (`2560×1440` or `1440×2560`), duration, constant 30-fps frame count, H.264 video, 48 kHz stereo AAC audio, and embedded `mov_text` subtitles. The same SRT is also burned into the visible video. Publication is atomic: an already committed preview stays playable while a final render runs, fails, or is cancelled.
+
+Renderer receives only a strict path-free render snapshot. `activeTarget` exists only during `preparing`/`running`; `retryTarget` exists only after `failed`/`cancelled`, so restart recovery never guesses from transient UI state. Main grants preview/final playback through a revision- and checksum-bound opaque `static-comic-media://video/<token>` capability and revokes it on replacement, Episode change, or teardown. The Final-stage controller is mounted only while that stage is visible, so opening a Project does not copy/sync a large video merely to prepare a hidden page; leaving the stage immediately releases its grant.
+
+If preparation fails before a durable DAG `begin`, or if a render terminal-state write itself fails, the coordinator keeps one per-Episode, in-memory recovery projection after releasing the run: failures remain `failed`, pre-begin cancellations use `render.cancelled`, failed persisted cancellations use `render.interrupted`, and every terminal projection exposes the exact `retryTarget`. The emitted terminal event therefore agrees with the inspectable current-session state. A successful replacement run clears that projection at durable `begin`; reopening clears transient projections only after ProjectStore has reconciled any abandoned persisted `running` node.
+
+JiMeng browser authentication belongs exclusively to P120 Candidate generation. P140/P150 are local operations over already committed Project artifacts and never require a browser session, cookie, or provider credential.
 
 ## 15. Secret and permission model
 
@@ -423,6 +435,7 @@ The final MP4 is validated with ffprobe-compatible metadata for dimensions, dura
 
 - Renderer state is a projection of Production Engine snapshots plus ordered events.
 - Script Analysis events travel Utility → Main → narrow preload subscription → Renderer. The Renderer filters them by selected Source ID and never renders provider JSONL or raw exceptions.
+- Render events carry their Episode ID across the same typed bridge, and the Final workspace refreshes only that selected Episode.
 - The Script Analysis run IPC remains pending until the Production Engine has completed or failed and Main has read the terminal projection; progress events are therefore independent of the command response.
 - TanStack Query or an equivalent cache may manage queries in memory, but no browser persistence is authoritative.
 - Local form state is permitted for unsaved edits.

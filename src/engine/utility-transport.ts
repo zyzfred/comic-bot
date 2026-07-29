@@ -14,9 +14,13 @@ import type {
   BrowserImageGenerationRequest,
 } from "../images/browser-image-generator";
 
-export const productionUtilityProtocolVersion = 14 as const;
+export const productionUtilityProtocolVersion = 16 as const;
 
 export type ProductionUtilityRequestBody =
+  | {
+      operation: "refresh-render-tools";
+      payload: null;
+    }
   | {
       operation: "execute";
       payload: ProductionCommand;

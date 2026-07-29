@@ -38,6 +38,18 @@ import type {
   StoryboardShotPatch,
 } from "../shared/storyboard-api";
 import type { EpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
+import type {
+  CancelEpisodeRenderInput,
+  EpisodeRenderMediaReference,
+  EpisodeRenderSnapshot,
+  StartEpisodeRenderInput,
+} from "../shared/render-api";
+
+export type {
+  EpisodeRenderMediaReference,
+  EpisodeRenderSnapshot,
+  EpisodeRenderTarget,
+} from "../shared/render-api";
 
 export type {
   AgentProfilesSnapshot,
@@ -311,6 +323,16 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.render.start";
+      commandId: string;
+      input: StartEpisodeRenderInput;
+    }
+  | {
+      type: "episode.render.cancel";
+      commandId: string;
+      input: CancelEpisodeRenderInput;
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: ProductionRunInput;
@@ -372,6 +394,14 @@ export type ProductionQuery =
   | {
       type: "episode.candidate_image_media";
       input: { episodeId: string; shotId: string; candidateId: string };
+    }
+  | {
+      type: "episode.render";
+      input: { episodeId: string };
+    }
+  | {
+      type: "episode.render_media";
+      input: { episodeId: string; kind: "preview" | "final" };
     };
 
 export interface NarrationPreviewAudio {
@@ -477,6 +507,10 @@ export type QueryResult<Q extends ProductionQuery> =
                                 ? EpisodeCandidateImagesSnapshot
                               : Q["type"] extends "episode.candidate_image_media"
                                 ? EpisodeCandidateImageMediaReference
+                              : Q["type"] extends "episode.render"
+                                ? EpisodeRenderSnapshot
+                              : Q["type"] extends "episode.render_media"
+                                ? EpisodeRenderMediaReference
                               : Q["type"] extends "episode.bgm.audio"
                                 ? EpisodeBgmAudioReference
                       : never;

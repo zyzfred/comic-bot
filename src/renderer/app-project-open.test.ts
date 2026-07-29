@@ -4,6 +4,7 @@ import type { ProjectSnapshot } from "../shared/production-contract";
 import {
   chooseProjectToOpen,
   episodeReviewProblemForRhythm,
+  finalSelectionAuthorityFor,
   projectOpenTransition,
   reloadAgentAffectedWorkspaces,
   reloadRhythmWorkspace,
@@ -26,6 +27,27 @@ const currentProject: ProjectSnapshot = {
     output: { width: 1080, height: 1920, fps: 30 },
   },
 };
+
+test("成片入口只继承当前分集的候选与选图 authority", () => {
+  const snapshot = {
+    episodeId: "episode_current",
+    candidateManifestRevision: 11,
+    selectionManifestRevision: 5,
+  };
+
+  expect(finalSelectionAuthorityFor(snapshot, "episode_current")).toEqual({
+    candidateManifestRevision: 11,
+    selectionManifestRevision: 5,
+  });
+  expect(finalSelectionAuthorityFor(snapshot, "episode_other")).toEqual({
+    candidateManifestRevision: null,
+    selectionManifestRevision: null,
+  });
+  expect(finalSelectionAuthorityFor(null, "episode_current")).toEqual({
+    candidateManifestRevision: null,
+    selectionManifestRevision: null,
+  });
+});
 
 test("重新打开项目使用现有选择器，取消时保留当前项目", async () => {
   const chooseAndOpenProject = vi.fn().mockResolvedValue({
