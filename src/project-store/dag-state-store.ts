@@ -1137,7 +1137,7 @@ export class DagStateStore {
           characters.status === "running" && characters.startedAt !== undefined
             ? terminalTimestamp(observedAt, characters.startedAt)
             : observedAt;
-        const nodes = document.nodes.map((node): DagStateNode => {
+        let nodes = document.nodes.map((node): DagStateNode => {
           if (node.id !== characters.id) {
             return node;
           }
@@ -1157,6 +1157,11 @@ export class DagStateStore {
             finishedAt,
           };
         });
+        nodes = materializeReadyStoryboardLifecycles(
+          document,
+          nodes,
+          sourceId,
+        );
         const next = assertDagStateDocument({
           ...document,
           revision: nextRevision(document.revision),
@@ -2572,6 +2577,45 @@ export class DagStateStore {
           [analysisId, desiredAnalysis],
           [roughMixId, desiredRoughMix],
         ]);
+        const projectedNodes = document.nodes.map(
+          (node) => desiredById.get(node.id) ?? node,
+        );
+        const projectedNodeIds = new Set(projectedNodes.map(({ id }) => id));
+        for (const desired of desiredById.values()) {
+          if (!projectedNodeIds.has(desired.id)) {
+            projectedNodeIds.add(desired.id);
+            projectedNodes.push(desired);
+          }
+        }
+        const projectedDocument = { ...document, nodes: projectedNodes };
+        if (
+          storyboardUpstreamIsSucceeded(
+            projectedDocument,
+            sourceId,
+            episodeId,
+          )
+        ) {
+          const storyboardLifecycleIds = new Set([
+            storyboardGenerationNodeId(episodeId),
+            storyboardReviewNodeId(episodeId),
+            promptCompilationNodeId(episodeId),
+          ]);
+          const lifecycleProjection = materializeReadyStoryboardLifecycles(
+            document,
+            projectedNodes,
+            sourceId,
+            [episodeId],
+          );
+          for (const node of lifecycleProjection) {
+            if (!storyboardLifecycleIds.has(node.id)) {
+              continue;
+            }
+            const existing = document.nodes.find(({ id }) => id === node.id);
+            if (existing === undefined || isUntouchedPendingNode(existing)) {
+              desiredById.set(node.id, node);
+            }
+          }
+        }
         const affectedNodeIds = new Set<string>();
         for (const [nodeId, desired] of desiredById) {
           const existing = document.nodes.find(({ id }) => id === nodeId);
@@ -2587,7 +2631,7 @@ export class DagStateStore {
           }
         }
         const found = new Set<string>();
-        const nodes = document.nodes.map((node): DagStateNode => {
+        let nodes = document.nodes.map((node): DagStateNode => {
           const desired = desiredById.get(node.id);
           if (desired !== undefined) {
             found.add(node.id);
@@ -2602,6 +2646,12 @@ export class DagStateStore {
             nodes.push(desired);
           }
         }
+        nodes = materializeReadyStoryboardLifecycles(
+          document,
+          nodes,
+          sourceId,
+          [episodeId],
+        );
         const pendingInteractions = document.pendingInteractions.filter(
           ({ nodeId }) =>
             !affectedNodeIds.has(nodeId) && !desiredById.has(nodeId),
@@ -7536,6 +7586,70 @@ function storyboardUpstreamIsSucceeded(
     beatMap.outputs.some(({ name }) => name === "beat_map") &&
     roughMix?.status === "succeeded" &&
     roughMix.outputs.some(({ name }) => name === "rough_mix")
+  );
+}
+
+function materializeReadyStoryboardLifecycles(
+  document: DagStateDocument,
+  nodes: DagStateNode[],
+  sourceId: string,
+  episodeIds: readonly string[] = [
+    ...new Set(
+      nodes.flatMap((node) =>
+        node.type === "timeline.compile_base" &&
+        node.scope.sourceId === sourceId &&
+        node.scope.episodeId !== undefined
+          ? [node.scope.episodeId]
+          : [],
+      ),
+    ),
+  ],
+): DagStateNode[] {
+  const projectedDocument = { ...document, nodes };
+  const existingById = new Map(nodes.map((node) => [node.id, node]));
+  const replacements = new Map<string, DagStateNode>();
+  const additions: DagStateNode[] = [];
+  for (const episodeId of episodeIds) {
+    if (!storyboardUpstreamIsSucceeded(projectedDocument, sourceId, episodeId)) {
+      continue;
+    }
+    for (const lifecycleNode of [
+      storyboardGenerationNode(document.projectId, sourceId, episodeId),
+      storyboardReviewNode(document.projectId, sourceId, episodeId),
+      promptCompilationNode(document.projectId, sourceId, episodeId),
+    ]) {
+      const existing = existingById.get(lifecycleNode.id);
+      if (existing === undefined) {
+        existingById.set(lifecycleNode.id, lifecycleNode);
+        additions.push(lifecycleNode);
+      } else if (
+        existing.type === "storyboard.generate" &&
+        isUntouchedPendingNode(existing)
+      ) {
+        replacements.set(existing.id, { ...existing, status: "ready" });
+      }
+    }
+  }
+  if (replacements.size === 0 && additions.length === 0) {
+    return nodes;
+  }
+  return [
+    ...nodes.map((node) => replacements.get(node.id) ?? node),
+    ...additions,
+  ];
+}
+
+function isUntouchedPendingNode(node: DagStateNode): boolean {
+  return (
+    node.status === "pending" &&
+    node.attempts === 0 &&
+    Object.keys(node.inputHashes).length === 0 &&
+    node.outputs.length === 0 &&
+    node.cacheKey === undefined &&
+    node.startedAt === undefined &&
+    node.finishedAt === undefined &&
+    node.checkpoint === undefined &&
+    node.problem === undefined
   );
 }
 

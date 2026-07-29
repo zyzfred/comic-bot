@@ -15,6 +15,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   DagStateStore,
   type DagCharacterDesignInputHashes,
+  type DagEpisodeBgmAuthority,
   type DagEpisodeStoryboardAuthority,
   type DagImageGenerationCheckpoint,
   type DagImageGenerationInputHashes,
@@ -4538,6 +4539,231 @@ test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate c
   });
 });
 
+test("reconciling a completed rough mix atomically unlocks the Storyboard lifecycle", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_unlock";
+  const sourceId = "source_storyboard_unlock";
+  const episodeId = "episode_storyboard_unlock";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T02:30:00.000Z",
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+
+  const reconciled = await store.reconcileEpisodeBgmAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    {
+      analysis: {
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          track_set_sha256: "d".repeat(64),
+          analysis_version_sha256: "e".repeat(64),
+        },
+        mixPlanSha256: "f".repeat(64),
+        output: {
+          name: "beat_map",
+          artifactId: `artifact_beat_map_${episodeId}`,
+          sha256: "8".repeat(64),
+        },
+      },
+      roughMix: {
+        inputHashes: {
+          timeline_sha256: "7".repeat(64),
+          narration_master_sha256: "5".repeat(64),
+          beat_map_sha256: "8".repeat(64),
+          mix_plan_sha256: "f".repeat(64),
+        },
+        output: {
+          name: "rough_mix",
+          artifactId: `artifact_rough_mix_${episodeId}`,
+          sha256: "9".repeat(64),
+        },
+      },
+    },
+  );
+
+  expect(storyboardNodeProjection(reconciled, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "ready", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "pending", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "pending", inputs: 0, outputs: 0 },
+  ]);
+  await expect(store.inspect(packagePath, projectId)).resolves.toEqual(
+    reconciled,
+  );
+});
+
+test("completing the rough mix promotes a pre-materialized pending Storyboard lifecycle", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_pending_mix";
+  const sourceId = "source_storyboard_pending_mix";
+  const episodeId = "episode_storyboard_pending_mix";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T02:40:00.000Z",
+  });
+  const initial = storyboardReadyDag(projectId, sourceId, episodeId);
+  initial.nodes = initial.nodes.map(
+    (node): DagStateDocument["nodes"][number] => {
+      if (node.type !== "bgm.rough_mix") {
+        return node;
+      }
+      const { finishedAt: _finishedAt, ...base } = node;
+      return { ...base, status: "ready", outputs: [], attempts: 0 };
+    },
+  );
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(initial),
+    "utf8",
+  );
+  const pending = await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    null,
+  );
+  expect(storyboardNodeProjection(pending, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "pending", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "pending", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "pending", inputs: 0, outputs: 0 },
+  ]);
+
+  const completed = await store.reconcileEpisodeBgmAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    episodeBgmAuthorityFixture(episodeId, true),
+  );
+
+  expect(storyboardNodeProjection(completed, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "ready", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "pending", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "pending", inputs: 0, outputs: 0 },
+  ]);
+});
+
+test.each([
+  "a succeeded rough mix",
+  "succeeded Character Designs",
+] as const)("BGM reconciliation does not unlock Storyboard without %s", async (missing) => {
+  const packagePath = await createProjectPackage();
+  const projectId = `project_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
+  const sourceId = `source_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
+  const episodeId = `episode_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
+  const store = new DagStateStore({
+    now: () => "2026-07-29T02:45:00.000Z",
+  });
+  const initial = storyboardReadyDag(projectId, sourceId, episodeId);
+  initial.nodes = initial.nodes.filter(({ type }) =>
+    missing === "a succeeded rough mix"
+      ? type !== "bgm.rough_mix"
+      : type !== "characters.extract",
+  );
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(initial),
+    "utf8",
+  );
+
+  const reconciled = await store.reconcileEpisodeBgmAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    episodeBgmAuthorityFixture(
+      episodeId,
+      missing !== "a succeeded rough mix",
+    ),
+  );
+
+  expect(storyboardNodeProjection(reconciled, episodeId)).toEqual([]);
+});
+
+test("completing Character Designs after the rough mix unlocks Storyboard without reopening", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_reverse_unlock";
+  const sourceId = "source_storyboard_reverse_unlock";
+  const episodeId = "episode_storyboard_reverse_unlock";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T02:50:00.000Z",
+  });
+  const initial = storyboardReadyDag(projectId, sourceId, episodeId);
+  initial.nodes = initial.nodes.map(
+    (node): DagStateDocument["nodes"][number] => {
+      if (node.type === "script.analyze") {
+        return {
+          ...node,
+          status: "succeeded",
+          inputHashes: scriptAnalysisInputHashes("1".repeat(64)),
+          outputs: [
+            {
+              name: "script_analysis",
+              artifactId: `artifact_script_analysis_${sourceId}`,
+              sha256: "2".repeat(64),
+            },
+          ],
+          attempts: 1,
+          finishedAt: "2026-07-29T02:00:00.000Z",
+        };
+      }
+      if (node.type === "characters.extract") {
+        const { finishedAt: _finishedAt, ...base } = node;
+        return {
+          ...base,
+          status: "ready",
+          inputHashes: {},
+          outputs: [],
+          attempts: 0,
+        };
+      }
+      return node;
+    },
+  );
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(initial),
+    "utf8",
+  );
+  const pending = await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    null,
+  );
+  expect(storyboardNodeProjection(pending, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "pending", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "pending", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "pending", inputs: 0, outputs: 0 },
+  ]);
+
+  const completed = await store.markCharacterDesignsSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    characterDesignInputHashes("1".repeat(64), "2".repeat(64)),
+    {
+      name: "character_designs",
+      artifactId: `artifact_character_designs_${sourceId}`,
+      sha256: "6".repeat(64),
+    },
+  );
+
+  expect(storyboardNodeProjection(completed, episodeId)).toEqual([
+    { type: "storyboard.generate", status: "ready", inputs: 0, outputs: 0 },
+    { type: "storyboard.review", status: "pending", inputs: 0, outputs: 0 },
+    { type: "prompts.compile", status: "pending", inputs: 0, outputs: 0 },
+  ]);
+});
+
 test("reconcile restores active Storyboard and Prompt Manifest authority idempotently", async () => {
   const packagePath = await createProjectPackage();
   const projectId = "project_storyboard_reconcile";
@@ -5188,6 +5414,43 @@ function storyboardAuthority(episodeId: string): DagEpisodeStoryboardAuthority {
         sha256: "d".repeat(64),
       },
     },
+  };
+}
+
+function episodeBgmAuthorityFixture(
+  episodeId: string,
+  hasRoughMix: boolean,
+): DagEpisodeBgmAuthority {
+  return {
+    analysis: {
+      inputHashes: {
+        timeline_sha256: "7".repeat(64),
+        narration_master_sha256: "5".repeat(64),
+        track_set_sha256: "d".repeat(64),
+        analysis_version_sha256: "e".repeat(64),
+      },
+      mixPlanSha256: "f".repeat(64),
+      output: {
+        name: "beat_map",
+        artifactId: `artifact_beat_map_${episodeId}`,
+        sha256: "8".repeat(64),
+      },
+    },
+    roughMix: hasRoughMix
+      ? {
+          inputHashes: {
+            timeline_sha256: "7".repeat(64),
+            narration_master_sha256: "5".repeat(64),
+            beat_map_sha256: "8".repeat(64),
+            mix_plan_sha256: "f".repeat(64),
+          },
+          output: {
+            name: "rough_mix",
+            artifactId: `artifact_rough_mix_${episodeId}`,
+            sha256: "9".repeat(64),
+          },
+        }
+      : null,
   };
 }
 

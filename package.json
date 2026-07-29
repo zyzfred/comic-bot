@@ -17,13 +17,14 @@
     "typecheck": "pnpm schema:types && tsc -b --pretty false",
     "test": "node scripts/run-tests.mjs",
     "test:watch": "vitest",
-    "test:e2e": "pnpm package:mac && node scripts/run-electron-e2e.mjs",
+    "test:e2e": "pnpm package:mac && pnpm package:e2e-fixture && node scripts/run-electron-e2e.mjs",
     "smoke:electron": "pnpm package:mac && playwright test --config=playwright.electron.config.ts tests/e2e/launch.spec.ts",
     "smoke:jimeng:manual": "node scripts/manual-jimeng-smoke.mjs",
     "schema:check": "vitest run tests/contracts/schema.test.ts",
     "copy:check": "vitest run tests/contracts/copy.test.ts tests/contracts/renderer-copy-literals.test.ts",
     "secret:scan": "node scripts/secret-scan.mjs",
     "package:mac": "electron-forge package --platform=darwin --arch=arm64",
+    "package:e2e-fixture": "node scripts/package-electron-e2e-fixture.mjs",
     "make:mac": "electron-forge make --platform=darwin --arch=arm64"
   },
   "dependencies": {
@@ -38,6 +39,7 @@
   },
   "devDependencies": {
     "@electron-forge/cli": "7.11.2",
+    "@electron-forge/core": "7.11.2",
     "@electron-forge/maker-zip": "7.11.2",
     "@electron-forge/plugin-vite": "7.11.2",
     "@playwright/test": "1.62.0",
@@ -46,6 +48,7 @@
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
     "electron": "43.2.0",
+    "jiti": "2.7.0",
     "json-schema-to-typescript": "15.0.4",
     "typescript": "5.9.3",
     "vite": "8.1.5",

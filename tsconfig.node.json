@@ -16,6 +16,7 @@
   },
   "include": [
     "forge.config.ts",
+    "forge.e2e.config.ts",
     "vite.*.config.ts",
     "vitest.config.ts",
     "playwright.electron.config.ts",

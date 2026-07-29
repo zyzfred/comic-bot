@@ -36,6 +36,9 @@ importers:
       '@electron-forge/cli':
         specifier: 7.11.2
         version: 7.11.2(encoding@0.1.13)
+      '@electron-forge/core':
+        specifier: 7.11.2
+        version: 7.11.2(encoding@0.1.13)
       '@electron-forge/maker-zip':
         specifier: 7.11.2
         version: 7.11.2
@@ -60,6 +63,9 @@ importers:
       electron:
         specifier: 43.2.0
         version: 43.2.0
+      jiti:
+        specifier: 2.7.0
+        version: 2.7.0
       json-schema-to-typescript:
         specifier: 15.0.4
         version: 15.0.4
