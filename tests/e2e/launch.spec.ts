@@ -1,3 +1,5 @@
+import { constants as fileSystemConstants } from "node:fs";
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
@@ -13,6 +15,22 @@ const executablePath = join(
   "MacOS",
   "静态漫工作台"
 );
+
+const deliveryHelperPath = join(
+  process.cwd(),
+  "out",
+  "静态漫工作台-darwin-arm64",
+  "静态漫工作台.app",
+  "Contents",
+  "Resources",
+  "static-comic-safe-delivery-fs",
+);
+
+test("the packaged app includes its executable Delivery helper", async () => {
+  await expect(
+    access(deliveryHelperPath, fileSystemConstants.X_OK),
+  ).resolves.toBeUndefined();
+});
 
 test("the packaged app shows Chinese welcome and create states in a sandboxed Renderer", async () => {
   const { electronApplication, close } =

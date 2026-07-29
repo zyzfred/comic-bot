@@ -478,12 +478,9 @@ async function resolveHelperExecutable(): Promise<string> {
   const resourcesPath = (
     process as NodeJS.Process & { resourcesPath?: string }
   ).resourcesPath;
-  const candidates = [
-    ...(resourcesPath === undefined
-      ? []
-      : [join(resourcesPath, helperFilename)]),
-    resolve(".native-build", helperFilename),
-  ];
+  const candidates = resourcesPath === undefined
+    ? [resolve(".native-build", helperFilename)]
+    : [join(resourcesPath, helperFilename)];
   for (const candidate of candidates) {
     try {
       const metadata = await lstat(candidate);

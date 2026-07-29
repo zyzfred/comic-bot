@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import type { StaticComicDesktopApi } from "../../src/shared/desktop-api";
+import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
 import {
   electron,
   launchIsolatedPackagedApp,
@@ -114,7 +115,10 @@ test("the real Production Utility acknowledges shutdown after cancelling tool di
       },
       { timeout: 2_000 }
     ).toBe(true);
-    const result = await electronApplication.evaluate(async () => {
+    const result = await electronApplication.evaluate(async (
+      _electron,
+      protocolVersion,
+    ) => {
       const state = globalThis as typeof globalThis & {
         staticComicBgmLifecycleTest?: {
           child: {
@@ -160,12 +164,12 @@ test("the real Production Utility acknowledges shutdown after cancelling tool di
           });
           lifecycle.child.postMessage({
             kind: "shutdown",
-            protocolVersion: 13,
+            protocolVersion,
             id: shutdownId
           });
         }
       );
-    });
+    }, productionUtilityProtocolVersion);
 
     expect(result.seenKinds).toContain("shutdown-complete");
     expect(result.seenKinds).not.toContain("ready");
@@ -187,6 +191,183 @@ test("the real Production Utility acknowledges shutdown after cancelling tool di
       state.staticComicBgmLifecycleTest?.child.kill();
       delete state.staticComicBgmLifecycleTest;
     }).catch(() => undefined);
+    await close();
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test("the real Production Utility acknowledges shutdown with a pending batch Agent request", async () => {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "static-comic-batch-utility-"));
+  const packagePath = join(temporaryRoot, "Pending Batch.staticcomic");
+  const sourcePath = join(temporaryRoot, "source.txt");
+  await writeFile(sourcePath, "第一章\n这是用于关闭协议验证的测试脚本。", "utf8");
+  const { electronApplication, close } =
+    await launchIsolatedPackagedApp(executablePath);
+
+  try {
+    await electronApplication.firstWindow();
+    const result = await electronApplication.evaluate(async (
+      { app, utilityProcess },
+      options,
+    ) => {
+      const modulePath = `${app.getAppPath()}/.vite/build/production-utility.js`;
+      const child = utilityProcess.fork(modulePath, [], {
+        serviceName: "static-comic-pending-batch-lifecycle-test",
+        stdio: "pipe",
+      });
+      const seenKinds: string[] = [];
+      const messages: unknown[] = [];
+      child.on("message", (message: unknown) => {
+        messages.push(message);
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "kind" in message
+        ) {
+          seenKinds.push(String(message.kind));
+        }
+      });
+
+      const waitForMessage = <T,>(
+        predicate: (message: unknown) => message is T,
+        timeoutMs = 8_000,
+      ): Promise<T> => {
+        const existing = messages.find(predicate);
+        if (existing !== undefined) {
+          return Promise.resolve(existing);
+        }
+        return new Promise<T>((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            child.off("message", listener);
+            reject(new Error(`Utility message timed out after ${seenKinds.join(",")}`));
+          }, timeoutMs);
+          const listener = (message: unknown): void => {
+            if (!predicate(message)) {
+              return;
+            }
+            clearTimeout(timeout);
+            child.off("message", listener);
+            resolve(message);
+          };
+          child.on("message", listener);
+        });
+      };
+      const isMessage = (
+        message: unknown,
+        kind: string,
+      ): message is Record<string, unknown> =>
+        typeof message === "object" &&
+        message !== null &&
+        "kind" in message &&
+        message.kind === kind;
+      const request = async (
+        id: string,
+        operation: "execute" | "inspect",
+        payload: unknown,
+      ): Promise<Record<string, unknown>> => {
+        child.postMessage({
+          kind: "request",
+          protocolVersion: options.protocolVersion,
+          id,
+          operation,
+          payload,
+        });
+        const response = await waitForMessage(
+          (message): message is Record<string, unknown> =>
+            isMessage(message, "response") && message.id === id,
+        );
+        if (response.ok !== true) {
+          throw new Error(`Utility request ${id} failed`);
+        }
+        return response;
+      };
+
+      try {
+        await waitForMessage(
+          (message): message is Record<string, unknown> =>
+            isMessage(message, "ready"),
+        );
+        await request("create_pending_batch", "execute", {
+          type: "project.create",
+          commandId: "command_create_pending_batch",
+          input: {
+            packagePath: options.packagePath,
+            title: "关闭协议验证",
+            primaryAspectRatio: "9:16",
+          },
+        });
+        const snapshot = await request("inspect_pending_batch", "inspect", {
+          type: "project.snapshot",
+        });
+        const revision = (snapshot.value as { revision: string }).revision;
+        await request("import_pending_batch", "execute", {
+          type: "source.import",
+          commandId: "command_import_pending_batch",
+          input: {
+            sourcePath: options.sourcePath,
+            expectedProjectRevision: revision,
+          },
+        });
+        const sources = await request("sources_pending_batch", "inspect", {
+          type: "project.sources",
+        });
+        const source = (sources.value as {
+          sources: Array<{ id: string; sha256: string }>;
+        }).sources[0];
+        if (source === undefined) {
+          throw new Error("Imported source is unavailable");
+        }
+
+        child.postMessage({
+          kind: "request",
+          protocolVersion: options.protocolVersion,
+          id: "run_pending_batch",
+          operation: "execute",
+          payload: {
+            type: "production.run",
+            commandId: "command_run_pending_batch",
+            input: {
+              target: { kind: "script_analysis", sourceId: source.id },
+              expectedSourceSha256: source.sha256,
+            },
+          },
+        });
+        const pending = await waitForMessage(
+          (message): message is Record<string, unknown> =>
+            isMessage(message, "batch-agent-request") &&
+            typeof message.id === "string",
+        );
+        const shutdownId = "shutdown_pending_batch";
+        child.postMessage({
+          kind: "shutdown",
+          protocolVersion: options.protocolVersion,
+          id: shutdownId,
+        });
+        await waitForMessage(
+          (message): message is Record<string, unknown> =>
+            isMessage(message, "batch-agent-cancel") &&
+            message.id === pending.id,
+        );
+        await waitForMessage(
+          (message): message is Record<string, unknown> =>
+            isMessage(message, "shutdown-complete") &&
+            message.id === shutdownId,
+        );
+        return { seenKinds, pendingId: pending.id };
+      } finally {
+        child.kill();
+      }
+    }, {
+      packagePath,
+      sourcePath,
+      protocolVersion: productionUtilityProtocolVersion,
+    });
+
+    expect(result.seenKinds).toContain("batch-agent-request");
+    expect(result.seenKinds).toContain("batch-agent-cancel");
+    expect(result.seenKinds).toContain("shutdown-complete");
+    expect(result.pendingId).toEqual(expect.any(String));
+  } finally {
     await close();
     await rm(temporaryRoot, { recursive: true, force: true });
   }

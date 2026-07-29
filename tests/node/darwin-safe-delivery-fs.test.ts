@@ -18,6 +18,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   safeAssertCommittedProjectMigrationEvidence,
   safeAssertNoProjectMigrationEvidence,
+  safeCreateDeliveryStage,
   safeReplaceProjectMigrationFile,
   safeVerifyProjectMigrationFile,
   safeWriteProjectMigrationFile,
@@ -36,6 +37,37 @@ afterEach(async () => {
       .splice(0)
       .map((path) => rm(path, { recursive: true, force: true })),
   );
+});
+
+test("a packaged runtime never falls back to the development helper", async () => {
+  const fixture = await createPackageFixture();
+  const mutableProcess = process as NodeJS.Process & { resourcesPath?: string };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(
+    mutableProcess,
+    "resourcesPath",
+  );
+  Object.defineProperty(mutableProcess, "resourcesPath", {
+    configurable: true,
+    value: fixture.path,
+  });
+  try {
+    await expect(
+      safeCreateDeliveryStage({
+        deliveryDirectory: fixture.directory,
+        stageName: `.delivery-bundle-stage-${randomUUID()}`,
+      }),
+    ).rejects.toMatchObject({ code: "safe_delivery_fs.unavailable" });
+  } finally {
+    if (previousDescriptor === undefined) {
+      Reflect.deleteProperty(mutableProcess, "resourcesPath");
+    } else {
+      Object.defineProperty(
+        mutableProcess,
+        "resourcesPath",
+        previousDescriptor,
+      );
+    }
+  }
 });
 
 test("blocks retry when any reserved migration evidence remains", async () => {

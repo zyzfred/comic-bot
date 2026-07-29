@@ -165,6 +165,16 @@ function startShutdown(id: string): void {
   renderDiscoveryController.abort();
   bgmAdapter?.cancel();
   renderAdapter.cancel();
+  batchAgentRunner.close();
+  narrationAdapter.close();
+  browserImageGenerator.receive({
+    kind: "browser-image-parent-close",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  deliverySecretScanner.receive({
+    kind: "delivery-secret-scan-parent-close",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
   shutdownPromise ??= completeShutdown();
   void shutdownPromise.then(() => {
     try {

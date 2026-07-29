@@ -66,7 +66,7 @@ test("a user creates a portable Project and reopens it after an application rest
       const stageHeadings = {
         节拍: "音乐与节拍",
         分镜: "设计分镜",
-        生图: "生图",
+        生图: "生成图片",
         成片: "成片"
       } as const;
       for (const [index, stageName] of stageShortcuts.entries()) {
@@ -78,6 +78,12 @@ test("a user creates a portable Project and reopens it after an application rest
         } else if (stageName === "声音") {
           await expect(
             page.getByRole("region", { name: "旁白工作区" })
+          ).toBeVisible();
+        } else if (stageName === "生图") {
+          await expect(
+            page
+              .getByRole("region", { name: "生图工作区" })
+              .getByRole("heading", { name: "生成图片", exact: true })
           ).toBeVisible();
         } else {
           await expect(
