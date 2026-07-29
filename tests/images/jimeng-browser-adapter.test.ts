@@ -113,6 +113,57 @@ test("a rejected session inspection remains a page problem instead of a Chrome p
   }
 }, 30_000);
 
+test("a rejected generation control selector remains a page problem", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-generation-page-problem-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    5_000,
+    {
+      ...fixtureSelectors,
+      adapterVersion: "jimeng-browser/v1",
+      controls: {
+        ...fixtureSelectors.controls,
+        model: "[data-invalid=",
+      },
+    },
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    await expect(adapter.generate(generationRequest())).rejects.toMatchObject({
+      code: "browser.page_unavailable",
+    });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a generation page that disappears during configuration remains a page problem", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-configuration-page-problem-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url, [], undefined, 500);
+  try {
+    await fixture.setLoginReady();
+    await fixture.makePageUnavailableDuringConfiguration();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    await expect(adapter.generate(generationRequest())).rejects.toMatchObject({
+      code: "browser.page_unavailable",
+    });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("a delayed login state blocks a live submitting permit before any paid click", async () => {
   const fixture = await startJimengFixture({ initialStateDelayMs: 500 });
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-delayed-paid-auth-"));
@@ -1235,6 +1286,7 @@ interface JimengFixture {
   setLoginExpired(): Promise<void>;
   setLoginReady(): Promise<void>;
   expireLoginDuringConfiguration(): Promise<void>;
+  makePageUnavailableDuringConfiguration(): Promise<void>;
   makeVerificationUnbound(): Promise<void>;
   showGlobalVerification(): Promise<void>;
   showAdditionalSubmissionAfterClick(): Promise<void>;
@@ -1257,6 +1309,7 @@ async function startJimengFixture(
 ): Promise<JimengFixture> {
   let loginReady = false;
   let expireLoginDuringConfiguration = false;
+  let pageUnavailableDuringConfiguration = false;
   let verificationRequired = false;
   let verificationComplete = false;
   let verificationTaskBound = true;
@@ -1296,6 +1349,11 @@ async function startJimengFixture(
       }
       if (request.method === "POST" && request.url === "/control/expire-login-during-configuration") {
         expireLoginDuringConfiguration = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/page-unavailable-during-configuration") {
+        pageUnavailableDuringConfiguration = true;
         respondJson(response, { ok: true });
         return;
       }
@@ -1378,6 +1436,7 @@ async function startJimengFixture(
           candidateUrls,
           additionalSubmissionAfterClick,
           expireLoginDuringConfiguration,
+          pageUnavailableDuringConfiguration,
           verificationComplete,
           verificationRequired,
           verificationTaskBound,
@@ -1443,6 +1502,8 @@ async function startJimengFixture(
     setLoginReady: () => postControl("/control/login-ready"),
     expireLoginDuringConfiguration: () =>
       postControl("/control/expire-login-during-configuration"),
+    makePageUnavailableDuringConfiguration: () =>
+      postControl("/control/page-unavailable-during-configuration"),
     makeVerificationUnbound: () => postControl("/control/unbound-verification"),
     showGlobalVerification: () => postControl("/control/global-verification"),
     showAdditionalSubmissionAfterClick: () =>
@@ -1473,6 +1534,7 @@ function fixtureHtml(state: {
   candidateUrls: ReadonlyMap<number, string>;
   additionalSubmissionAfterClick: boolean;
   expireLoginDuringConfiguration: boolean;
+  pageUnavailableDuringConfiguration: boolean;
   verificationComplete: boolean;
   verificationRequired: boolean;
   verificationTaskBound: boolean;
@@ -1519,6 +1581,11 @@ function fixtureHtml(state: {
         document.querySelector('[data-jimeng-control="model"]').addEventListener('change', () => {
           void fetch('/control/configuration-login-expired', { method: 'POST' });
           document.body.innerHTML = '<div data-jimeng-state="login-required">登录</div><div data-jimeng-control="quality"></div>';
+        }, { once: true });
+      </script>` : ""}
+      ${state.pageUnavailableDuringConfiguration ? `<script>
+        document.querySelector('[data-jimeng-control="model"]').addEventListener('change', () => {
+          document.body.innerHTML = '';
         }, { once: true });
       </script>` : ""}
       <script>

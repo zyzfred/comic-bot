@@ -1597,10 +1597,10 @@ async function inspectConfigurationInterruption(
     ) {
       return session.status;
     }
-  } catch {
-    throw configurationError;
+  } catch (inspectionError) {
+    throw asPageProblem(inspectionError);
   }
-  throw configurationError;
+  throw asPageProblem(configurationError);
 }
 
 function clearReferencePayloads(
