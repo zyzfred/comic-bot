@@ -5,6 +5,7 @@ import {
   StoryboardContractProblem,
   assertValidPromptWriterOutput,
   assertValidStoryboardDirectorOutput,
+  createPromptManifest,
   createCropSafeStoryboardMotion,
   createStoryboardDocument,
   storyboardSourceRatiosForPrimaryAspectRatio,
@@ -13,6 +14,7 @@ import {
   type StoryboardDirectorOutputDocument,
   type StoryboardValidationExpectations,
 } from "../../src/shared/storyboard-contract";
+import type { CharacterDesignCatalogDocument } from "../../src/shared/character-design-contract";
 
 const SHA = {
   timeline: "1".repeat(64),
@@ -389,6 +391,57 @@ test("Prompt Writer output binds exactly one prompt to every Storyboard Shot", (
     expect.objectContaining<Partial<StoryboardContractProblem>>({
       code: "prompt_writer.semantic_invalid",
       issues: ["prompts.coverage"],
+    }),
+  );
+});
+
+test("Prompt compilation rejects more references than one JiMeng submission can accept", () => {
+  const storyboard = createStoryboardDocument(storyboardDirectorOutput(), {
+    approvalStatus: "approved",
+  });
+  const characterCatalog: CharacterDesignCatalogDocument = {
+    schemaVersion: 1,
+    projectId: storyboard.projectId,
+    sourceId: storyboard.sourceId,
+    sourceSha256: "6".repeat(64),
+    analysisSha256: "7".repeat(64),
+    agentRunId: "agent_run_character_contract",
+    revision: 1,
+    protagonists: [],
+    characterDesigns: [
+      {
+        id: "character_design_young",
+        stateId: "character_state_young",
+        identityPrompt: "清瘦少年，束发，青布短衫",
+        localReferences: Array.from({ length: 17 }, (_, index) => ({
+          id: `local_reference_${String(index + 1).padStart(2, "0")}`,
+          relativePath:
+            `characters/references/character_design_young/` +
+            `${String(index + 1).padStart(64, "a")}.png`,
+          sha256: String(index + 1).padStart(64, "a"),
+          mediaType: "image/png" as const,
+        })),
+        approvalStatus: "approved",
+        userEdited: false,
+      },
+    ],
+    textIdentities: [],
+  };
+
+  expect(() =>
+    createPromptManifest(promptWriterOutput(), {
+      storyboard,
+      characterCatalog,
+      projectImageGeneration: {
+        model: "jimeng-4.6",
+        quality: "2k",
+        allowedSourceRatios: ["9:16", "3:4", "4:3"],
+      },
+    }),
+  ).toThrowError(
+    expect.objectContaining<Partial<StoryboardContractProblem>>({
+      code: "prompt_manifest.resource_limit",
+      issues: ["prompts.localReferenceIds"],
     }),
   );
 });

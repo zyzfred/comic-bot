@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/candidate-manifest.schema.json",
+  "title": "Episode Candidate Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "sourceId",
+    "episodeId",
+    "revision",
+    "promptManifestRevision",
+    "promptManifestSha256",
+    "imageGenerationConfigurationSha256",
+    "shots"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "projectId": { "$ref": "#/$defs/projectId" },
+    "sourceId": { "$ref": "#/$defs/sourceId" },
+    "episodeId": { "$ref": "#/$defs/episodeId" },
+    "revision": { "$ref": "#/$defs/revision" },
+    "promptManifestRevision": { "$ref": "#/$defs/revision" },
+    "promptManifestSha256": { "$ref": "#/$defs/sha256" },
+    "imageGenerationConfigurationSha256": { "$ref": "#/$defs/sha256" },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/shot" }
+    }
+  },
+  "$defs": {
+    "projectId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^project_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "sourceId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "episodeId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^episode_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "shotId": {
+      "type": "string",
+      "maxLength": 160,
+      "pattern": "^shot_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "candidateId": {
+      "type": "string",
+      "maxLength": 192,
+      "pattern": "^candidate_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "artifactId": {
+      "type": "string",
+      "maxLength": 192,
+      "pattern": "^artifact_[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shotId", "generationInputSha256", "candidates"],
+      "properties": {
+        "shotId": { "$ref": "#/$defs/shotId" },
+        "generationInputSha256": { "$ref": "#/$defs/sha256" },
+        "candidates": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/candidate" }
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ordinal", "artifact"],
+      "properties": {
+        "id": { "$ref": "#/$defs/candidateId" },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "artifact": { "$ref": "#/$defs/artifact" }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "relativePath",
+        "sha256",
+        "mediaType",
+        "bytes",
+        "width",
+        "height",
+        "downloadedAt"
+      ],
+      "properties": {
+        "artifactId": { "$ref": "#/$defs/artifactId" },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9][A-Za-z0-9._-]*/images/shot_[A-Za-z0-9][A-Za-z0-9._-]*/candidate_0[1-4]\\.[a-f0-9]{64}\\.(?:png|jpg)$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "mediaType": { "enum": ["image/png", "image/jpeg"] },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "downloadedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,494 @@
+.candidate-images-workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 18px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 38%, transparent), transparent 180px),
+    var(--canvas);
+}
+
+.candidate-images-header {
+  min-height: 78px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 4px 4px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.candidate-images-header h2,
+.candidate-images-header p {
+  margin: 0;
+}
+
+.candidate-images-header h2 {
+  font-size: 22px;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+}
+
+.candidate-images-header > div > p:last-child {
+  max-width: 620px;
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.candidate-images-header label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.candidate-images-header select {
+  min-width: 116px;
+  min-height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 5px 26px 5px 9px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.candidate-images-takeover,
+.candidate-images-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin: 12px 4px 0;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.candidate-images-takeover {
+  border: 1px solid color-mix(in srgb, var(--warning) 72%, var(--line));
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 12%, transparent);
+}
+
+.candidate-images-problem {
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: color-mix(in srgb, var(--danger) 5%, var(--surface));
+}
+
+.candidate-images-takeover strong,
+.candidate-images-problem strong {
+  font-size: 12px;
+  font-weight: 640;
+}
+
+.candidate-images-takeover p,
+.candidate-images-problem p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.candidate-images-takeover button,
+.candidate-images-problem button,
+.candidate-images-summary button,
+.candidate-shot-state button {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: var(--text);
+  background: var(--surface-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.candidate-images-takeover button {
+  border-color: color-mix(in srgb, var(--warning) 72%, var(--line));
+  background: color-mix(in srgb, var(--warning) 17%, var(--surface));
+}
+
+.candidate-images-takeover-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.candidate-images-takeover button:disabled,
+.candidate-images-problem button:disabled,
+.candidate-images-summary button:disabled,
+.candidate-shot-state button:disabled,
+.candidate-images-header select:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.candidate-images-takeover button:focus-visible,
+.candidate-images-problem button:focus-visible,
+.candidate-images-summary button:focus-visible,
+.candidate-shot-state button:focus-visible,
+.candidate-images-header select:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+
+.candidate-images-summary {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 4px 8px;
+}
+
+.candidate-images-summary strong {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 560;
+  letter-spacing: 0.04em;
+}
+
+.candidate-images-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.candidate-images-loading,
+.candidate-images-empty {
+  flex: 1 1 auto;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  margin: 0;
+  color: var(--muted);
+  text-align: center;
+}
+
+.candidate-images-loading {
+  color: var(--active);
+}
+
+.candidate-images-empty h3,
+.candidate-images-empty p {
+  margin: 0;
+}
+
+.candidate-images-empty h3 {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 620;
+}
+
+.candidate-images-empty p {
+  margin-top: 7px;
+  font-size: 11px;
+}
+
+.candidate-contact-sheet {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  overflow: auto;
+  padding: 4px;
+}
+
+.candidate-shot-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 0px 184px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(154px, 0.75fr) minmax(220px, 1.5fr) auto;
+  grid-template-areas:
+    "heading prompt technical"
+    "strip strip strip";
+  gap: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px 12px 20px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.candidate-shot-row::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 8px;
+  content: "";
+  border-right: 1px solid var(--line);
+  background:
+    radial-gradient(circle at 3px 7px, var(--canvas) 0 2px, transparent 2.4px)
+    0 0 / 7px 14px;
+  opacity: 0.82;
+}
+
+.candidate-shot-row[data-shot-status="failed"] {
+  border-color: color-mix(in srgb, var(--danger) 34%, var(--line));
+}
+
+.candidate-shot-row[data-shot-status="waiting_for_user"] {
+  border-color: color-mix(in srgb, var(--warning) 42%, var(--line));
+}
+
+.candidate-shot-heading {
+  grid-area: heading;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.candidate-shot-index {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.candidate-shot-index > span {
+  color: var(--muted);
+  font: 16px/1 ui-monospace, "SFMono-Regular", Menlo, monospace;
+  letter-spacing: -0.06em;
+}
+
+.candidate-shot-index strong,
+.candidate-shot-index small {
+  display: block;
+}
+
+.candidate-shot-index strong {
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.candidate-shot-index small {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.candidate-shot-state {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.candidate-shot-state > span {
+  color: var(--muted);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.candidate-shot-state button {
+  padding: 4px 7px;
+  font-size: 9px;
+}
+
+.candidate-shot-copy {
+  grid-area: prompt;
+  min-width: 0;
+}
+
+.candidate-shot-prompt {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.candidate-shot-problem {
+  margin-bottom: 5px;
+  color: var(--danger);
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.candidate-shot-problem strong,
+.candidate-shot-problem p {
+  margin: 0;
+}
+
+.candidate-shot-problem p {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.candidate-shot-technical {
+  grid-area: technical;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font: 9px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.candidate-shot-technical span + span::before {
+  margin-right: 5px;
+  content: "·";
+  color: var(--line-strong);
+}
+
+.candidate-contact-strip {
+  grid-area: strip;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(82px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.candidate-contact-strip li {
+  min-width: 0;
+  min-height: 82px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  align-items: end;
+  gap: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px;
+  overflow: hidden;
+  background:
+    linear-gradient(135deg, transparent 48%, var(--line) 49%, transparent 51%)
+      0 0 / 14px 14px,
+    color-mix(in srgb, var(--surface-secondary) 68%, var(--canvas));
+}
+
+.candidate-contact-strip li[data-candidate-state="ready"] {
+  border-color: color-mix(in srgb, var(--active) 28%, var(--line));
+  background:
+    radial-gradient(circle at 74% 24%, color-mix(in srgb, var(--active) 11%, transparent), transparent 44%),
+    color-mix(in srgb, var(--surface-secondary) 78%, var(--canvas));
+}
+
+.candidate-contact-strip li[data-candidate-state="failed"] {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--line));
+}
+
+.candidate-contact-ordinal {
+  align-self: start;
+  color: var(--muted);
+  font: 9px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.candidate-contact-strip strong,
+.candidate-contact-strip code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.candidate-contact-strip strong {
+  grid-column: 2;
+  justify-self: end;
+  font-size: 10px;
+  font-weight: 590;
+}
+
+.candidate-contact-strip code {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.candidate-contact-empty {
+  grid-column: 1 / -1;
+  align-self: end;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.candidate-shot-row[data-shot-status="running"] .candidate-contact-strip li[data-candidate-state="empty"] {
+  animation: candidate-contact-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes candidate-contact-breathe {
+  50% {
+    border-color: color-mix(in srgb, var(--active) 44%, var(--line));
+  }
+}
+
+.candidate-images-inspector {
+  display: grid;
+  gap: 14px;
+  margin-top: 22px;
+}
+
+.candidate-images-inspector-progress,
+.candidate-images-inspector-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.candidate-images-inspector > section {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.candidate-images-inspector-shot-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.candidate-images-inspector-shot-heading strong {
+  font-size: 12px;
+}
+
+.candidate-images-inspector-shot-heading span {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.candidate-images-inspector section > p {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.candidate-images-inspector dl {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.candidate-images-inspector dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.candidate-images-inspector dt,
+.candidate-images-inspector dd {
+  margin: 0;
+  font-size: 9px;
+}
+
+.candidate-images-inspector dd {
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .candidate-shot-row[data-shot-status="running"] .candidate-contact-strip li[data-candidate-state="empty"] {
+    animation: none;
+  }
+}

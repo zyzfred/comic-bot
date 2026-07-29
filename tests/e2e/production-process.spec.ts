@@ -160,7 +160,7 @@ test("the real Production Utility acknowledges shutdown after cancelling tool di
           });
           lifecycle.child.postMessage({
             kind: "shutdown",
-            protocolVersion: 11,
+            protocolVersion: 13,
             id: shutdownId
           });
         }

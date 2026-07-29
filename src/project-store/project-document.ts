@@ -185,8 +185,14 @@ function hasValidEpisodeStoryboardReferences(
 ): boolean {
   const storyboard = episode.storyboard;
   const promptManifest = episode.promptManifest;
+  const candidateManifest = episode.candidateManifest;
+  const candidateRebaseSource = episode.candidateRebaseSource;
   if (storyboard === undefined) {
-    return promptManifest === undefined;
+    return (
+      promptManifest === undefined &&
+      candidateManifest === undefined &&
+      candidateRebaseSource === undefined
+    );
   }
   if (
     characterDesignsSha256 === undefined ||
@@ -203,17 +209,44 @@ function hasValidEpisodeStoryboardReferences(
     return false;
   }
   if (promptManifest === undefined) {
+    return (
+      candidateManifest === undefined &&
+      (candidateRebaseSource === undefined ||
+        hasValidEpisodeCandidateManifestArtifactPath(
+          episode.id,
+          candidateRebaseSource.sha256,
+          candidateRebaseSource.relativePath,
+        ))
+    );
+  }
+  if (candidateRebaseSource !== undefined) return false;
+  if (
+    !(
+      storyboard.approvalStatus === "approved" &&
+      promptManifest.storyboardSha256 === storyboard.sha256 &&
+      promptManifest.characterDesignsSha256 === characterDesignsSha256 &&
+      hasValidEpisodeStoryboardArtifactPath(
+        episode.id,
+        "prompt-manifest",
+        promptManifest.sha256,
+        promptManifest.relativePath,
+      )
+    )
+  ) {
+    return false;
+  }
+  if (candidateManifest === undefined) {
     return true;
   }
   return (
-    storyboard.approvalStatus === "approved" &&
-    promptManifest.storyboardSha256 === storyboard.sha256 &&
-    promptManifest.characterDesignsSha256 === characterDesignsSha256 &&
-    hasValidEpisodeStoryboardArtifactPath(
+    candidateManifest.promptManifestRevision === promptManifest.revision &&
+    candidateManifest.promptManifestSha256 === promptManifest.sha256 &&
+    candidateManifest.imageGenerationConfigurationSha256 ===
+      promptManifest.imageGenerationConfigurationSha256 &&
+    hasValidEpisodeCandidateManifestArtifactPath(
       episode.id,
-      "prompt-manifest",
-      promptManifest.sha256,
-      promptManifest.relativePath,
+      candidateManifest.sha256,
+      candidateManifest.relativePath,
     )
   );
 }
@@ -226,6 +259,25 @@ function hasValidEpisodeStoryboardArtifactPath(
 ): boolean {
   const standard =
     `episodes/${episodeId}/storyboard/${kind}.${artifactSha256}`;
+  if (relativePath === `${standard}.json`) {
+    return true;
+  }
+  const recoveryPrefix = `${standard}.recovery-`;
+  return (
+    relativePath.startsWith(recoveryPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
+      relativePath.slice(recoveryPrefix.length),
+    )
+  );
+}
+
+function hasValidEpisodeCandidateManifestArtifactPath(
+  episodeId: string,
+  artifactSha256: string,
+  relativePath: string,
+): boolean {
+  const standard =
+    `episodes/${episodeId}/images/candidate-manifest.${artifactSha256}`;
   if (relativePath === `${standard}.json`) {
     return true;
   }

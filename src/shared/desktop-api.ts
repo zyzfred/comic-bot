@@ -47,6 +47,7 @@ import type {
   StoryboardImageModel,
   StoryboardShotPatch,
 } from "./storyboard-api";
+import type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 export type {
@@ -58,6 +59,7 @@ export type {
   EpisodeStoryboardSnapshot,
   StoryboardShotPatch,
 } from "./storyboard-api";
+export type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
 
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
@@ -83,6 +85,11 @@ export const desktopChannels = {
   episodeStoryboardShotSave: "episode.storyboard.shot-save",
   episodeStoryboardShotRetry: "episode.storyboard.shot-retry",
   episodeStoryboardApprove: "episode.storyboard.approve",
+  episodeCandidateImages: "episode.candidate-images",
+  episodeCandidateImageBrowserOpen: "episode.candidate-images.browser-open",
+  episodeCandidateImagesGenerate: "episode.candidate-images.generate",
+  episodeCandidateImagesContinue: "episode.candidate-images.continue",
+  episodeCandidateImageShotRetry: "episode.candidate-images.shot-retry",
   sourceNarration: "source.narration",
   sourceNarrationPreviewAudio: "source.narration-preview-audio",
   sourceNarrationDraftAudio: "source.narration-draft-audio",
@@ -275,6 +282,21 @@ export interface ApproveEpisodeStoryboardRequest
   expectedStoryboardRevision: number;
 }
 
+export interface EpisodeCandidateImagesRequest {
+  episodeId: string;
+}
+
+export interface GenerateEpisodeCandidateImagesRequest
+  extends EpisodeCandidateImagesRequest {
+  expectedProjectRevision: string;
+  expectedPromptManifestRevision: number;
+}
+
+export interface RetryEpisodeCandidateImageShotRequest
+  extends GenerateEpisodeCandidateImagesRequest {
+  shotId: string;
+}
+
 export interface RunEpisodeTimelinesRequest {
   sourceId: string;
   expectedProjectRevision: string;
@@ -465,6 +487,21 @@ export interface StaticComicDesktopApi {
   approveEpisodeStoryboard(
     request: ApproveEpisodeStoryboardRequest
   ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
+  getEpisodeCandidateImages(
+    request: EpisodeCandidateImagesRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  openEpisodeCandidateImageBrowser(
+    request: GenerateEpisodeCandidateImagesRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  generateEpisodeCandidateImages(
+    request: GenerateEpisodeCandidateImagesRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  continueEpisodeCandidateImages(
+    request: GenerateEpisodeCandidateImagesRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  retryEpisodeCandidateImageShot(
+    request: RetryEpisodeCandidateImageShotRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;

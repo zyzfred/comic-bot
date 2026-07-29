@@ -19,6 +19,7 @@
     "test:watch": "vitest",
     "test:e2e": "pnpm package:mac && node scripts/run-electron-e2e.mjs",
     "smoke:electron": "pnpm package:mac && playwright test --config=playwright.electron.config.ts tests/e2e/launch.spec.ts",
+    "smoke:jimeng:manual": "node scripts/manual-jimeng-smoke.mjs",
     "schema:check": "vitest run tests/contracts/schema.test.ts",
     "copy:check": "vitest run tests/contracts/copy.test.ts tests/contracts/renderer-copy-literals.test.ts",
     "secret:scan": "node scripts/secret-scan.mjs",
@@ -31,6 +32,7 @@
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "node-pty": "1.1.0",
+    "playwright-core": "1.62.0",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },

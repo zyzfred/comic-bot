@@ -44,6 +44,13 @@ test.each([
     replacement: "directory" as const,
   },
   {
+    label: "Candidate Manifest",
+    relativePath:
+      `episodes/episode_storage/images/candidate-manifest.${"5".repeat(64)}.json`,
+    purpose: "candidate_manifest" as const,
+    replacement: "symlink" as const,
+  },
+  {
     label: "Storyboard Director output",
     relativePath:
       `agents/outputs/${"3".repeat(64)}.storyboard-director-output.json`,

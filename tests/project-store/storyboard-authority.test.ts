@@ -20,6 +20,7 @@ describe("Storyboard persistence authority", () => {
     expect(unchanged).toMatchObject({
       storyboard: episode.storyboard,
       promptManifest: episode.promptManifest,
+      candidateManifest: episode.candidateManifest,
     });
     expect(unchanged.bgm).not.toHaveProperty("roughMix");
 
@@ -29,11 +30,22 @@ describe("Storyboard persistence authority", () => {
     });
     expect(changed).not.toHaveProperty("storyboard");
     expect(changed).not.toHaveProperty("promptManifest");
+    expect(changed).not.toHaveProperty("candidateManifest");
     expect(changed).toMatchObject({
       id: episode.id,
       timelineSha256: episode.timelineSha256,
       bgm: { beatMapSha256: hash("e") },
     });
+
+    const checkpointed = structuredClone(episode);
+    checkpointed.candidateRebaseSource = checkpointed.candidateManifest!;
+    delete checkpointed.promptManifest;
+    delete checkpointed.candidateManifest;
+    const changedCheckpoint = replaceEpisodeBeatMapAuthority(checkpointed, {
+      beatMapPath: `episodes/${episode.id}/bgm/beat-map.${hash("f")}.json`,
+      beatMapSha256: hash("f"),
+    });
+    expect(changedCheckpoint).not.toHaveProperty("candidateRebaseSource");
   });
 
   test.each([
@@ -157,6 +169,15 @@ function episodeReference(): EpisodeRef {
       revision: 1,
       storyboardSha256: hash("6"),
       characterDesignsSha256: hash("7"),
+      imageGenerationConfigurationSha256: hash("9"),
+    },
+    candidateManifest: {
+      relativePath:
+        "episodes/episode_storyboard_authority/images/candidate-manifest.fixture.json",
+      sha256: hash("a"),
+      revision: 1,
+      promptManifestRevision: 1,
+      promptManifestSha256: hash("8"),
       imageGenerationConfigurationSha256: hash("9"),
     },
   };

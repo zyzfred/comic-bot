@@ -29,8 +29,8 @@ import {
   createStoryboardDocument,
 } from "../../src/shared/storyboard-contract";
 
-it("uses utility protocol v11 for cancellable Episode BGM RPC", () => {
-  expect(productionUtilityProtocolVersion).toBe(11);
+it("uses utility protocol v12 for cancellable Main-owned adapters", () => {
+  expect(productionUtilityProtocolVersion).toBe(13);
 });
 
 class FakeUtilityProcess extends EventEmitter {

@@ -37,6 +37,7 @@ import type {
   StoryboardImageModel,
   StoryboardShotPatch,
 } from "../shared/storyboard-api";
+import type { EpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
 
 export type {
   AgentProfilesSnapshot,
@@ -71,6 +72,11 @@ export type ProductionRunInput =
       expectedProjectRevision: string;
       expectedTimelineRevision: number;
       approvalMode?: "automatic" | "manual";
+    }
+  | {
+      target: { kind: "candidate_images"; episodeId: string };
+      expectedProjectRevision: string;
+      expectedPromptManifestRevision: number;
     };
 
 export type ProductionCommand =
@@ -262,6 +268,34 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.images.browser.open";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+        expectedPromptManifestRevision: number;
+      };
+    }
+  | {
+      type: "episode.images.continue";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+        expectedPromptManifestRevision: number;
+      };
+    }
+  | {
+      type: "episode.images.shot.retry";
+      commandId: string;
+      input: {
+        episodeId: string;
+        shotId: string;
+        expectedProjectRevision: string;
+        expectedPromptManifestRevision: number;
+      };
+    }
+  | {
       type: "production.run";
       commandId: string;
       input: ProductionRunInput;
@@ -314,6 +348,10 @@ export type ProductionQuery =
     }
   | {
       type: "episode.storyboard";
+      input: { episodeId: string };
+    }
+  | {
+      type: "episode.candidate_images";
       input: { episodeId: string };
     };
 
@@ -403,6 +441,8 @@ export type QueryResult<Q extends ProductionQuery> =
                               ? EpisodeBgmWorkspaceSnapshot
                               : Q["type"] extends "episode.storyboard"
                                 ? EpisodeStoryboardSnapshot
+                              : Q["type"] extends "episode.candidate_images"
+                                ? EpisodeCandidateImagesSnapshot
                               : Q["type"] extends "episode.bgm.audio"
                                 ? EpisodeBgmAudioReference
                       : never;

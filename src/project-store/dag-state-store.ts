@@ -171,6 +171,55 @@ export interface DagPromptCompilationCheckpoint {
   baselinePromptManifestSha256: string | null;
 }
 
+export interface DagImageGenerationInputHashes
+  extends Record<string, string> {
+  generation_input_sha256: string;
+  prompt_item_sha256: string;
+  reference_assets_sha256: string;
+  image_generation_configuration_sha256: string;
+  browser_adapter_sha256: string;
+  candidate_contract_sha256: string;
+}
+
+interface DagImageGenerationBrowserCheckpointBase {
+  adapterVersion: "jimeng-browser/v1";
+  shotId: string;
+  generationInputSha256: string;
+}
+
+export interface DagImageGenerationSubmittingCheckpoint
+  extends DagImageGenerationBrowserCheckpointBase {
+  phase: "submitting";
+  baselineSubmissionIds: string[];
+  startedAt: string;
+}
+
+export interface DagImageGenerationSubmittedCheckpoint
+  extends DagImageGenerationBrowserCheckpointBase {
+  phase: "submitted";
+  submissionId: string;
+}
+
+export type DagImageGenerationBrowserCheckpoint =
+  | DagImageGenerationSubmittingCheckpoint
+  | DagImageGenerationSubmittedCheckpoint;
+
+export interface DagImageGenerationCheckpoint {
+  schemaVersion: 1;
+  baselineProjectRevision: string;
+  promptManifestRevision: number;
+  promptManifestSha256: string;
+  shotId: string;
+  generationInputSha256: string;
+  browser?: DagImageGenerationBrowserCheckpoint;
+}
+
+export interface DagImageGenerationReconciliationShot {
+  shotId: string;
+  inputHashes: DagImageGenerationInputHashes;
+  outputs: DagArtifactOutput[];
+}
+
 export interface DagEpisodeStoryboardAuthority {
   storyboard: {
     inputHashes: DagStoryboardInputHashes;
@@ -390,6 +439,14 @@ const promptCompilationInputKeys = [
   "output_schema_sha256",
   "runtime_execution_fingerprint",
   "storyboard_sha256",
+] as const;
+const imageGenerationInputKeys = [
+  "browser_adapter_sha256",
+  "candidate_contract_sha256",
+  "generation_input_sha256",
+  "image_generation_configuration_sha256",
+  "prompt_item_sha256",
+  "reference_assets_sha256",
 ] as const;
 const narrationInvalidationInputKeys = [
   "analysis_sha256",
@@ -3251,17 +3308,582 @@ export class DagStateStore {
     );
   }
 
+  async reconcileEpisodeImageGenerationNodes(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    promptManifestSha256: string,
+    shots: readonly DagImageGenerationReconciliationShot[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertSha256(promptManifestSha256);
+    if (
+      shots.length < 1 ||
+      shots.length > 4_096 ||
+      new Set(shots.map(({ shotId }) => shotId)).size !== shots.length
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    for (const shot of shots) {
+      assertShotId(shot.shotId);
+      assertImageGenerationInputHashes(shot.inputHashes);
+      assertCandidateImageOutputs(shot.outputs, true);
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertPromptManifestAuthority(
+          document,
+          sourceId,
+          episodeId,
+          promptManifestSha256,
+        );
+        const finishedAt = this.now();
+        const desiredById = new Map<string, DagStateNode>();
+        for (const shot of shots) {
+          const nodeId = imageGenerationNodeId(episodeId, shot.shotId);
+          const existing =
+            document.nodes.find(({ id }) => id === nodeId) ??
+            imageGenerationNode(projectId, sourceId, episodeId, shot.shotId);
+          let desired: DagStateNode;
+          if (shot.outputs.length > 0) {
+            desired = reconcileSucceededNode(
+              existing,
+              shot.inputHashes,
+              shot.outputs,
+              finishedAt,
+              false,
+            );
+          } else if (
+            equalJson(existing.inputHashes, shot.inputHashes) &&
+            ["ready", "running", "waiting_for_user", "failed"].includes(
+              existing.status,
+            )
+          ) {
+            desired = existing;
+          } else {
+            const sameInput = equalJson(
+              existing.inputHashes,
+              shot.inputHashes,
+            );
+            desired = {
+              ...withoutDerivedExecutionState(existing),
+              status: "ready",
+              inputHashes: { ...shot.inputHashes },
+              outputs: [],
+              attempts: sameInput ? existing.attempts : 0,
+            };
+          }
+          desiredById.set(nodeId, desired);
+        }
+        const currentShotNodeIds = new Set(desiredById.keys());
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const desired = desiredById.get(node.id);
+          if (desired !== undefined) {
+            desiredById.delete(node.id);
+            return desired;
+          }
+          if (
+            node.type === "images.generate" &&
+            node.scope.episodeId === episodeId &&
+            !currentShotNodeIds.has(node.id)
+          ) {
+            return staleReconciledNode(node);
+          }
+          return node;
+        });
+        nodes.push(...desiredById.values());
+        const activeNodeIds = new Set(
+          nodes
+            .filter(
+              ({ type, scope }) =>
+                type === "images.generate" && scope.episodeId === episodeId,
+            )
+            .map(({ id }) => id),
+        );
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) =>
+            !activeNodeIds.has(nodeId) ||
+            nodes.some(
+              (node) =>
+                node.id === nodeId && node.status === "waiting_for_user",
+            ),
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeImageGenerationRunning(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    checkpoint: DagImageGenerationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    assertImageGenerationCheckpoint(checkpoint, shotId, inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        assertPromptManifestAuthority(
+          document,
+          sourceId,
+          episodeId,
+          checkpoint.promptManifestSha256,
+        );
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          node.status === "running" &&
+          equalJson(node.inputHashes, inputHashes) &&
+          equalJson(node.checkpoint, checkpoint)
+        ) {
+          return document;
+        }
+        const retriesCurrentInput = equalJson(node.inputHashes, inputHashes);
+        if (
+          !["ready", "failed", "stale", "cancelled"].includes(node.status) ||
+          (retriesCurrentInput && node.attempts >= node.maxAttempts)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "running",
+          inputHashes: { ...inputHashes },
+          cacheKey: hashCanonical(inputHashes),
+          outputs: [],
+          attempts: retriesCurrentInput ? node.attempts + 1 : 1,
+          startedAt,
+          checkpoint: structuredClone(checkpoint),
+        };
+        const nodes = document.nodes.map((candidate) =>
+          candidate.id === node.id ? desired : candidate,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== node.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async checkpointEpisodeImageGenerationSubmission(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    checkpoint: DagImageGenerationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    assertImageGenerationCheckpoint(checkpoint, shotId, inputHashes);
+    if (checkpoint.browser === undefined) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          node.checkpoint === undefined ||
+          !equalJson(node.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        assertImageGenerationCheckpoint(node.checkpoint, shotId, inputHashes);
+        const { browser: previousBrowser, ...previousBase } = node.checkpoint;
+        const { browser: nextBrowser, ...nextBase } = checkpoint;
+        if (
+          !equalJson(previousBase, nextBase) ||
+          !validImageBrowserCheckpointTransition(previousBrowser, nextBrowser)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (equalJson(node.checkpoint, checkpoint)) {
+          return document;
+        }
+        const updatedAt = this.now();
+        const nodes = document.nodes.map((candidate): DagStateNode =>
+          candidate.id === node.id
+            ? { ...candidate, checkpoint: structuredClone(checkpoint) }
+            : candidate,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeImageGenerationWaiting(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    checkpoint: DagImageGenerationCheckpoint,
+    reason: "login_required" | "verification_required" | "recovery_required",
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    assertImageGenerationCheckpoint(checkpoint, shotId, inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          node.checkpoint === undefined ||
+          !equalJson(node.checkpoint, checkpoint)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const interaction = imageGenerationInteraction(
+          node.id,
+          reason,
+          this.now(),
+        );
+        const desired: DagStateNode = {
+          ...node,
+          status: "waiting_for_user",
+          checkpoint: structuredClone(checkpoint),
+        };
+        const nodes = document.nodes.map((candidate) =>
+          candidate.id === node.id ? desired : candidate,
+        );
+        const pendingInteractions = document.pendingInteractions.filter(
+          ({ nodeId }) => nodeId !== node.id,
+        );
+        pendingInteractions.push(interaction);
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: interaction.createdAt,
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async resumeEpisodeImageGeneration(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          node.status !== "waiting_for_user" ||
+          node.startedAt === undefined ||
+          node.checkpoint === undefined ||
+          !equalJson(node.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const updatedAt = this.now();
+        const nodes = document.nodes.map((candidate): DagStateNode =>
+          candidate.id === node.id
+            ? { ...candidate, status: "running" }
+            : candidate,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== node.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeImageGenerationSucceeded(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    assertCandidateImageOutputs(outputs, false);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          !["running", "succeeded"].includes(node.status) ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          (node.status === "succeeded" && !equalJson(node.outputs, outputs))
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (node.status === "succeeded") {
+          return document;
+        }
+        const finishedAt = terminalTimestamp(this.now(), node.startedAt);
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "succeeded",
+          inputHashes: { ...inputHashes },
+          cacheKey: node.cacheKey ?? hashCanonical(inputHashes),
+          outputs: outputs.map((output) => ({ ...output })),
+          attempts: node.attempts,
+          startedAt: node.startedAt,
+          finishedAt,
+        };
+        const nodes = document.nodes.map((candidate) =>
+          candidate.id === node.id ? desired : candidate,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== node.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeImageGenerationFailed(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    assertImageGenerationProblem(problem);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), node.startedAt);
+        const nodes = document.nodes.map((candidate): DagStateNode =>
+          candidate.id === node.id
+            ? {
+                ...candidate,
+                status: "failed",
+                outputs: [],
+                finishedAt,
+                problem: { ...problem },
+              }
+            : candidate,
+        );
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== node.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async reconcileEpisodeStoryboardAuthority(
     packagePath: string,
     projectId: string,
     sourceId: string,
     episodeId: string,
     authority: DagEpisodeStoryboardAuthority | null,
+    imageGenerationProjection: {
+      shots: ReadonlyArray<{
+        shotId: string;
+        node: DagStateNode;
+        pendingInteraction: DagPendingInteraction | null;
+      }>;
+    } | null = null,
   ): Promise<DagStateDocument> {
     assertSourceId(sourceId);
     assertEpisodeId(episodeId);
     if (authority !== null) {
       assertEpisodeStoryboardAuthority(authority);
+    }
+    if (imageGenerationProjection !== null) {
+      if (
+        new Set(
+          imageGenerationProjection.shots.map(({ shotId }) => shotId),
+        ).size !== imageGenerationProjection.shots.length
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
+      for (const { shotId, node, pendingInteraction } of
+        imageGenerationProjection.shots) {
+        assertShotId(shotId);
+        if (
+          node.id !== imageGenerationNodeId(episodeId, shotId) ||
+          node.type !== "images.generate" ||
+          node.scope.projectId !== projectId ||
+          node.scope.sourceId !== sourceId ||
+          node.scope.episodeId !== episodeId ||
+          node.scope.shotId !== shotId ||
+          (pendingInteraction !== null &&
+            pendingInteraction.nodeId !== node.id)
+        ) {
+          throw new DagStateStoreProblem("dag_state.invalid");
+        }
+      }
     }
     return withDagStateMutation(packagePath, async () => {
       try {
@@ -3314,7 +3936,7 @@ export class DagStateStore {
         let desiredStoryboard: DagStateNode;
         let desiredReview: DagStateNode;
         let desiredPrompt: DagStateNode;
-        const pendingInteractions = document.pendingInteractions.filter(
+        let pendingInteractions = document.pendingInteractions.filter(
           ({ nodeId }) => nodeId !== reviewId && nodeId !== promptId,
         );
         if (authority === null) {
@@ -3389,10 +4011,49 @@ export class DagStateStore {
           [reviewId, desiredReview],
           [promptId, desiredPrompt],
         ]);
-        const nodes = replaceAndStaleTransitiveNodes(
+        let nodes = replaceAndStaleTransitiveNodes(
           document.nodes,
           desiredById,
         );
+        if (imageGenerationProjection !== null) {
+          const restoredById = new Map(
+            imageGenerationProjection.shots.map(({ node }) => [
+              node.id,
+              structuredClone(node),
+            ]),
+          );
+          const episodeImageNodeIds = new Set(
+            nodes
+              .filter(
+                (node) =>
+                  node.type === "images.generate" &&
+                  node.scope.sourceId === sourceId &&
+                  node.scope.episodeId === episodeId,
+              )
+              .map(({ id }) => id),
+          );
+          for (const nodeId of restoredById.keys()) {
+            episodeImageNodeIds.add(nodeId);
+          }
+          nodes = nodes.map((node) => {
+            const restored = restoredById.get(node.id);
+            if (restored === undefined) return node;
+            restoredById.delete(node.id);
+            return restored;
+          });
+          nodes.push(...restoredById.values());
+          pendingInteractions = pendingInteractions.filter(
+            ({ nodeId }) => !episodeImageNodeIds.has(nodeId),
+          );
+          pendingInteractions.push(
+            ...imageGenerationProjection.shots.flatMap(
+              ({ pendingInteraction }) =>
+                pendingInteraction === null
+                  ? []
+                  : [structuredClone(pendingInteraction)],
+            ),
+          );
+        }
         if (
           equalJson(nodes, document.nodes) &&
           equalJson(pendingInteractions, document.pendingInteractions)
@@ -4312,6 +4973,10 @@ function assertDagStateDocument(value: unknown): DagStateDocument {
         !/^source_[A-Za-z0-9_-]{1,153}$/u.test(node.scope.sourceId)) ||
       (node.scope.episodeId !== undefined &&
         !/^episode_[A-Za-z0-9_-]{1,152}$/u.test(node.scope.episodeId)) ||
+      (node.scope.shotId !== undefined &&
+        !/^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/u.test(
+          node.scope.shotId,
+        )) ||
       nodeIds.has(node.id) ||
       !Number.isSafeInteger(node.attempts) ||
       !Number.isSafeInteger(node.maxAttempts) ||
@@ -4529,6 +5194,35 @@ function assertNodeExecutionState(node: DagStateNode): void {
     ) {
       throw new DagStateStoreProblem("dag_state.invalid");
     }
+  } else if (
+    node.type === "images.generate" &&
+    ["ready", "running", "waiting_for_user", "failed", "succeeded"].includes(
+      node.status,
+    )
+  ) {
+    assertImageGenerationInputHashes(
+      node.inputHashes as DagImageGenerationInputHashes,
+    );
+    if (
+      node.status === "running" ||
+      node.status === "waiting_for_user" ||
+      node.status === "failed"
+    ) {
+      assertImageGenerationCheckpoint(
+        node.checkpoint,
+        node.scope.shotId,
+        node.inputHashes as DagImageGenerationInputHashes,
+      );
+    }
+    if (node.status === "waiting_for_user" && node.startedAt === undefined) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    if (node.status === "failed") {
+      assertImageGenerationProblem(node.problem!);
+    }
+    if (node.status === "succeeded") {
+      assertCandidateImageOutputs(node.outputs, false);
+    }
   } else if (node.type === "narration.lock" && node.checkpoint !== undefined) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
@@ -4690,6 +5384,20 @@ function assertNodeScopes(nodes: readonly DagStateNode[]): void {
       ) {
         throw new DagStateStoreProblem("dag_state.invalid");
       }
+    } else if (node.type === "images.generate") {
+      const episodeId = node.scope.episodeId;
+      const shotId = node.scope.shotId;
+      if (
+        sourceId === undefined ||
+        episodeId === undefined ||
+        shotId === undefined ||
+        node.id !== imageGenerationNodeId(episodeId, shotId) ||
+        !equalJson(node.dependencies, [promptCompilationNodeId(episodeId)]) ||
+        node.executor !== "external" ||
+        node.resourceClass !== "chrome"
+      ) {
+        throw new DagStateStoreProblem("dag_state.invalid");
+      }
     }
   }
 }
@@ -4766,6 +5474,12 @@ function assertSourceId(sourceId: string): void {
 
 function assertEpisodeId(episodeId: string): void {
   if (!/^episode_[A-Za-z0-9_-]{1,152}$/u.test(episodeId)) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertShotId(shotId: string): void {
+  if (!/^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/u.test(shotId)) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
 }
@@ -5036,6 +5750,199 @@ function assertPromptCompilationCheckpoint(
         !/^[a-f0-9]{64}$/u.test(value.baselinePromptManifestSha256)))
   ) {
     throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertImageGenerationInputHashes(
+  value: DagImageGenerationInputHashes,
+): void {
+  assertInputHashes(value);
+  const keys = Object.keys(value).sort(compareCodeUnits);
+  if (
+    keys.length !== imageGenerationInputKeys.length ||
+    keys.some((key, index) => key !== imageGenerationInputKeys[index])
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertImageGenerationCheckpoint(
+  value: unknown,
+  expectedShotId?: string,
+  expectedInputHashes?: DagImageGenerationInputHashes,
+): asserts value is DagImageGenerationCheckpoint {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort(compareCodeUnits).join(",");
+  if (
+    keys !==
+      ("browser" in record
+        ? "baselineProjectRevision,browser,generationInputSha256,promptManifestRevision,promptManifestSha256,schemaVersion,shotId"
+        : "baselineProjectRevision,generationInputSha256,promptManifestRevision,promptManifestSha256,schemaVersion,shotId") ||
+    record.schemaVersion !== 1 ||
+    typeof record.baselineProjectRevision !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.baselineProjectRevision) ||
+    !Number.isSafeInteger(record.promptManifestRevision) ||
+    (record.promptManifestRevision as number) < 1 ||
+    typeof record.promptManifestSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.promptManifestSha256) ||
+    typeof record.shotId !== "string" ||
+    typeof record.generationInputSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(record.generationInputSha256)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertShotId(record.shotId);
+  if (
+    (expectedShotId !== undefined && record.shotId !== expectedShotId) ||
+    (expectedInputHashes !== undefined &&
+      record.generationInputSha256 !==
+        expectedInputHashes.generation_input_sha256)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  if ("browser" in record) {
+    const browser = record.browser;
+    if (
+      browser === null ||
+      typeof browser !== "object" ||
+      Array.isArray(browser) ||
+      Object.getPrototypeOf(browser) !== Object.prototype
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    const checkpoint = browser as Record<string, unknown>;
+    const commonIsInvalid =
+      checkpoint.adapterVersion !== "jimeng-browser/v1" ||
+      checkpoint.shotId !== record.shotId ||
+      checkpoint.generationInputSha256 !== record.generationInputSha256;
+    const submittedIsValid =
+      checkpoint.phase === "submitted" &&
+      Object.keys(checkpoint).sort(compareCodeUnits).join(",") ===
+        "adapterVersion,generationInputSha256,phase,shotId,submissionId" &&
+      typeof checkpoint.submissionId === "string" &&
+      /^submission_[A-Za-z0-9_-]{1,128}$/u.test(checkpoint.submissionId);
+    const submittingIsValid =
+      checkpoint.phase === "submitting" &&
+      Object.keys(checkpoint).sort(compareCodeUnits).join(",") ===
+        "adapterVersion,baselineSubmissionIds,generationInputSha256,phase,shotId,startedAt" &&
+      validImageSubmissionBaseline(checkpoint.baselineSubmissionIds) &&
+      validImageCheckpointTimestamp(checkpoint.startedAt);
+    if (commonIsInvalid || (!submittedIsValid && !submittingIsValid)) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  }
+}
+
+function validImageSubmissionBaseline(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 256 &&
+    value.every(
+      (id) =>
+        typeof id === "string" &&
+        /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
+    ) &&
+    new Set(value).size === value.length &&
+    value.every((id, index) => index === 0 || value[index - 1]! < id)
+  );
+}
+
+function validImageCheckpointTimestamp(value: unknown): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)
+  ) {
+    return false;
+  }
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString() === value;
+}
+
+function validImageBrowserCheckpointTransition(
+  previous: DagImageGenerationBrowserCheckpoint | undefined,
+  next: DagImageGenerationBrowserCheckpoint | undefined,
+): boolean {
+  if (next === undefined) return false;
+  if (previous === undefined || equalJson(previous, next)) return true;
+  return (
+    previous.phase === "submitting" &&
+    next.phase === "submitted" &&
+    previous.adapterVersion === next.adapterVersion &&
+    previous.shotId === next.shotId &&
+    previous.generationInputSha256 === next.generationInputSha256
+  );
+}
+
+function assertCandidateImageOutputs(
+  outputs: readonly DagArtifactOutput[],
+  allowEmpty: boolean,
+): void {
+  if (
+    !Array.isArray(outputs) ||
+    outputs.length > 4 ||
+    (!allowEmpty && outputs.length < 1) ||
+    new Set(outputs.map(({ artifactId }) => artifactId)).size !== outputs.length
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  for (const output of outputs) {
+    assertArtifactOutput(output);
+    if (output.name !== "candidate_image") {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+  }
+}
+
+function assertImageGenerationProblem(problem: DagStateProblem): void {
+  if (
+    problem === null ||
+    typeof problem !== "object" ||
+    Array.isArray(problem) ||
+    Object.getPrototypeOf(problem) !== Object.prototype ||
+    typeof problem.code !== "string" ||
+    !/^images\.[a-z0-9_.-]{1,120}$/u.test(problem.code) ||
+    ![
+      "images.problem.generationFailed.body",
+      "images.problem.downloadFailed.body",
+      "images.problem.pageChanged.body",
+      "images.problem.resourceLimit.body",
+      "images.problem.interrupted.body",
+      "images.problem.retryLimit.body",
+    ].includes(problem.messageKey) ||
+    problem.severity !== "error" ||
+    typeof problem.retryable !== "boolean" ||
+    problem.detailsRedacted !== undefined
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertPromptManifestAuthority(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+  promptManifestSha256: string,
+): void {
+  const prompt = document.nodes.find(
+    ({ id }) => id === promptCompilationNodeId(episodeId),
+  );
+  if (
+    prompt?.scope.sourceId !== sourceId ||
+    prompt.status !== "succeeded" ||
+    !prompt.outputs.some(
+      ({ name, sha256 }) =>
+        name === "prompt_manifest" && sha256 === promptManifestSha256,
+    )
+  ) {
+    throw new DagStateStoreProblem("dag_state.conflict");
   }
 }
 
@@ -5716,8 +6623,13 @@ function replaceAndStaleTransitiveNodes(
   nodes: readonly DagStateNode[],
   desiredById: ReadonlyMap<string, DagStateNode>,
 ): DagStateNode[] {
+  const currentById = new Map(nodes.map((node) => [node.id, node]));
   const affectedNodeIds = new Set<string>();
-  for (const nodeId of desiredById.keys()) {
+  for (const [nodeId, desired] of desiredById) {
+    const current = currentById.get(nodeId);
+    if (current !== undefined && equalJson(current, desired)) {
+      continue;
+    }
     for (const affected of transitiveDependants(nodes, nodeId)) {
       if (!desiredById.has(affected)) {
         affectedNodeIds.add(affected);
@@ -5757,6 +6669,38 @@ function storyboardApprovalInteraction(
       {
         id: "approve",
         labelKey: "storyboard.approval.approve",
+        role: "default",
+      },
+    ],
+  };
+}
+
+function imageGenerationInteraction(
+  nodeId: string,
+  reason: "login_required" | "verification_required" | "recovery_required",
+  createdAt: string,
+): DagPendingInteraction {
+  return {
+    id: `interaction_browser_takeover_${createHash("sha256")
+      .update(nodeId)
+      .digest("hex")
+      .slice(0, 24)}`,
+    nodeId,
+    kind: "browser_takeover",
+    titleKey: "browser.verification.title",
+    messageKey: "browser.verification.body",
+    createdAt,
+    formSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        reason: { const: reason },
+      },
+    },
+    actions: [
+      {
+        id: "continue",
+        labelKey: "browser.verification.done",
         role: "default",
       },
     ],
@@ -5860,6 +6804,10 @@ function storyboardReviewNodeId(episodeId: string): string {
 
 function promptCompilationNodeId(episodeId: string): string {
   return `node_prompts_compile_${episodeId}`;
+}
+
+function imageGenerationNodeId(episodeId: string, shotId: string): string {
+  return `node_images_generate_${episodeId}_${shotId}`;
 }
 
 function narrationAlignmentNode(
@@ -6036,6 +6984,48 @@ function promptCompilationNode(
     attempts: 0,
     maxAttempts: 3,
   };
+}
+
+function imageGenerationNode(
+  projectId: string,
+  sourceId: string,
+  episodeId: string,
+  shotId: string,
+): DagStateNode {
+  return {
+    id: imageGenerationNodeId(episodeId, shotId),
+    type: "images.generate",
+    version: 1,
+    scope: { projectId, sourceId, episodeId, shotId },
+    dependencies: [promptCompilationNodeId(episodeId)],
+    status: "ready",
+    executor: "external",
+    resourceClass: "chrome",
+    inputHashes: {},
+    outputs: [],
+    attempts: 0,
+    maxAttempts: 3,
+  };
+}
+
+function imageGenerationNodeFor(
+  document: DagStateDocument,
+  sourceId: string,
+  episodeId: string,
+  shotId: string,
+): DagStateNode {
+  const node = document.nodes.find(
+    ({ id }) => id === imageGenerationNodeId(episodeId, shotId),
+  );
+  if (
+    node === undefined ||
+    node.scope.sourceId !== sourceId ||
+    node.scope.episodeId !== episodeId ||
+    node.scope.shotId !== shotId
+  ) {
+    throw new DagStateStoreProblem("dag_state.not_found");
+  }
+  return node;
 }
 
 function narrationSynthesisNode(

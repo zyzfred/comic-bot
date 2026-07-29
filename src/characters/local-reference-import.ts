@@ -47,6 +47,15 @@ export async function readLocalReferenceCandidate(
       { cause: error },
     );
   }
+  return inspectLocalReferenceBytes(bytes);
+}
+
+export function inspectLocalReferenceBytes(
+  bytes: Buffer,
+): LocalReferenceCandidate {
+  if (bytes.byteLength > maximumLocalReferenceBytes) {
+    throw new LocalReferenceImportProblem("character_reference.too_large");
+  }
   const format = imageFormat(bytes);
   if (format === null) {
     throw new LocalReferenceImportProblem("character_reference.invalid");

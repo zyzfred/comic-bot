@@ -71,8 +71,14 @@ export function withoutEpisodeStoryboardAuthority(
   const {
     storyboard: _staleStoryboard,
     promptManifest: _stalePromptManifest,
+    candidateManifest: _staleCandidateManifest,
+    candidateRebaseSource: _staleCandidateRebaseSource,
     ...withoutStoryboardArtifacts
   } = episode;
+  void _staleStoryboard;
+  void _stalePromptManifest;
+  void _staleCandidateManifest;
+  void _staleCandidateRebaseSource;
   return withoutStoryboardArtifacts;
 }
 

@@ -1,0 +1,1326 @@
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, test } from "vitest";
+
+import fixtureSelectors from "./fixtures/jimeng-browser-adapter.fixture.v1.json";
+import productionSelectors from "../../src/images/jimeng-browser-adapter.v1.json";
+import {
+  createJimengBrowserImageGeneratorForTesting,
+} from "../../src/images/jimeng-browser-adapter";
+import type {
+  JimengBrowserAutomationGenerationRequest,
+} from "../../src/images/browser-image-generator";
+
+const chromeExecutablePath =
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAQAQAAAADsM2juAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAACYktHRAAB3YoTpAAAAAd0SU1FB+oHHQAgOjjQPAYAAAAldEVYdGRhdGU6Y3JlYXRlADIwMjYtMDctMjlUMDA6MzI6NTgrMDA6MDDbDN8fAAAAJXRFWHRkYXRlOm1vZGlmeQAyMDI2LTA3LTI5VDAwOjMyOjU4KzAwOjAwqlFnowAAACh0RVh0ZGF0ZTp0aW1lc3RhbXAAMjAyNi0wNy0yOVQwMDozMjo1OCswMDowMP1ERnwAAAAMSURBVAjXY2AgDQAAADAAAceqhY4AAAAASUVORK5CYII=",
+  "base64",
+);
+const freshReferencePng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+const temporaryRoots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    temporaryRoots.splice(0).map((path) =>
+      rm(path, { recursive: true, force: true }),
+    ),
+  );
+});
+
+test("production selectors never reuse the local fixture data attributes", () => {
+  expect(JSON.stringify(productionSelectors)).not.toContain("data-jimeng-");
+  expect(productionSelectors.adapterVersion).toBe("jimeng-browser/v1");
+});
+
+test("a paid generation durably exposes submitting and submitted checkpoints before polling", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-checkpoint-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await adapter.open();
+
+    const submitting = await adapter.generate(generationRequest());
+    expect(submitting).toMatchObject({
+      status: "submitting",
+      checkpoint: {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitting",
+        shotId: "shot_fixture_001",
+        generationInputSha256: "a".repeat(64),
+        baselineSubmissionIds: [],
+      },
+    });
+    expect(fixture.submissions).toEqual([]);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+
+    const submitted = await adapter.generate(
+      generationRequest(),
+      submitting.checkpoint,
+    );
+    expect(submitted).toEqual({
+      status: "submitted",
+      checkpoint: {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitted",
+        shotId: "shot_fixture_001",
+        generationInputSha256: "a".repeat(64),
+        submissionId: "submission_1",
+      },
+    });
+    expect(fixture.submissions).toHaveLength(1);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    await expect(
+      adapter.generate(generationRequest(), submitted.checkpoint),
+    ).resolves.toEqual({
+      status: "verification_required",
+      checkpoint: submitted.checkpoint,
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("an unbound CAPTCHA pauses the consumed paid submission and resumes without another click", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-captcha-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.makeVerificationUnbound();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+
+    const submitting = await adapter.generate(generationRequest());
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const waiting = await adapter.generate(
+      generationRequest(),
+      submitting.checkpoint,
+    );
+    expect(waiting).toEqual({
+      status: "verification_required",
+      checkpoint: submitting.checkpoint,
+    });
+    expect(fixture.submissions).toHaveLength(1);
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected unbound verification");
+    }
+
+    await fixture.completeVerification();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+    const adopted = await adapter.generate(
+      generationRequest(),
+      waiting.checkpoint,
+    );
+    expect(adopted).toMatchObject({
+      status: "submitted",
+      checkpoint: { phase: "submitted", submissionId: "submission_1" },
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a global CAPTCHA without a task ID is a session takeover instead of an invalid result", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-global-captcha-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.showGlobalVerification();
+    await expect(adapter.open()).resolves.toEqual({
+      status: "verification_required",
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a historical task cannot hide a global CAPTCHA or authorize a paid click", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-mixed-captcha-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.showLegacyCompleted();
+    await fixture.showGlobalVerification();
+    await expect(adapter.open()).resolves.toEqual({
+      status: "verification_required",
+    });
+
+    const waiting = await adapter.generate(generationRequest());
+    expect(waiting).toMatchObject({
+      status: "verification_required",
+      checkpoint: { phase: "submitting" },
+    });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("two new task IDs observed immediately after one paid click require recovery", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-ambiguous-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.showAdditionalSubmissionAfterClick();
+    await adapter.open();
+    const submitting = await adapter.generate(generationRequest());
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+
+    await expect(
+      adapter.generate(generationRequest(), submitting.checkpoint),
+    ).resolves.toEqual({
+      status: "recovery_required",
+      checkpoint: submitting.checkpoint,
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("an uncertain submitting checkpoint never clicks again when no unique submission can be claimed", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-recovery-"));
+  temporaryRoots.push(rootPath);
+  const first = testAdapter(rootPath, fixture.url);
+  let recovered: ReturnType<typeof testAdapter> | null = null;
+  try {
+    await fixture.setLoginReady();
+    await first.open();
+    const submitting = await first.generate(generationRequest());
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await first.close();
+
+    recovered = testAdapter(rootPath, fixture.url);
+    await recovered.open();
+    await expect(
+      recovered.generate(generationRequest(), submitting.checkpoint),
+    ).resolves.toEqual({
+      status: "recovery_required",
+      checkpoint: submitting.checkpoint,
+    });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await first.close();
+    await recovered?.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a reference capability snapshots authorized bytes before caller mutation", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-reference-bytes-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  const callerBytes = Buffer.from(png);
+  const expectedSha256 = createHash("sha256").update(png).digest("hex");
+  try {
+    await fixture.setLoginReady();
+    await adapter.open();
+    const grant = {
+      uploadId:
+        "reference_upload_00000000-0000-4000-8000-000000000001" as const,
+      expectedSha256,
+      byteLength: callerBytes.byteLength,
+      mediaType: "image/png" as const,
+      bytes: callerBytes,
+    };
+    const capability = await adapter.authorizeReferenceUpload(grant);
+    callerBytes.fill(0);
+
+    await runPaidGeneration(adapter, {
+      ...generationRequest(),
+      referenceUploads: [capability],
+    });
+    expect(fixture.submissions).toEqual([
+      expect.objectContaining({ referenceSha256: expectedSha256 }),
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("reference authorization rejects mismatched hashes and invalid image bytes", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-reference-invalid-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, "http://127.0.0.1:1/studio");
+  try {
+    await expect(
+      adapter.authorizeReferenceUpload({
+        uploadId: "reference_upload_00000000-0000-4000-8000-000000000002",
+        expectedSha256: "0".repeat(64),
+        byteLength: png.byteLength,
+        mediaType: "image/png",
+        bytes: png,
+      }),
+    ).rejects.toMatchObject({
+      code: "browser.reference_invalid",
+      retryable: false,
+    });
+    await expect(
+      adapter.authorizeReferenceUpload({
+        uploadId: "reference_upload_00000000-0000-4000-8000-000000000007",
+        expectedSha256: createHash("sha256").update(png).digest("hex"),
+        byteLength: png.byteLength,
+        mediaType: "image/jpeg",
+        bytes: png,
+      }),
+    ).rejects.toMatchObject({
+      code: "browser.reference_invalid",
+      retryable: false,
+    });
+    const invalidBytes = Buffer.from("not-an-image", "utf8");
+    await expect(
+      adapter.authorizeReferenceUpload({
+        uploadId: "reference_upload_00000000-0000-4000-8000-000000000003",
+        expectedSha256: createHash("sha256").update(invalidBytes).digest("hex"),
+        byteLength: invalidBytes.byteLength,
+        mediaType: "image/png",
+        bytes: invalidBytes,
+      }),
+    ).rejects.toMatchObject({
+      code: "browser.reference_invalid",
+      retryable: false,
+    });
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("reference capability admission enforces a bounded aggregate before copying", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-reference-budget-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    "http://127.0.0.1:1/studio",
+    [],
+    png.byteLength,
+  );
+  const authorize = (suffix: string) =>
+    adapter.authorizeReferenceUpload({
+      uploadId: `reference_upload_00000000-0000-4000-8000-${suffix}`,
+      expectedSha256: createHash("sha256").update(png).digest("hex"),
+      byteLength: png.byteLength,
+      mediaType: "image/png",
+      bytes: png,
+    });
+  try {
+    const first = await authorize("000000000004");
+    await expect(authorize("000000000005")).rejects.toMatchObject({
+      code: "browser.resource_limit",
+      retryable: false,
+    });
+    await adapter.releaseReferenceUpload(first.token);
+    await expect(authorize("000000000006")).resolves.toMatchObject({
+      adapterVersion: "jimeng-browser/v1",
+    });
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("closing the last dedicated Chrome page reuses its live context and foregrounds a replacement", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-page-reopen-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    await adapter.closeActivePageForTesting();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a dedicated JiMeng fixture pauses for login and verification, retains partial downloads, and retries one Shot", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-adapter-"));
+  temporaryRoots.push(rootPath);
+  const profileDirectory = join(rootPath, "dedicated-profile");
+  const adapter = createJimengBrowserImageGeneratorForTesting({
+    allowedDownloadOrigins: [new URL(fixture.url).origin],
+    chromeExecutablePath,
+    headless: true,
+    pollIntervalMs: 10,
+    profileDirectory,
+    profileRoot: rootPath,
+    selectorPack: fixtureSelectors as typeof fixtureSelectors & {
+      adapterVersion: "jimeng-browser/v1";
+    },
+    stagingRoot: join(rootPath, "candidate-staging"),
+    startUrl: fixture.url,
+    timeoutMs: 5_000,
+  });
+
+  try {
+    await expect(adapter.open()).resolves.toEqual({ status: "login_required" });
+    await fixture.setLoginReady();
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+
+    const uploadId = "reference_upload_00000000-0000-4000-8000-000000000001";
+    const referenceUpload = await adapter.authorizeReferenceUpload({
+      byteLength: png.byteLength,
+      bytes: png,
+      expectedSha256: createHash("sha256").update(png).digest("hex"),
+      mediaType: "image/png",
+      uploadId,
+    });
+    const request = {
+      generationInputSha256: "a".repeat(64),
+      shotId: "shot_fixture_001",
+      model: "jimeng-4.6" as const,
+      quality: "2k" as const,
+      sourceRatio: "9:16" as const,
+      prompt: "玄衣剑客立于雪夜城楼",
+      negativePrompt: "模糊，水印",
+      referenceUploads: [referenceUpload],
+      requestedCandidates: 4 as const,
+    };
+    const waiting = await runPaidGeneration(adapter, request);
+    expect(waiting).toMatchObject({
+      status: "verification_required",
+      checkpoint: {
+        adapterVersion: "jimeng-browser/v1",
+        generationInputSha256: "a".repeat(64),
+        shotId: "shot_fixture_001",
+        submissionId: "submission_1",
+      },
+    });
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected fixture verification");
+    }
+
+    await fixture.completeVerification();
+    await adapter.acknowledgeHumanTakeover();
+    const partial = await adapter.generate(request, waiting.checkpoint);
+    expect(partial.status).toBe("completed");
+    if (partial.status !== "completed") {
+      throw new Error("expected completed fixture generation");
+    }
+    expect(partial.candidates.map(({ ordinal }) => ordinal)).toEqual([1, 3]);
+    expect(partial.failedOrdinals).toEqual([2, 4]);
+    expect(partial.candidates.every(({ sha256 }) => /^[a-f0-9]{64}$/u.test(sha256))).toBe(true);
+    expect(partial.candidates.every(({ width, height }) => width === 9 && height === 16)).toBe(true);
+    const canonicalStagingRoot = await realpath(join(rootPath, "candidate-staging"));
+    expect(partial.candidates.every(({ stagingPath }) =>
+      stagingPath.startsWith(`${canonicalStagingRoot}/`),
+    )).toBe(true);
+
+    const retried = await runPaidGeneration(adapter, request);
+    expect(retried.status).toBe("completed");
+    if (retried.status !== "completed") {
+      throw new Error("expected completed fixture retry");
+    }
+    expect(retried.candidates.map(({ ordinal }) => ordinal)).toEqual([1, 2]);
+    expect(retried.failedOrdinals).toEqual([3, 4]);
+    expect(fixture.submissions).toEqual([
+      {
+        model: "jimeng-4.6",
+        negativePrompt: "模糊，水印",
+        prompt: "玄衣剑客立于雪夜城楼",
+        quality: "2k",
+        referenceCount: 1,
+        referenceSha256: createHash("sha256").update(png).digest("hex"),
+        sourceRatio: "9:16",
+      },
+      {
+        model: "jimeng-4.6",
+        negativePrompt: "模糊，水印",
+        prompt: "玄衣剑客立于雪夜城楼",
+        quality: "2k",
+        referenceCount: 1,
+        referenceSha256: createHash("sha256").update(png).digest("hex"),
+        sourceRatio: "9:16",
+      },
+    ]);
+
+    const marker = JSON.parse(
+      await readFile(
+        join(profileDirectory, ".staticcomic-browser-profile.json"),
+        "utf8",
+      ),
+    ) as unknown;
+    expect(marker).toEqual({
+      adapterVersion: "jimeng-browser/v1",
+      profileKind: "dedicated_jimeng",
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a new Shot ignores a legacy verification container and checkpoints only its own submission", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-stale-"));
+  temporaryRoots.push(rootPath);
+  const adapter = createJimengBrowserImageGeneratorForTesting({
+    allowedDownloadOrigins: [new URL(fixture.url).origin],
+    chromeExecutablePath,
+    headless: true,
+    pollIntervalMs: 10,
+    profileDirectory: join(rootPath, "dedicated-profile"),
+    profileRoot: rootPath,
+    selectorPack: fixtureSelectors as typeof fixtureSelectors & {
+      adapterVersion: "jimeng-browser/v1";
+    },
+    stagingRoot: join(rootPath, "candidate-staging"),
+    startUrl: fixture.url,
+    timeoutMs: 5_000,
+  });
+  try {
+    await fixture.setLoginReady();
+    await fixture.showLegacyVerification();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    await expect(runPaidGeneration(adapter, generationRequest())).resolves.toMatchObject({
+      status: "verification_required",
+      checkpoint: {
+        generationInputSha256: "a".repeat(64),
+        shotId: "shot_fixture_001",
+        submissionId: "submission_1",
+      },
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("opening an existing dedicated Chrome page only foregrounds it without reloading", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-foreground-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const loadsBeforeForeground = fixture.studioLoads;
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    expect(fixture.studioLoads).toBe(loadsBeforeForeground);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("the dedicated browser accepts only one generation operation at a time", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-single-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.setSubmissionDelay(250);
+    await adapter.open();
+    const prepared = await adapter.generate(generationRequest());
+    if (prepared.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const first = adapter.generate(generationRequest(), prepared.checkpoint);
+    const second = adapter.generate({
+      ...generationRequest(),
+      generationInputSha256: "b".repeat(64),
+      shotId: "shot_fixture_002",
+    });
+    await expect(second).rejects.toMatchObject({
+      code: "browser.operation_in_progress",
+    });
+    await expect(first).resolves.toMatchObject({
+      status: "submitted",
+    });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("completed candidates are read only from the checkpoint submission container", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-scope-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.showLegacyCompleted();
+    await adapter.open();
+    const waiting = await runPaidGeneration(adapter, generationRequest());
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected verification checkpoint");
+    }
+    await fixture.completeVerification();
+    const completed = await adapter.generate(
+      generationRequest(),
+      waiting.checkpoint,
+    );
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected completed generation");
+    }
+    expect(completed.submissionId).toBe("submission_1");
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([1, 3]);
+    expect(completed.failedOrdinals).toEqual([2, 4]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("one failed download and a missing ordinal preserve other candidates", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-partial-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.setBadCandidateOrdinal(3);
+    await fixture.setOmittedCandidateOrdinal(4);
+    await adapter.open();
+    const waiting = await runPaidGeneration(adapter, generationRequest());
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected verification checkpoint");
+    }
+    await fixture.completeVerification();
+    const completed = await adapter.generate(
+      generationRequest(),
+      waiting.checkpoint,
+    );
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected partial generation");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([1]);
+    expect(completed.failedOrdinals).toEqual([2, 3, 4]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("candidate downloads reject an origin that Main did not explicitly allow", async () => {
+  const external = await startImageFixture();
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-origin-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    fixture.setCandidateUrl(3, external.url);
+    await adapter.open();
+    const waiting = await runPaidGeneration(adapter, generationRequest());
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected verification checkpoint");
+    }
+    await fixture.completeVerification();
+    const completed = await adapter.generate(
+      generationRequest(),
+      waiting.checkpoint,
+    );
+    if (completed.status !== "completed") {
+      throw new Error("expected partial generation");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([1]);
+    expect(completed.failedOrdinals).toEqual([2, 3, 4]);
+    expect(external.requests).toBe(0);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+    await external.close();
+  }
+}, 30_000);
+
+test("an explicitly allowed cross-origin candidate never receives JiMeng cookies", async () => {
+  const external = await startImageFixture();
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-cookie-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url, [
+    new URL(external.url).origin,
+  ]);
+  try {
+    await fixture.setLoginReady();
+    fixture.setCandidateUrl(3, external.url);
+    await adapter.open();
+    const waiting = await runPaidGeneration(adapter, generationRequest());
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected verification checkpoint");
+    }
+    await fixture.completeVerification();
+    const completed = await adapter.generate(
+      generationRequest(),
+      waiting.checkpoint,
+    );
+    if (completed.status !== "completed") {
+      throw new Error("expected completed generation");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([1, 3]);
+    expect(external.cookieHeaders).toEqual([undefined]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+    await external.close();
+  }
+}, 30_000);
+
+test("a truncated image with a valid PNG header is recorded as a failed candidate", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-truncated-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    fixture.setCandidateBody(3, png.subarray(0, 24));
+    await adapter.open();
+    const waiting = await runPaidGeneration(adapter, generationRequest());
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected verification checkpoint");
+    }
+    await fixture.completeVerification();
+    const completed = await adapter.generate(
+      generationRequest(),
+      waiting.checkpoint,
+    );
+    if (completed.status !== "completed") {
+      throw new Error("expected partial generation");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([1]);
+    expect(completed.failedOrdinals).toEqual([2, 3, 4]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("the low-level test factory rejects a symlinked Chrome executable", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-chrome-"));
+  temporaryRoots.push(rootPath);
+  const chromeLink = join(rootPath, "chrome-link");
+  await symlink(chromeExecutablePath, chromeLink);
+  const adapter = createJimengBrowserImageGeneratorForTesting({
+    allowedDownloadOrigins: [new URL(fixture.url).origin],
+    chromeExecutablePath: chromeLink,
+    headless: true,
+    profileDirectory: join(rootPath, "dedicated-profile"),
+    profileRoot: rootPath,
+    selectorPack: fixtureSelectors as typeof fixtureSelectors & {
+      adapterVersion: "jimeng-browser/v1";
+    },
+    stagingRoot: join(rootPath, "candidate-staging"),
+    startUrl: fixture.url,
+  });
+  try {
+    await expect(adapter.open()).rejects.toMatchObject({
+      code: "browser.chrome_unavailable",
+      retryable: false,
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("concurrent open calls share one browser launch and one session projection", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-opening-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    const sessions = await Promise.all([adapter.open(), adapter.open()]);
+    expect(sessions).toEqual([
+      { status: "login_required" },
+      { status: "login_required" },
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("aborting an in-flight generation tears down the browser operation", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-abort-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.setSubmissionDelay(500);
+    await adapter.open();
+    const controller = new AbortController();
+    const prepared = await adapter.generate(generationRequest());
+    if (prepared.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const generation = adapter.generate(
+      generationRequest(),
+      prepared.checkpoint,
+      controller.signal,
+    );
+    controller.abort(new Error("fixture abort"));
+    await expect(generation).rejects.toMatchObject({
+      code: "browser.aborted",
+      retryable: true,
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("closing during generation rejects the operation as aborted and releases Chrome", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-close-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await fixture.setSubmissionDelay(500);
+    await adapter.open();
+    const prepared = await adapter.generate(generationRequest());
+    if (prepared.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const generation = adapter.generate(
+      generationRequest(),
+      prepared.checkpoint,
+    );
+    const rejection = expect(generation).rejects.toMatchObject({
+      code: "browser.aborted",
+      retryable: true,
+    });
+    await adapter.close();
+    await rejection;
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("candidate staging removes only abandoned adapter files before downloading", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-orphan-"));
+  temporaryRoots.push(rootPath);
+  const stagingRoot = join(rootPath, "candidate-staging");
+  await mkdir(stagingRoot, { mode: 0o700 });
+  const orphanPath = join(
+    stagingRoot,
+    "image_stage_00000000-0000-4000-8000-000000000001.png",
+  );
+  const unrelatedPath = join(stagingRoot, "keep-me.txt");
+  await writeFile(orphanPath, png, { flag: "wx", mode: 0o600 });
+  await writeFile(unrelatedPath, "keep", { flag: "wx", mode: 0o600 });
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await adapter.open();
+    const waiting = await runPaidGeneration(adapter, generationRequest());
+    if (waiting.status !== "verification_required") {
+      throw new Error("expected verification checkpoint");
+    }
+    await fixture.completeVerification();
+    await adapter.generate(generationRequest(), waiting.checkpoint);
+    await expect(readFile(orphanPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(unrelatedPath, "utf8")).resolves.toBe("keep");
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("the paid click rejects a released capability and reads exact fresh bytes", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-submit-reference-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await fixture.setLoginReady();
+    await adapter.open();
+    const firstUploadId =
+      "reference_upload_00000000-0000-4000-8000-000000000101";
+    const firstCapability = await adapter.authorizeReferenceUpload({
+      uploadId: firstUploadId,
+      expectedSha256: createHash("sha256").update(png).digest("hex"),
+      byteLength: png.byteLength,
+      mediaType: "image/png",
+      bytes: png,
+    });
+    const request = {
+      ...generationRequest(),
+      referenceUploads: [firstCapability],
+    };
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await adapter.releaseReferenceUpload(firstCapability.token);
+    await expect(
+      adapter.generate(request, submitting.checkpoint),
+    ).rejects.toMatchObject({
+      code: "browser.reference_invalid",
+      retryable: false,
+    });
+    expect(fixture.submissions).toEqual([]);
+
+    const secondUploadId =
+      "reference_upload_00000000-0000-4000-8000-000000000102";
+    const freshReference = freshReferencePng;
+    const secondCapability = await adapter.authorizeReferenceUpload({
+      uploadId: secondUploadId,
+      expectedSha256: createHash("sha256").update(freshReference).digest("hex"),
+      byteLength: freshReference.byteLength,
+      mediaType: "image/png",
+      bytes: freshReference,
+    });
+
+    await expect(
+      adapter.generate(
+        { ...generationRequest(), referenceUploads: [secondCapability] },
+        submitting.checkpoint,
+      ),
+    ).resolves.toMatchObject({ status: "submitted" });
+    expect(fixture.submissions).toEqual([
+      expect.objectContaining({
+        referenceCount: 1,
+        referenceSha256: createHash("sha256")
+          .update(freshReference)
+          .digest("hex"),
+      }),
+    ]);
+    await adapter.releaseReferenceUpload(secondCapability.token);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a pre-existing Chrome profile without the app marker is never claimed", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-profile-"));
+  temporaryRoots.push(rootPath);
+  await mkdir(join(rootPath, "dedicated-profile"), { mode: 0o700 });
+  const adapter = testAdapter(rootPath, fixture.url);
+  try {
+    await expect(adapter.open()).rejects.toMatchObject({
+      code: "browser.profile_invalid",
+      retryable: false,
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+interface JimengFixture {
+  readonly url: string;
+  readonly submissions: Array<Record<string, unknown>>;
+  readonly studioLoads: number;
+  setLoginReady(): Promise<void>;
+  makeVerificationUnbound(): Promise<void>;
+  showGlobalVerification(): Promise<void>;
+  showAdditionalSubmissionAfterClick(): Promise<void>;
+  showLegacyVerification(): Promise<void>;
+  showLegacyCompleted(): Promise<void>;
+  setSubmissionDelay(milliseconds: number): Promise<void>;
+  setBadCandidateOrdinal(ordinal: number): Promise<void>;
+  setOmittedCandidateOrdinal(ordinal: number): Promise<void>;
+  setCandidateUrl(ordinal: number, url: string): void;
+  setCandidateBody(ordinal: number, body: Buffer): void;
+  completeVerification(): Promise<void>;
+  close(): Promise<void>;
+}
+
+async function startJimengFixture(): Promise<JimengFixture> {
+  let loginReady = false;
+  let verificationRequired = false;
+  let verificationComplete = false;
+  let verificationTaskBound = true;
+  let legacyVerification = false;
+  let legacyCompleted = false;
+  let additionalSubmissionAfterClick = false;
+  let studioLoads = 0;
+  let attempt = 0;
+  let submissionDelayMs = 0;
+  let badCandidateOrdinal: number | null = null;
+  let omittedCandidateOrdinal: number | null = null;
+  const candidateUrls = new Map<number, string>();
+  const candidateBodies = new Map<number, Buffer>();
+  const submissions: Array<Record<string, unknown>> = [];
+  const server = createServer(async (request, response) => {
+    try {
+      if (request.method === "POST" && request.url === "/submit") {
+        submissions.push(JSON.parse(await readRequestBody(request)) as Record<string, unknown>);
+        if (submissionDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, submissionDelayMs));
+        }
+        attempt += 1;
+        verificationRequired = attempt === 1;
+        verificationComplete = attempt > 1;
+        respondJson(response, { submissionId: `submission_${attempt}` });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/login-ready") {
+        loginReady = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/verified") {
+        verificationRequired = false;
+        verificationComplete = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/unbound-verification") {
+        verificationTaskBound = false;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/global-verification") {
+        verificationRequired = true;
+        verificationTaskBound = false;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/additional-submission") {
+        additionalSubmissionAfterClick = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/legacy-verification") {
+        legacyVerification = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url?.startsWith("/control/submission-delay/") === true) {
+        submissionDelayMs = Number(request.url.slice("/control/submission-delay/".length));
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url === "/control/legacy-completed") {
+        legacyCompleted = true;
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url?.startsWith("/control/bad-candidate/") === true) {
+        badCandidateOrdinal = Number(request.url.slice("/control/bad-candidate/".length));
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "POST" && request.url?.startsWith("/control/omit-candidate/") === true) {
+        omittedCandidateOrdinal = Number(request.url.slice("/control/omit-candidate/".length));
+        respondJson(response, { ok: true });
+        return;
+      }
+      if (request.method === "GET" && request.url?.startsWith("/candidate/") === true) {
+        const ordinal = Number(request.url.split("/").at(-1)?.split(".", 1)[0]);
+        const body = candidateBodies.get(ordinal) ??
+          (ordinal === badCandidateOrdinal ? Buffer.from("not an image") : png);
+        response.writeHead(200, {
+          "content-length": body.byteLength,
+          "content-type": "image/png",
+        });
+        response.end(body);
+        return;
+      }
+      if (request.method === "GET" && request.url === "/studio") {
+        studioLoads += 1;
+        response.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "set-cookie": "private_session=fixture; Path=/; HttpOnly; SameSite=Lax",
+        });
+        response.end(fixtureHtml({
+          attempt,
+          loginReady,
+          legacyVerification,
+          legacyCompleted,
+          omittedCandidateOrdinal,
+          candidateUrls,
+          additionalSubmissionAfterClick,
+          verificationComplete,
+          verificationRequired,
+          verificationTaskBound,
+        }));
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    } catch {
+      response.writeHead(500);
+      response.end();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("fixture address unavailable");
+  }
+  const origin = `http://127.0.0.1:${address.port}`;
+  const postControl = async (path: string) => {
+    const response = await fetch(`${origin}${path}`, { method: "POST" });
+    if (!response.ok) {
+      throw new Error("fixture control failed");
+    }
+  };
+  return {
+    url: `${origin}/studio`,
+    submissions,
+    get studioLoads() {
+      return studioLoads;
+    },
+    setLoginReady: () => postControl("/control/login-ready"),
+    makeVerificationUnbound: () => postControl("/control/unbound-verification"),
+    showGlobalVerification: () => postControl("/control/global-verification"),
+    showAdditionalSubmissionAfterClick: () =>
+      postControl("/control/additional-submission"),
+    showLegacyVerification: () => postControl("/control/legacy-verification"),
+    showLegacyCompleted: () => postControl("/control/legacy-completed"),
+    setSubmissionDelay: (milliseconds) =>
+      postControl(`/control/submission-delay/${milliseconds}`),
+    setBadCandidateOrdinal: (ordinal) =>
+      postControl(`/control/bad-candidate/${ordinal}`),
+    setOmittedCandidateOrdinal: (ordinal) =>
+      postControl(`/control/omit-candidate/${ordinal}`),
+    setCandidateUrl: (ordinal, url) => candidateUrls.set(ordinal, url),
+    setCandidateBody: (ordinal, body) => candidateBodies.set(ordinal, body),
+    completeVerification: () => postControl("/control/verified"),
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close((error) => error === undefined ? resolve() : reject(error));
+    }),
+  };
+}
+
+function fixtureHtml(state: {
+  attempt: number;
+  loginReady: boolean;
+  legacyVerification: boolean;
+  legacyCompleted: boolean;
+  omittedCandidateOrdinal: number | null;
+  candidateUrls: ReadonlyMap<number, string>;
+  additionalSubmissionAfterClick: boolean;
+  verificationComplete: boolean;
+  verificationRequired: boolean;
+  verificationTaskBound: boolean;
+}): string {
+  if (!state.loginReady) {
+    return "<!doctype html><html><body><div data-jimeng-state=\"login-required\">登录</div></body></html>";
+  }
+  const successfulOrdinals = state.attempt === 1 ? [1, 3] : [1, 2];
+  const failedOrdinals = state.attempt === 1 ? [2, 4] : [3, 4];
+  const results = state.verificationComplete
+    ? [
+        ...successfulOrdinals.map((ordinal) =>
+          `<a data-jimeng-candidate=\"${ordinal}\" data-status=\"success\" href=\"${state.candidateUrls.get(ordinal) ?? `/candidate/${state.attempt}/${ordinal}.png`}\">候选 ${ordinal}</a>`,
+        ),
+        ...failedOrdinals.map((ordinal) =>
+          `<span data-jimeng-candidate=\"${ordinal}\" data-status=\"failed\">失败 ${ordinal}</span>`,
+        ),
+      ].filter((html) =>
+        !html.includes(`data-jimeng-candidate="${state.omittedCandidateOrdinal ?? "none"}"`),
+      ).join("")
+    : "";
+  return `<!doctype html>
+    <html><body>
+      <div data-jimeng-state="ready">就绪</div>
+      ${state.legacyVerification ? `<div data-jimeng-state="verification-required" data-submission-id="submission_legacy">旧验证</div>` : ""}
+      ${state.legacyCompleted ? `<div data-jimeng-state="completed" data-submission-id="submission_legacy"><a data-jimeng-candidate="4" data-status="success" href="/candidate/legacy/4.png">旧候选</a></div>` : ""}
+      ${state.verificationRequired ? `<div data-jimeng-state="verification-required"${state.verificationTaskBound ? ` data-submission-id="submission_${state.attempt}"` : ""}>验证</div>` : ""}
+      ${state.verificationComplete ? `<div data-jimeng-state="completed" data-submission-id="submission_${state.attempt}">${results}</div>` : ""}
+      ${state.additionalSubmissionAfterClick && state.attempt > 0 ? `<div data-jimeng-state="completed" data-submission-id="submission_shadow_${state.attempt}"><a data-jimeng-candidate="1" data-status="success" href="/candidate/shadow/1.png">并发候选</a></div>` : ""}
+      <select data-jimeng-control="model"><option>jimeng-4.0</option><option>jimeng-4.1</option><option>jimeng-4.5</option><option>jimeng-4.6</option></select>
+      <select data-jimeng-control="quality"><option>2k</option></select>
+      <select data-jimeng-control="ratio"><option>9:16</option><option>16:9</option><option>21:9</option><option>3:4</option><option>4:3</option></select>
+      <textarea data-jimeng-control="prompt"></textarea>
+      <textarea data-jimeng-control="negative-prompt"></textarea>
+      <input data-jimeng-control="references" type="file" multiple>
+      <button data-jimeng-action="submit" type="button">生成</button>
+      <script>
+        document.querySelector('[data-jimeng-action="submit"]').addEventListener('click', async () => {
+          const value = (name) => document.querySelector('[data-jimeng-control="' + name + '"]').value;
+          const references = document.querySelector('[data-jimeng-control="references"]');
+          const firstReference = references.files.item(0);
+          const referenceBytes = firstReference === null
+            ? null
+            : await firstReference.arrayBuffer();
+          const referenceSha256 = referenceBytes === null
+            ? null
+            : Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', referenceBytes)))
+                .map((byte) => byte.toString(16).padStart(2, '0'))
+                .join('');
+          await fetch('/submit', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: value('model'),
+              quality: value('quality'),
+              sourceRatio: value('ratio'),
+              prompt: value('prompt'),
+              negativePrompt: value('negative-prompt'),
+              referenceCount: references.files.length,
+              referenceSha256,
+            }),
+          });
+          location.reload();
+        });
+      </script>
+    </body></html>`;
+}
+
+function generationRequest() {
+  return {
+    generationInputSha256: "a".repeat(64),
+    shotId: "shot_fixture_001",
+    model: "jimeng-4.6" as const,
+    quality: "2k" as const,
+    sourceRatio: "9:16" as const,
+    prompt: "玄衣剑客立于雪夜城楼",
+    negativePrompt: "模糊，水印",
+    referenceUploads: [],
+    requestedCandidates: 4 as const,
+  };
+}
+
+async function runPaidGeneration(
+  adapter: ReturnType<typeof testAdapter>,
+  request: JimengBrowserAutomationGenerationRequest,
+) {
+  const submitting = await adapter.generate(request);
+  if (submitting.status !== "submitting") {
+    throw new Error("expected pre-click checkpoint");
+  }
+  const submitted = await adapter.generate(request, submitting.checkpoint);
+  if (submitted.status !== "submitted") {
+    throw new Error("expected post-click checkpoint");
+  }
+  return adapter.generate(request, submitted.checkpoint);
+}
+
+function testAdapter(
+  rootPath: string,
+  startUrl: string,
+  additionalAllowedDownloadOrigins: readonly string[] = [],
+  maximumReferenceCapabilityBytes?: number,
+) {
+  return createJimengBrowserImageGeneratorForTesting({
+    allowedDownloadOrigins: [
+      new URL(startUrl).origin,
+      ...additionalAllowedDownloadOrigins,
+    ],
+    chromeExecutablePath,
+    headless: true,
+    ...(maximumReferenceCapabilityBytes === undefined
+      ? {}
+      : { maximumReferenceCapabilityBytes }),
+    pollIntervalMs: 10,
+    profileDirectory: join(rootPath, "dedicated-profile"),
+    profileRoot: rootPath,
+    selectorPack: fixtureSelectors as typeof fixtureSelectors & {
+      adapterVersion: "jimeng-browser/v1";
+    },
+    stagingRoot: join(rootPath, "candidate-staging"),
+    startUrl,
+    timeoutMs: 5_000,
+  });
+}
+
+function readRequestBody(request: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+    request.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.once("error", reject);
+  });
+}
+
+function respondJson(response: ServerResponse, value: unknown): void {
+  response.writeHead(200, { "content-type": "application/json" });
+  response.end(JSON.stringify(value));
+}
+
+async function startImageFixture(): Promise<{
+  url: string;
+  readonly requests: number;
+  readonly cookieHeaders: Array<string | undefined>;
+  close(): Promise<void>;
+}> {
+  let requests = 0;
+  const cookieHeaders: Array<string | undefined> = [];
+  const server = createServer((request, response) => {
+    requests += 1;
+    cookieHeaders.push(request.headers.cookie);
+    response.writeHead(200, {
+      "content-length": png.byteLength,
+      "content-type": "image/png",
+    });
+    response.end(png);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("image fixture address unavailable");
+  }
+  return {
+    url: `http://127.0.0.1:${address.port}/candidate.png`,
+    get requests() {
+      return requests;
+    },
+    cookieHeaders,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close((error) => error === undefined ? resolve() : reject(error));
+    }),
+  };
+}

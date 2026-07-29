@@ -22,5 +22,5 @@
     "src/**/*.ts",
     "tests/**/*.ts"
   ],
-  "exclude": ["src/renderer/**"]
+  "exclude": ["src/renderer/**", "tests/renderer/**"]
 }

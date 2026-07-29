@@ -108,6 +108,8 @@ export interface EpisodeRef {
   bgm?: EpisodeBgmRef;
   storyboard?: EpisodeStoryboardRef;
   promptManifest?: EpisodePromptManifestRef;
+  candidateManifest?: EpisodeCandidateManifestRef;
+  candidateRebaseSource?: EpisodeCandidateManifestRef;
 }
 export interface EpisodeBgmRef {
   beatMapPath: string;
@@ -137,5 +139,13 @@ export interface EpisodePromptManifestRef {
   revision: number;
   storyboardSha256: Sha256;
   characterDesignsSha256: Sha256;
+  imageGenerationConfigurationSha256: Sha256;
+}
+export interface EpisodeCandidateManifestRef {
+  relativePath: string;
+  sha256: Sha256;
+  revision: number;
+  promptManifestRevision: number;
+  promptManifestSha256: Sha256;
   imageGenerationConfigurationSha256: Sha256;
 }

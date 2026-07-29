@@ -387,6 +387,8 @@ The manifest is the portable artifact authority and `dag/state.json` is the exec
 
 Selectors and page-state rules live in a versioned Adapter resource, never in Timeline or UI code. A local fixture page covers automation tests; a real-site smoke test is manual/credential-gated.
 
+The paid submit boundary is three-phase. Utility first persists a `submitting` checkpoint containing the pre-click task-ID baseline; only the same live Main process receives a one-use in-memory click permit. After exactly one new task ID is observed, `submitted` is persisted before polling, verification, or download continues. An unbound CAPTCHA may pause with the same `submitting` checkpoint either before or after the click, but the persisted checkpoint never reveals whether click authority still exists: only the live one-use permit can authorize a click, while a consumed or restarted permit can only scan and adopt one unique new task. Zero or multiple new tasks enter `recovery_required`. Session inspection treats only login and unbound CAPTCHA as global blockers; task-bound historical states are generation observations. Main revalidates Project reference artifacts into copied, capability-bound buffers immediately before each form configuration; Playwright receives `FilePayload` bytes rather than host paths. Reference capabilities are limited to 16 images and 128 MiB in aggregate, then zeroed on release, timeout, or close. Browser-open is a separate provider-neutral, read-only command that only foregrounds the dedicated profile without navigating or reloading it, and never reconciles the DAG or starts generation.
+
 ## 14. Rendering
 
 For each Storyboard Shot, the Timeline provides source image, crop-safe region, start/end frame, and one motion:

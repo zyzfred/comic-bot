@@ -41,6 +41,91 @@ test("Storyboard recovery references remain valid without overwriting a damaged 
   expect(() => assertProjectDocument(document)).not.toThrow();
 });
 
+test("a Candidate Manifest reference binds its content address and Prompt authority to one Episode", () => {
+  const document = storyboardProjectDocument();
+  const candidateManifestSha256 = "a".repeat(64);
+  Object.assign(document.episodes[0]!, {
+    candidateManifest: {
+      relativePath:
+        `episodes/episode_storyboard/images/candidate-manifest.` +
+        `${candidateManifestSha256}.json`,
+      sha256: candidateManifestSha256,
+      revision: 2,
+      promptManifestRevision: 1,
+      promptManifestSha256: "8".repeat(64),
+      imageGenerationConfigurationSha256: "9".repeat(64),
+    },
+  });
+
+  expect(() => assertProjectDocument(document)).not.toThrow();
+
+  const wrongEpisode = structuredClone(document) as typeof document & {
+    episodes: Array<
+      (typeof document.episodes)[number] & {
+        candidateManifest: { relativePath: string };
+      }
+    >;
+  };
+  wrongEpisode.episodes[0]!.candidateManifest.relativePath =
+    `episodes/episode_other/images/candidate-manifest.` +
+    `${candidateManifestSha256}.json`;
+  expect(() => assertProjectDocument(wrongEpisode)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+
+  const wrongPrompt = structuredClone(document) as typeof document & {
+    episodes: Array<
+      (typeof document.episodes)[number] & {
+        candidateManifest: { promptManifestSha256: string };
+      }
+    >;
+  };
+  wrongPrompt.episodes[0]!.candidateManifest.promptManifestSha256 =
+    "b".repeat(64);
+  expect(() => assertProjectDocument(wrongPrompt)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+});
+
+test("a Candidate rebase source is path-bound recovery input, never active Prompt authority", () => {
+  const document = storyboardProjectDocument();
+  const candidateManifestSha256 = "a".repeat(64);
+  const source = {
+    relativePath:
+      `episodes/episode_storyboard/images/candidate-manifest.` +
+      `${candidateManifestSha256}.json`,
+    sha256: candidateManifestSha256,
+    revision: 2,
+    promptManifestRevision: 1,
+    promptManifestSha256: "8".repeat(64),
+    imageGenerationConfigurationSha256: "9".repeat(64),
+  };
+  delete document.episodes[0]!.promptManifest;
+  document.episodes[0]!.candidateRebaseSource = source;
+
+  expect(() => assertProjectDocument(document)).not.toThrow();
+
+  const wrongPath = structuredClone(document);
+  wrongPath.episodes[0]!.candidateRebaseSource!.relativePath =
+    `episodes/episode_other/images/candidate-manifest.` +
+    `${candidateManifestSha256}.json`;
+  expect(() => assertProjectDocument(wrongPath)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+
+  const activePrompt = storyboardProjectDocument();
+  activePrompt.episodes[0]!.candidateRebaseSource = structuredClone(source);
+  expect(() => assertProjectDocument(activePrompt)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+
+  const detached = structuredClone(document);
+  delete detached.episodes[0]!.storyboard;
+  expect(() => assertProjectDocument(detached)).toThrowError(
+    expect.objectContaining({ code: "project.document_invalid" }),
+  );
+});
+
 function storyboardProjectDocument(): ProjectManifest {
   const sourceSha256 = "1".repeat(64);
   const characterDesignsSha256 = "2".repeat(64);

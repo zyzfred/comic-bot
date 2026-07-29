@@ -91,6 +91,17 @@
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
       }
     },
+    "localReferenceIds": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
     "characterStateIds": {
       "type": "array",
       "maxItems": 192,
@@ -136,7 +147,7 @@
         "characterStateIds": { "$ref": "#/$defs/characterStateIds" },
         "textIdentityIds": { "$ref": "#/$defs/textIdentityIds" },
         "characterDesignIds": { "$ref": "#/$defs/idList" },
-        "localReferenceIds": { "$ref": "#/$defs/idList" },
+        "localReferenceIds": { "$ref": "#/$defs/localReferenceIds" },
         "sourceRatio": { "enum": ["9:16", "16:9", "21:9", "3:4", "4:3"] },
         "imageModel": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"] },
         "quality": { "const": "2k" },

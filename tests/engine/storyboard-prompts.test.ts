@@ -12,8 +12,16 @@ import type {
 } from "../../src/agents/batch-agent-runner";
 import type { BgmAdapter } from "../../src/bgm/bgm-adapter";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
+import {
+  BrowserImageGeneratorProblem,
+  type BrowserImageGenerationCheckpoint,
+  type BrowserImageGenerationOutcome,
+  type BrowserImageGenerationRequest,
+  type BrowserImageGenerator,
+} from "../../src/images/browser-image-generator";
 import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
 import { ProjectStore } from "../../src/project-store/project-store";
+import { assertValidEpisodeCandidateImagesSnapshot } from "../../src/shared/candidate-image-api";
 import { assertValidEpisodeStoryboardSnapshot } from "../../src/shared/storyboard-api";
 
 const temporaryRoots: string[] = [];
@@ -91,6 +99,748 @@ test("generated storyboard shots cover the visual Timeline without gaps and own 
     "jimeng-4.5",
     "jimeng-4.6",
   ]);
+});
+
+test("Candidate Image generation resumes human takeover, preserves partial results, and retries only the failed Shot", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidate_images_login",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const loginWait = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(loginWait).toMatchObject({
+    status: "waiting_for_user",
+    completedShotCount: 0,
+    interaction: { shotId: "shot_001", kind: "login_required" },
+  });
+  expect(browser.generateCalls).toEqual([]);
+
+  browser.humanReady = true;
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_candidate_images_after_login",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: loginWait.projectRevision,
+      expectedPromptManifestRevision: loginWait.promptManifestRevision!,
+    },
+  });
+  const verificationWait = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(verificationWait).toMatchObject({
+    status: "waiting_for_user",
+    interaction: {
+      shotId: "shot_001",
+      kind: "verification_required",
+    },
+  });
+  expect(browser.generateCalls).toEqual([
+    { shotId: "shot_001", submissionId: null },
+    { shotId: "shot_001", submissionId: null },
+    {
+      shotId: "shot_001",
+      submissionId: "submission_fixture_shot_001",
+    },
+  ]);
+
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_candidate_images_after_verification",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: verificationWait.projectRevision,
+      expectedPromptManifestRevision: verificationWait.promptManifestRevision!,
+    },
+  });
+  const partial = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(() =>
+    assertValidEpisodeCandidateImagesSnapshot(partial, fixture.episodeId),
+  ).not.toThrow();
+  expect(partial).toMatchObject({
+    status: "partial",
+    completedShotCount: 2,
+    interaction: null,
+    shots: [
+      { shotId: "shot_001", status: "partial", failedOrdinals: [2, 3, 4] },
+      { shotId: "shot_002", status: "failed" },
+      { shotId: "shot_003", status: "partial", failedOrdinals: [2, 3, 4] },
+    ],
+  });
+  expect(partial.shots[0]!.candidates).toHaveLength(1);
+  expect(partial.shots[2]!.candidates).toHaveLength(1);
+  expect(browser.releasedTokens).toHaveLength(2);
+
+  const callsBeforeRetry = browser.generateCalls.length;
+  await fixture.engine.execute({
+    type: "episode.images.shot.retry",
+    commandId: "command_retry_candidate_image_shot_002",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: partial.projectRevision,
+      expectedPromptManifestRevision: partial.promptManifestRevision!,
+    },
+  });
+  const retried = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(retried).toMatchObject({
+    status: "partial",
+    completedShotCount: 3,
+    shots: [
+      { shotId: "shot_001", status: "partial", attempts: 1 },
+      { shotId: "shot_002", status: "partial", attempts: 2 },
+      { shotId: "shot_003", status: "partial", attempts: 1 },
+    ],
+  });
+  expect(browser.generateCalls.slice(callsBeforeRetry)).toEqual([
+    { shotId: "shot_002", submissionId: null },
+    { shotId: "shot_002", submissionId: null },
+    {
+      shotId: "shot_002",
+      submissionId: "submission_fixture_shot_002",
+    },
+  ]);
+  expect(
+    browser.requests.map(({ shotId, model, quality, sourceRatio }) => ({
+      shotId,
+      model,
+      quality,
+      sourceRatio,
+    })),
+  ).toEqual([
+    {
+      shotId: "shot_001",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_001",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_001",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_001",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_002",
+      model: "jimeng-4.5",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_002",
+      model: "jimeng-4.5",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_002",
+      model: "jimeng-4.5",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_002",
+      model: "jimeng-4.5",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+  ]);
+  expect(JSON.stringify(browser.requests)).not.toContain(fixture.packagePath);
+  await expect(fixture.engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+    stageStates: {
+      "stage.storyboard": "complete",
+      "stage.images": "complete",
+    },
+  });
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_candidate_images_before_reopen",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_candidate_images",
+    input: { packagePath: fixture.packagePath },
+  });
+  const restored = await reopened.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const callsBeforeNoopRun = browser.generateCalls.length;
+  await reopened.execute({
+    type: "production.run",
+    commandId: "command_reuse_completed_candidate_images",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: restored.projectRevision,
+      expectedPromptManifestRevision: restored.promptManifestRevision!,
+    },
+  });
+  expect(browser.generateCalls).toHaveLength(callsBeforeNoopRun);
+});
+
+test("Candidate Image generation persists both paid-submission checkpoints before advancing the browser", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CheckpointOrderingBrowserGenerator(projectStore);
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  browser.episodeId = fixture.episodeId;
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_with_durable_submission_phases",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+
+  expect(browser.observations.slice(0, 3)).toEqual([
+    { receivedPhase: null, durablePhase: null },
+    { receivedPhase: "submitting", durablePhase: "submitting" },
+    { receivedPhase: "submitted", durablePhase: "submitted" },
+  ]);
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({ completedShotCount: 3 });
+});
+
+test("an unbound CAPTCHA preserves the submitting checkpoint across human takeover", async () => {
+  const browser = new SubmittingVerificationBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_wait_for_unbound_image_captcha",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const waiting = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waiting).toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "verification_required", shotId: "shot_001" },
+  });
+  expect(browser.receivedPhases).toEqual([null, "submitting"]);
+
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_recheck_unbound_image_captcha",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: waiting.projectRevision,
+      expectedPromptManifestRevision: waiting.promptManifestRevision!,
+    },
+  });
+  expect(browser.receivedPhases).toEqual([
+    null,
+    "submitting",
+    "submitting",
+  ]);
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "verification_required", shotId: "shot_001" },
+  });
+});
+
+test("an uncertain paid submission waits for recovery and every continue only rescans", async () => {
+  const browser = new RecoveryRequiredBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_into_submission_recovery",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const waiting = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waiting).toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "recovery_required", shotId: "shot_001" },
+  });
+  expect(browser.receivedPhases).toEqual([null, "submitting"]);
+
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_rescan_uncertain_submission",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: waiting.projectRevision,
+      expectedPromptManifestRevision: waiting.promptManifestRevision!,
+    },
+  });
+  expect(browser.receivedPhases).toEqual([
+    null,
+    "submitting",
+    "submitting",
+  ]);
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "recovery_required" },
+  });
+});
+
+test("reopening preserves paid running checkpoints without consuming retry attempts", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new ResumeCheckpointBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const initialImages = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const prepared = await projectStore.prepareEpisodeCandidateGeneration(
+    fixture.episodeId,
+    initialImages.projectRevision,
+    storyboard.promptManifestRevision!,
+  );
+  const inputsByShotId = new Map(
+    prepared.shotGenerationInputs.map((input) => [input.shotId, input]),
+  );
+  await projectStore.reconcileEpisodeImageGenerationNodes(
+    fixture.episodeId,
+    prepared.shotGenerationInputs.map(({ shotId, inputHashes }) => ({
+      shotId,
+      inputHashes,
+      outputs: [],
+    })),
+  );
+  for (const shotId of ["shot_001", "shot_002", "shot_003"] as const) {
+    const input = inputsByShotId.get(shotId)!;
+    const base = {
+      schemaVersion: 1 as const,
+      baselineProjectRevision: prepared.projectRevision,
+      promptManifestRevision: prepared.promptManifest.document.revision,
+      promptManifestSha256: prepared.promptManifest.sha256,
+      shotId,
+      generationInputSha256: input.inputHashes.generation_input_sha256,
+    };
+    await projectStore.markEpisodeImageGenerationRunning(
+      fixture.episodeId,
+      shotId,
+      input.inputHashes,
+      base,
+    );
+    if (shotId === "shot_001") {
+      await projectStore.checkpointEpisodeImageGenerationSubmission(
+        fixture.episodeId,
+        shotId,
+        input.inputHashes,
+        {
+          ...base,
+          browser: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitted",
+            shotId,
+            generationInputSha256: input.inputHashes.generation_input_sha256,
+            submissionId: "submission_paid_shot_001",
+          },
+        },
+      );
+    }
+    if (shotId === "shot_002") {
+      await projectStore.checkpointEpisodeImageGenerationSubmission(
+        fixture.episodeId,
+        shotId,
+        input.inputHashes,
+        {
+          ...base,
+          browser: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitting",
+            shotId,
+            generationInputSha256: input.inputHashes.generation_input_sha256,
+            baselineSubmissionIds: ["submission_legacy"],
+            startedAt: "2026-07-29T00:00:00.000Z",
+          },
+        },
+      );
+    }
+  }
+  await expect(
+    projectStore.inspectEpisodeImageGenerationDagState(fixture.episodeId),
+  ).resolves.toMatchObject({
+    shots: [
+      { node: { status: "running", attempts: 1 } },
+      { node: { status: "running", attempts: 1 } },
+      { node: { status: "running", attempts: 1 } },
+    ],
+  });
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_with_paid_image_checkpoints",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_paid_image_checkpoints",
+    input: { packagePath: fixture.packagePath },
+  });
+  const recovered = await reopened.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(recovered.shots).toMatchObject([
+    { shotId: "shot_001", status: "partial", attempts: 1 },
+    { shotId: "shot_002", status: "waiting_for_user", attempts: 1 },
+    {
+      shotId: "shot_003",
+      status: "failed",
+      attempts: 1,
+      problem: { code: "images.interrupted", retryable: true },
+    },
+  ]);
+  expect(recovered.interaction).toMatchObject({
+    shotId: "shot_002",
+    kind: "recovery_required",
+  });
+  expect(browser.received).toEqual([
+    { shotId: "shot_001", phase: "submitted" },
+    { shotId: "shot_002", phase: "submitting" },
+  ]);
+
+  await reopened.execute({
+    type: "project.close",
+    commandId: "command_close_recovered_paid_image_checkpoints",
+  });
+  const reopenedAgain = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  engines.push(reopenedAgain);
+  await reopenedAgain.execute({
+    type: "project.open",
+    commandId: "command_reopen_paid_image_checkpoints_again",
+    input: { packagePath: fixture.packagePath },
+  });
+  const recoveredAgain = await reopenedAgain.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(recoveredAgain.shots[1]).toMatchObject({
+    shotId: "shot_002",
+    status: "waiting_for_user",
+    attempts: 1,
+  });
+  expect(browser.received).toHaveLength(2);
+
+  await reopenedAgain.execute({
+    type: "episode.images.continue",
+    commandId: "command_rescan_paid_submission_after_multiple_reopens",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: recoveredAgain.projectRevision,
+      expectedPromptManifestRevision: recoveredAgain.promptManifestRevision!,
+    },
+  });
+  const rescanned = await reopenedAgain.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(rescanned.shots[1]).toMatchObject({
+    status: "waiting_for_user",
+    attempts: 1,
+  });
+  expect(browser.received.at(-1)).toEqual({
+    shotId: "shot_002",
+    phase: "submitting",
+  });
+  expect(browser.received.every(({ phase }) => phase !== null)).toBe(true);
+});
+
+test("all successful JiMeng candidates survive a local partial persistence failure without resubmitting paid work", async () => {
+  const projectStore = new ProjectStore();
+  const originalPersist =
+    projectStore.persistStagedCandidateImage.bind(projectStore);
+  let failFirstShotThreePersistence = true;
+  vi.spyOn(projectStore, "persistStagedCandidateImage").mockImplementation(
+    async (input) => {
+      if (
+        input.shotId === "shot_003" &&
+        input.ordinal === 2 &&
+        failFirstShotThreePersistence
+      ) {
+        failFirstShotThreePersistence = false;
+        throw new Error("fixture Candidate persistence failed after submission");
+      }
+      return originalPersist(input);
+    },
+  );
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.candidateOrdinalsByShot.set("shot_003", [1, 2, 3, 4]);
+  browser.humanReady = true;
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_persistence_failure",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const verificationWait = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_candidates_into_persistence_failure",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: verificationWait.projectRevision,
+      expectedPromptManifestRevision: verificationWait.promptManifestRevision!,
+    },
+  });
+  const failedPersistence = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failedPersistence.shots.find(({ shotId }) => shotId === "shot_003"))
+    .toMatchObject({ status: "failed" });
+  expect(
+    browser.generateCalls.filter(({ shotId }) => shotId === "shot_003"),
+  ).toEqual([
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
+  ]);
+
+  await fixture.engine.execute({
+    type: "episode.images.shot.retry",
+    commandId: "command_retry_candidate_persistence_without_resubmission",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_003",
+      expectedProjectRevision: failedPersistence.projectRevision,
+      expectedPromptManifestRevision: failedPersistence.promptManifestRevision!,
+    },
+  });
+
+  expect(
+    browser.generateCalls.filter(({ shotId }) => shotId === "shot_003"),
+  ).toEqual([
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
+  ]);
+  const recovered = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(recovered.shots.find(({ shotId }) => shotId === "shot_003"))
+    .toMatchObject({ status: "ready", candidates: [{ ordinal: 1 }, { ordinal: 2 }, { ordinal: 3 }, { ordinal: 4 }] });
+});
+
+test("a single Shot prompt and timing edit carries forward only unchanged Candidate lineages", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_local_shot_edit",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(before.status).toBe("ready");
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_edit_one_shot_without_discarding_other_candidates",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: storyboard.storyboardRevision!,
+      patch: {
+        startFrame: 120,
+        endFrame: 210,
+        prompt: "仙侠写实漫画，少年在云海山门前拔剑，人物面部清晰",
+      },
+    },
+  });
+
+  const after = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const beforeByShotId = new Map(before.shots.map((shot) => [shot.shotId, shot]));
+  const afterByShotId = new Map(after.shots.map((shot) => [shot.shotId, shot]));
+  for (const shotId of ["shot_001", "shot_003"]) {
+    expect(afterByShotId.get(shotId)).toMatchObject({
+      generationInputSha256: beforeByShotId.get(shotId)!.generationInputSha256,
+      status: "ready",
+      candidates: beforeByShotId.get(shotId)!.candidates,
+    });
+  }
+  expect(afterByShotId.get("shot_002")).toMatchObject({
+    status: "not_started",
+    candidates: [],
+  });
+  expect(afterByShotId.get("shot_002")!.generationInputSha256).not.toBe(
+    beforeByShotId.get("shot_002")!.generationInputSha256,
+  );
+  expect(after.candidateManifestRevision).toBe(
+    before.candidateManifestRevision! + 1,
+  );
+  expect(browser.generateCalls).toHaveLength(9);
 });
 
 test("Storyboard projection bounds a long narration excerpt before it crosses Desktop IPC", async () => {
@@ -880,6 +1630,390 @@ test("saving a semantic Shot edit without a matching prompt edit invalidates the
   expect(saved.shots[1]).not.toHaveProperty("prompt");
 });
 
+test("semantic Prompt invalidation rebases unchanged Candidate lineages after reopening", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  fixture.agentRunner.preserveUnchangedPromptLineages = true;
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_semantic_invalidation",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const candidatesBefore = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidatesBefore.status).toBe("ready");
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_checkpoint_candidates_for_prompt_regeneration",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: candidatesBefore.projectRevision,
+      expectedStoryboardRevision: storyboard.storyboardRevision!,
+      patch: { action: "少年突然拔剑冲过山门" },
+    },
+  });
+  const invalidated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(invalidated.promptManifestRevision).toBeNull();
+  const invalidatedManifest = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      promptManifest?: unknown;
+      candidateManifest?: unknown;
+      candidateRebaseSource?: {
+        relativePath: string;
+        sha256: string;
+        revision: number;
+        promptManifestRevision: number;
+        promptManifestSha256: string;
+        imageGenerationConfigurationSha256: string;
+      };
+    }>;
+  };
+  const invalidatedEpisode = invalidatedManifest.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!;
+  expect(invalidatedEpisode).not.toHaveProperty("promptManifest");
+  expect(invalidatedEpisode).not.toHaveProperty("candidateManifest");
+  expect(invalidatedEpisode.candidateRebaseSource).toMatchObject({
+    revision: candidatesBefore.candidateManifestRevision,
+    promptManifestRevision: candidatesBefore.promptManifestRevision,
+  });
+
+  const promptRunsBeforeReopen = fixture.agentRunner.promptCompilationRunCount;
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_with_candidate_rebase_source",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_with_candidate_rebase_source",
+    input: { packagePath: fixture.packagePath },
+  });
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(
+    promptRunsBeforeReopen,
+  );
+  const reopenedStoryboard = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(reopenedStoryboard.promptManifestRevision).toBeNull();
+
+  await reopened.execute({
+    type: "production.run",
+    commandId: "command_explicitly_regenerate_prompt_from_rebase_source",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: reopenedStoryboard.projectRevision,
+      expectedTimelineRevision: reopenedStoryboard.timelineRevision,
+    },
+  });
+  const candidatesAfter = await reopened.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const beforeByShotId = new Map(
+    candidatesBefore.shots.map((shot) => [shot.shotId, shot]),
+  );
+  const afterByShotId = new Map(
+    candidatesAfter.shots.map((shot) => [shot.shotId, shot]),
+  );
+  for (const shotId of ["shot_001", "shot_003"]) {
+    expect(afterByShotId.get(shotId)).toMatchObject({
+      generationInputSha256: beforeByShotId.get(shotId)!.generationInputSha256,
+      status: "ready",
+      candidates: beforeByShotId.get(shotId)!.candidates,
+    });
+  }
+  expect(afterByShotId.get("shot_002")).toMatchObject({
+    status: "not_started",
+    candidates: [],
+  });
+  expect(afterByShotId.get("shot_002")!.generationInputSha256).not.toBe(
+    beforeByShotId.get("shot_002")!.generationInputSha256,
+  );
+  expect(candidatesAfter.candidateManifestRevision).toBe(
+    candidatesBefore.candidateManifestRevision! + 1,
+  );
+  expect(browser.generateCalls).toHaveLength(9);
+
+  const regeneratedManifest = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as { episodes: Array<{ id: string; candidateRebaseSource?: unknown }> };
+  expect(
+    regeneratedManifest.episodes.find(({ id }) => id === fixture.episodeId),
+  ).not.toHaveProperty("candidateRebaseSource");
+});
+
+test("a tampered Candidate rebase source fails closed without blocking new Prompt production", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_rebase_tampering",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const candidates = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_checkpoint_candidates_before_rebase_tampering",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: candidates.projectRevision,
+      expectedStoryboardRevision: storyboard.storyboardRevision!,
+      patch: { action: "少年挥剑冲进山门" },
+    },
+  });
+  const invalidated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const manifest = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      candidateRebaseSource?: { relativePath: string };
+    }>;
+  };
+  const source = manifest.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!.candidateRebaseSource!;
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_candidate_rebase_tampering",
+  });
+  await writeFile(join(fixture.packagePath, source.relativePath), "{}\n", "utf8");
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_with_tampered_candidate_rebase_source",
+    input: { packagePath: fixture.packagePath },
+  });
+
+  await expect(
+    reopened.execute({
+      type: "production.run",
+      commandId: "command_regenerate_prompt_without_tampered_candidates",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: invalidated.projectRevision,
+        expectedTimelineRevision: invalidated.timelineRevision,
+      },
+    }),
+  ).resolves.toMatchObject({ status: "accepted" });
+  const regenerated = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated).toMatchObject({
+    status: "ready",
+    promptManifestRevision: 1,
+  });
+  const candidatesAfter = await reopened.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidatesAfter.shots).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ shotId: "shot_001", candidates: [] }),
+      expect.objectContaining({ shotId: "shot_002", candidates: [] }),
+      expect.objectContaining({ shotId: "shot_003", candidates: [] }),
+    ]),
+  );
+  expect(browser.generateCalls).toHaveLength(9);
+  const afterManifest = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as { episodes: Array<{ id: string; candidateRebaseSource?: unknown }> };
+  expect(
+    afterManifest.episodes.find(({ id }) => id === fixture.episodeId),
+  ).not.toHaveProperty("candidateRebaseSource");
+});
+
+test("Prompt Agent and publication failures retain the Candidate rebase source for an explicit retry", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const fixture = await createStoryboardFixture({
+    projectStore,
+    browserImageGenerator: browser,
+  });
+  fixture.agentRunner.preserveUnchangedPromptLineages = true;
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_prompt_failures",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const candidatesBefore = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_checkpoint_candidates_before_prompt_failures",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: candidatesBefore.projectRevision,
+      expectedStoryboardRevision: storyboard.storyboardRevision!,
+      patch: { action: "少年纵身穿过山门" },
+    },
+  });
+  const invalidated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const readRebaseSource = async () => {
+    const manifest = JSON.parse(
+      await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+    ) as {
+      episodes: Array<{
+        id: string;
+        promptManifest?: unknown;
+        candidateManifest?: unknown;
+        candidateRebaseSource?: unknown;
+      }>;
+    };
+    return manifest.episodes.find(({ id }) => id === fixture.episodeId)!;
+  };
+  const sourceBefore = (await readRebaseSource()).candidateRebaseSource;
+  expect(sourceBefore).toBeDefined();
+
+  fixture.agentRunner.failPromptCompilationRunAt = 2;
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_prompt_agent_with_candidate_checkpoint",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: invalidated.projectRevision,
+        expectedTimelineRevision: invalidated.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed" });
+  expect(await readRebaseSource()).toMatchObject({
+    candidateRebaseSource: sourceBefore,
+  });
+  expect(await readRebaseSource()).not.toHaveProperty("promptManifest");
+
+  vi.spyOn(projectStore, "persistEpisodePromptManifest").mockRejectedValueOnce(
+    new Error("fixture Prompt publication failed"),
+  );
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_prompt_publication_with_candidate_checkpoint",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: invalidated.projectRevision,
+        expectedTimelineRevision: invalidated.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed" });
+  expect(await readRebaseSource()).toMatchObject({
+    candidateRebaseSource: sourceBefore,
+  });
+  expect(await readRebaseSource()).not.toHaveProperty("promptManifest");
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_retry_prompt_publication_from_candidate_checkpoint",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: invalidated.projectRevision,
+      expectedTimelineRevision: invalidated.timelineRevision,
+    },
+  });
+  const candidatesAfter = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const beforeByShotId = new Map(
+    candidatesBefore.shots.map((shot) => [shot.shotId, shot]),
+  );
+  for (const shotId of ["shot_001", "shot_003"]) {
+    expect(candidatesAfter.shots.find((shot) => shot.shotId === shotId))
+      .toMatchObject({
+        status: "ready",
+        candidates: beforeByShotId.get(shotId)!.candidates,
+      });
+  }
+  expect(candidatesAfter.shots.find(({ shotId }) => shotId === "shot_002"))
+    .toMatchObject({ status: "not_started", candidates: [] });
+  expect(await readRebaseSource()).not.toHaveProperty("candidateRebaseSource");
+  expect(browser.generateCalls).toHaveLength(9);
+});
+
 test("a semantic Shot edit cannot silently discard a saved user Prompt override", async () => {
   const fixture = await createStoryboardFixture();
   await generateStoryboard(fixture);
@@ -982,9 +2116,84 @@ test("a negative Prompt override survives semantic invalidation and Prompt regen
   expect(regenerated.shots[1]!.prompt).toContain("第 2 次提示词");
 });
 
-test("a Prompt Manifest persistence failure during Shot save restores the complete previous authorities", async () => {
+test("a failed Shot save restores an uncertain paid submission checkpoint", async () => {
   const projectStore = new ProjectStore();
-  const fixture = await createStoryboardFixture({ projectStore });
+  const browser = new RecoveryRequiredBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    projectStore,
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_create_paid_checkpoint_before_failed_shot_save",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const waitingBefore = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waitingBefore).toMatchObject({
+    status: "waiting_for_user",
+    interaction: { kind: "recovery_required", shotId: "shot_001" },
+    shots: [
+      { shotId: "shot_001", status: "waiting_for_user", attempts: 1 },
+      { shotId: "shot_002", status: "not_started", attempts: 0 },
+      { shotId: "shot_003", status: "not_started", attempts: 0 },
+    ],
+  });
+  vi.spyOn(projectStore, "persistEpisodePromptManifest").mockRejectedValueOnce(
+    new Error("fixture Prompt publication failed with paid checkpoint"),
+  );
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.save",
+      commandId: "command_fail_shot_save_with_paid_checkpoint",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: waitingBefore.projectRevision,
+        expectedStoryboardRevision: storyboard.storyboardRevision!,
+        patch: { prompt: "新的第二镜提示词不得破坏已付费提交" },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "prompts.failed" });
+
+  const waitingAfter = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waitingAfter).toMatchObject({
+    status: waitingBefore.status,
+    promptManifestRevision: waitingBefore.promptManifestRevision,
+    candidateManifestRevision: waitingBefore.candidateManifestRevision,
+    shots: waitingBefore.shots,
+    interaction: waitingBefore.interaction,
+  });
+});
+
+test("a Prompt Manifest persistence failure restores the previous Storyboard Prompt and Candidate authorities", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const fixture = await createStoryboardFixture({
+    projectStore,
+    browserImageGenerator: browser,
+  });
   await generateStoryboard(fixture);
   const generated = await fixture.engine.inspect({
     type: "episode.storyboard",
@@ -1001,10 +2210,29 @@ test("a Prompt Manifest persistence failure during Shot save restores the comple
       patch: { prompt: "用户锁定的第一镜提示词，不得被失败保存覆盖" },
     },
   });
+  const candidateReadyStoryboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_failed_shot_save",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: candidateReadyStoryboard.projectRevision,
+      expectedPromptManifestRevision:
+        candidateReadyStoryboard.promptManifestRevision!,
+    },
+  });
   const before = await fixture.engine.inspect({
     type: "episode.storyboard",
     input: { episodeId: fixture.episodeId },
   });
+  const candidatesBefore = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidatesBefore.status).toBe("ready");
   const manifestBefore = JSON.parse(
     await readFile(join(fixture.packagePath, "project.json"), "utf8"),
   ) as {
@@ -1015,6 +2243,14 @@ test("a Prompt Manifest persistence failure during Shot save restores the comple
         relativePath: string;
         sha256: string;
         revision: number;
+      };
+      candidateManifest?: {
+        relativePath: string;
+        sha256: string;
+        revision: number;
+        promptManifestRevision: number;
+        promptManifestSha256: string;
+        imageGenerationConfigurationSha256: string;
       };
     }>;
   };
@@ -1055,12 +2291,24 @@ test("a Prompt Manifest persistence failure during Shot save restores the comple
   expect(restored.shots[0]!.prompt).toBe(
     "用户锁定的第一镜提示词，不得被失败保存覆盖",
   );
+  const candidatesAfter = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(candidatesAfter).toMatchObject({
+    candidateManifestRevision: candidatesBefore.candidateManifestRevision,
+    status: "ready",
+    shots: candidatesBefore.shots,
+  });
   const manifestAfter = JSON.parse(
     await readFile(join(fixture.packagePath, "project.json"), "utf8"),
   ) as typeof manifestBefore;
+  expect(manifestAfter.episodes.find(({ id }) => id === fixture.episodeId))
+    .toMatchObject(refsBefore);
   expect(
-    manifestAfter.episodes.find(({ id }) => id === fixture.episodeId),
-  ).toMatchObject(refsBefore);
+    manifestAfter.episodes.find(({ id }) => id === fixture.episodeId)!
+      .candidateManifest,
+  ).toEqual(refsBefore.candidateManifest);
 });
 
 test("a delayed failed Shot save never rolls back a newer successful authority", async () => {
@@ -1822,6 +3070,7 @@ test("a changed Character identity deterministically invalidates downstream Stor
 async function createStoryboardFixture(
   options: {
     projectStore?: ProjectStore;
+    browserImageGenerator?: BrowserImageGenerator;
     spokenText?: string;
     narrationSentences?: string[];
     useAllNarrationSegments?: boolean;
@@ -1912,6 +3161,9 @@ async function createStoryboardFixture(
     ]),
     narrationPollIntervalMs: 1,
     bgmAdapter,
+    ...(options.browserImageGenerator === undefined
+      ? {}
+      : { browserImageGenerator: options.browserImageGenerator }),
   });
   engines.push(engine);
 
@@ -2105,6 +3357,365 @@ async function createStoryboardFixture(
   return { engine, episodeId, rhythm, agentRunner, packagePath, sourceId: source.id };
 }
 
+const candidateFixturePng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
+  readonly adapterVersion = "jimeng-browser/v1" as const;
+  humanReady = false;
+  requiresShotOneVerification = true;
+  failsFirstShotTwoAttempt = true;
+  readonly generateCalls: Array<{
+    shotId: string;
+    submissionId: string | null;
+  }> = [];
+  readonly releasedTokens: string[] = [];
+  readonly requests: BrowserImageGenerationRequest[] = [];
+  readonly candidateOrdinalsByShot = new Map<
+    string,
+    Array<1 | 2 | 3 | 4>
+  >();
+  private shot2Attempts = 0;
+  private readonly verificationReturned = new Set<string>();
+
+  async open() {
+    return { status: this.humanReady ? "ready" : "login_required" } as const;
+  }
+
+  async acknowledgeHumanTakeover() {
+    return { status: this.humanReady ? "ready" : "login_required" } as const;
+  }
+
+  async generate(
+    request: BrowserImageGenerationRequest,
+    checkpoint?: BrowserImageGenerationCheckpoint,
+  ): Promise<BrowserImageGenerationOutcome> {
+    this.requests.push(structuredClone(request));
+    this.generateCalls.push({
+      shotId: request.shotId,
+      submissionId:
+        checkpoint?.phase === "submitted" ? checkpoint.submissionId : null,
+    });
+    if (
+      request.shotId === "shot_002" &&
+      this.failsFirstShotTwoAttempt &&
+      checkpoint === undefined
+    ) {
+      this.shot2Attempts += 1;
+      if (this.shot2Attempts === 1) {
+        throw new BrowserImageGeneratorProblem(
+          "browser.generation_failed",
+          true,
+        );
+      }
+    }
+    if (checkpoint === undefined) {
+      return {
+        status: "submitting",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: [],
+          startedAt: "2026-07-29T00:00:00.000Z",
+        },
+      };
+    }
+    if (checkpoint.phase === "submitting") {
+      return {
+        status: "submitted",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitted",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          submissionId: `submission_fixture_${request.shotId}`,
+        },
+      };
+    }
+    if (
+      this.requiresShotOneVerification &&
+      request.shotId === "shot_001" &&
+      !this.verificationReturned.has(request.shotId)
+    ) {
+      this.verificationReturned.add(request.shotId);
+      return { status: "verification_required", checkpoint };
+    }
+    const candidateOrdinals = this.candidateOrdinalsByShot.get(request.shotId) ?? [1];
+    return {
+      status: "completed",
+      submissionId: checkpoint.submissionId,
+      candidates: await Promise.all(
+        candidateOrdinals.map((ordinal) =>
+          this.stageCandidate(request.shotId, ordinal),
+        ),
+      ),
+      failedOrdinals: ([1, 2, 3, 4] as const).filter(
+        (ordinal) => !candidateOrdinals.includes(ordinal),
+      ),
+    };
+  }
+
+  async releaseStagedCandidate(stagingToken: string): Promise<void> {
+    this.releasedTokens.push(stagingToken);
+  }
+
+  async close(): Promise<void> {}
+
+  private async stageCandidate(
+    shotId: string,
+    ordinal: 1 | 2 | 3 | 4,
+  ) {
+    const root = await mkdtemp(join(tmpdir(), "static-comic-image-stage-"));
+    temporaryRoots.push(root);
+    const stagingToken = `image_stage_${shotId}_${ordinal}_${this.generateCalls.length}`;
+    const stagingPath = join(root, `${stagingToken}.png`);
+    await writeFile(stagingPath, candidateFixturePng, { mode: 0o600 });
+    return {
+      ordinal,
+      stagingToken,
+      stagingPath,
+      byteLength: candidateFixturePng.byteLength,
+      sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+      mediaType: "image/png" as const,
+      width: 1,
+      height: 1,
+    };
+  }
+}
+
+class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
+  readonly adapterVersion = "jimeng-browser/v1" as const;
+  episodeId = "";
+  readonly observations: Array<{
+    receivedPhase: BrowserImageGenerationCheckpoint["phase"] | null;
+    durablePhase: BrowserImageGenerationCheckpoint["phase"] | null;
+  }> = [];
+
+  constructor(private readonly projectStore: ProjectStore) {}
+
+  async open() {
+    return { status: "ready" as const };
+  }
+
+  async acknowledgeHumanTakeover() {
+    return { status: "ready" as const };
+  }
+
+  async generate(
+    request: BrowserImageGenerationRequest,
+    checkpoint?: BrowserImageGenerationCheckpoint,
+  ): Promise<BrowserImageGenerationOutcome> {
+    const dag = await this.projectStore.inspectEpisodeImageGenerationDagState(
+      this.episodeId,
+    );
+    const durable = dag.shots.find(({ shotId }) => shotId === request.shotId)
+      ?.node.checkpoint as
+      | { browser?: BrowserImageGenerationCheckpoint }
+      | undefined;
+    this.observations.push({
+      receivedPhase: checkpoint?.phase ?? null,
+      durablePhase: durable?.browser?.phase ?? null,
+    });
+    if (checkpoint === undefined) {
+      return {
+        status: "submitting",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: [],
+          startedAt: "2026-07-29T00:00:00.000Z",
+        },
+      };
+    }
+    if (checkpoint.phase === "submitting") {
+      return {
+        status: "submitted",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitted",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          submissionId: `submission_fixture_${request.shotId}`,
+        },
+      };
+    }
+    const root = await mkdtemp(join(tmpdir(), "static-comic-image-checkpoint-"));
+    temporaryRoots.push(root);
+    const stagingToken = `image_stage_checkpoint_${request.shotId}`;
+    const stagingPath = join(root, `${stagingToken}.png`);
+    await writeFile(stagingPath, candidateFixturePng);
+    return {
+      status: "completed",
+      submissionId: checkpoint.submissionId,
+      candidates: [
+        {
+          ordinal: 1,
+          stagingToken,
+          stagingPath,
+          byteLength: candidateFixturePng.byteLength,
+          sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+          mediaType: "image/png",
+          width: 1,
+          height: 1,
+        },
+      ],
+      failedOrdinals: [2, 3, 4],
+    };
+  }
+
+  async releaseStagedCandidate(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
+class SubmittingVerificationBrowserGenerator implements BrowserImageGenerator {
+  readonly adapterVersion = "jimeng-browser/v1" as const;
+  readonly receivedPhases: Array<null | "submitting" | "submitted"> = [];
+
+  async open() {
+    return { status: "ready" } as const;
+  }
+
+  async acknowledgeHumanTakeover() {
+    return { status: "ready" } as const;
+  }
+
+  async generate(
+    request: BrowserImageGenerationRequest,
+    checkpoint?: BrowserImageGenerationCheckpoint,
+  ): Promise<BrowserImageGenerationOutcome> {
+    this.receivedPhases.push(checkpoint?.phase ?? null);
+    if (checkpoint === undefined) {
+      return {
+        status: "submitting",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: [],
+          startedAt: "2026-07-29T00:00:00.000Z",
+        },
+      };
+    }
+    if (checkpoint.phase === "submitting") {
+      return { status: "verification_required", checkpoint };
+    }
+    throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
+  }
+
+  async releaseStagedCandidate(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
+class RecoveryRequiredBrowserGenerator implements BrowserImageGenerator {
+  readonly adapterVersion = "jimeng-browser/v1" as const;
+  readonly receivedPhases: Array<
+    BrowserImageGenerationCheckpoint["phase"] | null
+  > = [];
+
+  async open() {
+    return { status: "ready" as const };
+  }
+
+  async acknowledgeHumanTakeover() {
+    return { status: "ready" as const };
+  }
+
+  async generate(
+    request: BrowserImageGenerationRequest,
+    checkpoint?: BrowserImageGenerationCheckpoint,
+  ): Promise<BrowserImageGenerationOutcome> {
+    this.receivedPhases.push(checkpoint?.phase ?? null);
+    if (checkpoint === undefined) {
+      return {
+        status: "submitting",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: [],
+          startedAt: "2026-07-29T00:00:00.000Z",
+        },
+      };
+    }
+    if (checkpoint.phase !== "submitting") {
+      throw new Error("recovery fixture received a submitted checkpoint");
+    }
+    return { status: "recovery_required", checkpoint };
+  }
+
+  async releaseStagedCandidate(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
+class ResumeCheckpointBrowserGenerator implements BrowserImageGenerator {
+  readonly adapterVersion = "jimeng-browser/v1" as const;
+  readonly received: Array<{
+    shotId: string;
+    phase: BrowserImageGenerationCheckpoint["phase"] | null;
+  }> = [];
+
+  async open() {
+    return { status: "ready" as const };
+  }
+
+  async acknowledgeHumanTakeover() {
+    return { status: "ready" as const };
+  }
+
+  async generate(
+    request: BrowserImageGenerationRequest,
+    checkpoint?: BrowserImageGenerationCheckpoint,
+  ): Promise<BrowserImageGenerationOutcome> {
+    this.received.push({
+      shotId: request.shotId,
+      phase: checkpoint?.phase ?? null,
+    });
+    if (checkpoint?.phase === "submitting") {
+      return { status: "recovery_required", checkpoint };
+    }
+    if (checkpoint?.phase !== "submitted") {
+      throw new Error("resume fixture must never create a new submission");
+    }
+    const root = await mkdtemp(join(tmpdir(), "static-comic-image-resume-"));
+    temporaryRoots.push(root);
+    const stagingToken = `image_stage_resume_${request.shotId}`;
+    const stagingPath = join(root, `${stagingToken}.png`);
+    await writeFile(stagingPath, candidateFixturePng);
+    return {
+      status: "completed",
+      submissionId: checkpoint.submissionId,
+      candidates: [
+        {
+          ordinal: 1,
+          stagingToken,
+          stagingPath,
+          byteLength: candidateFixturePng.byteLength,
+          sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+          mediaType: "image/png",
+          width: 1,
+          height: 1,
+        },
+      ],
+      failedOrdinals: [2, 3, 4],
+    };
+  }
+
+  async releaseStagedCandidate(): Promise<void> {}
+
+  async close(): Promise<void> {}
+}
+
 class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   storyboardRunCount = 0;
   promptCompilationRunCount = 0;
@@ -2116,6 +3727,7 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   storyboardTaskContexts: Array<Record<string, any>> = [];
   storyboardExecutionFingerprint = "8".repeat(64);
   promptExecutionFingerprint = "8".repeat(64);
+  preserveUnchangedPromptLineages = false;
 
   constructor(
     private readonly sentence: string,
@@ -2276,7 +3888,10 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
           }) => ({
             id: `prompt_${shot.id.slice("shot_".length)}`,
             shotId: shot.id,
-            prompt: `仙侠写实漫画，${shot.id}，第 ${this.promptCompilationRunCount} 次提示词，人物面部清晰`,
+            prompt:
+              this.preserveUnchangedPromptLineages && shot.id !== "shot_002"
+                ? `仙侠写实漫画，${shot.id}，稳定提示词，人物面部清晰`
+                : `仙侠写实漫画，${shot.id}，第 ${this.promptCompilationRunCount} 次提示词，人物面部清晰`,
             negativePrompt: "文字，水印，模糊",
             characterStateIds: shot.characterStateIds,
             textIdentityIds: shot.textIdentityIds,

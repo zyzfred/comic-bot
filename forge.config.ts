@@ -15,7 +15,8 @@ const config = {
         path.startsWith("/.vite") ||
         path === "/package.json" ||
         path === "/node_modules" ||
-        path.startsWith("/node_modules/node-pty")
+        path.startsWith("/node_modules/node-pty") ||
+        path.startsWith("/node_modules/playwright-core")
       ),
     name: "静态漫工作台",
     executableName: "静态漫工作台",

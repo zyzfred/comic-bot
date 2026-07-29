@@ -70,6 +70,11 @@ import {
 } from "./storyboard-workspace";
 import { useStoryboardWorkspace } from "./storyboard-workspace-controller";
 import {
+  CandidateImagesInspector,
+  CandidateImagesWorkspace,
+} from "./candidate-images-workspace";
+import { useCandidateImagesWorkspace } from "./candidate-images-workspace-controller";
+import {
   canReuseNarrationInvalidationConfirmation,
   currentNarrationProjectRevision,
   runDesktopCommandWithNarrationConfirmation,
@@ -2739,6 +2744,13 @@ function ProjectWorkspace({
       await scriptWorkspace.refreshProjectSources();
     },
   });
+  const candidateImagesWorkspace = useCandidateImagesWorkspace({
+    projectRevision: scriptWorkspace.projectRevision,
+    selectedEpisodeId: episodeWorkspace.selectedEpisodeId,
+    onProjectStateChanged: async () => {
+      await scriptWorkspace.refreshProjectSources();
+    },
+  });
   const episodeProblemCode = episodeReviewProblemForRhythm(
     episodeWorkspace.problemCode,
     episodeWorkspace.problemContext,
@@ -3227,6 +3239,29 @@ function ProjectWorkspace({
               }
               onApprove={() => void storyboardWorkspace.approve()}
             />
+          ) : selectedStage === "stage.images" ? (
+            <CandidateImagesWorkspace
+              snapshot={candidateImagesWorkspace.snapshot}
+              episodeOptions={rhythmEpisodeOptions}
+              selectedEpisodeId={episodeWorkspace.selectedEpisodeId}
+              loading={candidateImagesWorkspace.loading}
+              operation={candidateImagesWorkspace.operation}
+              problemCode={candidateImagesWorkspace.problemCode}
+              problemContext={candidateImagesWorkspace.problemContext}
+              onSelectEpisode={selectEpisodeWithDraftProtection}
+              onGenerate={() => void candidateImagesWorkspace.generate()}
+              onOpenBrowser={() =>
+                void candidateImagesWorkspace.openBrowser()
+              }
+              onContinue={() =>
+                void candidateImagesWorkspace.continueGeneration()
+              }
+              onReload={() => void candidateImagesWorkspace.reload()}
+              onReopenProject={reopenProjectWithDraftProtection}
+              onRetryShot={(shotId) =>
+                void candidateImagesWorkspace.retryShot(shotId)
+              }
+            />
           ) : (
             <section
               className="project-stage"
@@ -3266,6 +3301,9 @@ function ProjectWorkspace({
                         : workspaceView === "stage" &&
                             selectedStage === "stage.storyboard"
                           ? "storyboard.inspector.eyebrow"
+                          : workspaceView === "stage" &&
+                              selectedStage === "stage.images"
+                            ? "images.eyebrow"
                           : "project.inspector",
                 )}
               </p>
@@ -3284,6 +3322,9 @@ function ProjectWorkspace({
                       : workspaceView === "stage" &&
                           selectedStage === "stage.storyboard"
                         ? text("storyboard.inspector.title")
+                        : workspaceView === "stage" &&
+                            selectedStage === "stage.images"
+                          ? text("images.title")
                         : text("project.current")}
               </h2>
             </div>
@@ -3399,6 +3440,11 @@ function ProjectWorkspace({
                   );
                 }
               }}
+            />
+          ) : workspaceView === "stage" &&
+            selectedStage === "stage.images" ? (
+            <CandidateImagesInspector
+              snapshot={candidateImagesWorkspace.snapshot}
             />
           ) : (
             <dl className="project-facts">

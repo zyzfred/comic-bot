@@ -41,6 +41,7 @@ export const STORYBOARD_CONTRACT_LIMITS = {
   narrationSegmentIdsPerShot: 1_024,
   characterStateIdsPerShot: 192,
   textIdentityIdsPerShot: 256,
+  localReferenceIdsPerPrompt: 16,
   descriptiveItemsPerShot: 64,
   promptCharacters: 8_192,
 } as const;
@@ -347,12 +348,22 @@ export function createPromptManifest(
     const resolvedDesigns = designs.filter(
       (design): design is NonNullable<typeof design> => design !== undefined,
     );
+    const localReferenceIds = resolvedDesigns.flatMap(({ localReferences }) =>
+      localReferences.map(({ id }) => id),
+    );
+    if (
+      localReferenceIds.length >
+      STORYBOARD_CONTRACT_LIMITS.localReferenceIdsPerPrompt
+    ) {
+      throw new StoryboardContractProblem(
+        "prompt_manifest.resource_limit",
+        ["prompts.localReferenceIds"],
+      );
+    }
     return {
       ...structuredClone(prompt),
       characterDesignIds: resolvedDesigns.map(({ id }) => id),
-      localReferenceIds: resolvedDesigns.flatMap(({ localReferences }) =>
-        localReferences.map(({ id }) => id),
-      ),
+      localReferenceIds,
       sourceRatio: shot.sourceRatio,
       imageModel:
         shot.imageModelOverride ?? context.projectImageGeneration.model,
@@ -616,7 +627,11 @@ function assertPromptCollectionBudgets(
               STORYBOARD_CONTRACT_LIMITS.characterStateIdsPerShot) ||
           (Array.isArray(prompt.textIdentityIds) &&
             prompt.textIdentityIds.length >
-              STORYBOARD_CONTRACT_LIMITS.textIdentityIdsPerShot)),
+              STORYBOARD_CONTRACT_LIMITS.textIdentityIdsPerShot) ||
+          (kind === "prompt_manifest" &&
+            Array.isArray(prompt.localReferenceIds) &&
+            prompt.localReferenceIds.length >
+              STORYBOARD_CONTRACT_LIMITS.localReferenceIdsPerPrompt)),
     )
   ) {
     throw new StoryboardContractProblem(`${kind}.resource_limit`);

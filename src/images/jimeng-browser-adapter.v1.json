@@ -1,0 +1,28 @@
+{
+  "adapterVersion": "jimeng-browser/v1",
+  "states": {
+    "loginRequired": "button:has-text(\"登录\")",
+    "verificationRequired": "[class*=\"captcha\"], iframe[src*=\"captcha\"], text=/安全验证|完成验证/",
+    "ready": "textarea[placeholder*=\"上传参考图\"], textarea[placeholder*=\"输入\"]",
+    "completed": "[data-testid=\"image-generation-result\"][data-task-id], [class*=\"result-card\"][data-task-id]"
+  },
+  "controls": {
+    "model": "[data-testid=\"image-model-select\"]",
+    "quality": "[data-testid=\"image-quality-select\"]",
+    "sourceRatio": "[data-testid=\"image-ratio-select\"]",
+    "prompt": "textarea[placeholder*=\"上传参考图\"], textarea[placeholder*=\"输入\"]",
+    "negativePrompt": "textarea[placeholder*=\"反向\"]",
+    "references": "input[type=\"file\"][accept*=\"image\"]"
+  },
+  "actions": {
+    "submit": "button:has-text(\"生成\")"
+  },
+  "candidates": {
+    "item": "[data-testid=\"generated-image\"][data-index], [class*=\"result-image\"][data-index]",
+    "ordinalAttribute": "data-index",
+    "statusAttribute": "data-status",
+    "successStatus": "success",
+    "failedStatus": "failed"
+  },
+  "submissionIdAttribute": "data-task-id"
+}

@@ -16,6 +16,8 @@ import {
   DagStateStore,
   type DagCharacterDesignInputHashes,
   type DagEpisodeStoryboardAuthority,
+  type DagImageGenerationCheckpoint,
+  type DagImageGenerationInputHashes,
   type DagNarrationAlignmentInputHashes,
   type DagPromptCompilationInputHashes,
   type DagStateDocument,
@@ -2746,6 +2748,257 @@ test("P100, optional P105 approval, and P110 persist one episode-scoped storyboa
   );
 });
 
+test("P120 checkpoints one browser takeover and retries only the failed Shot", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_images_dag";
+  const sourceId = "source_images_dag";
+  const episodeId = "episode_images_dag";
+  const store = new DagStateStore({
+    now: (() => {
+      let minute = 0;
+      return () =>
+        `2026-07-29T08:${String(minute++).padStart(2, "0")}:00.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardAuthority(episodeId),
+  );
+  const promptManifestSha256 = "d".repeat(64);
+  const firstInput = imageGenerationInputHashes("1");
+  const secondInput = imageGenerationInputHashes("2");
+  const prepared = await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    promptManifestSha256,
+    [
+      { shotId: "shot_001", inputHashes: firstInput, outputs: [] },
+      { shotId: "shot_002", inputHashes: secondInput, outputs: [] },
+    ],
+  );
+  expect(
+    prepared.nodes
+      .filter(({ type }) => type === "images.generate")
+      .map(({ scope, status, dependencies }) => ({
+        shotId: scope.shotId,
+        status,
+        dependencies,
+      })),
+  ).toEqual([
+    {
+      shotId: "shot_001",
+      status: "ready",
+      dependencies: [`node_prompts_compile_${episodeId}`],
+    },
+    {
+      shotId: "shot_002",
+      status: "ready",
+      dependencies: [`node_prompts_compile_${episodeId}`],
+    },
+  ]);
+
+  const initialCheckpoint: DagImageGenerationCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    promptManifestRevision: 1,
+    promptManifestSha256,
+    shotId: "shot_001",
+    generationInputSha256: firstInput.generation_input_sha256,
+  };
+  await store.markEpisodeImageGenerationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+    initialCheckpoint,
+  );
+  const submittingCheckpoint: DagImageGenerationCheckpoint = {
+    ...initialCheckpoint,
+    browser: {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitting",
+      shotId: "shot_001",
+      generationInputSha256: firstInput.generation_input_sha256,
+      baselineSubmissionIds: ["submission_legacy_001"],
+      startedAt: "2026-07-29T08:03:00.000Z",
+    },
+  };
+  await store.checkpointEpisodeImageGenerationSubmission(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+    submittingCheckpoint,
+  );
+  const recoveryWait = await store.markEpisodeImageGenerationWaiting(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+    submittingCheckpoint,
+    "recovery_required",
+  );
+  expect(recoveryWait.pendingInteractions[0]?.formSchema).toMatchObject({
+    properties: { reason: { const: "recovery_required" } },
+  });
+  await store.resumeEpisodeImageGeneration(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+  );
+  const submittedCheckpoint: DagImageGenerationCheckpoint = {
+    ...initialCheckpoint,
+    browser: {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitted",
+      shotId: "shot_001",
+      generationInputSha256: firstInput.generation_input_sha256,
+      submissionId: "submission_fixture_001",
+    },
+  };
+  await store.checkpointEpisodeImageGenerationSubmission(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+    submittedCheckpoint,
+  );
+  const waiting = await store.markEpisodeImageGenerationWaiting(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+    submittedCheckpoint,
+    "verification_required",
+  );
+  expect(
+    waiting.nodes.find(
+      ({ type, scope }) =>
+        type === "images.generate" && scope.shotId === "shot_001",
+    ),
+  ).toMatchObject({ status: "waiting_for_user", attempts: 1 });
+  expect(waiting.pendingInteractions).toEqual([
+    expect.objectContaining({
+      nodeId: `node_images_generate_${episodeId}_shot_001`,
+      kind: "browser_takeover",
+      titleKey: "browser.verification.title",
+      messageKey: "browser.verification.body",
+      actions: [
+        {
+          id: "continue",
+          labelKey: "browser.verification.done",
+          role: "default",
+        },
+      ],
+    }),
+  ]);
+
+  const resumed = await store.resumeEpisodeImageGeneration(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+  );
+  expect(
+    resumed.nodes.find(({ scope }) => scope.shotId === "shot_001"),
+  ).toMatchObject({ status: "running", attempts: 1 });
+  expect(resumed.pendingInteractions).toEqual([]);
+
+  const firstSucceeded = await store.markEpisodeImageGenerationSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    firstInput,
+    [
+      {
+        name: "candidate_image",
+        artifactId: "artifact_shot_001_candidate_01",
+        sha256: "3".repeat(64),
+      },
+      {
+        name: "candidate_image",
+        artifactId: "artifact_shot_001_candidate_03",
+        sha256: "4".repeat(64),
+      },
+    ],
+  );
+  expect(
+    firstSucceeded.nodes.find(({ scope }) => scope.shotId === "shot_001"),
+  ).toMatchObject({ status: "succeeded", attempts: 1 });
+
+  const secondCheckpoint: DagImageGenerationCheckpoint = {
+    ...initialCheckpoint,
+    baselineProjectRevision: "b".repeat(64),
+    shotId: "shot_002",
+    generationInputSha256: secondInput.generation_input_sha256,
+  };
+  await store.markEpisodeImageGenerationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_002",
+    secondInput,
+    secondCheckpoint,
+  );
+  await store.markEpisodeImageGenerationFailed(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_002",
+    secondInput,
+    {
+      code: "images.generation_failed",
+      messageKey: "images.problem.generationFailed.body",
+      severity: "error",
+      retryable: true,
+    },
+  );
+  const retried = await store.markEpisodeImageGenerationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_002",
+    secondInput,
+    secondCheckpoint,
+  );
+  expect(
+    retried.nodes.find(({ scope }) => scope.shotId === "shot_001"),
+  ).toMatchObject({ status: "succeeded", attempts: 1 });
+  expect(
+    retried.nodes.find(({ scope }) => scope.shotId === "shot_002"),
+  ).toMatchObject({ status: "running", attempts: 2 });
+});
+
 test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate changes", async () => {
   const packagePath = await createProjectPackage();
   const projectId = "project_storyboard_cache";
@@ -2934,6 +3187,39 @@ test("reconcile restores active Storyboard and Prompt Manifest authority idempot
     { type: "storyboard.review", status: "succeeded" },
     { type: "prompts.compile", status: "succeeded" },
   ]);
+  const imageInput = imageGenerationInputHashes("7");
+  await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    authority.promptManifest.output.sha256,
+    [{ shotId: "shot_001", inputHashes: imageInput, outputs: [] }],
+  );
+  const runningWithPaidCheckpoint =
+    await store.markEpisodeImageGenerationRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      "shot_001",
+      imageInput,
+      {
+        schemaVersion: 1,
+        baselineProjectRevision: "1".repeat(64),
+        promptManifestRevision: 1,
+        promptManifestSha256: authority.promptManifest.output.sha256,
+        shotId: "shot_001",
+        generationInputSha256: imageInput.generation_input_sha256,
+        browser: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitted",
+          shotId: "shot_001",
+          generationInputSha256: imageInput.generation_input_sha256,
+          submissionId: "submission_paid_reopen",
+        },
+      },
+    );
   const statePath = join(packagePath, "dag/state.json");
   const bytesBeforeRepeat = await readFile(statePath);
 
@@ -2945,8 +3231,34 @@ test("reconcile restores active Storyboard and Prompt Manifest authority idempot
       episodeId,
       authority,
     ),
-  ).resolves.toEqual(reconciled);
+  ).resolves.toEqual(runningWithPaidCheckpoint);
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
+
+  const changed = await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    {
+      ...authority,
+      promptManifest: {
+        inputHashes: {
+          ...authority.promptManifest.inputHashes,
+          image_generation_configuration_sha256: "7".repeat(64),
+        },
+        output: {
+          ...authority.promptManifest.output,
+          sha256: "e".repeat(64),
+        },
+      },
+    },
+  );
+  expect(
+    changed.nodes.find(
+      ({ type, scope }) =>
+        type === "images.generate" && scope.shotId === "shot_001",
+    ),
+  ).toMatchObject({ status: "stale", attempts: 1, outputs: [] });
 });
 
 test("missing Storyboard authority leaves a legacy Source-only DAG unchanged", async () => {
@@ -3066,6 +3378,19 @@ function characterDesignInputHashes(
     output_schema_sha256: "6".repeat(64),
     runtime_execution_fingerprint: "7".repeat(64),
     contract_version: "8".repeat(64),
+  };
+}
+
+function imageGenerationInputHashes(
+  seed: string,
+): DagImageGenerationInputHashes {
+  return {
+    generation_input_sha256: seed.repeat(64),
+    prompt_item_sha256: "3".repeat(64),
+    reference_assets_sha256: "4".repeat(64),
+    image_generation_configuration_sha256: "5".repeat(64),
+    browser_adapter_sha256: "6".repeat(64),
+    candidate_contract_sha256: "7".repeat(64),
   };
 }
 

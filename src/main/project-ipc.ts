@@ -33,6 +33,7 @@ import type {
   GenerateNarrationRequest,
   GenerateEpisodeBgmRoughMixRequest,
   GenerateEpisodeStoryboardRequest,
+  GenerateEpisodeCandidateImagesRequest,
   InvalidateNarrationMasterRequest,
   LockNarrationRequest,
   NarrationDraftAudio,
@@ -43,6 +44,7 @@ import type {
   ReleaseNarrationAudioRequest,
   ReleaseEpisodeBgmAudioRequest,
   RetryEpisodeStoryboardShotRequest,
+  RetryEpisodeCandidateImageShotRequest,
   SaveSourceNarrationRequest,
   SaveEpisodeBgmPlanRequest,
   SaveEpisodeStoryboardShotRequest,
@@ -55,6 +57,10 @@ import type {
   SourceNarrationRequest,
   ImportCharacterReferenceRequest,
   UpdateProjectImageModelRequest
+} from "../shared/desktop-api";
+import type {
+  EpisodeCandidateImagesRequest,
+  EpisodeCandidateImagesSnapshot,
 } from "../shared/desktop-api";
 import type {
   BgmBeatMapDocument,
@@ -77,6 +83,7 @@ import {
   assertValidEpisodeStoryboardSnapshot,
   isStoryboardShotPatch,
 } from "../shared/storyboard-api";
+import { assertValidEpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
 import { projectPackageSuffix } from "../shared/project-package";
 import { isTrustedMainFrame } from "./trusted-ipc";
@@ -804,6 +811,149 @@ export function registerProjectIpc(
         };
       } catch (error) {
         return problemResult(error, "storyboard.approve_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImages,
+    async (
+      event,
+      request: EpisodeCandidateImagesRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isEpisodeCandidateImagesRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImageBrowserOpen,
+    async (
+      event,
+      request: GenerateEpisodeCandidateImagesRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isGenerateEpisodeCandidateImagesRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.images.browser.open",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.browser_open_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImagesGenerate,
+    async (
+      event,
+      request: GenerateEpisodeCandidateImagesRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isGenerateEpisodeCandidateImagesRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "production.run",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: {
+              kind: "candidate_images",
+              episodeId: request.episodeId,
+            },
+            expectedProjectRevision: request.expectedProjectRevision,
+            expectedPromptManifestRevision:
+              request.expectedPromptManifestRevision,
+          },
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.generate_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImagesContinue,
+    async (
+      event,
+      request: GenerateEpisodeCandidateImagesRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isGenerateEpisodeCandidateImagesRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.images.continue",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.continue_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImageShotRetry,
+    async (
+      event,
+      request: RetryEpisodeCandidateImageShotRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRetryEpisodeCandidateImageShotRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.images.shot.retry",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.shot_retry_failed");
       }
     },
   );
@@ -1592,6 +1742,54 @@ function isApproveEpisodeStoryboardRequest(
     sha256Pattern.test(value.expectedProjectRevision) &&
     Number.isSafeInteger(value.expectedStoryboardRevision) &&
     (value.expectedStoryboardRevision as number) >= 1
+  );
+}
+
+function isEpisodeCandidateImagesRequest(
+  value: unknown,
+): value is EpisodeCandidateImagesRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isGenerateEpisodeCandidateImagesRequest(
+  value: unknown,
+): value is GenerateEpisodeCandidateImagesRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedPromptManifestRevision",
+    ]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    Number.isSafeInteger(value.expectedPromptManifestRevision) &&
+    (value.expectedPromptManifestRevision as number) >= 1
+  );
+}
+
+function isRetryEpisodeCandidateImageShotRequest(
+  value: unknown,
+): value is RetryEpisodeCandidateImageShotRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "episodeId",
+      "expectedProjectRevision",
+      "expectedPromptManifestRevision",
+      "shotId",
+    ]) &&
+    typeof value.shotId === "string" &&
+    storyboardShotIdPattern.test(value.shotId) &&
+    isGenerateEpisodeCandidateImagesRequest({
+      episodeId: value.episodeId,
+      expectedProjectRevision: value.expectedProjectRevision,
+      expectedPromptManifestRevision: value.expectedPromptManifestRevision,
+    })
   );
 }
 
@@ -2577,6 +2775,17 @@ async function inspectEpisodeStoryboard(
     input: { episodeId: request.episodeId },
   });
   return assertValidEpisodeStoryboardSnapshot(value, request.episodeId);
+}
+
+async function inspectEpisodeCandidateImages(
+  engine: ProductionEngine,
+  request: EpisodeCandidateImagesRequest,
+): Promise<EpisodeCandidateImagesSnapshot> {
+  const value = await engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: request.episodeId },
+  });
+  return assertValidEpisodeCandidateImagesSnapshot(value, request.episodeId);
 }
 
 function projectEpisodeIndexProjection(

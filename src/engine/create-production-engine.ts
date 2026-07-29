@@ -50,6 +50,8 @@ import { EpisodeTimelineCoordinator } from "./episode-timeline-coordinator";
 import { BgmCoordinator } from "./bgm-coordinator";
 import type { BgmAdapter } from "../bgm/bgm-adapter";
 import { StoryboardCoordinator } from "../storyboard/storyboard-coordinator";
+import type { BrowserImageGenerator } from "../images/browser-image-generator";
+import { CandidateImageCoordinator } from "./candidate-image-coordinator";
 
 export interface CreateProductionEngineOptions {
   projectStore?: ProjectStore;
@@ -59,6 +61,7 @@ export interface CreateProductionEngineOptions {
   narrationPreviewTimeoutMs?: number;
   characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter;
   bgmAdapter?: BgmAdapter;
+  browserImageGenerator?: BrowserImageGenerator;
 }
 
 const scriptAnalysisContractId = "script-analysis/v2";
@@ -71,6 +74,7 @@ class LocalProductionEngine implements ProductionEngine {
   private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
   private readonly bgmCoordinator: BgmCoordinator;
   private readonly storyboardCoordinator: StoryboardCoordinator;
+  private readonly candidateImageCoordinator: CandidateImageCoordinator;
 
   constructor(
     private readonly projectStore = new ProjectStore(),
@@ -80,6 +84,7 @@ class LocalProductionEngine implements ProductionEngine {
     narrationPreviewTimeoutMs?: number,
     characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter,
     bgmAdapter?: BgmAdapter,
+    browserImageGenerator?: BrowserImageGenerator,
   ) {
     this.narrationCoordinator = new NarrationCoordinator(projectStore, {
       ...(narrationAdapter === undefined ? {} : { adapter: narrationAdapter }),
@@ -112,6 +117,12 @@ class LocalProductionEngine implements ProductionEngine {
       (type, episodeId, sourceId, phase) =>
         this.emitEpisode(type, episodeId, sourceId, phase),
     );
+    this.candidateImageCoordinator = new CandidateImageCoordinator(
+      projectStore,
+      browserImageGenerator,
+      (type, episodeId, sourceId) =>
+        this.emitEpisode(type, episodeId, sourceId),
+    );
   }
 
   async execute<C extends ProductionCommand>(
@@ -136,10 +147,16 @@ class LocalProductionEngine implements ProductionEngine {
             openedByThisCommand = true;
             await this.narrationCoordinator.resume();
             await this.episodeTimelineCoordinator.resume();
+            await this.candidateImageCoordinator.resume();
           } catch (error) {
             if (openedByThisCommand) {
               try {
                 await this.narrationCoordinator.stop();
+              } catch {
+                // Preserve the failure that caused this open to roll back.
+              }
+              try {
+                await this.candidateImageCoordinator.stop();
               } catch {
                 // Preserve the failure that caused this open to roll back.
               }
@@ -160,6 +177,13 @@ class LocalProductionEngine implements ProductionEngine {
             await this.narrationCoordinator.stop();
           } catch (error) {
             stopFailure = error;
+          }
+          try {
+            await this.candidateImageCoordinator.stop();
+          } catch (error) {
+            if (stopFailure === undefined) {
+              stopFailure = error;
+            }
           }
           try {
             await this.projectStore.close();
@@ -216,6 +240,15 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "episode.storyboard.approve":
         await this.storyboardCoordinator.approve(command.input);
+        break;
+      case "episode.images.browser.open":
+        await this.candidateImageCoordinator.open(command.input);
+        break;
+      case "episode.images.continue":
+        await this.candidateImageCoordinator.continue(command.input);
+        break;
+      case "episode.images.shot.retry":
+        await this.candidateImageCoordinator.retry(command.input);
         break;
       case "source.import":
         {
@@ -277,7 +310,14 @@ class LocalProductionEngine implements ProductionEngine {
         }
         break;
       case "production.run":
-        if ("expectedTimelineRevision" in command.input) {
+        if ("expectedPromptManifestRevision" in command.input) {
+          await this.candidateImageCoordinator.run({
+            episodeId: command.input.target.episodeId,
+            expectedProjectRevision: command.input.expectedProjectRevision,
+            expectedPromptManifestRevision:
+              command.input.expectedPromptManifestRevision,
+          });
+        } else if ("expectedTimelineRevision" in command.input) {
           await this.storyboardCoordinator.run({
             episodeId: command.input.target.episodeId,
             expectedProjectRevision: command.input.expectedProjectRevision,
@@ -387,6 +427,10 @@ class LocalProductionEngine implements ProductionEngine {
         ) as Promise<QueryResult<Q>>;
       case "episode.storyboard":
         return this.storyboardCoordinator.inspect(
+          query.input.episodeId,
+        ) as Promise<QueryResult<Q>>;
+      case "episode.candidate_images":
+        return this.candidateImageCoordinator.inspect(
           query.input.episodeId,
         ) as Promise<QueryResult<Q>>;
       case "project.runtime_identity":
@@ -937,6 +981,7 @@ export function createProductionEngine(
     options.narrationPreviewTimeoutMs,
     options.characterDesignInvalidationAdapter,
     options.bgmAdapter,
+    options.browserImageGenerator,
   );
 }
 

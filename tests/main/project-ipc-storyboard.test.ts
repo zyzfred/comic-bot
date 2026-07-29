@@ -87,6 +87,105 @@ test("Storyboard IPC inspects and generates one revision-bound Episode workspace
   expect(execute).not.toHaveBeenCalled();
 });
 
+test("Candidate Images IPC exposes only bounded metadata and maps browser open, generate, continue, and Shot retry commands", async () => {
+  const snapshot = candidateImagesSnapshot();
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_candidate_images",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const episodeRequest = { episodeId: "episode_fixture_001" };
+  const generationRequest = {
+    ...episodeRequest,
+    expectedProjectRevision: "b".repeat(64),
+    expectedPromptManifestRevision: 1,
+  };
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImages)({}, episodeRequest),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.episodeCandidateImageBrowserOpen)(
+      {},
+      generationRequest,
+    ),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.episodeCandidateImagesGenerate)(
+      {},
+      generationRequest,
+    ),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.episodeCandidateImagesContinue)(
+      {},
+      generationRequest,
+    ),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.episodeCandidateImageShotRetry)({}, {
+      ...generationRequest,
+      shotId: "shot_fixture_001",
+    }),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+
+  expect(execute.mock.calls.map(([command]) => command)).toEqual([
+    {
+      type: "episode.images.browser.open",
+      commandId: expect.stringMatching(/^command_/u),
+      input: generationRequest,
+    },
+    {
+      type: "production.run",
+      commandId: expect.stringMatching(/^command_/u),
+      input: {
+        target: {
+          kind: "candidate_images",
+          episodeId: "episode_fixture_001",
+        },
+        expectedProjectRevision: "b".repeat(64),
+        expectedPromptManifestRevision: 1,
+      },
+    },
+    {
+      type: "episode.images.continue",
+      commandId: expect.stringMatching(/^command_/u),
+      input: generationRequest,
+    },
+    {
+      type: "episode.images.shot.retry",
+      commandId: expect.stringMatching(/^command_/u),
+      input: { ...generationRequest, shotId: "shot_fixture_001" },
+    },
+  ]);
+  expect(inspect).toHaveBeenCalledWith({
+    type: "episode.candidate_images",
+    input: episodeRequest,
+  });
+
+  execute.mockClear();
+  await expect(
+    handler(desktopChannels.episodeCandidateImageBrowserOpen)({}, {
+      ...generationRequest,
+      packagePath: "/Users/private/project.staticcomic",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  await expect(
+    handler(desktopChannels.episodeCandidateImagesGenerate)({}, {
+      ...generationRequest,
+      packagePath: "/Users/private/project.staticcomic",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 test("Storyboard IPC accepts a stale Episode whose invalidated authority has no Shots", async () => {
   const snapshot = {
     ...storyboardSnapshot(),
@@ -457,6 +556,45 @@ function storyboardSnapshot() {
       },
     ],
     problem: null,
+  };
+}
+
+function candidateImagesSnapshot() {
+  return {
+    projectRevision: "b".repeat(64),
+    episodeId: "episode_fixture_001",
+    promptManifestRevision: 1,
+    candidateManifestRevision: 1,
+    status: "partial",
+    requestedCandidates: 4,
+    totalShotCount: 1,
+    completedShotCount: 1,
+    shots: [
+      {
+        shotId: "shot_fixture_001",
+        prompt: "仙侠写实漫画，少年踏入山门",
+        negativePrompt: "文字，水印，模糊",
+        model: "jimeng-4.5",
+        sourceRatio: "3:4",
+        generationInputSha256: "c".repeat(64),
+        status: "partial",
+        attempts: 1,
+        candidates: [
+          {
+            id: "candidate_fixture_001_01",
+            ordinal: 1,
+            sha256: "d".repeat(64),
+            mediaType: "image/png",
+            bytes: 68,
+            width: 1,
+            height: 1,
+          },
+        ],
+        failedOrdinals: [2, 3, 4],
+        problem: null,
+      },
+    ],
+    interaction: null,
   };
 }
 

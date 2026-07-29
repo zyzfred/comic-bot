@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { utilityProcess } from "electron";
 import type { UtilityProcess } from "electron";
@@ -8,6 +8,22 @@ import type { UtilityProcess } from "electron";
 import type { BatchAgentRunner } from "../agents/batch-agent-runner";
 import { isBatchAgentTaskContext } from "../agents/batch-agent-runner";
 import { readBoundedRegularFileBytes } from "../node/bounded-regular-file";
+import {
+  maximumLocalReferenceBytes,
+  readLocalReferenceCandidate,
+} from "../characters/local-reference-import";
+import {
+  BrowserImageGeneratorProblem,
+  type BrowserImageCandidateDownload,
+  type BrowserImageGenerationCheckpoint,
+  type BrowserImageGenerationOutcome,
+  type BrowserImageGenerationRequest,
+  type BrowserImageProjectIdentity,
+  type BrowserImageReferenceArtifact,
+  type BrowserImageReferenceUploadCapability,
+  type JimengBrowserAutomation,
+  type JimengBrowserAutomationGenerationRequest,
+} from "../images/browser-image-generator";
 import { assertProjectDocument } from "../project-store/project-document";
 import {
   assertValidCharacterDesignCatalog,
@@ -45,6 +61,8 @@ import type {
   ProductionUtilityMessage,
   ProductionUtilityNarrationAdapterRequest,
   ProductionUtilityNarrationAdapterResponse,
+  ProductionUtilityBrowserImageRequest,
+  ProductionUtilityBrowserImageResponse,
   ProductionUtilityRequest,
   ProductionUtilityRequestBody,
   ProductionUtilityResponse,
@@ -59,6 +77,10 @@ const utilityShutdownAckTimeoutMs = 1_000;
 const maximumConsecutiveRestarts = 3;
 const initialRestartDelayMs = 100;
 const stagedNarrationArtifactTtlMs = 10 * 60 * 1_000;
+const stagedBrowserImageCandidateTtlMs = 10 * 60 * 1_000;
+const maximumBrowserImageCandidates = 4;
+const maximumBrowserImageReferences = 16;
+const maximumBrowserImageCandidateBytes = 32 * 1024 * 1024;
 const maximumProjectDocumentBytes = 2 * 1024 * 1024;
 
 type PendingRequest = {
@@ -90,6 +112,25 @@ type StagedNarrationArtifactLease = {
   timeout: ReturnType<typeof setTimeout>;
 };
 
+type PendingBrowserImageRequest = {
+  child: UtilityProcess;
+  controller: AbortController;
+};
+
+type StagedBrowserImageCandidateLease = {
+  child: UtilityProcess;
+  automation: JimengBrowserAutomation;
+  timeout: ReturnType<typeof setTimeout>;
+};
+
+type StagedBrowserImageReference = {
+  capability: BrowserImageReferenceUploadCapability;
+};
+
+export type JimengBrowserAutomationFactory = () =>
+  | JimengBrowserAutomation
+  | Promise<JimengBrowserAutomation>;
+
 type PendingProjectAuthorization = {
   child: UtilityProcess;
   promise: Promise<boolean>;
@@ -112,6 +153,19 @@ export class UtilityProductionEngine implements ProductionEngine {
     string,
     StagedNarrationArtifactLease
   >();
+  private readonly pendingBrowserImageRequests = new Map<
+    string,
+    PendingBrowserImageRequest
+  >();
+  private readonly stagedBrowserImageCandidates = new Map<
+    string,
+    StagedBrowserImageCandidateLease
+  >();
+  private browserImageAutomation: JimengBrowserAutomation | null = null;
+  private browserImageAutomationStarting: Promise<JimengBrowserAutomation> | null =
+    null;
+  private browserImageAutomationClosing: Promise<void> | null = null;
+  private browserImageAutomationOwner: UtilityProcess | null = null;
   private pendingProjectAuthorization: PendingProjectAuthorization | null = null;
   private readonly subscriptions = new Map<string, EventSubscription>();
   private readonly problemListeners = new Set<
@@ -129,6 +183,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     private readonly modulePath: string,
     private readonly batchAgentRunner?: BatchAgentRunner,
     private readonly narrationAdapter?: NarrationAdapter,
+    private readonly browserImageAutomationFactory?: JimengBrowserAutomationFactory,
   ) {}
 
   async start(): Promise<void> {
@@ -210,8 +265,10 @@ export class UtilityProductionEngine implements ProductionEngine {
     this.completeProjectAuthorization(child, false);
     this.cancelBatchAgentRequests(child);
     this.cancelNarrationAdapterRequests(child);
+    this.cancelBrowserImageRequests(child);
     if (child !== null) {
       this.releaseNarrationStagedArtifacts(child);
+      this.releaseBrowserImageCandidates(child);
     }
     this.failSubscriptions(problem);
     if (child !== null) {
@@ -231,6 +288,15 @@ export class UtilityProductionEngine implements ProductionEngine {
       } catch {
         // The utility exit is already the lifecycle boundary.
       }
+      try {
+        child.postMessage({
+          kind: "browser-image-parent-close",
+          protocolVersion: productionUtilityProtocolVersion,
+        });
+      } catch {
+        // The utility exit is already the lifecycle boundary.
+      }
+      await this.closeBrowserImageAutomation(child);
       await this.closeUtility(child);
     }
     this.ready = false;
@@ -342,6 +408,10 @@ export class UtilityProductionEngine implements ProductionEngine {
       }
     } else if (command.type === "project.close") {
       this.recoveryProjectIdentity = null;
+      const child = this.child;
+      if (child !== null) {
+        await this.closeBrowserImageAutomation(child);
+      }
     }
 
     return receipt;
@@ -730,6 +800,18 @@ export class UtilityProductionEngine implements ProductionEngine {
       this.releaseNarrationStagedArtifact(child, message.token);
       return;
     }
+    if (isBrowserImageRequest(message)) {
+      this.handleBrowserImageRequest(child, message);
+      return;
+    }
+    if (isBrowserImageCancel(message)) {
+      this.cancelBrowserImageRequest(child, message.id);
+      return;
+    }
+    if (isBrowserImageStagedCandidateRelease(message)) {
+      this.releaseBrowserImageCandidate(child, message.stagingToken);
+      return;
+    }
     if (isResponseMessage(message)) {
       const pending = this.pending.get(message.id);
       if (pending === undefined) {
@@ -807,7 +889,10 @@ export class UtilityProductionEngine implements ProductionEngine {
     this.completeProjectAuthorization(child, false);
     this.cancelBatchAgentRequests(child);
     this.cancelNarrationAdapterRequests(child);
+    this.cancelBrowserImageRequests(child);
     this.releaseNarrationStagedArtifacts(child);
+    this.releaseBrowserImageCandidates(child);
+    void this.closeBrowserImageAutomation(child);
 
     if (this.stopping) {
       return;
@@ -842,7 +927,10 @@ export class UtilityProductionEngine implements ProductionEngine {
     this.completeProjectAuthorization(child, false);
     this.cancelBatchAgentRequests(child);
     this.cancelNarrationAdapterRequests(child);
+    this.cancelBrowserImageRequests(child);
     this.releaseNarrationStagedArtifacts(child);
+    this.releaseBrowserImageCandidates(child);
+    void this.closeBrowserImageAutomation(child);
     for (const subscription of this.subscriptions.values()) {
       if (subscription.child === child) {
         subscription.child = null;
@@ -1140,6 +1228,312 @@ export class UtilityProductionEngine implements ProductionEngine {
         this.releaseNarrationStagedArtifact(child, token);
       }
     }
+  }
+
+  private handleBrowserImageRequest(
+    child: UtilityProcess,
+    request: ProductionUtilityBrowserImageRequest,
+  ): void {
+    if (this.pendingBrowserImageRequests.has(request.id)) {
+      return;
+    }
+    const controller = new AbortController();
+    this.pendingBrowserImageRequests.set(request.id, { child, controller });
+    let requestAutomation: JimengBrowserAutomation | null = null;
+    const operation =
+      request.operation === "close"
+        ? this.closeBrowserImageAutomation(child, request.id)
+        : this.waitForProjectAuthorization(child).then(async (authorized) => {
+            const projectIdentity = this.recoveryProjectIdentity;
+            if (
+              !authorized ||
+              projectIdentity === null ||
+              this.child !== child
+            ) {
+              throw new BrowserImageGeneratorProblem(
+                "browser.reference_invalid",
+                false,
+              );
+            }
+            if (
+              request.operation === "generate" &&
+              "payload" in request &&
+              !samePortableProjectIdentity(
+                request.payload.request.projectIdentity,
+                projectIdentity,
+              )
+            ) {
+              throw new BrowserImageGeneratorProblem(
+                "browser.reference_invalid",
+                false,
+              );
+            }
+            const automation = await this.getBrowserImageAutomation(child);
+            requestAutomation = automation;
+            if (
+              this.recoveryProjectIdentity !== projectIdentity ||
+              controller.signal.aborted
+            ) {
+              throw new BrowserImageGeneratorProblem("browser.aborted", true);
+            }
+            return invokeBrowserImageAutomation(
+              automation,
+              request,
+              projectIdentity,
+              controller.signal,
+            );
+          });
+    void operation.then(
+      (value) => {
+        let sanitized: unknown;
+        try {
+          sanitized = sanitizeBrowserImageValue(request, value);
+        } catch {
+          this.releaseUntrackedBrowserImageCandidates(value, requestAutomation);
+          this.completeBrowserImageRequest(child, request.id, {
+            kind: "browser-image-response",
+            protocolVersion: productionUtilityProtocolVersion,
+            id: request.id,
+            ok: false,
+            problem: {
+              code: "browser.result_invalid",
+              message: "browser.result_invalid",
+              retryable: false,
+            },
+          }, requestAutomation);
+          return;
+        }
+        this.completeBrowserImageRequest(child, request.id, {
+          kind: "browser-image-response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: request.id,
+          ok: true,
+          value: sanitized,
+        }, requestAutomation);
+      },
+      (error: unknown) => {
+        this.completeBrowserImageRequest(child, request.id, {
+          kind: "browser-image-response",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: request.id,
+          ok: false,
+          problem: asBrowserImageProblem(error),
+        }, requestAutomation);
+      },
+    );
+  }
+
+  private completeBrowserImageRequest(
+    child: UtilityProcess,
+    id: string,
+    response: ProductionUtilityBrowserImageResponse,
+    automation: JimengBrowserAutomation | null,
+  ): void {
+    const candidates = response.ok
+      ? browserImageCandidates(response.value)
+      : [];
+    if (
+      this.child !== child ||
+      this.pendingBrowserImageRequests.get(id)?.child !== child
+    ) {
+      this.releaseUntrackedBrowserImageCandidates(
+        response.ok ? response.value : null,
+        automation,
+      );
+      return;
+    }
+    this.pendingBrowserImageRequests.delete(id);
+    for (const candidate of candidates) {
+      const timeout = setTimeout(() => {
+        this.releaseBrowserImageCandidate(child, candidate.stagingToken);
+      }, stagedBrowserImageCandidateTtlMs);
+      timeout.unref?.();
+      this.stagedBrowserImageCandidates.set(candidate.stagingToken, {
+        child,
+        automation: automation!,
+        timeout,
+      });
+    }
+    try {
+      child.postMessage(response);
+    } catch {
+      for (const candidate of candidates) {
+        this.releaseBrowserImageCandidate(child, candidate.stagingToken);
+      }
+    }
+  }
+
+  private cancelBrowserImageRequests(
+    child: UtilityProcess | null,
+    exceptId?: string,
+  ): void {
+    if (child === null) {
+      return;
+    }
+    for (const [id, pending] of this.pendingBrowserImageRequests) {
+      if (pending.child === child && id !== exceptId) {
+        this.cancelBrowserImageRequest(child, id);
+      }
+    }
+  }
+
+  private cancelBrowserImageRequest(child: UtilityProcess, id: string): void {
+    const pending = this.pendingBrowserImageRequests.get(id);
+    if (pending?.child !== child) {
+      return;
+    }
+    this.pendingBrowserImageRequests.delete(id);
+    pending.controller.abort();
+  }
+
+  private releaseBrowserImageCandidate(
+    child: UtilityProcess,
+    stagingToken: string,
+  ): void {
+    const lease = this.stagedBrowserImageCandidates.get(stagingToken);
+    if (lease?.child !== child) {
+      return;
+    }
+    this.stagedBrowserImageCandidates.delete(stagingToken);
+    clearTimeout(lease.timeout);
+    void Promise.resolve(
+      lease.automation.releaseStagedCandidate(stagingToken),
+    ).catch(() => undefined);
+  }
+
+  private releaseUntrackedBrowserImageCandidates(
+    value: unknown,
+    requestAutomation: JimengBrowserAutomation | null =
+      this.browserImageAutomation,
+  ): void {
+    const automation = requestAutomation;
+    if (automation === null) {
+      return;
+    }
+    for (const candidate of browserImageCandidates(value)) {
+      if (!this.stagedBrowserImageCandidates.has(candidate.stagingToken)) {
+        void Promise.resolve(
+          automation.releaseStagedCandidate(candidate.stagingToken),
+        ).catch(() => undefined);
+      }
+    }
+  }
+
+  private releaseBrowserImageCandidates(child: UtilityProcess): void {
+    for (const [token, lease] of this.stagedBrowserImageCandidates) {
+      if (lease.child === child) {
+        this.releaseBrowserImageCandidate(child, token);
+      }
+    }
+  }
+
+  private async getBrowserImageAutomation(
+    child: UtilityProcess,
+  ): Promise<JimengBrowserAutomation> {
+    const closing = this.browserImageAutomationClosing;
+    if (closing !== null) {
+      await closing;
+      if (this.child !== child) {
+        throw new BrowserImageGeneratorProblem("browser.aborted", true);
+      }
+    }
+    if (
+      this.browserImageAutomationOwner !== null &&
+      this.browserImageAutomationOwner !== child
+    ) {
+      throw new BrowserImageGeneratorProblem(
+        "browser.operation_in_progress",
+        true,
+      );
+    }
+    this.browserImageAutomationOwner = child;
+    if (this.browserImageAutomation !== null) {
+      return this.browserImageAutomation;
+    }
+    if (this.browserImageAutomationFactory === undefined) {
+      throw new BrowserImageGeneratorProblem(
+        "browser.chrome_unavailable",
+        true,
+      );
+    }
+    if (this.browserImageAutomationStarting === null) {
+      this.browserImageAutomationStarting = Promise.resolve()
+        .then(() => this.browserImageAutomationFactory!())
+        .then((automation) => {
+          if (automation.adapterVersion !== "jimeng-browser/v1") {
+            throw new BrowserImageGeneratorProblem(
+              "browser.chrome_unavailable",
+              false,
+            );
+          }
+          return automation;
+        });
+    }
+    const starting = this.browserImageAutomationStarting;
+    try {
+      const automation = await starting;
+      if (
+        this.browserImageAutomationOwner !== child ||
+        this.child !== child
+      ) {
+        await automation.close().catch(() => undefined);
+        throw new BrowserImageGeneratorProblem("browser.aborted", true);
+      }
+      this.browserImageAutomation = automation;
+      return automation;
+    } catch (error) {
+      if (error instanceof BrowserImageGeneratorProblem) {
+        throw error;
+      }
+      throw new BrowserImageGeneratorProblem(
+        "browser.chrome_unavailable",
+        true,
+        { cause: error },
+      );
+    } finally {
+      if (this.browserImageAutomationStarting === starting) {
+        this.browserImageAutomationStarting = null;
+      }
+    }
+  }
+
+  private async closeBrowserImageAutomation(
+    child: UtilityProcess,
+    exceptRequestId?: string,
+  ): Promise<void> {
+    if (this.browserImageAutomationOwner !== child) {
+      await this.browserImageAutomationClosing?.catch(() => undefined);
+      return;
+    }
+    this.cancelBrowserImageRequests(child, exceptRequestId);
+    this.releaseBrowserImageCandidates(child);
+    const automation = this.browserImageAutomation;
+    const starting = this.browserImageAutomationStarting;
+    this.browserImageAutomation = null;
+    this.browserImageAutomationStarting = null;
+    this.browserImageAutomationOwner = null;
+    const operation = (async () => {
+      const instances = new Set<JimengBrowserAutomation>();
+      if (automation !== null) {
+        instances.add(automation);
+      }
+      if (starting !== null) {
+        const startingAutomation = await starting.catch(() => null);
+        if (startingAutomation !== null) {
+          instances.add(startingAutomation);
+        }
+      }
+      await Promise.allSettled(
+        [...instances].map((instance) => instance.close()),
+      );
+    })();
+    const tracked = operation.finally(() => {
+      if (this.browserImageAutomationClosing === tracked) {
+        this.browserImageAutomationClosing = null;
+      }
+    });
+    this.browserImageAutomationClosing = tracked;
+    await tracked;
   }
 
   private beginProjectAuthorization(
@@ -1611,6 +2005,178 @@ function isNarrationAdapterRequest(
   }
 }
 
+function isBrowserImageRequest(
+  value: unknown,
+): value is ProductionUtilityBrowserImageRequest {
+  if (
+    !isRecord(value) ||
+    value.kind !== "browser-image-request" ||
+    value.protocolVersion !== productionUtilityProtocolVersion ||
+    !isTransportIdentifier(value.id) ||
+    typeof value.operation !== "string"
+  ) {
+    return false;
+  }
+  if (
+    value.operation === "open" ||
+    value.operation === "acknowledgeHumanTakeover" ||
+    value.operation === "close"
+  ) {
+    return hasExactKeys(value, [
+      "kind",
+      "protocolVersion",
+      "id",
+      "operation",
+    ]);
+  }
+  if (
+    value.operation !== "generate" ||
+    !hasExactKeys(value, [
+      "kind",
+      "protocolVersion",
+      "id",
+      "operation",
+      "payload",
+    ]) ||
+    !isRecord(value.payload) ||
+    (!hasExactKeys(value.payload, ["request"]) &&
+      !hasExactKeys(value.payload, ["request", "checkpoint"])) ||
+    !isBrowserImageGenerationRequest(value.payload.request) ||
+    (value.payload.checkpoint !== undefined &&
+      !isBrowserCheckpoint(value.payload.checkpoint, value.payload.request))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isBrowserImageGenerationRequest(
+  value: unknown,
+): value is BrowserImageGenerationRequest {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "projectIdentity",
+      "shotId",
+      "generationInputSha256",
+      "model",
+      "quality",
+      "sourceRatio",
+      "prompt",
+      "negativePrompt",
+      "requestedCandidates",
+      "referenceArtifacts",
+    ]) ||
+    !isBrowserImageProjectIdentity(value.projectIdentity) ||
+    typeof value.shotId !== "string" ||
+    !/^shot_[A-Za-z0-9_.-]{1,154}$/u.test(value.shotId) ||
+    typeof value.generationInputSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.generationInputSha256) ||
+    (value.model !== "jimeng-4.0" &&
+      value.model !== "jimeng-4.1" &&
+      value.model !== "jimeng-4.5" &&
+      value.model !== "jimeng-4.6") ||
+    value.quality !== "2k" ||
+    (value.sourceRatio !== "9:16" &&
+      value.sourceRatio !== "16:9" &&
+      value.sourceRatio !== "21:9" &&
+      value.sourceRatio !== "3:4" &&
+      value.sourceRatio !== "4:3") ||
+    typeof value.prompt !== "string" ||
+    value.prompt.length < 1 ||
+    value.prompt.length > 8_192 ||
+    typeof value.negativePrompt !== "string" ||
+    value.negativePrompt.length > 8_192 ||
+    value.requestedCandidates !== 4 ||
+    !Array.isArray(value.referenceArtifacts) ||
+    value.referenceArtifacts.length > maximumBrowserImageReferences ||
+    value.referenceArtifacts.some(
+      (artifact) => !isBrowserImageReferenceArtifact(artifact),
+    )
+  ) {
+    return false;
+  }
+  const artifacts = value.referenceArtifacts as BrowserImageReferenceArtifact[];
+  return (
+    new Set(artifacts.map(({ artifactId }) => artifactId)).size ===
+      artifacts.length &&
+    new Set(artifacts.map(({ relativePath }) => relativePath)).size ===
+      artifacts.length
+  );
+}
+
+function isBrowserImageProjectIdentity(
+  value: unknown,
+): value is BrowserImageProjectIdentity {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["projectId", "device", "inode"]) &&
+    typeof value.projectId === "string" &&
+    /^project_[A-Za-z0-9_-]{1,153}$/u.test(value.projectId) &&
+    typeof value.device === "string" &&
+    /^\d{1,40}$/u.test(value.device) &&
+    typeof value.inode === "string" &&
+    /^\d{1,40}$/u.test(value.inode)
+  );
+}
+
+function isBrowserImageReferenceArtifact(
+  value: unknown,
+): value is BrowserImageReferenceArtifact {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "artifactId",
+      "relativePath",
+      "sha256",
+      "bytes",
+      "mediaType",
+    ]) &&
+    isTransportIdentifier(value.artifactId) &&
+    typeof value.relativePath === "string" &&
+    value.relativePath.length > 0 &&
+    value.relativePath.length <= 1_024 &&
+    typeof value.sha256 === "string" &&
+    /^[a-f0-9]{64}$/u.test(value.sha256) &&
+    typeof value.bytes === "number" &&
+    Number.isSafeInteger(value.bytes) &&
+    value.bytes > 0 &&
+    value.bytes <= maximumLocalReferenceBytes &&
+    (value.mediaType === "image/png" ||
+      value.mediaType === "image/jpeg" ||
+      value.mediaType === "image/webp")
+  );
+}
+
+function isBrowserImageCancel(value: unknown): value is {
+  kind: "browser-image-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+} {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["kind", "protocolVersion", "id"]) &&
+    value.kind === "browser-image-cancel" &&
+    value.protocolVersion === productionUtilityProtocolVersion &&
+    isTransportIdentifier(value.id)
+  );
+}
+
+function isBrowserImageStagedCandidateRelease(value: unknown): value is {
+  kind: "browser-image-staged-candidate-release";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  stagingToken: string;
+} {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["kind", "protocolVersion", "stagingToken"]) &&
+    value.kind === "browser-image-staged-candidate-release" &&
+    value.protocolVersion === productionUtilityProtocolVersion &&
+    typeof value.stagingToken === "string" &&
+    /^image_stage_[A-Za-z0-9_-]{1,192}$/u.test(value.stagingToken)
+  );
+}
+
 function isNarrationAdapterCancel(value: unknown): value is {
   kind: "narration-adapter-cancel";
   protocolVersion: typeof productionUtilityProtocolVersion;
@@ -1826,6 +2392,569 @@ function narrationStagedArtifactToken(value: unknown): string | null {
   return value.audioFile.token;
 }
 
+async function invokeBrowserImageAutomation(
+  automation: JimengBrowserAutomation,
+  request: ProductionUtilityBrowserImageRequest,
+  projectIdentity: ProjectRuntimeIdentity,
+  signal: AbortSignal,
+): Promise<unknown> {
+  signal.throwIfAborted();
+  if (request.operation === "open") {
+    return automation.open(signal);
+  }
+  if (request.operation === "acknowledgeHumanTakeover") {
+    return automation.acknowledgeHumanTakeover(signal);
+  }
+  if (request.operation === "close") {
+    return null;
+  }
+  if (!("payload" in request)) {
+    throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
+  }
+  if (!samePortableProjectIdentity(request.payload.request.projectIdentity, projectIdentity)) {
+    throw new BrowserImageGeneratorProblem("browser.reference_invalid", false);
+  }
+  const stagedReferences: StagedBrowserImageReference[] = [];
+  try {
+    for (const reference of request.payload.request.referenceArtifacts) {
+      signal.throwIfAborted();
+      stagedReferences.push(
+        await stageBrowserImageReference(
+          automation,
+          projectIdentity,
+          reference,
+          signal,
+        ),
+      );
+    }
+    signal.throwIfAborted();
+    const portable = request.payload.request;
+    const automationRequest: JimengBrowserAutomationGenerationRequest = {
+      shotId: portable.shotId,
+      generationInputSha256: portable.generationInputSha256,
+      model: portable.model,
+      quality: portable.quality,
+      sourceRatio: portable.sourceRatio,
+      prompt: portable.prompt,
+      negativePrompt: portable.negativePrompt,
+      requestedCandidates: portable.requestedCandidates,
+      referenceUploads: stagedReferences.map(({ capability }) => ({
+        adapterVersion: capability.adapterVersion,
+        token: capability.token,
+      })),
+    };
+    return await automation.generate(
+      automationRequest,
+      request.payload.checkpoint,
+      signal,
+    );
+  } finally {
+    await Promise.allSettled(
+      stagedReferences.map((staged) =>
+        releaseStagedBrowserImageReference(automation, staged),
+      ),
+    );
+  }
+}
+
+async function stageBrowserImageReference(
+  automation: JimengBrowserAutomation,
+  projectIdentity: ProjectRuntimeIdentity,
+  referenceArtifact: BrowserImageReferenceArtifact,
+  signal: AbortSignal,
+): Promise<StagedBrowserImageReference> {
+  signal.throwIfAborted();
+  const sourcePath = resolveProjectReferencePath(
+    projectIdentity.packagePath,
+    referenceArtifact,
+  );
+  const rootBefore = await lstat(projectIdentity.packagePath, { bigint: true });
+  if (
+    rootBefore.isSymbolicLink() ||
+    !rootBefore.isDirectory() ||
+    rootBefore.dev.toString() !== projectIdentity.device ||
+    rootBefore.ino.toString() !== projectIdentity.inode
+  ) {
+    throw browserReferenceProblem();
+  }
+  const canonicalRoot = await realpath(projectIdentity.packagePath);
+  const directorySnapshots = await inspectReferenceDirectories(
+    projectIdentity.packagePath,
+    referenceArtifact.relativePath,
+  );
+  const canonicalSource = await realpath(sourcePath);
+  if (!isContainedPath(canonicalRoot, canonicalSource)) {
+    throw browserReferenceProblem();
+  }
+  const candidate = await readLocalReferenceCandidate(sourcePath).catch(
+    (error: unknown) => {
+      throw browserReferenceProblem(error);
+    },
+  );
+  signal.throwIfAborted();
+  await revalidateReferenceDirectories(directorySnapshots);
+  const rootAfter = await lstat(projectIdentity.packagePath, { bigint: true });
+  if (
+    rootAfter.isSymbolicLink() ||
+    !rootAfter.isDirectory() ||
+    rootAfter.dev !== rootBefore.dev ||
+    rootAfter.ino !== rootBefore.ino ||
+    rootAfter.ctimeNs !== rootBefore.ctimeNs ||
+    candidate.sha256 !== referenceArtifact.sha256 ||
+    candidate.bytes.byteLength !== referenceArtifact.bytes ||
+    candidate.mediaType !== referenceArtifact.mediaType
+  ) {
+    throw browserReferenceProblem();
+  }
+
+  const uploadId = `reference_upload_${randomUUID()}` as const;
+  try {
+    signal.throwIfAborted();
+    const capability = await automation.authorizeReferenceUpload(
+      {
+        uploadId,
+        expectedSha256: candidate.sha256,
+        byteLength: candidate.bytes.byteLength,
+        mediaType: candidate.mediaType,
+        bytes: candidate.bytes,
+      },
+      signal,
+    );
+    if (
+      capability.adapterVersion !== "jimeng-browser/v1" ||
+      !/^reference_cap_[A-Za-z0-9_-]{1,192}$/u.test(capability.token)
+    ) {
+      throw browserReferenceProblem();
+    }
+    return {
+      capability: {
+        adapterVersion: capability.adapterVersion,
+        token: capability.token,
+      },
+    };
+  } catch (error) {
+    if (error instanceof BrowserImageGeneratorProblem) {
+      throw error;
+    }
+    throw browserReferenceProblem(error);
+  } finally {
+    candidate.bytes.fill(0);
+  }
+}
+
+async function releaseStagedBrowserImageReference(
+  automation: JimengBrowserAutomation,
+  staged: StagedBrowserImageReference,
+): Promise<void> {
+  await Promise.resolve(
+    automation.releaseReferenceUpload(staged.capability.token),
+  ).catch(() => undefined);
+}
+
+type ReferenceDirectorySnapshot = {
+  path: string;
+  device: bigint;
+  inode: bigint;
+  changedAtNanoseconds: bigint;
+};
+
+async function inspectReferenceDirectories(
+  packagePath: string,
+  relativePath: string,
+): Promise<ReferenceDirectorySnapshot[]> {
+  const snapshots: ReferenceDirectorySnapshot[] = [];
+  let current = packagePath;
+  for (const segment of relativePath.split("/").slice(0, -1)) {
+    current = join(current, segment);
+    const metadata = await lstat(current, { bigint: true });
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw browserReferenceProblem();
+    }
+    snapshots.push({
+      path: current,
+      device: metadata.dev,
+      inode: metadata.ino,
+      changedAtNanoseconds: metadata.ctimeNs,
+    });
+  }
+  return snapshots;
+}
+
+async function revalidateReferenceDirectories(
+  snapshots: readonly ReferenceDirectorySnapshot[],
+): Promise<void> {
+  for (const snapshot of snapshots) {
+    const metadata = await lstat(snapshot.path, { bigint: true });
+    if (
+      metadata.isSymbolicLink() ||
+      !metadata.isDirectory() ||
+      metadata.dev !== snapshot.device ||
+      metadata.ino !== snapshot.inode ||
+      metadata.ctimeNs !== snapshot.changedAtNanoseconds
+    ) {
+      throw browserReferenceProblem();
+    }
+  }
+}
+
+function resolveProjectReferencePath(
+  packagePath: string,
+  artifact: BrowserImageReferenceArtifact,
+): string {
+  const expectedExtension =
+    artifact.mediaType === "image/png"
+      ? "png"
+      : artifact.mediaType === "image/jpeg"
+        ? "jpg"
+        : "webp";
+  const segments = artifact.relativePath.split("/");
+  if (
+    segments.length !== 4 ||
+    segments[0] !== "characters" ||
+    segments[1] !== "references" ||
+    segments[2] === "." ||
+    segments[2] === ".." ||
+    !/^[A-Za-z0-9_.-]{1,192}$/u.test(segments[2] ?? "") ||
+    segments[3] !== `${artifact.sha256}.${expectedExtension}` ||
+    artifact.relativePath.includes("\\") ||
+    artifact.relativePath.includes("\u0000") ||
+    isAbsolute(artifact.relativePath)
+  ) {
+    throw browserReferenceProblem();
+  }
+  const root = resolve(packagePath);
+  const path = resolve(root, ...segments);
+  if (!isContainedPath(root, path)) {
+    throw browserReferenceProblem();
+  }
+  return path;
+}
+
+function isContainedPath(root: string, candidate: string): boolean {
+  const child = relative(root, candidate);
+  return (
+    child.length > 0 &&
+    child !== ".." &&
+    !child.startsWith(`..${sep}`) &&
+    !isAbsolute(child)
+  );
+}
+
+function samePortableProjectIdentity(
+  portable: BrowserImageProjectIdentity,
+  runtime: ProjectRuntimeIdentity,
+): boolean {
+  return (
+    portable.projectId === runtime.projectId &&
+    portable.device === runtime.device &&
+    portable.inode === runtime.inode
+  );
+}
+
+function sanitizeBrowserImageValue(
+  request: ProductionUtilityBrowserImageRequest,
+  value: unknown,
+): unknown {
+  if (request.operation === "close") {
+    if (value !== null && value !== undefined) {
+      throw new Error("Invalid browser close response.");
+    }
+    return null;
+  }
+  if (request.operation === "open" || request.operation === "acknowledgeHumanTakeover") {
+    if (
+      !isRecord(value) ||
+      !hasExactKeys(value, ["status"]) ||
+      (value.status !== "login_required" &&
+        value.status !== "verification_required" &&
+        value.status !== "ready")
+    ) {
+      throw new Error("Invalid browser session response.");
+    }
+    return { status: value.status };
+  }
+  if (!("payload" in request)) {
+    throw new Error("Invalid browser generation request.");
+  }
+  return sanitizeBrowserGenerationOutcome(request.payload.request, value);
+}
+
+function sanitizeBrowserGenerationOutcome(
+  request: BrowserImageGenerationRequest,
+  value: unknown,
+): BrowserImageGenerationOutcome {
+  if (!isRecord(value) || typeof value.status !== "string") {
+    throw new Error("Invalid browser generation response.");
+  }
+  if (value.status === "login_required") {
+    if (!hasExactKeys(value, ["status"])) {
+      throw new Error("Invalid browser generation response.");
+    }
+    return { status: "login_required" };
+  }
+  if (
+    value.status === "submitting" ||
+    value.status === "submitted" ||
+    value.status === "recovery_required" ||
+    value.status === "verification_required"
+  ) {
+    if (
+      !hasExactKeys(value, ["status", "checkpoint"]) ||
+      !isBrowserCheckpoint(value.checkpoint, request)
+    ) {
+      throw new Error("Invalid browser generation response.");
+    }
+    const checkpoint = value.checkpoint.phase === "submitting"
+      ? {
+          ...value.checkpoint,
+          baselineSubmissionIds: [...value.checkpoint.baselineSubmissionIds],
+        }
+      : { ...value.checkpoint };
+    if (
+      ((value.status === "submitting" || value.status === "recovery_required") &&
+        checkpoint.phase !== "submitting") ||
+      (value.status === "submitted" && checkpoint.phase !== "submitted")
+    ) {
+      throw new Error("Invalid browser generation response.");
+    }
+    if (value.status === "submitting" && checkpoint.phase === "submitting") {
+      return { status: "submitting", checkpoint };
+    }
+    if (value.status === "submitted" && checkpoint.phase === "submitted") {
+      return { status: "submitted", checkpoint };
+    }
+    if (
+      value.status === "recovery_required" &&
+      checkpoint.phase === "submitting"
+    ) {
+      return { status: "recovery_required", checkpoint };
+    }
+    if (
+      value.status === "verification_required"
+    ) {
+      return { status: "verification_required", checkpoint };
+    }
+    throw new Error("Invalid browser generation response.");
+  }
+  if (
+    value.status !== "completed" ||
+    !hasExactKeys(value, [
+      "status",
+      "submissionId",
+      "candidates",
+      "failedOrdinals",
+    ]) ||
+    typeof value.submissionId !== "string" ||
+    !/^submission_[A-Za-z0-9_-]{1,128}$/u.test(value.submissionId) ||
+    !Array.isArray(value.candidates) ||
+    value.candidates.length < 1 ||
+    value.candidates.length > maximumBrowserImageCandidates ||
+    !Array.isArray(value.failedOrdinals)
+  ) {
+    throw new Error("Invalid browser generation response.");
+  }
+  const candidates = value.candidates.map(sanitizeBrowserImageCandidate);
+  const failedOrdinals = value.failedOrdinals.map(browserImageOrdinal);
+  const ordinals = [
+    ...candidates.map(({ ordinal }) => ordinal),
+    ...failedOrdinals,
+  ];
+  if (
+    new Set(candidates.map(({ stagingToken }) => stagingToken)).size !==
+      candidates.length ||
+    new Set(ordinals).size !== 4 ||
+    ![1, 2, 3, 4].every((ordinal) => ordinals.includes(ordinal as 1 | 2 | 3 | 4))
+  ) {
+    throw new Error("Invalid browser generation response.");
+  }
+  return {
+    status: "completed",
+    submissionId: value.submissionId,
+    candidates,
+    failedOrdinals,
+  };
+}
+
+function sanitizeBrowserImageCandidate(
+  value: unknown,
+): BrowserImageCandidateDownload {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "ordinal",
+      "stagingToken",
+      "stagingPath",
+      "byteLength",
+      "sha256",
+      "mediaType",
+      "width",
+      "height",
+    ]) ||
+    typeof value.stagingToken !== "string" ||
+    !/^image_stage_[A-Za-z0-9_-]{1,192}$/u.test(value.stagingToken) ||
+    typeof value.stagingPath !== "string" ||
+    !isAbsolute(value.stagingPath) ||
+    value.stagingPath.length > 4_096 ||
+    typeof value.byteLength !== "number" ||
+    !Number.isSafeInteger(value.byteLength) ||
+    value.byteLength < 1 ||
+    value.byteLength > maximumBrowserImageCandidateBytes ||
+    typeof value.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.sha256) ||
+    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    typeof value.width !== "number" ||
+    !Number.isSafeInteger(value.width) ||
+    value.width < 1 ||
+    value.width > 8_192 ||
+    typeof value.height !== "number" ||
+    !Number.isSafeInteger(value.height) ||
+    value.height < 1 ||
+    value.height > 8_192
+  ) {
+    throw new Error("Invalid browser candidate.");
+  }
+  return {
+    ordinal: browserImageOrdinal(value.ordinal),
+    stagingToken: value.stagingToken,
+    stagingPath: value.stagingPath,
+    byteLength: value.byteLength,
+    sha256: value.sha256,
+    mediaType: value.mediaType,
+    width: value.width,
+    height: value.height,
+  };
+}
+
+function browserImageCandidates(value: unknown): BrowserImageCandidateDownload[] {
+  if (
+    !isRecord(value) ||
+    value.status !== "completed" ||
+    !Array.isArray(value.candidates)
+  ) {
+    return [];
+  }
+  const candidates: BrowserImageCandidateDownload[] = [];
+  for (const candidate of value.candidates) {
+    try {
+      candidates.push(sanitizeBrowserImageCandidate(candidate));
+    } catch {
+      // Only structurally safe staging tokens can enter the release path.
+    }
+  }
+  return candidates;
+}
+
+function browserImageOrdinal(value: unknown): 1 | 2 | 3 | 4 {
+  if (value !== 1 && value !== 2 && value !== 3 && value !== 4) {
+    throw new Error("Invalid browser candidate ordinal.");
+  }
+  return value;
+}
+
+function isBrowserCheckpoint(
+  value: unknown,
+  request?: BrowserImageGenerationRequest,
+): value is BrowserImageGenerationCheckpoint {
+  if (
+    !isRecord(value) ||
+    value.adapterVersion !== "jimeng-browser/v1" ||
+    typeof value.shotId !== "string" ||
+    !/^shot_[A-Za-z0-9_.-]{1,154}$/u.test(value.shotId) ||
+    typeof value.generationInputSha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.generationInputSha256) ||
+    (request !== undefined &&
+      (value.shotId !== request.shotId ||
+        value.generationInputSha256 !== request.generationInputSha256))
+  ) {
+    return false;
+  }
+  if (value.phase === "submitted") {
+    return (
+      hasExactKeys(value, [
+        "adapterVersion",
+        "phase",
+        "shotId",
+        "generationInputSha256",
+        "submissionId",
+      ]) &&
+      typeof value.submissionId === "string" &&
+      /^submission_[A-Za-z0-9_-]{1,128}$/u.test(value.submissionId)
+    );
+  }
+  return (
+    value.phase === "submitting" &&
+    hasExactKeys(value, [
+      "adapterVersion",
+      "phase",
+      "shotId",
+      "generationInputSha256",
+      "baselineSubmissionIds",
+      "startedAt",
+    ]) &&
+    validBrowserSubmissionBaseline(value.baselineSubmissionIds) &&
+    validBrowserCheckpointTimestamp(value.startedAt)
+  );
+}
+
+function validBrowserSubmissionBaseline(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 256 &&
+    value.every(
+      (id) =>
+        typeof id === "string" &&
+        /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
+    ) &&
+    new Set(value).size === value.length &&
+    value.every((id, index) => index === 0 || value[index - 1]! < id)
+  );
+}
+
+function validBrowserCheckpointTimestamp(value: unknown): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)
+  ) {
+    return false;
+  }
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString() === value;
+}
+
+function browserReferenceProblem(cause?: unknown): BrowserImageGeneratorProblem {
+  return new BrowserImageGeneratorProblem(
+    "browser.reference_invalid",
+    false,
+    cause === undefined ? undefined : { cause },
+  );
+}
+
+function asBrowserImageProblem(error: unknown): {
+  code: BrowserImageGeneratorProblem["code"];
+  message: string;
+  retryable: boolean;
+} {
+  if (error instanceof BrowserImageGeneratorProblem) {
+    return {
+      code: error.code,
+      message: error.code,
+      retryable: error.retryable,
+    };
+  }
+  if (error instanceof Error && error.name === "AbortError") {
+    return {
+      code: "browser.aborted",
+      message: "browser.aborted",
+      retryable: true,
+    };
+  }
+  return {
+    code: "browser.chrome_unavailable",
+    message: "browser.chrome_unavailable",
+    retryable: true,
+  };
+}
+
 function isNarrationStagedArtifactRelease(value: unknown): value is {
   kind: "narration-staged-artifact-release";
   protocolVersion: typeof productionUtilityProtocolVersion;
@@ -1882,6 +3011,14 @@ function hasExactKeys(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === code
+  );
 }
 
 function decodeCommandReceipt(

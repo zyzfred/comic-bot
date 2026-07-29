@@ -9,8 +9,12 @@ import type {
   BatchAgentRunRequest
 } from "../agents/batch-agent-runner";
 import type { NarrationSynthesisRequest } from "../narration/narration-adapter";
+import type {
+  BrowserImageGenerationCheckpoint,
+  BrowserImageGenerationRequest,
+} from "../images/browser-image-generator";
 
-export const productionUtilityProtocolVersion = 11 as const;
+export const productionUtilityProtocolVersion = 13 as const;
 
 export type ProductionUtilityRequestBody =
   | {
@@ -180,6 +184,62 @@ export interface ProductionUtilityNarrationAdapterClose {
   protocolVersion: typeof productionUtilityProtocolVersion;
 }
 
+export type ProductionUtilityBrowserImageRequest =
+  | {
+      kind: "browser-image-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "open" | "acknowledgeHumanTakeover" | "close";
+    }
+  | {
+      kind: "browser-image-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      operation: "generate";
+      payload: {
+        request: BrowserImageGenerationRequest;
+        checkpoint?: BrowserImageGenerationCheckpoint;
+      };
+    };
+
+export interface ProductionUtilityBrowserImageCancel {
+  kind: "browser-image-cancel";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  id: string;
+}
+
+export interface ProductionUtilityBrowserImageStagedCandidateRelease {
+  kind: "browser-image-staged-candidate-release";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+  stagingToken: string;
+}
+
+export type ProductionUtilityBrowserImageResponse =
+  | {
+      kind: "browser-image-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: true;
+      value: unknown;
+    }
+  | {
+      kind: "browser-image-response";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
+      ok: false;
+      problem: {
+        code: string;
+        message: string;
+        retryable: boolean;
+      };
+    };
+
+/** Main has closed the browser boundary for this Utility process. */
+export interface ProductionUtilityBrowserImageParentClose {
+  kind: "browser-image-parent-close";
+  protocolVersion: typeof productionUtilityProtocolVersion;
+}
+
 export interface ProductionUtilityShutdown {
   kind: "shutdown";
   protocolVersion: typeof productionUtilityProtocolVersion;
@@ -218,6 +278,8 @@ export type ProductionUtilityParentMessage =
   | ProductionUtilityBatchAgentClose
   | ProductionUtilityNarrationAdapterResponse
   | ProductionUtilityNarrationAdapterClose
+  | ProductionUtilityBrowserImageResponse
+  | ProductionUtilityBrowserImageParentClose
   | ProductionUtilityShutdown;
 
 export type ProductionUtilityMessage =
@@ -230,4 +292,7 @@ export type ProductionUtilityMessage =
   | ProductionUtilityNarrationAdapterRequest
   | ProductionUtilityNarrationAdapterCancel
   | ProductionUtilityNarrationStagedArtifactRelease
+  | ProductionUtilityBrowserImageRequest
+  | ProductionUtilityBrowserImageCancel
+  | ProductionUtilityBrowserImageStagedCandidateRelease
   | ProductionUtilityShutdownComplete;

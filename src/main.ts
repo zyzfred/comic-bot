@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { constants as fileSystemConstants } from "node:fs";
+import { access, lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { app, BrowserWindow } from "electron";
@@ -13,6 +15,8 @@ import { discoverCliCapabilities } from "./agents/cli-discovery";
 import { CliInstallationStore } from "./agents/cli-installation-store";
 import { UtilityAgentTerminal } from "./agents/utility-agent-terminal";
 import { UtilityProductionEngine } from "./engine/utility-production-engine";
+import { BrowserImageGeneratorProblem } from "./images/browser-image-generator";
+import { createProductionJimengBrowserImageGenerator } from "./images/jimeng-browser-adapter";
 import { CalibratedNarrationAdapter } from "./narration/calibrated-narration-adapter";
 import { MiniMaxAsyncNarrationAdapter } from "./narration/minimax-narration-adapter";
 import { decodeMiniMaxDownloadedOutput } from "./narration/minimax-output-decoder";
@@ -51,6 +55,10 @@ let stopProductionEventIpc: (() => void) | null = null;
 let narrationFileStager: MiniMaxNarrationFileStager | null = null;
 const narrationMediaGrants = new NarrationMediaGrantStore();
 let closingProject = false;
+
+const trustedChromeExecutableCandidates = [
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+] as const;
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -147,7 +155,12 @@ void app.whenReady().then(async () => {
   const utilityEngine = new UtilityProductionEngine(
     join(__dirname, "production-utility.js"),
     localBatchAgentRunner,
-    narrationAdapter
+    narrationAdapter,
+    async () =>
+      createProductionJimengBrowserImageGenerator({
+        applicationSupportDirectory: app.getPath("userData"),
+        trustedChromeExecutablePath: await discoverTrustedChromeExecutable()
+      })
   );
   utilityEngine.onProblem((problem) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -295,4 +308,39 @@ class AgentStartProblem extends Error {
     super(code);
     this.name = "AgentStartProblem";
   }
+}
+
+async function discoverTrustedChromeExecutable(): Promise<string> {
+  for (const candidate of trustedChromeExecutableCandidates) {
+    try {
+      const before = await lstat(candidate, { bigint: true });
+      if (
+        before.isSymbolicLink() ||
+        !before.isFile() ||
+        (before.mode & 0o111n) === 0n
+      ) {
+        continue;
+      }
+      const canonical = await realpath(candidate);
+      if (canonical !== candidate) {
+        continue;
+      }
+      await access(candidate, fileSystemConstants.X_OK);
+      const after = await lstat(candidate, { bigint: true });
+      if (
+        after.isSymbolicLink() ||
+        !after.isFile() ||
+        after.dev !== before.dev ||
+        after.ino !== before.ino ||
+        after.ctimeNs !== before.ctimeNs ||
+        after.mode !== before.mode
+      ) {
+        continue;
+      }
+      return canonical;
+    } catch {
+      // Continue through the fixed application-owned discovery list.
+    }
+  }
+  throw new BrowserImageGeneratorProblem("browser.chrome_unavailable", true);
 }

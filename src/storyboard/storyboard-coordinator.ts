@@ -17,6 +17,8 @@ import type {
   PromptWriterExecutionProfile,
   ProjectStore,
   StoryboardDirectorExecutionProfile,
+  EpisodeImageGenerationDagState,
+  StoredCandidateManifestArtifact,
   StoredStoryboardArtifact,
   PreparedEpisodeStoryboardGeneration,
 } from "../project-store/project-store";
@@ -360,6 +362,14 @@ export class StoryboardCoordinator {
       );
     }
     const previousPromptManifest = prepared.promptManifest;
+    const previousCandidateManifest =
+      await this.readActiveCandidateManifest(prepared);
+    const previousImageGenerationDagState =
+      previousPromptManifest === null
+        ? null
+        : await this.projectStore.inspectEpisodeImageGenerationDagState(
+            input.episodeId,
+          );
     if (
       previousPromptManifest === null &&
       (input.patch.prompt !== undefined ||
@@ -499,6 +509,7 @@ export class StoryboardCoordinator {
         refreshed.projectRevision,
         storyboard.document.revision,
         nextPromptInputHashes,
+        previousCandidateManifest,
       );
     } catch (error) {
       const problem = asStoryboardProblem(
@@ -525,6 +536,8 @@ export class StoryboardCoordinator {
           expectedProjectRevision: this.projectStore.inspect().revision,
           storyboard: prepared.storyboard,
           promptManifest: previousPromptManifest,
+          candidateManifest: previousCandidateManifest,
+          imageGenerationDagState: previousImageGenerationDagState,
           dagAuthority: previousDagAuthority,
           expectedCurrentAuthority: {
             storyboardSha256: storyboard.sha256,
@@ -540,6 +553,23 @@ export class StoryboardCoordinator {
       }
       throw problem;
     }
+  }
+
+  private async readActiveCandidateManifest(
+    prepared: PreparedEpisodeStoryboardGeneration,
+  ): Promise<StoredCandidateManifestArtifact | null> {
+    if (prepared.promptManifest === null) return null;
+    const episode = this.projectStore.inspect().manifest.episodes.find(
+      ({ id }) => id === prepared.episode.id,
+    );
+    if (episode?.candidateManifest === undefined) return null;
+    return (
+      await this.projectStore.prepareEpisodeCandidateGeneration(
+        prepared.episode.id,
+        prepared.projectRevision,
+        prepared.promptManifest.document.revision,
+      )
+    ).candidateManifest;
   }
 
   async retryShot(input: RetryEpisodeStoryboardShotInput): Promise<void> {
@@ -586,6 +616,16 @@ export class StoryboardCoordinator {
     }
     const previousPromptManifest = prepared.promptManifest?.document ?? null;
     const previousPromptArtifact = prepared.promptManifest;
+    const previousCandidateManifest =
+      await this.readActiveCandidateManifest(prepared);
+    const previousImageGenerationDagState:
+      | EpisodeImageGenerationDagState
+      | null =
+      previousPromptArtifact === null
+        ? null
+        : await this.projectStore.inspectEpisodeImageGenerationDagState(
+            input.episodeId,
+          );
     const previousDagAuthority: DagEpisodeStoryboardAuthority = {
       storyboard: {
         inputHashes: storyboardInputHashesFrom(prepared.dag.storyboard),
@@ -660,6 +700,7 @@ export class StoryboardCoordinator {
                 generated,
                 input.shotId,
               ),
+        previousCandidateManifest,
       );
     } catch (error) {
       try {
@@ -668,6 +709,8 @@ export class StoryboardCoordinator {
           expectedProjectRevision: this.projectStore.inspect().revision,
           storyboard: prepared.storyboard,
           promptManifest: previousPromptArtifact,
+          candidateManifest: previousCandidateManifest,
+          imageGenerationDagState: previousImageGenerationDagState,
           dagAuthority: previousDagAuthority,
           expectedCurrentAuthority: {
             storyboardSha256: storyboard.sha256,
@@ -866,6 +909,7 @@ export class StoryboardCoordinator {
     force: boolean,
     transform: (document: PromptManifestDocument) => PromptManifestDocument =
       (document) => document,
+    previousCandidateManifest: StoredCandidateManifestArtifact | null = null,
   ): Promise<StoredStoryboardArtifact<PromptManifestDocument>> {
     const profileId = this.projectStore.inspect().manifest.agentProfileRefs
       .promptWriter;
@@ -992,6 +1036,7 @@ export class StoryboardCoordinator {
         current.revision,
         storyboard.document.revision,
         inputHashes,
+        previousCandidateManifest,
       );
       this.emit(
         result.cacheReused ? "prompts.cache_reused" : "prompts.completed",

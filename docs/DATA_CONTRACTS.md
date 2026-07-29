@@ -43,9 +43,13 @@ ProjectName.staticcomic/
 │       │   │   └── artifact_bgm_<sha256>.<mp3|wav|flac>
 │       │   ├── beat-map.<sha256>.json
 │       │   └── rough-mix.<sha256>[.recovery-<uuid>].wav
+│       ├── storyboard/
+│       │   ├── storyboard.<sha256>.json
+│       │   └── prompt-manifest.<sha256>.json
 │       ├── images/
+│       │   ├── candidate-manifest.<sha256>.json
 │       │   └── shot_<id>/
-│       │       ├── candidate_01.png
+│       │       ├── candidate_01.<sha256>.png
 │       │       └── ...
 │       ├── renders/
 │       │   ├── preview.mp4
@@ -121,6 +125,9 @@ flowchart LR
 - Storyboard Shots cover the visual range without gaps once the Storyboard stage is complete.
 - Every completed Storyboard Shot has exactly one motion.
 - Storyboard and Prompt Manifest references publish with their matching DAG success state through one rollback-capable Project mutation. A failed publication never exposes a manifest reference that the DAG did not accept.
+- Candidate Images publish through an immutable, content-addressed Candidate Manifest. Each Shot preserves successful ordinals `1`–`4`, image hashes, dimensions, byte lengths, and the exact generation-input hash; a missing ordinal never renumbers another candidate.
+- A semantic Shot edit may temporarily move the previous Candidate Manifest reference to the Episode's inactive `candidateRebaseSource` while active Prompt/Candidate authority is absent. The next explicit Prompt publication validates that source once, carries forward only unchanged generation-input lineages, and then consumes it. Missing or damaged recovery data is never adopted and cannot invalidate the new Storyboard or Prompt authority.
+- Browser submission checkpoints persist `submitting` before the paid click and `submitted` immediately after one unique new task is observed. An unbound CAPTCHA can attach to either a `submitting` or `submitted` checkpoint; the checkpoint contains no click authority. Restart may inspect or adopt durable provider work but never derives a new click permit from disk, and zero or multiple new tasks become `recovery_required` for human inspection. Project reference bytes remain Main-only until Playwright uploads copied in-memory `FilePayload` values; they never enter Utility transport, Renderer, Project metadata, or DAG state. One call admits at most 16 reference capabilities and 128 MiB in aggregate.
 - The desktop Storyboard projection truncates concatenated narration excerpts to 4,096 UTF-16 code units without splitting a surrogate pair; full narration remains authoritative in Timeline.
 - Every renderable Storyboard Shot has at least one available Candidate Image and one selected candidate; selection defaults to the first successful ordinal.
 - A selected candidate must belong to the same Storyboard Shot.
@@ -139,6 +146,9 @@ flowchart LR
 - `character-designs.schema.json` — protagonists, protagonist states, and Text Identities.
 - `character-designer-output.schema.json` — validated Character Designer evidence and draft identities before product derivation or user edits.
 - `timeline.schema.json` — authoritative edit.
+- `storyboard.schema.json` — frame-covering visual Shot plan and deterministic motion inputs.
+- `prompt-manifest.schema.json` — JiMeng-ready Prompt items bound to Storyboard and Character Design authority.
+- `candidate-manifest.schema.json` — immutable successful Candidate Images and their per-Shot generation lineage.
 - `beat-map.schema.json` — local BGM analysis.
 - `agent-profile.schema.json` — portable CLI Installation/model/Skill role binding with Secret Slot requirements, but no secret values, resolved paths, environment mappings, or grants.
 - `agent-run.schema.json` — redacted execution record.

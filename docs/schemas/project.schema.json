@@ -198,6 +198,9 @@
     "episodeRef": {
       "type": "object",
       "additionalProperties": false,
+      "dependentRequired": {
+        "candidateManifest": ["promptManifest"]
+      },
       "required": [
         "id",
         "sourceId",
@@ -246,7 +249,9 @@
         "timelineRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "bgm": { "$ref": "#/$defs/episodeBgmRef" },
         "storyboard": { "$ref": "#/$defs/episodeStoryboardRef" },
-        "promptManifest": { "$ref": "#/$defs/episodePromptManifestRef" }
+        "promptManifest": { "$ref": "#/$defs/episodePromptManifestRef" },
+        "candidateManifest": { "$ref": "#/$defs/episodeCandidateManifestRef" },
+        "candidateRebaseSource": { "$ref": "#/$defs/episodeCandidateManifestRef" }
       }
     },
     "episodeStoryboardRef": {
@@ -281,6 +286,23 @@
         "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "storyboardSha256": { "$ref": "#/$defs/sha256" },
         "characterDesignsSha256": { "$ref": "#/$defs/sha256" },
+        "imageGenerationConfigurationSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "episodeCandidateManifestRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["relativePath", "sha256", "revision", "promptManifestRevision", "promptManifestSha256", "imageGenerationConfigurationSha256"],
+      "properties": {
+        "relativePath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^episodes/episode_[A-Za-z0-9_-]{1,160}/images/candidate-manifest\\.[a-f0-9]{64}(?:\\.recovery-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\\.json$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "promptManifestRevision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "promptManifestSha256": { "$ref": "#/$defs/sha256" },
         "imageGenerationConfigurationSha256": { "$ref": "#/$defs/sha256" }
       }
     },

@@ -1,0 +1,28 @@
+{
+  "adapterVersion": "jimeng-browser/v1",
+  "states": {
+    "loginRequired": "[data-jimeng-state=\"login-required\"]",
+    "verificationRequired": "[data-jimeng-state=\"verification-required\"]",
+    "ready": "[data-jimeng-state=\"ready\"]",
+    "completed": "[data-jimeng-state=\"completed\"]"
+  },
+  "controls": {
+    "model": "[data-jimeng-control=\"model\"]",
+    "quality": "[data-jimeng-control=\"quality\"]",
+    "sourceRatio": "[data-jimeng-control=\"ratio\"]",
+    "prompt": "[data-jimeng-control=\"prompt\"]",
+    "negativePrompt": "[data-jimeng-control=\"negative-prompt\"]",
+    "references": "[data-jimeng-control=\"references\"]"
+  },
+  "actions": {
+    "submit": "[data-jimeng-action=\"submit\"]"
+  },
+  "candidates": {
+    "item": "[data-jimeng-candidate]",
+    "ordinalAttribute": "data-jimeng-candidate",
+    "statusAttribute": "data-status",
+    "successStatus": "success",
+    "failedStatus": "failed"
+  },
+  "submissionIdAttribute": "data-submission-id"
+}
