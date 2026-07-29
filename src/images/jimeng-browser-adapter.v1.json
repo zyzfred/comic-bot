@@ -1,5 +1,6 @@
 {
   "adapterVersion": "jimeng-browser/v1",
+  "interactionMode": "current-toolbar",
   "states": {
     "loginRequired": ":text-is(\"登录\"):visible",
     "verificationRequired": "[class*=\"captcha\"]:visible, iframe[src*=\"captcha\"]:visible, :text-matches(\"安全验证|完成验证\"):visible",
@@ -7,15 +8,15 @@
     "completed": "[data-testid=\"image-generation-result\"][data-task-id], [class*=\"result-card\"][data-task-id]"
   },
   "controls": {
-    "model": "[data-testid=\"image-model-select\"]",
-    "quality": "[data-testid=\"image-quality-select\"]",
-    "sourceRatio": "[data-testid=\"image-ratio-select\"]",
+    "model": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > [role=\"combobox\"]:not(:has-text(\"图片生成\"))",
+    "quality": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button:has-text(\"智能比例\")",
+    "sourceRatio": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button:has-text(\"智能比例\")",
     "prompt": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [role=\"textbox\"][contenteditable=\"true\"]:visible",
     "negativePrompt": "textarea[placeholder*=\"反向\"]",
-    "references": "input[type=\"file\"][accept*=\"image\"]"
+    "references": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) input[type=\"file\"][accept*=\"image\"]"
   },
   "actions": {
-    "submit": "button:has-text(\"生成\")"
+    "submit": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-actions-\"] button[class*=\"submit-button-\"]"
   },
   "candidates": {
     "item": "[data-testid=\"generated-image\"][data-index], [class*=\"result-image\"][data-index]",

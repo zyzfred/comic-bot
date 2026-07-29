@@ -18,6 +18,7 @@ import fixtureSelectors from "./fixtures/jimeng-browser-adapter.fixture.v1.json"
 import productionSelectors from "../../src/images/jimeng-browser-adapter.v1.json";
 import {
   createJimengBrowserImageGeneratorForTesting,
+  type JimengBrowserSelectorPack,
 } from "../../src/images/jimeng-browser-adapter";
 import type {
   JimengBrowserAutomationGenerationRequest,
@@ -35,6 +36,8 @@ const freshReferencePng = Buffer.from(
 );
 
 const temporaryRoots: string[] = [];
+const typedProductionSelectors =
+  productionSelectors as unknown as JimengBrowserSelectorPack;
 const productionAuthenticationFixtureSelectors = {
   ...fixtureSelectors,
   states: {
@@ -67,9 +70,7 @@ test("production selectors wait for the rendered unauthenticated page and recogn
     [],
     undefined,
     5_000,
-    productionSelectors as typeof productionSelectors & {
-      adapterVersion: "jimeng-browser/v1";
-    },
+    typedProductionSelectors,
     1_000,
   );
   try {
@@ -78,6 +79,44 @@ test("production selectors wait for the rendered unauthenticated page and recogn
     await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
       status: "ready",
     });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors configure the current JiMeng toolbar before one paid click", async () => {
+  const fixture = await startJimengFixture({ currentToolbarControls: true });
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-current-toolbar-"));
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    expect(submitting.status).toBe("submitting");
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await expect(adapter.generate(request, submitting.checkpoint)).resolves
+      .toMatchObject({ status: "submitted" });
+    expect(fixture.submissions).toEqual([
+      {
+        model: "图片 4.6",
+        quality: "高清 2K",
+        sourceRatio: "9:16",
+        requestedCandidates: "4",
+        prompt: "玄衣剑客立于雪夜城楼。避免：模糊，水印",
+      },
+    ]);
   } finally {
     await adapter.close();
     await fixture.close();
@@ -1303,6 +1342,7 @@ interface JimengFixture {
 
 async function startJimengFixture(
   options: {
+    currentToolbarControls?: boolean;
     initialStateDelayMs?: number;
     transientReadyDisappearMs?: number;
   } = {},
@@ -1463,6 +1503,13 @@ async function startJimengFixture(
           ));
           return;
         }
+        if (loginReady && options.currentToolbarControls === true) {
+          response.end(currentToolbarFixtureHtml({
+            attempt,
+            verificationRequired,
+          }));
+          return;
+        }
         response.end(fixtureHtml(state));
         return;
       }
@@ -1618,6 +1665,74 @@ function fixtureHtml(state: {
         });
       </script>
     </body></html>`;
+}
+
+function currentToolbarFixtureHtml(state: {
+  attempt: number;
+  verificationRequired: boolean;
+}): string {
+  return `<!doctype html><html><body>
+    <div class="dimension-layout-production-fixture default-layout-production-fixture">
+      <div class="prompt-editor-container-production-fixture">
+        <div class="tiptap ProseMirror" role="textbox" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
+      </div>
+      <div class="toolbar-settings-production-fixture">
+        <div class="toolbar-settings-content-production-fixture">
+          <div role="combobox" data-current-control="mode">图片生成</div>
+          <div role="combobox" data-current-control="model">图片 5.0 Pro</div>
+          <button type="button" data-current-control="settings">智能比例 2K 2</button>
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple>
+        </div>
+      </div>
+      <div role="listbox">
+        <button type="button" role="option" data-model="图片 4.6">图片 4.6 人像一致性保持更好，性价比更高</button>
+      </div>
+      <div role="radiogroup" data-setting="ratio">
+        <button type="button" role="radio" aria-label="9:16">9:16</button>
+      </div>
+      <div role="radiogroup" data-setting="quality">
+        <button type="button" role="radio" aria-label="高清 2K">高清 2K</button>
+      </div>
+      <div role="radiogroup" data-setting="count">
+        <button type="button" role="radio" aria-label="4">4</button>
+      </div>
+      <div class="toolbar-actions-production-fixture">
+        <button type="button" class="lv-btn-primary submit-button-production-fixture"></button>
+      </div>
+    </div>
+    ${state.verificationRequired ? `<div class="captcha-production-fixture" data-task-id="submission_${state.attempt}">安全验证</div>` : ""}
+    <script>
+      const selection = {
+        model: '图片 5.0 Pro',
+        quality: '高清 2K',
+        sourceRatio: '智能',
+        requestedCandidates: '2',
+      };
+      document.querySelector('[data-model="图片 4.6"]').addEventListener('click', () => {
+        selection.model = '图片 4.6';
+      });
+      document.querySelector('[role="radio"][aria-label="9:16"]').addEventListener('click', () => {
+        selection.sourceRatio = '9:16';
+      });
+      document.querySelector('[role="radio"][aria-label="高清 2K"]').addEventListener('click', () => {
+        selection.quality = '高清 2K';
+      });
+      document.querySelector('[role="radio"][aria-label="4"]').addEventListener('click', () => {
+        selection.requestedCandidates = '4';
+      });
+      document.querySelector('.submit-button-production-fixture').addEventListener('click', async () => {
+        await fetch('/submit', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ...selection,
+            prompt: document.querySelector('[role="textbox"]').textContent,
+          }),
+        });
+        location.reload();
+      });
+    </script>
+  </body></html>`;
 }
 
 function generationRequest() {

@@ -53,6 +53,7 @@ export const JIMENG_PRODUCTION_START_URL =
 
 export interface JimengBrowserSelectorPack {
   adapterVersion: "jimeng-browser/v1";
+  interactionMode?: "native-selects" | "current-toolbar";
   states: {
     loginRequired: string;
     verificationRequired: string;
@@ -1554,6 +1555,33 @@ async function configureGeneration(
   timeoutMs: number,
 ): Promise<void> {
   try {
+    if (selectors.interactionMode === "current-toolbar") {
+      await page.locator(selectors.controls.model).click({ timeout: timeoutMs });
+      await page.getByRole("option", {
+        name: `图片 ${request.model.slice("jimeng-".length)}`,
+      }).click({ timeout: timeoutMs });
+      await page.locator(selectors.controls.quality).click({ timeout: timeoutMs });
+      await page.getByRole("radio", {
+        name: request.sourceRatio,
+        exact: true,
+      }).click({ timeout: timeoutMs });
+      await page.getByRole("radio", {
+        name: "高清 2K",
+        exact: true,
+      }).click({ timeout: timeoutMs });
+      await page.getByRole("radio", {
+        name: String(request.requestedCandidates),
+        exact: true,
+      }).click({ timeout: timeoutMs });
+      await page.locator(selectors.controls.prompt).fill(
+        `${request.prompt}。避免：${request.negativePrompt}`,
+        { timeout: timeoutMs },
+      );
+      await page
+        .locator(selectors.controls.references)
+        .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
+      return;
+    }
     await page.locator(selectors.controls.model).selectOption(request.model, {
       timeout: timeoutMs,
     });
