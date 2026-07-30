@@ -139,7 +139,11 @@ Configuration:
 - default 2K setting;
 - generation timeout and shot retry limit.
 
-There is no JiMeng API key in version one. Authentication occurs in visible Chrome. `检查登录` opens or focuses Chrome and validates the expected page state.
+There is no JiMeng API key in version one. Authentication occurs in visible Chrome.
+When Candidate Image generation reaches `login_required`, the workspace presents
+`打开 Chrome`; after the user completes login, `我已登录` validates the expected
+page state and resumes the waiting stage. Version one has no separate Settings-level
+`检查登录` action.
 
 ## 9. Media tools
 

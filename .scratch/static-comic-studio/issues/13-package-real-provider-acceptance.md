@@ -11,12 +11,22 @@
 - [ ] One supplied Source Script reaches locked MiniMax narration and schema-valid Timeline/SRT.
 - [ ] The real JiMeng journey starts unauthenticated in the app-owned Chrome Profile, blocks all paid submission until the user logs in and reaches `ready`, then reuses only that dedicated local session; an expired session returns to Chinese human takeover and resumes without another paid click.
 - [ ] One real JiMeng shot returns at least one downloaded Candidate Image, or the exact external human blocker is documented with captured redacted evidence.
-- [x] A playable 2K/30-fps MP4 and complete Delivery Bundle are produced.
+- [x] The packaged fixture produces a playable 2K/30-fps MP4 and complete Delivery Bundle.
+- [ ] The same real-provider Project produces its playable MP4 and Delivery Bundle, with Narration Master, Candidate Image, MP4, and Delivery Manifest hashes recorded.
 - [x] Product-facing labels, settings, statuses, empty states, notifications, warnings, and recovery actions are Simplified Chinese in the approved Apple-like voice.
 - [x] Every release blocker becomes a durable local bug ticket with reproduction steps.
 - [x] Project format v2 migration and future-version read-only compatibility from Ticket 13A pass before packaging.
 - [x] The final handoff references the spec, DAG, commits, verification commands, outputs, and any remaining external limitation.
 
-**Automated evidence:** `docs/FINAL_ACCEPTANCE.md` at release commit `2a79c91`.
+**Automated evidence:** release source commit `2a79c91`; the automated acceptance
+record was committed as `821d9e1` in `docs/FINAL_ACCEPTANCE.md`.
 
-**Remaining human gates:** real MiniMax narration lock; app-owned Chrome JiMeng login, one explicitly authorized paid generation, and redacted real-provider evidence.
+**Real-provider evidence (2026-07-30):** the user completed JiMeng login in the
+app-owned Chrome Profile. The production adapter returned `ready` without a paid
+submission, and an independent adapter restart reused only that dedicated Profile
+and immediately returned `ready` again. No credentials, cookies, account identifiers,
+or paid artifacts were recorded.
+
+**Remaining human gates:** real MiniMax narration lock; real expired-session takeover
+and recovery without an extra paid click; one explicitly authorized paid JiMeng
+generation; redacted artifact evidence.

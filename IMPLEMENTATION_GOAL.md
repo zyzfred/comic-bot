@@ -16,7 +16,7 @@ Finish Ticket 13 and verify the complete packaged macOS product described by `.s
 
 - Tickets 01–12 and 13A are complete. They deliver the production path from portable Project creation through Project format v2, provider settings, Script Analysis, locked Narration Master, Timeline/SRT, Character Designs, BGM, Storyboard, dedicated-Chrome JiMeng generation, Candidate Gallery, 2K/30-fps render, restart recovery, and Delivery Bundle.
 - Ticket 13 is the only legal delivery frontier. Its remaining work is packaged full-DAG acceptance, real-provider human takeover, release gates, redacted evidence, and final handoff.
-- Packaged full-DAG acceptance, release gates, the unsigned macOS ZIP, and final automated evidence are complete at commit `2a79c91`. Ticket 13 now remains open only for the user-authorized real MiniMax and JiMeng journey documented in `docs/FINAL_ACCEPTANCE.md`.
+- Packaged full-DAG acceptance, release gates, the unsigned macOS ZIP, and final automated evidence are complete at commit `2a79c91`. On 2026-07-30, the user completed real JiMeng login in the app-owned Chrome Profile and an independent production-adapter restart reused that dedicated session at `ready` without submitting generation. Ticket 13 remains open for real MiniMax narration, expired-session recovery, one explicitly authorized JiMeng generation, and real artifact hashes documented in `docs/FINAL_ACCEPTANCE.md`.
 - JiMeng authentication is mandatory in the real user flow. Open or focus the application-owned Chrome Profile, require manual login, persist that dedicated session locally, and never transfer cookies from the Codex in-app browser or another browser profile.
 
 ## Required first command sequence

@@ -6,8 +6,9 @@
 生产 DAG、真实 FFmpeg 渲染、重启恢复与 Delivery Bundle 自动化验收均已
 通过。Release 源码提交为 `2a79c91`。
 
-Ticket 13 仍保持 `in-progress`：真实 MiniMax 旁白与应用专属 Chrome 中的
-即梦账号验收必须由用户在本机完成，fixture 结果不替代真实供应商证据。
+Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录与会话
+持久化已由用户在本机完成；真实 MiniMax 旁白、登录过期恢复和一次明确授权
+的即梦生成仍待验收，fixture 结果不替代真实供应商证据。
 
 ## 交付物
 
@@ -106,22 +107,34 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
 
 当前真实验收状态：
 
-- 应用专属 Chrome 已打开并处于等待用户登录状态。
-- 尚未收到用户“已登录”确认，因此未把即梦状态标记为 `ready`。
+- 2026-07-30，用户在应用专属 Chrome Profile 中亲自完成即梦登录；生产
+  适配器在用户确认后返回 `ready`，全过程未提交生成。
+- 关闭适配器并重新启动独立验收后，同一专属 Profile 直接恢复为 `ready`；
+  证明登录会话可跨适配器重启复用，且未借用 Codex 内置浏览器或默认 Chrome
+  的 Cookie。
+- 验收运行的是 release 源码提交 `2a79c91` 中的生产适配器入口
+  `scripts/manual-jimeng-smoke.mjs`，与应用共用同一专属 Profile，不等同于
+  在 release Renderer 内完成真实站点的完整生产行程。首次人工接管后的输出为
+  `验收通过：即梦页面已就绪，未提交任何生成。`；独立重启后的输出相同，且
+  不再要求登录。
 - 尚未获得一次真实付费生图授权，因此没有执行付费点击。
 - Release 应用中尚未配置真实 MiniMax API Key；密钥必须只在
   `设置 → 服务与密钥 → MiniMax` 中输入。
 
 用户需完成：
 
-1. 在应用专属 Chrome 登录即梦，回到应用点击`我已登录`。
-2. 在 release 应用内配置 MiniMax，使用验收剧本生成、试听并锁定旁白。
+1. 在 release 应用内配置 MiniMax，使用验收剧本生成、试听并锁定旁白。
+2. 在不执行额外付费点击的前提下，验证真实即梦会话过期后回到中文人工接管
+   并可恢复。
 3. 明确授权一次真实即梦付费生成，下载至少一张候选图。
 4. 用真实素材继续渲染并导出 Delivery Bundle，再记录 Narration Master、
    Candidate、MP4 与 Delivery Manifest 哈希。
 
 若即梦受验证码、账号权限或页面漂移阻塞，只记录时间、稳定问题码、中文提示、
 操作按钮和脱敏截图；不得记录 Cookie、手机号、昵称、API Key 或其他凭据。
+
+真实登录过期恢复仍不得用 fixture 代替：已有测试证明机制会回到中文人工接管、
+保留 checkpoint 并避免第二次付费点击，但 Ticket 13 要求再以真实站点验证一次。
 
 ## 发布缺陷与审查
 

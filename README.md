@@ -10,7 +10,7 @@
 
 当前唯一交付前沿是工单 13：打包应用的完整生产 DAG、真实供应商人工接管、发布门槛与最终验收证据。
 
-打包应用、完整 DOM 生产链、真实 FFmpeg 成片、重启恢复、Delivery Bundle 与全部自动化发布门槛已经通过；最终 ZIP 位于 `out/make/zip/darwin/arm64/`。Ticket 13 仅剩真实 MiniMax 旁白和应用专属 Chrome 中的即梦账号验收，详见 [最终交付验收记录](docs/FINAL_ACCEPTANCE.md)。
+打包应用、完整 DOM 生产链、真实 FFmpeg 成片、重启恢复、Delivery Bundle 与全部自动化发布门槛已经通过；最终 ZIP 位于 `out/make/zip/darwin/arm64/`。应用专属 Chrome 中的真实即梦登录与会话复用也已通过，且没有提交生成。Ticket 13 仍需完成真实 MiniMax 旁白、即梦真实会话过期恢复、一次用户明确授权的真实生成，以及同一真实 Project 的成片、Delivery Bundle 与产物哈希，详见 [最终交付验收记录](docs/FINAL_ACCEPTANCE.md)。
 
 - [产品规格](.scratch/static-comic-studio/spec.md)
 - [下一会话实施目标](IMPLEMENTATION_GOAL.md)
