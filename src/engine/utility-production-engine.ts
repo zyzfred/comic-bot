@@ -336,7 +336,9 @@ export class UtilityProductionEngine implements ProductionEngine {
     }
     this.ready = false;
     this.child = null;
-    child?.kill();
+    if (child !== null) {
+      await this.killUtilityAndWait(child);
+    }
   }
 
   private closeUtility(child: UtilityProcess): Promise<void> {
@@ -381,6 +383,24 @@ export class UtilityProductionEngine implements ProductionEngine {
         finish();
       }
     });
+  }
+
+  private async killUtilityAndWait(child: UtilityProcess): Promise<void> {
+    if (child.pid === undefined) {
+      child.kill();
+      return;
+    }
+    let onExit!: () => void;
+    const exited = new Promise<void>((resolve) => {
+      onExit = resolve;
+      child.once("exit", onExit);
+    });
+    child.kill();
+    try {
+      await settleWithin(exited, shutdownTimeoutMs);
+    } finally {
+      child.off("exit", onExit);
+    }
   }
 
   async execute<C extends ProductionCommand>(

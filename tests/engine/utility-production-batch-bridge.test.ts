@@ -36,6 +36,8 @@ it("uses utility protocol v18 for version-bound Project identities", () => {
 class FakeUtilityProcess extends EventEmitter {
   readonly posted: unknown[] = [];
   killed = false;
+  killResult = true;
+  pid: number | undefined;
   autoAcknowledgeShutdown = true;
   private openPackagePath: string | null = null;
 
@@ -196,51 +198,66 @@ class FakeUtilityProcess extends EventEmitter {
 
   kill(): boolean {
     this.killed = true;
-    return true;
+    return this.killResult;
   }
 }
 
 beforeEach(() => mocks.fork.mockReset());
 
-it("waits for the Utility shutdown acknowledgement before killing the process", async () => {
-  const child = new FakeUtilityProcess();
-  child.autoAcknowledgeShutdown = false;
-  mocks.fork.mockReturnValue(child);
-  const engine = new UtilityProductionEngine("/app/production-utility.js");
-  const starting = engine.start();
-  child.emit("message", {
-    kind: "ready",
-    protocolVersion: productionUtilityProtocolVersion,
-  });
-  await starting;
-
-  const shutdown = engine.shutdown();
-  await vi.waitFor(() => {
-    expect(child.posted).toContainEqual(expect.objectContaining({
-      kind: "shutdown",
+it.each([true, false])(
+  "waits for Utility exit when kill returns %s",
+  async (killResult) => {
+    const child = new FakeUtilityProcess();
+    child.autoAcknowledgeShutdown = false;
+    child.killResult = killResult;
+    child.pid = 42_001;
+    mocks.fork.mockReturnValue(child);
+    const engine = new UtilityProductionEngine("/app/production-utility.js");
+    const starting = engine.start();
+    child.emit("message", {
+      kind: "ready",
       protocolVersion: productionUtilityProtocolVersion,
-      id: expect.any(String),
-    }));
-  });
-  expect(child.killed).toBe(false);
-  const close = child.posted.find(
-    (message): message is { kind: "shutdown"; id: string } =>
-      typeof message === "object" &&
-      message !== null &&
-      "kind" in message &&
-      message.kind === "shutdown" &&
-      "id" in message &&
-      typeof message.id === "string",
-  );
-  child.emit("message", {
-    kind: "shutdown-complete",
-    protocolVersion: productionUtilityProtocolVersion,
-    id: close!.id,
-  });
+    });
+    await starting;
 
-  await shutdown;
-  expect(child.killed).toBe(true);
-});
+    const shutdown = engine.shutdown();
+    await vi.waitFor(() => {
+      expect(child.posted).toContainEqual(
+        expect.objectContaining({
+          kind: "shutdown",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: expect.any(String),
+        }),
+      );
+    });
+    expect(child.killed).toBe(false);
+    const close = child.posted.find(
+      (message): message is { kind: "shutdown"; id: string } =>
+        typeof message === "object" &&
+        message !== null &&
+        "kind" in message &&
+        message.kind === "shutdown" &&
+        "id" in message &&
+        typeof message.id === "string",
+    );
+    child.emit("message", {
+      kind: "shutdown-complete",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: close!.id,
+    });
+
+    let shutdownSettled = false;
+    void shutdown.finally(() => {
+      shutdownSettled = true;
+    });
+    await vi.waitFor(() => expect(child.killed).toBe(true));
+    await Promise.resolve();
+    expect(shutdownSettled).toBe(false);
+    child.emit("exit", 0);
+    await shutdown;
+    expect(child.killed).toBe(true);
+  },
+);
 
 it("preserves a utility operation problem's retryability", async () => {
   const child = new FakeUtilityProcess();
@@ -679,7 +696,9 @@ it("delegates a utility batch resolution to the injected main-process runner", a
   expect(runner.resolve).toHaveBeenCalledWith({
     profileId: "profile_script_editor",
     projectPath: "/tmp/story.staticcomic",
-    expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
+    expectedProjectIdentity: fixtureProjectIdentity(
+      "/tmp/story.staticcomic",
+    ),
   });
   expect(child.posted).toContainEqual({
     kind: "batch-agent-response",
@@ -1866,9 +1885,7 @@ function promptWriterBatchPayload() {
     },
     profileId: "agent_profile_prompt_writer",
     projectPath: "/tmp/story.staticcomic",
-    expectedProjectIdentity: fixtureProjectIdentity(
-      "/tmp/story.staticcomic",
-    ),
+    expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
     source,
     sourceText: "少年攀上碎骨崖。",
     structure: { narrationText: "少年攀上碎骨崖。", sections: [] },
