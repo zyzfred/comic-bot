@@ -1177,6 +1177,7 @@ function CompatibilityProblemNotice({ code }: { code: string }) {
 interface StageRailProps {
   selectedStage?: StageKey;
   onSelectStage?: (stage: StageKey) => void;
+  disabled?: boolean;
   scriptState?: StageState;
   stageStates?: ProductionStageStates;
 }
@@ -1796,9 +1797,10 @@ export function sourceReplacementChangedContent(
 function StageRail({
   selectedStage,
   onSelectStage,
+  disabled = false,
   scriptState = "ready",
   stageStates,
-}: StageRailProps = {}) {
+}: StageRailProps) {
   return (
     <nav className="stage-rail" aria-label={text("stage.railLabel")}>
       <span className="stage-track" aria-hidden="true" />
@@ -1829,6 +1831,7 @@ function StageRail({
             aria-current={selectedStage === key ? "step" : undefined}
             key={key}
             type="button"
+            disabled={disabled}
             onClick={() => onSelectStage(key)}
           >
             {contents}
@@ -2925,7 +2928,17 @@ export function scriptStageStateFor(input: {
   return "ready";
 }
 
-function ProjectWorkspace({
+function stageNavigationBlocked(input: {
+  storyboardDraftActive: boolean;
+  storyboardOperationBusy: boolean;
+  rhythmOperationBusy: boolean;
+}): boolean {
+  return input.storyboardDraftActive
+    ? input.storyboardOperationBusy
+    : input.rhythmOperationBusy;
+}
+
+export function ProjectWorkspace({
   snapshot,
   projectProblemCode,
   engineProblemCode,
@@ -3012,6 +3025,11 @@ function ProjectWorkspace({
     storyboardWorkspace.loading || storyboardWorkspace.operation !== null;
   const storyboardDraftActive =
     workspaceView === "stage" && selectedStage === "stage.storyboard";
+  const disableStageNavigation = stageNavigationBlocked({
+    storyboardDraftActive,
+    storyboardOperationBusy,
+    rhythmOperationBusy,
+  });
   const continueAfterWorkspaceDraftDiscard = (continueAction: () => void) => {
     if (storyboardDraftActive) {
       if (storyboardOperationBusy) {
@@ -3239,6 +3257,7 @@ function ProjectWorkspace({
         <section className="project-main">
           <StageRail
             {...(workspaceView === "stage" ? { selectedStage } : {})}
+            disabled={disableStageNavigation}
             scriptState={scriptWorkspace.stageState}
             {...(scriptWorkspace.stageStates === undefined
               ? {}

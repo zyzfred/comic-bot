@@ -327,12 +327,17 @@ test("the packaged fixture completes the production DAG, requires browser authen
         (snapshot) => snapshot.status === "ready",
       );
       expect(storyboard.promptManifestRevision).not.toBeNull();
+      await expect(approveStoryboard).toBeHidden();
 
-      await page
+      const imagesNavigation = page
         .getByRole("navigation", { name: "制作阶段" })
-        .getByRole("button", { name: /^生图/ })
-        .click();
-      await page.getByRole("button", { name: "开始生图" }).click();
+        .getByRole("button", { name: /^生图/ });
+      await expect(imagesNavigation).toBeEnabled();
+      await imagesNavigation.click();
+      const startImages = page.getByRole("button", { name: "开始生图" });
+      await expect(startImages).toBeVisible();
+      await expect(startImages).toBeEnabled();
+      await startImages.click();
       const takeover = await pollDesktop<EpisodeCandidateImagesSnapshot>(
         page,
         "getEpisodeCandidateImages",

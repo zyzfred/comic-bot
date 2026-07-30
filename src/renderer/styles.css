@@ -230,9 +230,14 @@ button.stage {
   cursor: pointer;
 }
 
-button.stage:hover,
+button.stage:not(:disabled):hover,
 button.stage[aria-current="step"] {
   color: var(--text);
+}
+
+button.stage:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .stage-node {
