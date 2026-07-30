@@ -34,5 +34,5 @@ as `engine.operation_failed`, even though both committed snapshots are valid.
 - `pnpm typecheck` — passed.
 - Packaged production DAG stress — 20/20 passed in 3.3 minutes with no
   `engine.operation_failed` response.
-- `pnpm test` — 167 files passed, 1 skipped; 1,837 tests passed, 1 skipped.
+- `pnpm test` — 166 files passed, 1 skipped; 1,835 tests passed, 1 skipped.
 - `pnpm test:e2e` — 21/21 packaged Electron tests passed.

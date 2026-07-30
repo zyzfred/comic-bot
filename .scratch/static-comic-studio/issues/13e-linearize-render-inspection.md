@@ -32,5 +32,5 @@ as `engine.response_invalid`.
   tests/engine/utility-production-render-bridge.test.ts` — 15/15 passed.
 - `pnpm typecheck` — passed.
 - Packaged production DAG stress — 20/20 passed in 3.3 minutes.
-- `pnpm test` — 167 files passed, 1 skipped; 1,837 tests passed, 1 skipped.
+- `pnpm test` — 166 files passed, 1 skipped; 1,835 tests passed, 1 skipped.
 - `pnpm test:e2e` — 21/21 packaged Electron tests passed.
