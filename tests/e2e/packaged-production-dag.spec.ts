@@ -318,8 +318,12 @@ test("the packaged fixture completes the production DAG, requires browser authen
       const approveStoryboard = storyboardWorkspace.getByRole("button", {
         name: "确认分镜",
       });
+      const imagesNavigation = page
+        .getByRole("navigation", { name: "制作阶段" })
+        .getByRole("button", { name: /^生图/ });
       await expect(approveStoryboard).toBeEnabled();
       await approveStoryboard.click();
+      await expect(imagesNavigation).toBeDisabled();
       storyboard = await pollDesktop<EpisodeStoryboardSnapshot>(
         page,
         "getEpisodeStoryboard",
@@ -329,9 +333,6 @@ test("the packaged fixture completes the production DAG, requires browser authen
       expect(storyboard.promptManifestRevision).not.toBeNull();
       await expect(approveStoryboard).toBeHidden();
 
-      const imagesNavigation = page
-        .getByRole("navigation", { name: "制作阶段" })
-        .getByRole("button", { name: /^生图/ });
       await expect(imagesNavigation).toBeEnabled();
       await imagesNavigation.click();
       const startImages = page.getByRole("button", { name: "开始生图" });

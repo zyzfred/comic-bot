@@ -26,14 +26,14 @@ stage is ready.
 
 ## Verification
 
-- Red: the Renderer regression exposed six enabled Stage buttons while a
-  protected operation was still active.
-- Green: `pnpm exec vitest run src/renderer/app-stage-rail.test.ts` — 2/2
-  passed through the rendered Project workspace DOM, covering both busy and
-  restored states.
+- Red: the packaged Renderer journey reached ready Storyboard authority while
+  Stage navigation still looked actionable and its click was silently rejected.
+- Green: the packaged production DAG now asserts that Storyboard approval
+  disables Stage navigation, then enables and uses the same button in the same
+  mounted application after the operation completes — 1/1 passed.
 - Disabled navigation uses native `disabled`, suppresses hover, uses the default
   cursor, and lowers opacity.
 - `pnpm typecheck` — passed.
 - Packaged production DAG stress — 20/20 passed in 3.3 minutes.
-- `pnpm test` — 167 files passed, 1 skipped; 1,837 tests passed, 1 skipped.
+- `pnpm test` — 166 files passed, 1 skipped; 1,835 tests passed, 1 skipped.
 - `pnpm test:e2e` — 21/21 packaged Electron tests passed.

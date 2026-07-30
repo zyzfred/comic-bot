@@ -2938,7 +2938,7 @@ function stageNavigationBlocked(input: {
     : input.rhythmOperationBusy;
 }
 
-export function ProjectWorkspace({
+function ProjectWorkspace({
   snapshot,
   projectProblemCode,
   engineProblemCode,
