@@ -17,6 +17,7 @@ resource_limits:
   chrome: 1
   audio: 1
   render: 1
+  human: 1
 nodes:
   - id: P00
     type: project.open_or_create

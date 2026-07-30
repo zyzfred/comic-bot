@@ -13,3 +13,21 @@
 - [x] Candidate selection invalidates render only, not prompts or generation.
 - [x] No visual model or token-consuming ranking occurs.
 - [x] Keyboard selection, focus state, empty state, and error state use approved Chinese copy.
+
+## Verification
+
+- Implementation commit: `6e71ea5`.
+- `pnpm exec vitest run tests/contracts/candidate-selection-contract.test.ts
+  tests/project-store/candidate-selection-store.test.ts
+  tests/main/project-ipc-candidate-gallery.test.ts
+  tests/renderer/candidate-images-workspace.test.ts
+  tests/renderer/candidate-images-workspace-controller.interaction.test.ts
+  tests/renderer/candidate-gallery-model.test.ts
+  tests/renderer/candidate-gallery-navigation.test.ts
+  tests/renderer/candidate-gallery-virtualizer.test.ts
+  tests/renderer/candidate-image-preview-controller.test.ts` — 9 files and
+  62 tests passed on 2026-07-30.
+- The final full source suite on Release source `b8e8c0b` passed 1,837 tests
+  with one credential-gated test skipped; see `docs/FINAL_ACCEPTANCE.md`.
+- No Electron, browser, or provider operation was run to restore this missing
+  ticket evidence.

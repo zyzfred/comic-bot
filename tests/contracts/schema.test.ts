@@ -9,11 +9,16 @@ import type { ProjectManifest } from "../../src/project-store/project-manifest";
 import { assertProjectDocument } from "../../src/project-store/project-document";
 
 interface DeliveryDag {
-  nodes: Array<{ ticket: unknown }>;
+  nodes: Array<{
+    id: string;
+    ticket: unknown;
+    release_blockers?: string[];
+  }>;
 }
 
 interface ProductionDag {
   resource_limits: Record<string, number>;
+  nodes: Array<{ id: string; resource: string }>;
 }
 
 const schemaValidNonDefaultProject = {
@@ -177,6 +182,42 @@ test("the delivery DAG preserves every ticket as a two-digit string identifier",
     "12",
     "13"
   ]);
+});
+
+test("every production DAG node uses a declared resource class", async () => {
+  const productionDag = parse(
+    await readFile("docs/production-dag.yaml", "utf8")
+  ) as ProductionDag;
+  const declaredResources = new Set(Object.keys(productionDag.resource_limits));
+
+  expect(
+    productionDag.nodes
+      .filter((node) => !declaredResources.has(node.resource))
+      .map((node) => `${node.id}:${node.resource}`)
+  ).toEqual([]);
+});
+
+test("the release node records every completed Ticket 13 blocker", async () => {
+  const deliveryDag = parse(
+    await readFile("docs/delivery-dag.yaml", "utf8")
+  ) as DeliveryDag;
+  const issueDirectory = ".scratch/static-comic-studio/issues";
+  const blockerFiles = (await readdir(issueDirectory))
+    .filter((filename) => /^13[a-z]-.*\.md$/u.test(filename))
+    .sort();
+  const completedBlockers = (
+    await Promise.all(
+      blockerFiles.map(async (filename) => ({
+        filename,
+        source: await readFile(`${issueDirectory}/${filename}`, "utf8")
+      }))
+    )
+  )
+    .filter(({ source }) => /^\*\*Status:\*\* complete$/mu.test(source))
+    .map(({ filename }) => filename.slice(0, 3).toUpperCase());
+  const releaseNode = deliveryDag.nodes.find((node) => node.id === "D110");
+
+  expect(releaseNode?.release_blockers?.slice().sort()).toEqual(completedBlockers);
 });
 
 test("every JSON Schema compiles and the published examples validate", async () => {
