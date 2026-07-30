@@ -34,6 +34,7 @@ export interface NarrationWorkspaceSettings {
 
 export interface NarrationCommandOptions {
   confirmLockedMasterInvalidation: boolean;
+  confirmedUncertainGenerationId?: string;
 }
 
 export interface NarrationSettingsChangeOptions
@@ -53,6 +54,7 @@ export type NarrationWorkspaceStatus =
 
 export interface NarrationWorkspaceSnapshot {
   status: NarrationWorkspaceStatus;
+  generationId?: string;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: readonly NarrationPronunciationEntry[];
   settings: {
@@ -108,6 +110,9 @@ export interface NarrationWorkspaceProps {
   onLock: () => void;
   onConfirmLockedMasterInvalidation: (
     intent: NarrationMasterInvalidationIntent,
+  ) => boolean | Promise<boolean>;
+  onConfirmUncertainSubmission: (
+    generationId: string,
   ) => boolean | Promise<boolean>;
 }
 
@@ -194,6 +199,18 @@ export async function runWithNarrationMasterGuard(
   return true;
 }
 
+export async function runWithUncertainNarrationSubmissionGuard(
+  generationId: string,
+  confirm: (generationId: string) => boolean | Promise<boolean>,
+  action: (generationId: string) => void | Promise<void>,
+): Promise<boolean> {
+  if (!(await confirm(generationId))) {
+    return false;
+  }
+  await action(generationId);
+  return true;
+}
+
 export function formatNarrationDuration(totalSeconds: number): string {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
   const minutes = Math.floor(safeSeconds / 60);
@@ -229,6 +246,7 @@ export function NarrationWorkspace({
   onRetry,
   onLock,
   onConfirmLockedMasterInvalidation,
+  onConfirmUncertainSubmission,
 }: NarrationWorkspaceProps) {
   const status = snapshot?.status ?? "not_ready";
   const draftSettingsChanged =
@@ -243,6 +261,11 @@ export function NarrationWorkspace({
   const hasLockedMaster =
     snapshot?.master !== null && snapshot?.master !== undefined;
   const activeProblem = resolveNarrationProblem(problemCode, snapshot?.problem);
+  const submissionUncertain =
+    activeProblem?.code === "narration.submission_uncertain";
+  const uncertainGenerationId = submissionUncertain
+    ? snapshot?.generationId
+    : undefined;
   const problemPresentation =
     activeProblem === null
       ? null
@@ -270,6 +293,9 @@ export function NarrationWorkspace({
     status !== "not_ready" &&
     pronunciationDictionaryValid;
   const timingReview = narrationTimingReviewFor(snapshot);
+  const presentedStatusCopy = submissionUncertain
+    ? "voice.status.submissionUncertain"
+    : statusCopy[presentedStatus];
 
   const requestSettingsChange = (
     nextSettings: NarrationWorkspaceSettings,
@@ -295,6 +321,27 @@ export function NarrationWorkspace({
       "retry",
       onConfirmLockedMasterInvalidation,
       onRetry,
+    );
+  };
+  const requestUncertainRetry = (): void => {
+    if (uncertainGenerationId === undefined) {
+      return;
+    }
+    void runWithUncertainNarrationSubmissionGuard(
+      uncertainGenerationId,
+      onConfirmUncertainSubmission,
+      async (confirmedGenerationId) => {
+        await runWithNarrationMasterGuard(
+          hasLockedMaster,
+          "retry",
+          onConfirmLockedMasterInvalidation,
+          (options) =>
+            onRetry({
+              ...options,
+              confirmedUncertainGenerationId: confirmedGenerationId,
+            }),
+        );
+      },
     );
   };
   const runProblemRecovery = (action: NarrationRecoveryAction): void => {
@@ -397,7 +444,7 @@ export function NarrationWorkspace({
             aria-live="polite"
           >
             <span aria-hidden="true" />
-            {text(statusCopy[presentedStatus])}
+            {text(presentedStatusCopy)}
           </div>
         </div>
       </header>
@@ -823,16 +870,28 @@ export function NarrationWorkspace({
               >
                 {text("action.cancel")}
               </button>
-            ) : (status === "failed" || status === "cancelled") &&
-              activeProblem?.retryable !== false ? (
-              <button
-                className="button button-primary"
-                type="button"
-                disabled={interactionDisabled}
-                onClick={requestRetry}
-              >
-                {text("action.tryAgain")}
-              </button>
+            ) : submissionUncertain ? (
+              uncertainGenerationId === undefined ? null : (
+                <button
+                  className="button button-primary"
+                  type="button"
+                  disabled={interactionDisabled}
+                  onClick={requestUncertainRetry}
+                >
+                  {text("voice.submissionUncertain.confirmRetry")}
+                </button>
+              )
+            ) : status === "failed" || status === "cancelled" ? (
+              activeProblem?.retryable === false ? null : (
+                <button
+                  className="button button-primary"
+                  type="button"
+                  disabled={interactionDisabled}
+                  onClick={requestRetry}
+                >
+                  {text("action.tryAgain")}
+                </button>
+              )
             ) : status === "ready_to_lock" &&
               snapshot !== null &&
               !draftSettingsChanged ? (
@@ -1091,6 +1150,13 @@ function narrationProblemPresentation(
   retryable: boolean,
   snapshotUnavailable: boolean,
 ): NarrationProblemPresentation {
+  if (code === "narration.submission_uncertain") {
+    return {
+      title: "voice.problem.submissionUncertain.title",
+      body: "voice.problem.submissionUncertain.body",
+      action: null,
+    };
+  }
   if (snapshotUnavailable || code === "source.narration_failed") {
     return {
       title: "voice.problem.state.title",

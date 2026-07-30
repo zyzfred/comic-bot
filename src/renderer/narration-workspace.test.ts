@@ -5,9 +5,11 @@ import { expect, test, vi } from "vitest";
 import {
   NarrationWorkspace,
   runWithNarrationMasterGuard,
+  runWithUncertainNarrationSubmissionGuard,
   type NarrationWorkspaceProps,
   type NarrationWorkspaceSettings,
 } from "./narration-workspace";
+import { NarrationSubmissionUncertainDialog } from "./app";
 import type { SourceNarrationSnapshot } from "../shared/narration-production-contract";
 
 const settings: NarrationWorkspaceSettings = {
@@ -93,6 +95,7 @@ function renderWorkspace(
       onRetry: noop,
       onLock: noop,
       onConfirmLockedMasterInvalidation: () => true,
+      onConfirmUncertainSubmission: () => true,
       ...overrides,
     }),
   );
@@ -484,6 +487,101 @@ test("a failed generation offers retry copy without exposing its raw problem cod
   expect(markup).toContain("旁白生成未完成");
   expect(markup).toContain(">再试一次<");
   expect(markup).not.toContain("provider.private_failure");
+});
+
+test.each([
+  "narration.checkpoint_invalid",
+  "narration.credentials_rejected",
+  "narration.artifact_invalid",
+])("a non-retryable failure never falls through to paid generation: %s", (code) => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code, retryable: false },
+    }),
+  });
+
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain(">生成旁白<");
+  expect(markup).not.toContain(">我已确认，重新生成<");
+});
+
+test("an uncertain paid submission hides blind retry and requires a dedicated confirmation", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      generationId: "narration_generation_uncertain_fixture",
+      problem: {
+        code: "narration.submission_uncertain",
+        retryable: false,
+      },
+    }),
+  });
+
+  expect(markup).toContain("等待确认 MiniMax 任务");
+  expect(markup).toContain(
+    "上次请求可能已被 MiniMax 接收。重新提交可能产生重复任务和费用。请先确认 MiniMax 任务状态。",
+  );
+  expect(markup).toContain(">我已确认，重新生成<");
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain(">生成旁白<");
+});
+
+test("an uncertain submission without a generation identity exposes no paid generation action", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: {
+        code: "narration.submission_uncertain",
+        retryable: false,
+      },
+    }),
+  });
+
+  expect(markup).toContain("等待确认 MiniMax 任务");
+  expect(markup).toContain("MiniMax 任务状态待确认");
+  expect(markup).not.toContain(">我已确认，重新生成<");
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain(">生成旁白<");
+});
+
+test("uncertain submission confirmation is bound to one generation and is never reused", async () => {
+  const confirm = vi
+    .fn<(generationId: string) => Promise<boolean>>()
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false);
+  const action = vi.fn<(generationId: string) => Promise<void>>();
+  const generationId = "narration_generation_uncertain_confirmation";
+
+  await expect(
+    runWithUncertainNarrationSubmissionGuard(generationId, confirm, action),
+  ).resolves.toBe(true);
+  await expect(
+    runWithUncertainNarrationSubmissionGuard(generationId, confirm, action),
+  ).resolves.toBe(false);
+
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm).toHaveBeenNthCalledWith(1, generationId);
+  expect(confirm).toHaveBeenNthCalledWith(2, generationId);
+  expect(action).toHaveBeenCalledOnce();
+  expect(action).toHaveBeenCalledWith(generationId);
+});
+
+test("the uncertain submission dialog defaults to keeping the previous task", () => {
+  const markup = renderToStaticMarkup(
+    createElement(NarrationSubmissionUncertainDialog, {
+      generationId: "narration_generation_uncertain_dialog",
+      onDecision: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("可能重复生成旁白");
+  expect(markup).toContain(
+    "如果 MiniMax 已接收上一次任务，再次生成可能产生重复任务和费用。仅在确认没有可用任务后继续。",
+  );
+  expect(markup).toMatch(/<button[^>]*autofocus=""[^>]*>暂不生成<\/button>/u);
+  expect(markup).toContain(">仍要重新生成<");
+  expect(markup).not.toContain("narration_generation_uncertain_dialog");
 });
 
 test("stable credential and output problems use specific Chinese recovery copy", () => {

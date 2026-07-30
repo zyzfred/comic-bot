@@ -552,6 +552,7 @@ class LocalProductionEngine implements ProductionEngine {
         await this.narrationCoordinator.generate(
           command.input,
           command.input.confirmLockedMasterInvalidation,
+          command.input.confirmedUncertainGenerationId,
         );
         break;
       case "narration.cancel":

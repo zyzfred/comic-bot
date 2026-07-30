@@ -870,6 +870,9 @@ export class DagStateStore {
             node.scope.sourceId === sourceId &&
             node.dependencies.includes(analysis.id)
           ) {
+            if (isUncertainNarrationSubmission(node)) {
+              return node;
+            }
             const base = withoutDerivedExecutionState(node);
             if (
               node.status === "stale" &&
@@ -974,6 +977,9 @@ export class DagStateStore {
             node.scope.sourceId === sourceId &&
             node.dependencies.includes(analysis.id)
           ) {
+            if (isUncertainNarrationSubmission(node)) {
+              return node;
+            }
             const base = withoutDerivedExecutionState(node);
             if (
               node.status === "stale" &&
@@ -1406,6 +1412,7 @@ export class DagStateStore {
     sourceId: string,
     inputHashes: DagNarrationGenerationInputHashes,
     checkpoint: NarrationGenerationCheckpoint,
+    confirmedUncertainGenerationId?: string,
   ): Promise<DagStateDocument> {
     assertSourceId(sourceId);
     assertNarrationGenerationInputHashes(inputHashes);
@@ -1442,6 +1449,21 @@ export class DagStateStore {
           ) {
             return document;
           }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const uncertainCheckpoint =
+          narration.status === "failed" &&
+          narration.problem?.code === "narration.submission_uncertain" &&
+          narration.checkpoint !== undefined
+            ? assertNarrationGenerationCheckpoint(narration.checkpoint)
+            : null;
+        if (
+          (uncertainCheckpoint !== null &&
+            confirmedUncertainGenerationId !==
+              uncertainCheckpoint.generationId) ||
+          (uncertainCheckpoint === null &&
+            confirmedUncertainGenerationId !== undefined)
+        ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
         if (
@@ -1737,9 +1759,8 @@ export class DagStateStore {
             return node;
           }
           changed = true;
-          const { checkpoint: _checkpoint, ...nodeWithoutCheckpoint } = node;
           return {
-            ...nodeWithoutCheckpoint,
+            ...node,
             status: "failed",
             outputs: [],
             finishedAt: terminalTimestamp(now, node.startedAt),
@@ -6010,6 +6031,9 @@ export class DagStateStore {
           if (!affectedNodeIds.has(node.id)) {
             return node;
           }
+          if (isUncertainNarrationSubmission(node)) {
+            return node;
+          }
           const base = withoutDerivedExecutionState(node);
           return {
             ...base,
@@ -6085,6 +6109,9 @@ export class DagStateStore {
         );
         const nodes = document.nodes.map((node): DagStateNode => {
           if (!affectedNodeIds.has(node.id)) {
+            return node;
+          }
+          if (isUncertainNarrationSubmission(node)) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
@@ -6165,6 +6192,9 @@ export class DagStateStore {
         );
         const nodes = document.nodes.map((node): DagStateNode => {
           if (!affectedNodeIds.has(node.id)) {
+            return node;
+          }
+          if (node.id === narration.id && isUncertainNarrationSubmission(node)) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
@@ -6257,11 +6287,15 @@ export class DagStateStore {
             outputs: [],
           });
         }
-        const nodes = replaceAndStaleTransitiveNodes(
+        const invalidatedNodes = replaceAndStaleTransitiveNodes(
           document.nodes,
           desiredById,
           nodeIndex,
         );
+        const nodes = invalidatedNodes.map((node, index) => {
+          const previous = document.nodes[index]!;
+          return isUncertainNarrationSubmission(previous) ? previous : node;
+        });
         const affectedNodeIds = new Set(
           nodes
             .filter((node, index) => node !== document.nodes[index])
@@ -6300,6 +6334,19 @@ export class DagStateStore {
   private now(): string {
     return this.options.now?.() ?? new Date().toISOString();
   }
+}
+
+function isUncertainNarrationSubmission(node: DagStateNode): boolean {
+  if (
+    node.type !== "narration.synthesize" ||
+    node.status !== "failed" ||
+    node.problem?.code !== "narration.submission_uncertain" ||
+    node.checkpoint === undefined
+  ) {
+    return false;
+  }
+  assertNarrationGenerationCheckpoint(node.checkpoint);
+  return true;
 }
 
 function assertDagStateDocument(value: unknown): DagStateDocument {

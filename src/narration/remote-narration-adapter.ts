@@ -35,6 +35,7 @@ interface PendingNarrationRequest {
   expectedIdentifier?: string;
   signal?: AbortSignal;
   responseReceived: boolean;
+  requestSent: boolean;
   cleanup(): void;
   resolve(value: unknown): void;
   reject(error: unknown): void;
@@ -51,6 +52,7 @@ const narrationProblemCodes = new Set<NarrationAdapterProblemCode>([
   "narration.credentials_rejected",
   "narration.calibration_unavailable",
   "narration.request_cancelled",
+  "narration.submission_uncertain",
   "narration.provider_unavailable",
   "narration.provider_rejected",
   "narration.provider_result_invalid",
@@ -155,7 +157,9 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
       pending.cleanup();
       pending.reject(
         new NarrationAdapterProblem(
-          "narration.provider_result_invalid",
+          pending.operation === "submit"
+            ? "narration.submission_uncertain"
+            : "narration.provider_result_invalid",
           false
         )
       );
@@ -167,10 +171,6 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
       return;
     }
     this.closed = true;
-    const problem = new NarrationAdapterProblem(
-      "narration.provider_unavailable",
-      true
-    );
     for (const [id, pending] of this.pending) {
       pending.cleanup();
       try {
@@ -182,7 +182,17 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
       } catch {
         // Boundary closure is already the cancellation signal.
       }
-      pending.reject(problem);
+      pending.reject(
+        pending.operation === "submit" && pending.requestSent
+          ? new NarrationAdapterProblem(
+              "narration.submission_uncertain",
+              false
+            )
+          : new NarrationAdapterProblem(
+              "narration.provider_unavailable",
+              true
+            )
+      );
     }
     this.pending.clear();
   }
@@ -222,8 +232,10 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
         }
         reject(
           new NarrationAdapterProblem(
-            "narration.request_cancelled",
-            true
+            operation === "submit" && pending.requestSent
+              ? "narration.submission_uncertain"
+              : "narration.request_cancelled",
+            operation === "submit" && pending.requestSent ? false : true
           )
         );
       };
@@ -233,6 +245,7 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
         ...(expectedIdentifier === undefined ? {} : { expectedIdentifier }),
         ...(signal === undefined ? {} : { signal }),
         responseReceived: false,
+        requestSent: false,
         cleanup,
         resolve: (value) => resolve(value as T),
         reject
@@ -250,6 +263,10 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
           operation,
           payload
         } as ProductionUtilityNarrationAdapterRequest);
+        const pending = this.pending.get(id);
+        if (pending !== undefined) {
+          pending.requestSent = true;
+        }
       } catch {
         this.pending.delete(id);
         cleanup();

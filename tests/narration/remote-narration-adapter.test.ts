@@ -159,6 +159,41 @@ describe("RemoteNarrationAdapter", () => {
     });
   });
 
+  it("treats a lost submit response across the Utility boundary as uncertain", async () => {
+    const postMessage = vi.fn();
+    const adapter = new RemoteNarrationAdapter(postMessage);
+    const pendingSubmission = adapter.submit(fixtureRequest());
+    const request = lastRequest(postMessage);
+
+    adapter.close();
+
+    await expect(pendingSubmission).rejects.toMatchObject({
+      code: "narration.submission_uncertain",
+      retryable: false,
+    });
+    expect(postMessage).toHaveBeenLastCalledWith({
+      kind: "narration-adapter-cancel",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: request.id,
+    });
+
+    const malformedPostMessage = vi.fn();
+    const malformedAdapter = new RemoteNarrationAdapter(malformedPostMessage);
+    const malformedSubmission = malformedAdapter.submit(fixtureRequest());
+    const malformedRequest = lastRequest(malformedPostMessage);
+    malformedAdapter.receive({
+      kind: "narration-adapter-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: malformedRequest.id,
+      ok: true,
+      value: {},
+    });
+    await expect(malformedSubmission).rejects.toMatchObject({
+      code: "narration.submission_uncertain",
+      retryable: false,
+    });
+  });
+
   it("materializes a verified Main-owned staging file in Utility and releases it in finally", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "static-comic-remote-narration-"));
     const path = join(rootPath, "narration.audio.mp3");

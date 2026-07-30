@@ -2439,6 +2439,71 @@ export function NarrationInvalidationDialog({
   );
 }
 
+export interface NarrationSubmissionUncertainDialogProps {
+  generationId: string;
+  onDecision: (confirmed: boolean) => void;
+}
+
+export function NarrationSubmissionUncertainDialog({
+  generationId,
+  onDecision,
+}: NarrationSubmissionUncertainDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog !== null && !dialog.open) {
+      dialog.showModal();
+    }
+  }, [generationId]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="project-dialog narration-submission-uncertain-dialog"
+      aria-labelledby="narration-submission-uncertain-title"
+      aria-describedby="narration-submission-uncertain-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        onDecision(false);
+      }}
+    >
+      <div className="project-form">
+        <header className="dialog-heading">
+          <span className="dialog-index" aria-hidden="true">
+            ?
+          </span>
+          <div>
+            <h2 id="narration-submission-uncertain-title">
+              {text("voice.submissionUncertain.confirmation.title")}
+            </h2>
+            <p id="narration-submission-uncertain-description">
+              {text("voice.submissionUncertain.confirmation.body")}
+            </p>
+          </div>
+        </header>
+        <footer className="dialog-actions">
+          <button
+            className="button button-secondary"
+            type="button"
+            autoFocus
+            onClick={() => onDecision(false)}
+          >
+            {text("voice.submissionUncertain.confirmation.keep")}
+          </button>
+          <button
+            className="button button-primary"
+            type="button"
+            onClick={() => onDecision(true)}
+          >
+            {text("voice.submissionUncertain.confirmation.continue")}
+          </button>
+        </footer>
+      </div>
+    </dialog>
+  );
+}
+
 interface NarrationInvalidationConfirmationController {
   pendingIntent: NarrationMasterInvalidationIntent | null;
   confirm(
@@ -2512,6 +2577,59 @@ function useNarrationInvalidationConfirmation(): NarrationInvalidationConfirmati
     confirm,
     decide,
     consume,
+  };
+}
+
+interface NarrationSubmissionUncertainConfirmationController {
+  pendingGenerationId: string | null;
+  confirm(generationId: string): Promise<boolean>;
+  decide(confirmed: boolean): void;
+  cancel(): void;
+}
+
+function useNarrationSubmissionUncertainConfirmation(): NarrationSubmissionUncertainConfirmationController {
+  const [pendingGenerationId, setPendingGenerationId] = useState<string | null>(
+    null,
+  );
+  const resolverRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const pendingGenerationIdRef = useRef<string | null>(null);
+
+  const decide = useCallback((confirmed: boolean): void => {
+    const resolve = resolverRef.current;
+    resolverRef.current = null;
+    pendingGenerationIdRef.current = null;
+    setPendingGenerationId(null);
+    resolve?.(confirmed);
+  }, []);
+
+  const confirm = useCallback((generationId: string): Promise<boolean> => {
+    if (resolverRef.current !== null) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      resolverRef.current = resolve;
+      pendingGenerationIdRef.current = generationId;
+      setPendingGenerationId(generationId);
+    });
+  }, []);
+
+  const cancel = useCallback((): void => {
+    decide(false);
+  }, [decide]);
+
+  useEffect(() => {
+    return () => {
+      resolverRef.current?.(false);
+      resolverRef.current = null;
+      pendingGenerationIdRef.current = null;
+    };
+  }, []);
+
+  return {
+    pendingGenerationId,
+    confirm,
+    decide,
+    cancel,
   };
 }
 
@@ -3384,6 +3502,8 @@ function ProjectWorkspace({
     inspectorWidths.initial,
   );
   const narrationInvalidation = useNarrationInvalidationConfirmation();
+  const narrationSubmissionUncertain =
+    useNarrationSubmissionUncertainConfirmation();
   const scriptWorkspace = useScriptWorkspace(
     snapshot.revision,
     narrationInvalidation.confirm,
@@ -3397,6 +3517,14 @@ function ProjectWorkspace({
     consumeLockedMasterConfirmation: narrationInvalidation.consume,
     onProjectStateChanged: scriptWorkspace.refreshProjectSources,
   });
+  useEffect(() => {
+    narrationSubmissionUncertain.cancel();
+  }, [
+    narrationSubmissionUncertain.cancel,
+    scriptWorkspace.projectRevision,
+    scriptWorkspace.selectedSource?.id,
+    snapshot.project.id,
+  ]);
   const characterWorkspace = useCharacterDesignWorkspace({
     projectRevision: scriptWorkspace.projectRevision,
     selectedSource: scriptWorkspace.selectedSource,
@@ -3873,12 +4001,21 @@ function ProjectWorkspace({
                 )
               }
               onCancel={() => void narrationWorkspace.cancel()}
-              onRetry={({ confirmLockedMasterInvalidation }) =>
-                void narrationWorkspace.retry(confirmLockedMasterInvalidation)
+              onRetry={({
+                confirmLockedMasterInvalidation,
+                confirmedUncertainGenerationId,
+              }) =>
+                void narrationWorkspace.retry(
+                  confirmLockedMasterInvalidation,
+                  confirmedUncertainGenerationId,
+                )
               }
               onLock={() => void narrationWorkspace.lock()}
               onConfirmLockedMasterInvalidation={
                 narrationInvalidation.confirm
+              }
+              onConfirmUncertainSubmission={
+                narrationSubmissionUncertain.confirm
               }
             />
           ) : selectedStage === "stage.rhythm" ? (
@@ -4247,6 +4384,12 @@ function ProjectWorkspace({
         <NarrationInvalidationDialog
           intent={narrationInvalidation.pendingIntent}
           onDecision={narrationInvalidation.decide}
+        />
+      )}
+      {narrationSubmissionUncertain.pendingGenerationId === null ? null : (
+        <NarrationSubmissionUncertainDialog
+          generationId={narrationSubmissionUncertain.pendingGenerationId}
+          onDecision={narrationSubmissionUncertain.decide}
         />
       )}
     </div>

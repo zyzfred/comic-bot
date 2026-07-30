@@ -11,7 +11,9 @@ import {
   isNarrationEventForSource,
   narrationDraftAudioRequestFor,
   narrationGenerationRequestFor,
+  narrationGenerationDesktopRequestFor,
   narrationPreviewMatchesWorkspaceSettings,
+  narrationSnapshotWithProblem,
   narrationSnapshotForWorkspaceSettings,
   narrationWorkspaceSettingsCacheForProject,
   narrationWorkspaceSettingsFor,
@@ -20,6 +22,32 @@ import {
   runDesktopCommandWithNarrationConfirmation,
   runNarrationSettingsChange,
 } from "./narration-workspace-controller";
+
+test("a persisted non-retryable narration problem keeps its recovery policy when presented", () => {
+  const failedSnapshot: SourceNarrationSnapshot = {
+    ...snapshot,
+    status: "failed",
+    problem: {
+      code: "narration.checkpoint_invalid",
+      retryable: false,
+    },
+  };
+
+  expect(
+    narrationSnapshotWithProblem(
+      failedSnapshot,
+      "narration.checkpoint_invalid",
+    ),
+  ).toBe(failedSnapshot);
+  expect(
+    narrationSnapshotWithProblem(failedSnapshot, "narration.reload_failed"),
+  ).toMatchObject({
+    problem: {
+      code: "narration.reload_failed",
+      retryable: true,
+    },
+  });
+});
 
 test("narration commands use the latest Source projection revision instead of the Project-open revision", () => {
   expect(
@@ -835,4 +863,61 @@ test("a confirmation-required command asks once and resends exactly once with ap
     ),
   ).resolves.toEqual({ result: rejected, usedConfirmation: false });
   expect(invoke).toHaveBeenCalledOnce();
+});
+
+test("an uncertain submission retry carries its exact generation confirmation once", async () => {
+  const accepted: DesktopResult<{ status: string }> = {
+    ok: true,
+    value: { status: "submitting" },
+  };
+  const invoke = vi.fn().mockResolvedValue(accepted);
+  const confirmLockedMasterInvalidation = vi.fn().mockResolvedValue(true);
+  const generationId = "narration_generation_uncertain_controller";
+
+  await expect(
+    runDesktopCommandWithNarrationConfirmation(
+      invoke,
+      false,
+      "retry",
+      confirmLockedMasterInvalidation,
+      generationId,
+    ),
+  ).resolves.toEqual({ result: accepted, usedConfirmation: false });
+
+  expect(invoke.mock.calls).toEqual([[false, generationId]]);
+  expect(confirmLockedMasterInvalidation).not.toHaveBeenCalled();
+});
+
+test("the paid narration desktop request includes only an explicitly confirmed uncertain generation", () => {
+  const base = {
+    sourceId: "source_fixture",
+    expectedSourceSha256: "a".repeat(64),
+    voice: {
+      id: "Chinese (Mandarin)_Gentleman",
+      gender: "male" as const,
+    },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+  };
+
+  expect(narrationGenerationDesktopRequestFor(base, false)).toEqual({
+    ...base,
+    confirmLockedMasterInvalidation: false,
+  });
+  expect(
+    narrationGenerationDesktopRequestFor(
+      base,
+      false,
+      "narration_generation_uncertain_request",
+    ),
+  ).toEqual({
+    ...base,
+    confirmLockedMasterInvalidation: false,
+    confirmedUncertainGenerationId:
+      "narration_generation_uncertain_request",
+  });
 });

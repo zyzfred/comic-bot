@@ -10,7 +10,7 @@ import type {
 import type { ProjectStore } from "../../src/project-store/project-store";
 import type { NarrationGenerationCheckpoint } from "../../src/shared/narration-production-contract";
 
-test("resume marks ten thousand interrupted submissions with one project-store mutation", async () => {
+test("resume classifies ten thousand interrupted submissions with two bounded project-store mutations", async () => {
   const sourceIds = Array.from(
     { length: 10_000 },
     (_, index) => `source_submitting_${index + 1}`,
@@ -44,15 +44,68 @@ test("resume marks ten thousand interrupted submissions with one project-store m
 
   await coordinator.resume();
 
-  expect(markInterruptedNarrationSubmissions).toHaveBeenCalledOnce();
-  const [interruptedSourceIds, problem] =
+  expect(markInterruptedNarrationSubmissions).toHaveBeenCalledTimes(2);
+  const [uncertainSourceIds, uncertainProblem] =
     markInterruptedNarrationSubmissions.mock.calls[0]!;
-  expect(interruptedSourceIds).toEqual(sourceIds);
-  expect(problem).toEqual({
-    code: "narration.interrupted_before_checkpoint",
-    retryable: true,
+  expect(uncertainSourceIds).toEqual(sourceIds.filter((_, index) => index % 2 === 0));
+  expect(uncertainProblem).toEqual({
+    code: "narration.submission_uncertain",
+    retryable: false,
+  });
+  const [missingCheckpointSourceIds, missingCheckpointProblem] =
+    markInterruptedNarrationSubmissions.mock.calls[1]!;
+  expect(missingCheckpointSourceIds).toEqual(
+    sourceIds.filter((_, index) => index % 2 === 1),
+  );
+  expect(missingCheckpointProblem).toEqual({
+    code: "narration.checkpoint_invalid",
+    retryable: false,
   });
   expect(markNarrationFailed).not.toHaveBeenCalled();
+});
+
+test("a missing interrupted checkpoint cannot enter the paid submission path", async () => {
+  const beginNarrationGeneration = vi.fn();
+  const projectStore = {
+    prepareNarrationInput: vi.fn(async () => ({
+      sourceSha256: "a".repeat(64),
+      analysisSha256: "b".repeat(64),
+      spokenTextSha256: "c".repeat(64),
+      spokenText: "山海。",
+      model: "speech-2.8-hd",
+    })),
+    inspectNarrationState: vi.fn(async () => ({
+      synthesis: {
+        status: "failed",
+        problem: { code: "narration.checkpoint_invalid", retryable: false },
+      },
+      lock: null,
+      checkpoint: null,
+      master: null,
+    })),
+    beginNarrationGeneration,
+  } as unknown as ProjectStore;
+  const coordinator = new NarrationCoordinator(projectStore, {
+    adapter: new BlockingResumeNarrationAdapter(),
+  });
+
+  await expect(
+    coordinator.generate(
+      {
+        sourceId: "source_missing_checkpoint",
+        expectedSourceSha256: "a".repeat(64),
+        voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+        preferredCharactersPerMinute: 320,
+        pausesSeconds: {
+          intraSentence: 0.1,
+          interSentence: 0.1,
+          paragraph: 0.1,
+        },
+      },
+      false,
+    ),
+  ).rejects.toMatchObject({ code: "narration.checkpoint_invalid" });
+  expect(beginNarrationGeneration).not.toHaveBeenCalled();
 });
 
 test("resumed formal narration honors the one global TTS slot and queued work is cancellable", async () => {

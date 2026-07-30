@@ -116,7 +116,9 @@ test("the preload forwards provider-neutral narration controls through narrow ch
   await api!.previewNarration(generationRequest);
   await api!.generateNarration({
     ...generationRequest,
-    confirmLockedMasterInvalidation: true
+    confirmLockedMasterInvalidation: true,
+    confirmedUncertainGenerationId:
+      "narration_generation_uncertain_fixture"
   });
   await api!.cancelNarration(sourceRequest);
   const invalidateRequest = {
@@ -140,7 +142,12 @@ test("the preload forwards provider-neutral narration controls through narrow ch
   );
   expect(electronBoundary.invoke).toHaveBeenCalledWith(
     desktopChannels.sourceNarrationGenerate,
-    { ...generationRequest, confirmLockedMasterInvalidation: true }
+    {
+      ...generationRequest,
+      confirmLockedMasterInvalidation: true,
+      confirmedUncertainGenerationId:
+        "narration_generation_uncertain_fixture"
+    }
   );
   expect(electronBoundary.invoke).toHaveBeenCalledWith(
     desktopChannels.sourceNarrationCancel,

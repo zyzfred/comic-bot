@@ -2897,12 +2897,40 @@ function isGenerateNarrationRequest(
         "pronunciationDictionary",
         "sourceId",
         "voice"
+      ]) ||
+      hasExactObjectKeys(value, [
+        "confirmLockedMasterInvalidation",
+        "confirmedUncertainGenerationId",
+        "expectedSourceSha256",
+        "pausesSeconds",
+        "preferredCharactersPerMinute",
+        "sourceId",
+        "voice"
+      ]) ||
+      hasExactObjectKeys(value, [
+        "confirmLockedMasterInvalidation",
+        "confirmedUncertainGenerationId",
+        "expectedSourceSha256",
+        "pausesSeconds",
+        "preferredCharactersPerMinute",
+        "pronunciationDictionary",
+        "sourceId",
+        "voice"
       ])) ||
-    typeof value.confirmLockedMasterInvalidation !== "boolean"
+    typeof value.confirmLockedMasterInvalidation !== "boolean" ||
+    ("confirmedUncertainGenerationId" in value &&
+      (typeof value.confirmedUncertainGenerationId !== "string" ||
+        !narrationGenerationIdPattern.test(
+          value.confirmedUncertainGenerationId
+        )))
   ) {
     return false;
   }
-  const { confirmLockedMasterInvalidation: _confirmation, ...base } = value;
+  const {
+    confirmLockedMasterInvalidation: _confirmation,
+    confirmedUncertainGenerationId: _uncertainGenerationId,
+    ...base
+  } = value;
   return isNarrationGenerationRequest(base);
 }
 

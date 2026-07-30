@@ -220,37 +220,68 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     }
 
     throwIfNarrationCancelled(operation.signal);
-    const taskResponse = await this.requestJson(
-      "/v1/t2a_async_v2",
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          "content-type": "application/json"
-        },
-        body: JSON.stringify({
-          model: request.model,
-          text_file_id: uploadedFileNumber,
-          language_boost: "Chinese",
-          voice_setting: {
-            voice_id: request.voiceId,
-            speed
+    let taskResponse: Record<string, unknown>;
+    try {
+      taskResponse = await this.requestJson(
+        "/v1/t2a_async_v2",
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${apiKey}`,
+            "content-type": "application/json"
           },
-          ...pronunciationDictionaryPayload(request),
-          audio_setting: {
-            audio_sample_rate: request.audio.sampleRateHz,
-            bitrate: request.audio.bitrateBitsPerSecond,
-            format: request.audio.format,
-            channel: request.audio.channels
-          }
-        })
-      },
-      operation.signal
-    );
-    assertProviderSuccess(taskResponse);
-    const taskId = providerId(taskResponse.task_id);
-    providerId(taskResponse.file_id);
-    return { taskId };
+          body: JSON.stringify({
+            model: request.model,
+            text_file_id: uploadedFileNumber,
+            language_boost: "Chinese",
+            voice_setting: {
+              voice_id: request.voiceId,
+              speed
+            },
+            ...pronunciationDictionaryPayload(request),
+            audio_setting: {
+              audio_sample_rate: request.audio.sampleRateHz,
+              bitrate: request.audio.bitrateBitsPerSecond,
+              format: request.audio.format,
+              channel: request.audio.channels
+            }
+          })
+        },
+        operation.signal
+      );
+    } catch (error) {
+      if (
+        error instanceof NarrationAdapterProblem &&
+        (error.code === "narration.credentials_rejected" ||
+          error.code === "narration.provider_rejected" ||
+          error.code === "narration.request_invalid")
+      ) {
+        throw error;
+      }
+      throw new NarrationAdapterProblem(
+        "narration.submission_uncertain",
+        false
+      );
+    }
+    try {
+      assertProviderSuccess(taskResponse);
+      const taskId = providerId(taskResponse.task_id);
+      providerId(taskResponse.file_id);
+      return { taskId };
+    } catch (error) {
+      if (
+        error instanceof NarrationAdapterProblem &&
+        (error.code === "narration.credentials_rejected" ||
+          error.code === "narration.provider_rejected" ||
+          error.code === "narration.provider_unavailable")
+      ) {
+        throw error;
+      }
+      throw new NarrationAdapterProblem(
+        "narration.submission_uncertain",
+        false
+      );
+    }
   }
 
   async query(

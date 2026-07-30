@@ -11092,6 +11092,7 @@ export class ProjectStore {
     inputHashes: DagNarrationGenerationInputHashes,
     checkpoint: NarrationGenerationCheckpoint,
     confirmLockedMasterInvalidation: boolean,
+    confirmedUncertainGenerationId?: string,
   ): Promise<void> {
     const openProject = await this.inspectVerifiedProject();
     const source = findSourceReference(openProject.manifest, sourceId);
@@ -11120,6 +11121,7 @@ export class ProjectStore {
         sourceId,
         inputHashes,
         checkpoint,
+        confirmedUncertainGenerationId,
       );
     if (source.narrationMasterPath === undefined) {
       await begin();

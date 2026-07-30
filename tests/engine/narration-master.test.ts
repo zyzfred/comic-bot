@@ -797,6 +797,328 @@ test("a persisted provider task resumes polling and downloads immediately after 
   expect(resumedAdapter.downloads).toEqual(["95157322514446"]);
 });
 
+test("an interrupted submission blocks blind paid resubmission until its exact generation is confirmed", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-uncertain-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白提交待核对.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  const replacementPath = join(rootPath, "replacement.txt");
+  await Promise.all([
+    writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8"),
+    writeFile(replacementPath, `【正文】：\n${"海".repeat(1_200)}。`, "utf8"),
+  ]);
+  const setupEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+  });
+  const source = await createAnalyzedSource(
+    setupEngine,
+    packagePath,
+    sourcePath,
+  );
+  await setupEngine.execute({
+    type: "project.close",
+    commandId: "command_close_before_uncertain_submission_fixture",
+  });
+
+  const store = new ProjectStore();
+  await store.open(packagePath);
+  const prepared = await store.prepareNarrationInput(source.id, source.sha256);
+  const settings = {
+    provider: "minimax" as const,
+    model: prepared.model,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    charactersPerMinute: 300,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    audio: {
+      format: "mp3" as const,
+      mediaType: "audio/mpeg" as const,
+      sampleRateHz: 32_000,
+      bitrateBitsPerSecond: 128_000,
+      channels: 1 as const,
+    },
+  };
+  const configurationSha256 = createHash("sha256")
+    .update(JSON.stringify(settings))
+    .digest("hex");
+  const uncertainGenerationId = "narration_generation_uncertain_fixture";
+  const submitting: NarrationGenerationCheckpoint = {
+    schemaVersion: 1,
+    generationId: uncertainGenerationId,
+    phase: "submitting",
+    sourceSha256: prepared.sourceSha256,
+    analysisSha256: prepared.analysisSha256,
+    spokenTextSha256: prepared.spokenTextSha256,
+    configurationSha256,
+    settings,
+  };
+  await store.beginNarrationGeneration(
+    source.id,
+    {
+      source_sha256: prepared.sourceSha256,
+      analysis_sha256: prepared.analysisSha256,
+      narration_text_sha256: prepared.spokenTextSha256,
+      narration_configuration_sha256: configurationSha256,
+    },
+    submitting,
+    false,
+  );
+  await store.close();
+
+  const narrationAdapter = new FakeAsyncNarrationAdapter([
+    narrationTaskFixture("confirmed_uncertain_retry", 300_000),
+  ]);
+  const recoveredEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  await recoveredEngine.execute({
+    type: "project.open",
+    commandId: "command_open_uncertain_submission_fixture",
+    input: { packagePath },
+  });
+  await expect(
+    recoveredEngine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    generationId: uncertainGenerationId,
+    problem: {
+      code: "narration.submission_uncertain",
+      retryable: false,
+    },
+  });
+
+  const generationInput = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+  await expect(
+    recoveredEngine.execute({
+      type: "narration.generate",
+      commandId: "command_blind_uncertain_resubmission",
+      input: generationInput,
+    }),
+  ).rejects.toMatchObject({
+    code: "narration.uncertain_submission_confirmation_required",
+  });
+  await expect(
+    recoveredEngine.execute({
+      type: "narration.generate",
+      commandId: "command_wrong_uncertain_resubmission_confirmation",
+      input: {
+        ...generationInput,
+        confirmedUncertainGenerationId:
+          "narration_generation_different_fixture",
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "narration.uncertain_submission_confirmation_required",
+  });
+  expect(narrationAdapter.submittedRequests()).toHaveLength(0);
+
+  const projectBeforeNarrationEdit = await recoveredEngine.inspect({
+    type: "project.snapshot",
+  });
+  await recoveredEngine.execute({
+    type: "source.narration.save",
+    commandId: "command_edit_text_while_submission_is_uncertain",
+    input: {
+      sourceId: source.id,
+      narrationText: `${"山".repeat(1_199)}海。`,
+      expectedProjectRevision: projectBeforeNarrationEdit.revision,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  await expect(
+    recoveredEngine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    generationId: uncertainGenerationId,
+    problem: {
+      code: "narration.submission_uncertain",
+      retryable: false,
+    },
+  });
+
+  await recoveredEngine.execute({
+    type: "source.replace",
+    commandId: "command_replace_source_while_submission_is_uncertain",
+    input: {
+      sourceId: source.id,
+      sourcePath: replacementPath,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  const replacedSource = (
+    await recoveredEngine.inspect({ type: "project.sources" })
+  ).sources[0]!;
+  await expect(
+    recoveredEngine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    generationId: uncertainGenerationId,
+    problem: {
+      code: "narration.submission_uncertain",
+      retryable: false,
+    },
+  });
+  await recoveredEngine.execute({
+    type: "production.run",
+    commandId: "command_reanalyze_while_submission_is_uncertain",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: replacedSource.sha256,
+    },
+  });
+  await expect(
+    recoveredEngine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    generationId: uncertainGenerationId,
+    problem: {
+      code: "narration.submission_uncertain",
+      retryable: false,
+    },
+  });
+
+  await recoveredEngine.execute({
+    type: "narration.generate",
+    commandId: "command_confirmed_uncertain_resubmission",
+    input: {
+      ...generationInput,
+      expectedSourceSha256: replacedSource.sha256,
+      confirmedUncertainGenerationId: uncertainGenerationId,
+    },
+  });
+  await vi.waitFor(() =>
+    expect(narrationAdapter.submittedRequests()).toHaveLength(1),
+  );
+});
+
+test("a provider task accepted before its checkpoint write fails closed as uncertain", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-checkpoint-gap-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白任务编号待落盘.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const projectStore = new FailingNarrationCheckpointProjectStore();
+  const narrationAdapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    projectStore,
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  projectStore.failNextNarrationCheckpoint = true;
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_checkpoint_write_failure",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      generationId: expect.stringMatching(/^narration_generation_/u),
+      problem: {
+        code: "narration.submission_uncertain",
+        retryable: false,
+      },
+    });
+  });
+  expect(narrationAdapter.submissions).toBe(1);
+});
+
+test("a checkpoint commit whose acknowledgement is lost resumes the known provider task", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-checkpoint-ack-gap-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白任务编号已落盘.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const projectStore = new ThrowingAfterNarrationCheckpointProjectStore();
+  const narrationAdapter = new FakeAsyncNarrationAdapter([
+    narrationTaskFixture("checkpoint_ack_lost", 300_000),
+  ]);
+  const engine = createTrackedProductionEngine({
+    projectStore,
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  projectStore.loseNextNarrationCheckpointAcknowledgement = true;
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_checkpoint_ack_loss",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  expect(narrationAdapter.submittedRequests()).toHaveLength(1);
+});
+
 test("a corrupt downloaded draft reopens as recoverable and can be regenerated", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-corrupt-draft-"));
   temporaryRoots.push(rootPath);
@@ -2048,6 +2370,34 @@ class FailingAnalysisActivationProjectStore extends ProjectStore {
       throw new Error("fixture activation failure");
     }
     await super.activateSourceAnalysis(...args);
+  }
+}
+
+class FailingNarrationCheckpointProjectStore extends ProjectStore {
+  failNextNarrationCheckpoint = false;
+
+  override async updateNarrationCheckpoint(
+    ...args: Parameters<ProjectStore["updateNarrationCheckpoint"]>
+  ): Promise<void> {
+    if (this.failNextNarrationCheckpoint) {
+      this.failNextNarrationCheckpoint = false;
+      throw new Error("fixture checkpoint write failure");
+    }
+    await super.updateNarrationCheckpoint(...args);
+  }
+}
+
+class ThrowingAfterNarrationCheckpointProjectStore extends ProjectStore {
+  loseNextNarrationCheckpointAcknowledgement = false;
+
+  override async updateNarrationCheckpoint(
+    ...args: Parameters<ProjectStore["updateNarrationCheckpoint"]>
+  ): Promise<void> {
+    await super.updateNarrationCheckpoint(...args);
+    if (this.loseNextNarrationCheckpointAcknowledgement) {
+      this.loseNextNarrationCheckpointAcknowledgement = false;
+      throw new Error("fixture checkpoint acknowledgement loss");
+    }
   }
 }
 

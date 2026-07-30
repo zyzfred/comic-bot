@@ -2717,7 +2717,10 @@ test("one DAG mutation interrupts every resumable submission in a large legal sn
     narrationNodes.every(
       (node) =>
         node.status === "failed" &&
-        node.checkpoint === undefined &&
+        typeof node.checkpoint === "object" &&
+        node.checkpoint !== null &&
+        "phase" in node.checkpoint &&
+        node.checkpoint.phase === "submitting" &&
         node.problem?.code === "narration.interrupted_before_checkpoint" &&
         node.finishedAt === "2026-07-28T02:01:00.000Z",
     ),

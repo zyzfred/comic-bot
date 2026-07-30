@@ -184,6 +184,159 @@ test("the narration IPC queries and controls one Source through exact engine com
   });
 });
 
+test("the narration generation IPC forwards one exact uncertain submission confirmation", async () => {
+  const narration = {
+    sourceId: "source_fixture",
+    status: "failed",
+    problem: {
+      code: "narration.submission_uncertain",
+      retryable: false
+    }
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted"
+  });
+  const inspect = vi.fn().mockResolvedValue(narration);
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn()
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.narration-generate");
+  const request = {
+    sourceId: "source_fixture",
+    expectedSourceSha256: "a".repeat(64),
+    voice: {
+      id: "Chinese (Mandarin)_Gentleman",
+      gender: "male" as const
+    },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1
+    },
+    pronunciationDictionary: [
+      { term: "韩立", pronunciation: "han2 li4" }
+    ],
+    confirmLockedMasterInvalidation: false,
+    confirmedUncertainGenerationId:
+      "narration_generation_uncertain_fixture"
+  };
+
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: narration
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "narration.generate",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request
+  });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "source.narration",
+    input: { sourceId: request.sourceId }
+  });
+});
+
+test.each([
+  ["a non-string confirmation", true],
+  [
+    "an identifier without the narration generation prefix",
+    "generation_fixture"
+  ],
+  [
+    "an overlong narration generation identifier",
+    `narration_generation_${"a".repeat(129)}`
+  ],
+  [
+    "an identifier containing a forbidden separator",
+    "narration_generation_bad/value"
+  ]
+] as const)(
+  "the narration generation IPC rejects %s",
+  async (_label, confirmedUncertainGenerationId) => {
+    const execute = vi.fn();
+    const inspect = vi.fn();
+    const engine = {
+      execute,
+      inspect,
+      events: vi.fn(),
+      retryRecovery: vi.fn()
+    } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+    registerProjectIpc(engine);
+    const handler = electronBoundary.handlers.get(
+      "source.narration-generate"
+    );
+
+    await expect(
+      handler!({}, {
+        sourceId: "source_fixture",
+        expectedSourceSha256: "a".repeat(64),
+        voice: {
+          id: "Chinese (Mandarin)_Gentleman",
+          gender: "male"
+        },
+        preferredCharactersPerMinute: 320,
+        pausesSeconds: {
+          intraSentence: 0.1,
+          interSentence: 0.1,
+          paragraph: 0.1
+        },
+        confirmLockedMasterInvalidation: false,
+        confirmedUncertainGenerationId
+      })
+    ).resolves.toEqual({
+      ok: false,
+      problem: { code: "desktop.request_rejected" }
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+  }
+);
+
+test("the narration generation IPC rejects an extra key alongside an uncertain submission confirmation", async () => {
+  const execute = vi.fn();
+  const inspect = vi.fn();
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn()
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.narration-generate");
+
+  await expect(
+    handler!({}, {
+      sourceId: "source_fixture",
+      expectedSourceSha256: "a".repeat(64),
+      voice: {
+        id: "Chinese (Mandarin)_Gentleman",
+        gender: "male"
+      },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1
+      },
+      confirmLockedMasterInvalidation: false,
+      confirmedUncertainGenerationId:
+        "narration_generation_uncertain_fixture",
+      provider: "must-not-cross"
+    })
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" }
+  });
+  expect(execute).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+});
+
 test("the narration IPC rejects malformed nested settings before calling the engine", async () => {
   const execute = vi.fn();
   const engine = {

@@ -475,6 +475,7 @@ export interface NarrationGenerationDesktopRequest
 export interface GenerateNarrationRequest
   extends NarrationGenerationDesktopRequest {
   confirmLockedMasterInvalidation: boolean;
+  confirmedUncertainGenerationId?: string;
 }
 
 export interface LockNarrationRequest extends SourceNarrationRequest {

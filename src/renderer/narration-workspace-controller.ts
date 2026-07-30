@@ -53,7 +53,10 @@ export interface NarrationWorkspaceController {
   savePronunciationDictionary(): Promise<void>;
   preview(): Promise<void>;
   generate(confirmLockedMasterInvalidation: boolean): Promise<void>;
-  retry(confirmLockedMasterInvalidation: boolean): Promise<void>;
+  retry(
+    confirmLockedMasterInvalidation: boolean,
+    confirmedUncertainGenerationId?: string,
+  ): Promise<void>;
   cancel(): Promise<void>;
   lock(): Promise<void>;
 }
@@ -371,6 +374,23 @@ export function narrationSnapshotForWorkspaceSettings(
     )
     ? { ...snapshot, preview: { status: "idle" } }
     : snapshot;
+}
+
+export function narrationSnapshotWithProblem(
+  snapshot: SourceNarrationSnapshot | null,
+  problemCode: string | null,
+): SourceNarrationSnapshot | null {
+  if (
+    snapshot === null ||
+    problemCode === null ||
+    snapshot.problem?.code === problemCode
+  ) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    problem: { code: problemCode, retryable: true },
+  };
 }
 
 export function useNarrationWorkspace({
@@ -847,6 +867,7 @@ export function useNarrationWorkspace({
   const generate = async (
     initialConfirmation: boolean,
     intent: "generate" | "retry",
+    confirmedUncertainGenerationId?: string,
   ): Promise<void> => {
     const request = baseGenerationRequest();
     if (request === null) {
@@ -857,21 +878,28 @@ export function useNarrationWorkspace({
       request,
       async (operationContext) =>
         runDesktopCommandWithNarrationConfirmation(
-          (confirmLockedMasterInvalidation) => {
+          (
+            confirmLockedMasterInvalidation,
+            confirmedGenerationId,
+          ) => {
             if (!operationIsCurrent(operationContext)) {
               return Promise.resolve({
                 ok: false as const,
                 problem: { code: "narration.operation_stale" },
               });
             }
-            return window.staticComic.generateNarration({
-              ...request,
-              confirmLockedMasterInvalidation,
-            });
+            return window.staticComic.generateNarration(
+              narrationGenerationDesktopRequestFor(
+                request,
+                confirmLockedMasterInvalidation,
+                confirmedGenerationId,
+              ),
+            );
           },
           initialConfirmation,
           intent,
           confirmLockedMasterInvalidation,
+          confirmedUncertainGenerationId,
         ),
     );
     if (prepared.status !== "completed") {
@@ -1003,13 +1031,10 @@ export function useNarrationWorkspace({
       settings.pronunciationDictionary,
       currentSnapshot.pronunciationDictionary,
     );
-  const presentedSnapshot =
-    currentSnapshot === null || problemCode === null
-      ? currentSnapshot
-      : {
-          ...currentSnapshot,
-          problem: { code: problemCode, retryable: true },
-        };
+  const presentedSnapshot = narrationSnapshotWithProblem(
+    currentSnapshot,
+    problemCode,
+  );
 
   return {
     snapshot: presentedSnapshot,
@@ -1143,7 +1168,12 @@ export function useNarrationWorkspace({
     savePronunciationDictionary,
     preview,
     generate: (confirmation) => generate(confirmation, "generate"),
-    retry: (confirmation) => generate(confirmation, "retry"),
+    retry: (confirmation, confirmedUncertainGenerationId) =>
+      generate(
+        confirmation,
+        "retry",
+        confirmedUncertainGenerationId,
+      ),
     cancel,
     lock,
   };
@@ -1186,6 +1216,26 @@ export function narrationGenerationRequestFor(
     ...(pronunciationDictionary.length === 0
       ? {}
       : { pronunciationDictionary }),
+  };
+}
+
+export type NarrationGenerationDesktopCommandRequest =
+  NarrationGenerationDesktopRequest & {
+    confirmLockedMasterInvalidation: boolean;
+    confirmedUncertainGenerationId?: string;
+  };
+
+export function narrationGenerationDesktopRequestFor(
+  request: NarrationGenerationDesktopRequest,
+  confirmLockedMasterInvalidation: boolean,
+  confirmedUncertainGenerationId?: string,
+): NarrationGenerationDesktopCommandRequest {
+  return {
+    ...request,
+    confirmLockedMasterInvalidation,
+    ...(confirmedUncertainGenerationId === undefined
+      ? {}
+      : { confirmedUncertainGenerationId }),
   };
 }
 
@@ -1250,14 +1300,23 @@ export function canReuseNarrationInvalidationConfirmation(
 export async function runDesktopCommandWithNarrationConfirmation<T>(
   invoke: (
     confirmLockedMasterInvalidation: boolean,
+    confirmedUncertainGenerationId?: string,
   ) => Promise<DesktopResult<T>>,
   initialConfirmation: boolean,
   intent: NarrationMasterInvalidationIntent,
   confirm: (
     intent: NarrationMasterInvalidationIntent,
   ) => boolean | Promise<boolean>,
+  confirmedUncertainGenerationId?: string,
 ): Promise<{ result: DesktopResult<T>; usedConfirmation: boolean }> {
-  const firstResult = await invoke(initialConfirmation);
+  const invokeCommand = (confirmLockedMasterInvalidation: boolean) =>
+    confirmedUncertainGenerationId === undefined
+      ? invoke(confirmLockedMasterInvalidation)
+      : invoke(
+          confirmLockedMasterInvalidation,
+          confirmedUncertainGenerationId,
+        );
+  const firstResult = await invokeCommand(initialConfirmation);
   if (
     firstResult.ok ||
     firstResult.problem.code !== "narration.confirmation_required" ||
@@ -1272,7 +1331,7 @@ export async function runDesktopCommandWithNarrationConfirmation<T>(
     return { result: firstResult, usedConfirmation: false };
   }
   return {
-    result: await invoke(true),
+    result: await invokeCommand(true),
     usedConfirmation: true,
   };
 }

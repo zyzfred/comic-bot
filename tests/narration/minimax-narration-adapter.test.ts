@@ -109,6 +109,36 @@ test("MiniMax narration uploads deterministic pause-marked text before submittin
   });
 });
 
+test("a lost task-creation response is classified as an uncertain paid submission", async () => {
+  let requestCount = 0;
+  const adapter = new MiniMaxAsyncNarrationAdapter({
+    resolveApiKey: async () => "credential",
+    resolveProviderSpeed: async () => 1,
+    fetch: async () => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        return jsonResponse({
+          file: {
+            file_id: "95157322514444",
+            bytes: 128,
+            purpose: "t2a_async_input",
+          },
+          base_resp: { status_code: 0, status_msg: "success" },
+        });
+      }
+      throw new TypeError("the task response was lost");
+    },
+    decodeDownloadedOutput: async () => {
+      throw new Error("download is not part of this test");
+    },
+  });
+
+  await expect(adapter.submit(narrationRequest())).rejects.toEqual(
+    new NarrationAdapterProblem("narration.submission_uncertain", false),
+  );
+  expect(requestCount).toBe(2);
+});
+
 test("pathological near-limit punctuation is pause-marked in linear space before upload", async () => {
   const requests: Array<{ url: string; init: RequestInit }> = [];
   const adapter = new MiniMaxAsyncNarrationAdapter({
@@ -631,7 +661,7 @@ test("unsupported rate calibration fails before credentials or network are used"
   expect(requests).toBe(0);
 });
 
-test("task creation rejects a success response without its output file identity", async () => {
+test("task creation treats a success response without its output identity as uncertain", async () => {
   const responses = [
     {
       file: {
@@ -657,7 +687,7 @@ test("task creation rejects a success response without its output file identity"
 
   await expect(adapter.submit(narrationRequest())).rejects.toEqual(
     new NarrationAdapterProblem(
-      "narration.provider_result_invalid",
+      "narration.submission_uncertain",
       false
     )
   );

@@ -118,6 +118,7 @@ export type NarrationAdapterProblemCode =
   | "narration.credentials_rejected"
   | "narration.calibration_unavailable"
   | "narration.request_cancelled"
+  | "narration.submission_uncertain"
   | "narration.provider_unavailable"
   | "narration.provider_rejected"
   | "narration.provider_result_invalid"

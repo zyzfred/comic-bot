@@ -193,6 +193,7 @@ export type ProductionCommand =
       commandId: string;
       input: NarrationGenerationRequest & {
         confirmLockedMasterInvalidation: boolean;
+        confirmedUncertainGenerationId?: string;
       };
     }
   | {

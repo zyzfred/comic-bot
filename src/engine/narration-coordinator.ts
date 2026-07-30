@@ -273,6 +273,7 @@ export class NarrationCoordinator {
   async generate(
     input: NarrationGenerationRequest,
     confirmLockedMasterInvalidation: boolean,
+    confirmedUncertainGenerationId?: string,
   ): Promise<void> {
     this.requireAdapter();
     if (this.activeTasks.has(input.sourceId)) {
@@ -286,6 +287,36 @@ export class NarrationCoordinator {
       input.sourceId,
       input.expectedSourceSha256,
     );
+    const stored = await this.projectStore.inspectNarrationState(input.sourceId);
+    if (
+      stored.synthesis.status === "failed" &&
+      stored.synthesis.problem?.code === "narration.checkpoint_invalid" &&
+      stored.checkpoint === null
+    ) {
+      throw new ProductionProblem(
+        "narration.checkpoint_invalid",
+        "The previous narration task has no valid checkpoint and cannot be resubmitted safely.",
+      );
+    }
+    const uncertainGenerationId = uncertainNarrationGenerationId(stored);
+    if (
+      uncertainGenerationId !== null &&
+      confirmedUncertainGenerationId !== uncertainGenerationId
+    ) {
+      throw new ProductionProblem(
+        "narration.uncertain_submission_confirmation_required",
+        "The previous narration submission must be checked before resubmitting.",
+      );
+    }
+    if (
+      uncertainGenerationId === null &&
+      confirmedUncertainGenerationId !== undefined
+    ) {
+      throw new ProductionProblem(
+        "narration.uncertain_submission_confirmation_required",
+        "The narration submission confirmation is stale.",
+      );
+    }
     const settings = narrationSettings(prepared, input);
     const checkpoint = assertNarrationGenerationCheckpoint({
       schemaVersion: 1,
@@ -303,6 +334,7 @@ export class NarrationCoordinator {
       inputHashes,
       checkpoint,
       confirmLockedMasterInvalidation,
+      confirmedUncertainGenerationId,
     );
     await this.cancelPreview(input.sourceId, true);
     this.emit("narration.generation.started", input.sourceId);
@@ -496,21 +528,33 @@ export class NarrationCoordinator {
       return;
     }
     const tasks = await this.projectStore.inspectResumableNarrationTasks();
-    const interruptedSourceIds = tasks
-      .filter(
-        ({ checkpoint }) =>
-          checkpoint === null || checkpoint.phase === "submitting",
-      )
+    const uncertainSourceIds = tasks
+      .filter(({ checkpoint }) => checkpoint?.phase === "submitting")
       .map(({ sourceId }) => sourceId);
-    if (interruptedSourceIds.length > 0) {
+    if (uncertainSourceIds.length > 0) {
       await this.projectStore.markInterruptedNarrationSubmissions(
-        interruptedSourceIds,
+        uncertainSourceIds,
         {
-          code: "narration.interrupted_before_checkpoint",
-          retryable: true,
+          code: "narration.submission_uncertain",
+          retryable: false,
         },
       );
-      interruptedSourceIds.forEach((sourceId) =>
+      uncertainSourceIds.forEach((sourceId) =>
+        this.emit("narration.generation.failed", sourceId),
+      );
+    }
+    const missingCheckpointSourceIds = tasks
+      .filter(({ checkpoint }) => checkpoint === null)
+      .map(({ sourceId }) => sourceId);
+    if (missingCheckpointSourceIds.length > 0) {
+      await this.projectStore.markInterruptedNarrationSubmissions(
+        missingCheckpointSourceIds,
+        {
+          code: "narration.checkpoint_invalid",
+          retryable: false,
+        },
+      );
+      missingCheckpointSourceIds.forEach((sourceId) =>
         this.emit("narration.generation.failed", sourceId),
       );
     }
@@ -576,6 +620,7 @@ export class NarrationCoordinator {
   ): Promise<void> {
     let releaseWorkSlot: (() => void) | null = null;
     let checkpoint = initialCheckpoint;
+    let providerTaskCheckpointPending = false;
     try {
       releaseWorkSlot = await this.formalWorkLimiter.acquire(signal);
       const adapter = this.requireAdapter();
@@ -588,12 +633,21 @@ export class NarrationCoordinator {
           );
         }
         const submission = await adapter.submit(request, { signal });
+        providerTaskCheckpointPending = true;
         checkpoint = assertNarrationGenerationCheckpoint({
           ...checkpoint,
           phase: "polling",
           providerTaskId: submission.taskId,
         });
-        await this.projectStore.updateNarrationCheckpoint(sourceId, checkpoint);
+        try {
+          await this.projectStore.updateNarrationCheckpoint(sourceId, checkpoint);
+        } catch (error) {
+          const persisted = await this.projectStore.inspectNarrationState(sourceId);
+          if (!isPersistedProviderTaskCheckpoint(persisted, checkpoint)) {
+            throw error;
+          }
+        }
+        providerTaskCheckpointPending = false;
         this.emit("narration.generation.processing", sourceId);
       }
 
@@ -643,13 +697,21 @@ export class NarrationCoordinator {
         this.emit("narration.generation.ready_to_lock", sourceId);
       }
     } catch (error) {
-      const problem = narrationProblem(error);
+      const problem = providerTaskCheckpointPending
+        ? { code: "narration.submission_uncertain", retryable: false }
+        : narrationProblem(error);
       if (signal.aborted && this.suspendingSources.has(sourceId)) {
         this.emit("narration.generation.suspended", sourceId);
         return;
       }
       try {
-        if (signal.aborted || problem.code === "narration.request_cancelled") {
+        if (problem.code === "narration.submission_uncertain") {
+          await this.projectStore.markNarrationFailed(sourceId, problem);
+          this.emit("narration.generation.failed", sourceId);
+        } else if (
+          signal.aborted ||
+          problem.code === "narration.request_cancelled"
+        ) {
           await this.projectStore.markNarrationCancelled(sourceId, {
             code: "narration.request_cancelled",
             retryable: true,
@@ -872,6 +934,34 @@ function narrationInputHashes(
     narration_text_sha256: checkpoint.spokenTextSha256,
     narration_configuration_sha256: checkpoint.configurationSha256,
   };
+}
+
+function uncertainNarrationGenerationId(
+  stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
+): string | null {
+  return stored.synthesis.status === "failed" &&
+    stored.synthesis.problem?.code === "narration.submission_uncertain" &&
+    stored.checkpoint !== null
+    ? stored.checkpoint.generationId
+    : null;
+}
+
+function isPersistedProviderTaskCheckpoint(
+  stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
+  expected: NarrationGenerationCheckpoint,
+): boolean {
+  const actual = stored.checkpoint;
+  return (
+    stored.synthesis.status === "running" &&
+    expected.phase === "polling" &&
+    actual?.phase === "polling" &&
+    actual.generationId === expected.generationId &&
+    actual.providerTaskId === expected.providerTaskId &&
+    actual.sourceSha256 === expected.sourceSha256 &&
+    actual.analysisSha256 === expected.analysisSha256 &&
+    actual.spokenTextSha256 === expected.spokenTextSha256 &&
+    actual.configurationSha256 === expected.configurationSha256
+  );
 }
 
 function narrationStatus(
