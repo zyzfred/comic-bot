@@ -116,6 +116,21 @@ export class RenderCoordinator {
   }
 
   async inspect(episodeId: string): Promise<EpisodeRenderSnapshot> {
+    const active = this.active?.episodeId === episodeId ? this.active : null;
+    const activeProjection =
+      active === null
+        ? null
+        : {
+            runId: active.runId,
+            target: active.target,
+            phase: active.phase,
+            completedShotCount: active.completedShotIds.size,
+            finalTimeline: active.staged?.finalTimeline.document ?? null,
+          };
+    const terminalRecovery =
+      activeProjection === null
+        ? (this.terminalRecoveries.get(episodeId) ?? null)
+        : null;
     const timelineBundle = await this.projectStore.readEpisodeTimelineBundle(
       episodeId,
     );
@@ -130,34 +145,46 @@ export class RenderCoordinator {
         { retryable: true },
       );
     }
-    const active = this.active?.episodeId === episodeId ? this.active : null;
-    const terminalRecovery =
-      active === null ? (this.terminalRecoveries.get(episodeId) ?? null) : null;
-    const finalTimeline = state.finalTimeline?.document ?? null;
+    const finalTimeline =
+      activeProjection?.finalTimeline ?? state.finalTimeline?.document ?? null;
     const warning = state.warning;
     const storedCompletedShotCount =
       finalTimeline !== null && (state.preview !== null || state.final !== null)
         ? finalTimeline.shots.length
         : state.completedShotCount;
+    const problem =
+      activeProjection !== null
+        ? null
+        : (terminalRecovery?.problem ??
+          (state.problem === null
+            ? null
+            : {
+                code: state.problem.code,
+                retryable: state.problem.retryable,
+              }));
     return {
       projectRevision: state.projectRevision,
       timelineRevision: state.timelineRevision,
       episodeId,
-      runId: active?.runId ?? null,
-      status: active?.phase ?? terminalRecovery?.status ?? state.status,
+      runId: activeProjection?.runId ?? null,
+      status:
+        activeProjection?.phase ?? terminalRecovery?.status ?? state.status,
       activeTarget:
-        active?.target ??
+        activeProjection?.target ??
         (terminalRecovery === null && state.status === "running"
           ? state.activeTarget
           : null),
       retryTarget:
-        active === null
+        activeProjection === null
           ? (terminalRecovery?.target ?? state.retryTarget)
           : null,
       completedShotCount:
-        active === null
+        activeProjection === null
           ? storedCompletedShotCount
-          : Math.max(storedCompletedShotCount, active.completedShotIds.size),
+          : Math.max(
+              storedCompletedShotCount,
+              activeProjection.completedShotCount,
+            ),
       totalShotCount: finalTimeline?.shots.length ?? 0,
       finalTimeline:
         finalTimeline === null
@@ -182,15 +209,7 @@ export class RenderCoordinator {
               seconds: warning.manualPaddingFrames / 30,
               blocking: false,
             },
-      problem:
-        terminalRecovery !== null
-          ? terminalRecovery.problem
-          : state.problem === null
-          ? null
-          : {
-              code: state.problem.code,
-              retryable: state.problem.retryable,
-            },
+      problem,
     };
   }
 

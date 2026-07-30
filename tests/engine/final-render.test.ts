@@ -127,6 +127,102 @@ test("render start returns while work continues and the current run can be inspe
   expect(new Set(store.renderConfigurationHashes)).toHaveProperty("size", 1);
 });
 
+test("render inspection stays valid when the active run finishes during an async authority read", async () => {
+  const store = new RenderStoreFixture();
+  const adapter = new BlockingRenderAdapter();
+  const engine = createProductionEngine({
+    projectStore: store as unknown as ProjectStore,
+    renderAdapter: adapter,
+  });
+
+  await engine.execute({
+    type: "episode.render.start",
+    commandId: "render_inspection_race_001",
+    input: {
+      episodeId: store.episodeId,
+      target: "final",
+      expectedProjectRevision: store.projectRevision,
+      expectedTimelineRevision: 7,
+      expectedCandidateManifestRevision: 11,
+      expectedSelectionManifestRevision: 13,
+    },
+  });
+  await adapter.started;
+
+  const gate = store.blockNextRenderInspection();
+  const inspecting = engine.inspect({
+    type: "episode.render",
+    input: { episodeId: store.episodeId },
+  });
+  await gate.started;
+  await engine.execute({
+    type: "episode.render.cancel",
+    commandId: "cancel_inspection_race_001",
+    input: {
+      episodeId: store.episodeId,
+      runId: "render_inspection_race_001",
+    },
+  });
+  gate.release();
+
+  const snapshot = await inspecting;
+  expect(() =>
+    assertValidEpisodeRenderSnapshot(snapshot, store.episodeId),
+  ).not.toThrow();
+  expect(snapshot).toMatchObject({
+    runId: "render_inspection_race_001",
+    status: "running",
+    activeTarget: "final",
+  });
+});
+
+test("an active render keeps its staged Final Timeline when persisted inspection is transiently unavailable", async () => {
+  const store = new RenderStoreFixture();
+  const adapter = new BlockingRenderAdapter();
+  const engine = createProductionEngine({
+    projectStore: store as unknown as ProjectStore,
+    renderAdapter: adapter,
+  });
+
+  await engine.execute({
+    type: "episode.render.start",
+    commandId: "render_active_timeline_001",
+    input: {
+      episodeId: store.episodeId,
+      target: "final",
+      expectedProjectRevision: store.projectRevision,
+      expectedTimelineRevision: 7,
+      expectedCandidateManifestRevision: 11,
+      expectedSelectionManifestRevision: 13,
+    },
+  });
+  await adapter.started;
+  store.omitFinalTimelineFromNextRenderInspection();
+
+  const snapshot = await engine.inspect({
+    type: "episode.render",
+    input: { episodeId: store.episodeId },
+  });
+  expect(() =>
+    assertValidEpisodeRenderSnapshot(snapshot, store.episodeId),
+  ).not.toThrow();
+  expect(snapshot).toMatchObject({
+    runId: "render_active_timeline_001",
+    status: "running",
+    totalShotCount: 1,
+    finalTimeline: { revision: 3, shotCount: 1 },
+  });
+
+  await engine.execute({
+    type: "episode.render.cancel",
+    commandId: "cancel_active_timeline_001",
+    input: {
+      episodeId: store.episodeId,
+      runId: "render_active_timeline_001",
+    },
+  });
+});
+
 test("render preparation is observable and cancellable while media staging is blocked", async () => {
   const store = new RenderStoreFixture();
   const staging = store.blockNextStaging();
@@ -716,10 +812,19 @@ class RenderStoreFixture {
   private retryTarget: "preview" | "final" | null = null;
   private problem: { code: string; retryable: boolean } | null = null;
   private completedShotCount = 0;
+  private omitFinalTimelineOnce = false;
   private stagedBlock:
     | {
         readonly started: Promise<void>;
         readonly markStarted: () => void;
+    }
+    | null = null;
+  private renderInspectionBlock:
+    | {
+        readonly started: Promise<void>;
+        readonly markStarted: () => void;
+        readonly released: Promise<void>;
+        readonly release: () => void;
       }
     | null = null;
   private preview: null | {
@@ -895,7 +1000,15 @@ class RenderStoreFixture {
   }
 
   async inspectEpisodeRender() {
-    return {
+    const finalTimeline = this.omitFinalTimelineOnce
+      ? null
+      : {
+          document: this.finalTimeline,
+          relativePath: "private-final-timeline.json",
+          sha256: "a".repeat(64),
+        };
+    this.omitFinalTimelineOnce = false;
+    const snapshot = {
       projectRevision: this.projectRevision,
       timelineRevision: 7,
       episodeId: this.episodeId,
@@ -903,11 +1016,7 @@ class RenderStoreFixture {
       activeTarget: this.activeTarget,
       retryTarget: this.retryTarget,
       completedShotCount: this.completedShotCount,
-      finalTimeline: {
-        document: this.finalTimeline,
-        relativePath: "private-final-timeline.json",
-        sha256: "a".repeat(64),
-      },
+      finalTimeline,
       preview: this.preview,
       final: null,
       problem: this.problem,
@@ -917,6 +1026,13 @@ class RenderStoreFixture {
         blocking: false as const,
       },
     };
+    const block = this.renderInspectionBlock;
+    if (block !== null) {
+      this.renderInspectionBlock = null;
+      block.markStarted();
+      await block.released;
+    }
+    return snapshot;
   }
 
   async readEpisodeTimelineBundle() {
@@ -966,6 +1082,26 @@ class RenderStoreFixture {
     });
     this.stagedBlock = { started, markStarted };
     return { started };
+  }
+
+  blockNextRenderInspection(): {
+    readonly started: Promise<void>;
+    readonly release: () => void;
+  } {
+    let markStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.renderInspectionBlock = { started, markStarted, released, release };
+    return { started, release };
+  }
+
+  omitFinalTimelineFromNextRenderInspection(): void {
+    this.omitFinalTimelineOnce = true;
   }
 
   get storedStatus(): string {
