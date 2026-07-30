@@ -1,0 +1,50 @@
+import { describe, expect, test } from "vitest";
+
+import { createForgeConfig } from "../../forge.config";
+
+describe("macOS package policy", () => {
+  test("keeps system-facing permission copy in Simplified Chinese and disables arbitrary transport loads", () => {
+    const config = createForgeConfig();
+
+    expect(config.packagerConfig.extendInfo).toEqual({
+      NSAppTransportSecurity: {
+        NSAllowsArbitraryLoads: false,
+      },
+      NSAudioCaptureUsageDescription: "仅在你主动开始音频采集时访问音频输入。",
+      NSBluetoothAlwaysUsageDescription: "仅在你主动连接蓝牙设备时使用蓝牙。",
+      NSBluetoothPeripheralUsageDescription:
+        "仅在你主动连接蓝牙设备时使用蓝牙。",
+      NSCameraUsageDescription: "仅在你主动使用拍摄功能时访问相机。",
+      NSMicrophoneUsageDescription: "仅在你主动开始录音时访问麦克风。",
+    });
+  });
+
+  test("packages only the native node-pty prebuild for the target architecture", () => {
+    const ignore = createForgeConfig().packagerConfig.ignore;
+
+    expect(
+      ignore("/node_modules/node-pty/prebuilds/darwin-arm64"),
+    ).toBe(false);
+    expect(
+      ignore("/node_modules/node-pty/prebuilds/darwin-arm64/pty.node"),
+    ).toBe(false);
+    expect(
+      ignore("/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"),
+    ).toBe(false);
+    expect(
+      ignore("/node_modules/node-pty/prebuilds/darwin-x64/pty.node"),
+    ).toBe(true);
+    expect(
+      ignore("/node_modules/node-pty/prebuilds/win32-arm64/pty.node"),
+    ).toBe(true);
+    expect(
+      ignore("/node_modules/node-pty/prebuilds/win32-x64/pty.node"),
+    ).toBe(true);
+    expect(
+      ignore(
+        "/node_modules/node-pty/prebuilds/win32-x64/conpty_console_list.node",
+      ),
+    ).toBe(true);
+    expect(ignore("/node_modules/node-pty/package.json")).toBe(false);
+  });
+});

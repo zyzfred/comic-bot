@@ -14,6 +14,30 @@ const releaseComposition: ForgeCompositionOptions = {
   productionUtilityEntry: "src/production-utility.ts",
 };
 
+const nodePtyPrebuildsRoot = "/node_modules/node-pty/prebuilds";
+const nodePtyDarwinArm64Root = `${nodePtyPrebuildsRoot}/darwin-arm64`;
+
+function shouldIgnorePackagedPath(path: string): boolean {
+  if (
+    path.startsWith(`${nodePtyPrebuildsRoot}/`) &&
+    path !== nodePtyDarwinArm64Root &&
+    !path.startsWith(`${nodePtyDarwinArm64Root}/`)
+  ) {
+    return true;
+  }
+
+  return (
+    path.length > 0 &&
+    !(
+      path.startsWith("/.vite") ||
+      path === "/package.json" ||
+      path === "/node_modules" ||
+      path.startsWith("/node_modules/node-pty") ||
+      path.startsWith("/node_modules/playwright-core")
+    )
+  );
+}
+
 export function createForgeConfig(
   composition: ForgeCompositionOptions = releaseComposition,
 ) {
@@ -26,18 +50,23 @@ export function createForgeConfig(
     },
     packagerConfig: {
       extraResource: [".native-build/static-comic-safe-delivery-fs"],
+      extendInfo: {
+        NSAppTransportSecurity: {
+          NSAllowsArbitraryLoads: false,
+        },
+        NSAudioCaptureUsageDescription:
+          "仅在你主动开始音频采集时访问音频输入。",
+        NSBluetoothAlwaysUsageDescription:
+          "仅在你主动连接蓝牙设备时使用蓝牙。",
+        NSBluetoothPeripheralUsageDescription:
+          "仅在你主动连接蓝牙设备时使用蓝牙。",
+        NSCameraUsageDescription: "仅在你主动使用拍摄功能时访问相机。",
+        NSMicrophoneUsageDescription: "仅在你主动开始录音时访问麦克风。",
+      },
       asar: {
         unpack: "**/node_modules/node-pty/prebuilds/**/*",
       },
-      ignore: (path: string) =>
-        path.length > 0 &&
-        !(
-          path.startsWith("/.vite") ||
-          path === "/package.json" ||
-          path === "/node_modules" ||
-          path.startsWith("/node_modules/node-pty") ||
-          path.startsWith("/node_modules/playwright-core")
-        ),
+      ignore: shouldIgnorePackagedPath,
       name: composition.appName,
       executableName: composition.appName,
       appBundleId: composition.appBundleId,
