@@ -14,11 +14,13 @@ Finish Ticket 13 and verify the complete packaged macOS product described by `.s
 
 ## Current checkpoint
 
-- Tickets 01–12 and 13A–13H are complete. They deliver the production path from portable Project creation through Project format v2, provider settings, Script Analysis, locked Narration Master, Timeline/SRT, Character Designs, BGM, Storyboard, dedicated-Chrome JiMeng generation, Candidate Gallery, 2K/30-fps render, restart recovery, and Delivery Bundle, including every release defect found during final acceptance.
+- Tickets 01–12 and 13A–13M are complete. They deliver the production path from portable Project creation through Project format v2, provider settings, Script Analysis, locked Narration Master, Timeline/SRT, Character Designs, BGM, Storyboard, dedicated-Chrome JiMeng generation, Candidate Gallery, 2K/30-fps render, restart recovery, and Delivery Bundle, including every release defect found during final acceptance.
 - Ticket 13 is the only legal delivery frontier. Packaged full-DAG acceptance, automated release gates, the unsigned macOS ZIP, redacted automated evidence, and final local handoff are complete. Its remaining work is only the explicitly authorized real-provider journey and the resulting artifact hashes.
-- The final Release source is `b8e8c0b`; the acceptance record is committed at `b3b7334`. The source suite passes 1,837 tests with one skipped, and the final ZIP SHA-256 is `fc4d1fd1cece6748b769cc55e4746e4e7d055e1390353f9fc466f673bb3278d2`. The last complete visible Electron E2E passed 21/21 at `e001d7c`; after the user required the focus-stealing window cycle to stop, `b8e8c0b` was verified only with headless tests, static review, ZIP integrity, and background packaging.
+- The most recently archived Release source is `b8e8c0b`; the acceptance record is committed at `b3b7334`. Its final ZIP SHA-256 is `fc4d1fd1cece6748b769cc55e4746e4e7d055e1390353f9fc466f673bb3278d2`. The last complete visible Electron E2E passed 21/21 at `e001d7c`; after the user required the focus-stealing window cycle to stop, later changes are verified only with headless tests, static review, ZIP integrity, and background packaging.
 - On 2026-07-30, the user completed real JiMeng login in the app-owned Chrome Profile and an independent production-adapter restart reused that dedicated session at `ready` without submitting generation. The user also configured MiniMax inside the release app and imported the supplied Source Script into a real Project. After explicit cost approval, the only Codex Script Analysis attempt reached the Profile's 600-second timeout and failed without retry; MiniMax was not started. Ticket 13 remains open for successful real Script Analysis and MiniMax narration, expired-session recovery, one explicitly authorized JiMeng generation, and real artifact hashes documented in `docs/FINAL_ACCEPTANCE.md`.
 - JiMeng authentication is mandatory in the real user flow. Open or focus the application-owned Chrome Profile, require manual login, persist that dedicated session locally, and never transfer cookies from the Codex in-app browser or another browser profile.
+- Version-one production Agent roles accept only a canonical Codex Installation that the application has just probe-qualified and granted `production_batch_v1`. Kimi and custom CLIs remain available in the interactive Agent console; a portable Project cannot grant production eligibility.
+- The 13L production-admission source is committed at `5f20ba6`. Its headless suite, with the JiMeng browser adapter deliberately excluded, passes 1,897 tests with one skipped; type, copy, Schema, secret, and diff gates are green.
 - Do not launch Electron, browser automation, visible Chrome, or a real provider operation without fresh explicit user approval. Headless tests, read-only audits, integrity checks, and background packaging remain allowed.
 
 ## Required first command sequence
@@ -36,7 +38,7 @@ invoke the TDD skill
 - macOS app launches from source and from an unsigned local package.
 - Product-facing UI copy is Simplified Chinese in the approved Apple-like style.
 - API keys are configurable and absent from Projects, logs, tickets, and commits.
-- Codex CLI and Kimi CLI can be discovered; a stage can bind Agent + model + Skills.
+- Codex CLI and Kimi CLI can be discovered and used interactively; a production stage can bind Agent + model + Skills only through an application-qualified Codex Installation.
 - MiniMax produces and locks narration.
 - Dedicated Chrome produces or reaches a clearly actionable human-verification state in JiMeng.
 - Candidate images are retained and candidate one is selected by default.
@@ -50,4 +52,4 @@ invoke the TDD skill
 - Do not add a database.
 - Do not add AI candidate ranking, supporting-character reference systems, multi-voice acting, or automatic script expansion.
 - Do not make Codex app-server an architectural dependency.
-- Do not rebuild Tickets 01–12 or 13A–13H unless a regression test proves a released behavior is broken.
+- Do not rebuild Tickets 01–12 or 13A–13M unless a regression test proves a released behavior is broken.

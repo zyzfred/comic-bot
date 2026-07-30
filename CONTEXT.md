@@ -60,6 +60,10 @@ _Avoid_: Character Design for non-protagonist entities
 A reusable choice of CLI Agent, model, Skills, prompt behavior, and structured result contract.
 _Avoid_: Provider configuration when the whole role binding is meant
 
+**Production Agent Admission**:
+Application-local authority for one exact CLI Installation to execute a production batch role; version one requires the app-issued `production_batch_v1` capability on a freshly probe-qualified canonical Codex Installation.
+_Avoid_: Inferring production authority from an imported Agent Profile, provider kind, discovery, or interactive availability
+
 **Candidate Image**:
 One successfully downloaded JiMeng result for a Storyboard Shot.
 _Avoid_: Selected Image until the candidate is selected

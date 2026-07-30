@@ -372,10 +372,28 @@ Sections:
 
 Secret rows show only `未配置`, `已配置`, `替换`, and `移除`.
 
+#### Agent production roles
+
+- The five production-role forms use one shared production-admission result. Their CLI selector contains only installations whose current app-local record carries the app-issued `production_batch_v1` capability; being discovered, executable, or interactive is insufficient.
+- In version one, every selectable production installation is a canonical Codex installation that has just passed the application's isolation and sandbox probe. The UI filters by the admission result rather than independently inferring safety from a provider name.
+- Kimi and custom CLIs never appear as production choices. Keep them available in the Agent console, and explain the boundary below the selector: `生产任务只显示这台 Mac 上已通过检查的安装。Kimi 与自定义 CLI 仍可在 Agent 控制台使用。`
+- The custom-CLI action is console-scoped: `为控制台添加自定义 CLI…`. Completing it neither selects that CLI for a production role nor grants production access.
+- A portable imported Profile remains valid and unchanged when its bound installation is missing or no longer admitted. Keep the Profile selected, show `当前命令行程序不可用于生产`, and require the user to choose a currently admitted installation before saving a changed production binding. Never replace the binding silently.
+- If a production action reaches that unavailable binding, map stable problem code `agent.cli_production_unavailable` to the following finished UI. Do not show retry, console-launch, or automatic replacement actions:
+
+```text
+Title: 无法用于生产任务
+Body: 当前命令行程序不可用于生产任务。请选择已通过生产检查的 Codex；Kimi 与自定义 CLI 仍可用于 Agent 控制台。
+Only action: 打开 Agent 设置
+```
+
 ### Agent console
 
 - Header: `Agent 控制台`.
-- Shows profile, CLI, model, Skills, elapsed time, and token usage when reported.
+- Its CLI selector lists every currently available interactive Codex, Kimi, and custom installation independently of production-role eligibility.
+- Label an installation carrying the current production grant `可用于生产`; label every other interactive installation `仅限 Agent 控制台`.
+- Selecting a console-only installation starts only that interactive session. It does not modify the selected production Profile, grant `production_batch_v1`, or make the installation appear in a production-role selector.
+- Shows profile, selected CLI, model, Skills, elapsed time, and token usage when reported. Profile Skills and production permissions are descriptive in a console-only session and are not silently injected into the alternate CLI.
 - Raw output area may contain any language.
 - Input placeholder: `向 Agent 继续说明…`.
 - Controls: `发送`, `停止`, `重新运行`, `收起`.

@@ -18,7 +18,7 @@ The implementation optimizes for four things, in order:
 - A sandboxed Renderer with `contextIsolation` and a narrow preload bridge.
 - An Electron utility process for the Production Engine so domain work cannot freeze the window.
 - A `LocalBatchAgentRunner` in Electron Main, where local executable discovery and child-process authority remain outside the Utility sandbox; the Utility reaches it through a bounded reverse-RPC Adapter.
-- Node child processes for authorized CLI surfaces and FFmpeg-compatible tools. Codex is the current product batch implementation; Codex and Kimi may also run as user-controlled interactive PTY sessions, while Kimi batch remains disabled.
+- Node child processes for authorized CLI surfaces and FFmpeg-compatible tools. Version-one production batch execution admits only an application-local CLI Installation carrying the app-issued `production_batch_v1` capability; Main currently issues it only to a canonical Codex Installation after a fresh real permission probe. Codex, Kimi, and custom CLIs may also run as user-controlled interactive PTY sessions, while Kimi and custom CLIs remain console-only.
 - Playwright connected to a dedicated external Google Chrome profile.
 - JSON Schema as the runtime contract and TypeScript types generated or checked from the same contracts.
 - Vitest for domain and integration behavior, Playwright for packaged Electron journeys, and deterministic media fixtures for render tests.
@@ -115,6 +115,8 @@ Project and DAG versions are independent contracts. `project.json` writes only `
 
 D20 implements this boundary for Script Analysis with two concrete halves. `RemoteBatchAgentRunner` lives beside the Production Engine in the Utility Process and sends typed resolve, run, and exact-run cancellation requests to Electron Main. Main owns `LocalBatchAgentRunner`, local executable discovery, stage creation, CLI child processes, and local timeout/cancellation control. A user stop targets only the reverse-RPC request mapped to the expected `runId`; the request remains pending so its original execution path records the terminal audit, DAG state, and event. Closing the Utility boundary instead drops the transport request and performs lifecycle cleanup. Before execution Main derives a runtime-only plan from the portable Agent Profile, application-local CLI Installation, verified Project Skill hashes, output Schema, and stage inputs. The runner stages only `TASK.json`, `OUTPUT_SCHEMA.json`, and authorized Skill copies; executable paths, resolved Skill paths, environment mappings, and secret values never enter the Project package. Every staged Skill is canonically rehashed against its ID binding, and the staged Schema is checked against the execution Profile hash before provider launch. The resolved executable identity, capabilities, Profile, Schema, Skills, model policy, and provider-default session nonce contribute to the execution fingerprint. The complete runtime plan is resolved and compared again after staging, and the second resolved plan is the one launched.
 
+Production admission is a provider-neutral application-local check at this seam: the exact resolved Installation must carry `production_batch_v1`. Main may issue that capability only from its own fresh discovery evidence; a Project, imported Agent Profile, user-edited registry record, Kimi Installation, or custom Installation cannot request or assert it. An imported Profile remains a valid portable document when its referenced local Installation is missing or console-only; production resolution fails with `agent.cli_production_unavailable` until the user selects an admitted Installation.
+
 Script Analysis continuation is file-backed rather than process-backed. Reopen evaluates the terminal lineage head against the current Source/Profile/Schema/runtime fingerprint and validates the content-addressed output before offering an action. A complete unpublished result can be explicitly resumed with zero provider calls, zero new Agent Runs, and no attempt increment. A failed, interrupted, cancelled, missing, or invalid result can only be explicitly retried, creating one linked successor run. Reopen itself never invokes a provider; an already published success only repairs the DAG.
 
 ### Interactive Agent Console
@@ -122,7 +124,7 @@ Script Analysis continuation is file-backed rather than process-backed. Reopen e
 **Interface:** open, resize, write to, and stop a PTY session for a validated application-local CLI Installation.
 **Hides:** PTY lifecycle, terminal arguments, session identifiers, cancellation, and output redaction.
 
-D10 implements this console separately from batch Profile execution. A selected Profile may help choose an Installation or model, but the console does not create an isolated stage, inject Profile Skills or an output schema, execute the Profile prompt, or release Profile-declared Secret Slots.
+D10 implements this console separately from batch Profile execution. A selected Profile may help choose an Installation or model, and the user may explicitly select an interactive Codex, Kimi, or custom Installation independently of production admission. The console does not create an isolated stage, inject Profile Skills or an output schema, execute the Profile prompt, or release Profile-declared Secret Slots.
 
 ### Narration Pipeline
 
@@ -234,6 +236,8 @@ The target scheduler enforces dependency edges and resource classes, not ad-hoc 
 
 D20 executes the Script Editor Profile through the runtime-only batch boundary. The Utility publishes bounded preparation, cache-check, Agent, validation, and saving `ProductionEvent` phases; Utility transport, Main IPC, preload, and Renderer form a real ordered event bridge. The current `runSourceAnalysis` request still awaits the terminal snapshot, so the event bridge provides progress while that request is pending rather than changing the command into a fire-and-forget operation. Raw provider JSONL never crosses into product copy.
 
+The shared production-admission interface checks only the application-local `production_batch_v1` capability on the exact resolved CLI Installation. Provider-specific facts belong to capability issuance, not to the Production Engine or portable Profile: in version one, Main grants the capability only to the canonical Codex Installation after a fresh bounded probe proves both an in-stage write and an unreadable outside sentinel. Kimi and custom Installations are never granted it, and hand-authored capability claims are rejected. This keeps imported Profiles schema-valid and portable while making production execution fail closed with `agent.cli_production_unavailable` when the local binding is absent or console-only.
+
 Codex batch roles use its stable non-interactive surface:
 
 ```text
@@ -255,7 +259,7 @@ codex exec --ephemeral --json --strict-config \
 
 Codex documents these behaviors in its [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) and [CLI command reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli).
 
-The Kimi Adapter implements and tests the same structured-result, local process-cancellation, output-limit, and Skill-staging contract. That test conformance is not product execution authority: the runtime resolver rejects Kimi batch Profiles. Product batch execution remains disabled until Kimi can run inside a stage-only operating-system sandbox with an isolated home and no global MCP authority. Interactive Kimi use remains a separate user-controlled PTY surface.
+The Kimi Adapter implements and tests the same structured-result, local process-cancellation, output-limit, and Skill-staging contract. That test conformance is not product execution authority: Kimi and custom Installations are console-only in version one. Extending production admission to either requires an isolated provider HOME; isolation from global MCP configuration, rules, and Skills; an operating-system-enforced stage-only sandbox with a real outside-sentinel probe; an explicit network and credential policy; and an application-owned batch protocol for custom CLIs. Interactive use remains a separate user-controlled PTY surface.
 
 ### Script Analysis validation
 
@@ -271,7 +275,7 @@ The deterministic parser owns structural headings, canonical sections, and canon
 - Persist only redacted transcript events and the CLI session identifier when available.
 - Cancellation first sends the provider's graceful interrupt, then kills the process tree after a timeout.
 
-This interactive surface is not a batch Agent Profile run. It never creates the isolated batch stage, injects Profile Skills or structured-output Schemas, runs the Profile prompt, or converts `secretSlotIds` into environment variables; those responsibilities belong only to the validated batch boundary.
+This interactive surface is not a batch Agent Profile run and does not require `production_batch_v1`. It may select a validated interactive Codex, Kimi, or custom Installation. It never creates the isolated batch stage, injects Profile Skills or structured-output Schemas, runs the Profile prompt, or converts `secretSlotIds` into environment variables; those responsibilities belong only to the validated batch boundary.
 
 ### Skill discovery
 
@@ -441,6 +445,7 @@ Bundle creation and publication are rooted in already-opened Project and `delive
 
 - Secrets live outside Project packages in an encrypted application settings file protected through Electron `safeStorage` on macOS.
 - Project documents may store only Secret Slot IDs as credential requirements. Configured/unconfigured status is an application-local projection, not Project authority.
+- Production admission is also application-local authority. `production_batch_v1` is issued from fresh Main-owned probe evidence and never appears as a Project request, Profile field, or user-granted capability.
 - A configured Secret Slot does not authorize release. There is no Credential Grant implementation in D20, so the runtime resolver rejects every batch Profile with a non-empty `secretSlotIds` list before stage creation or process launch. A future grant flow must match the Profile to an application-local CLI Installation and explicit Credential Grant before adding an approved value to one child-process environment.
 - D10 has no Credential Grant store and therefore does not release Profile-declared secrets to the interactive console. Saved CLI authentication remains owned by the CLI itself.
 - Logs pass through redaction before persistence or UI display.
@@ -469,7 +474,7 @@ Most behavior is tested through `ProductionEngine.execute`, `inspect`, and `even
 
 ### Adapter contract tests
 
-- Batch Agent Runner: reverse RPC, complete execution-plan comparison, isolated-stage inputs, Codex split-filesystem sentinel probing, Skill hashes, JSONL, schema result, exact-run user cancellation, Utility-boundary lifecycle cancellation, Secret Slot fail-closed behavior, and redaction. Kimi is exercised only as an Adapter contract implementation.
+- Batch Agent Runner: reverse RPC, shared `production_batch_v1` admission, rejection of Project/user/self-asserted authority, complete execution-plan comparison, isolated-stage inputs, Codex split-filesystem sentinel probing, Skill hashes, JSONL, schema result, exact-run user cancellation, Utility-boundary lifecycle cancellation, Secret Slot fail-closed behavior, and redaction. Kimi is exercised only as an Adapter contract implementation.
 - Interactive Agent Console: validated Installation selection, PTY input/output, resize, cancellation, and redaction; no batch workspace, Skill injection, or Profile secret release.
 - MiniMax: request mapping and status polling against a deterministic HTTP fixture; real API smoke test opt-in.
 - Chrome/JiMeng: Playwright against a local fixture; real account smoke test manual.
@@ -481,4 +486,4 @@ A Playwright Electron test creates a Project, configures fixture providers, impo
 
 ## 19. Packaging boundary
 
-The first prototype is runnable from source and can be packaged as an unsigned local macOS application. The package build compiles and embeds the macOS Delivery file-system helper as a non-ASAR resource; startup and P160 fail closed if that executable is absent or not executable. Signing, notarization, auto-update, and App Store constraints are intentionally deferred. Runtime discovery preflights Chrome, Codex, Kimi, FFmpeg, and required API configuration before starting a production run.
+The first prototype is runnable from source and can be packaged as an unsigned local macOS application. The package build compiles and embeds the macOS Delivery file-system helper as a non-ASAR resource; startup and P160 fail closed if that executable is absent or not executable. Signing, notarization, auto-update, and App Store constraints are intentionally deferred. Runtime discovery distinguishes interactive availability from production admission: an Agent console may preflight Codex, Kimi, or a custom CLI, while an Agent-backed production target requires its exact Installation to carry app-issued `production_batch_v1`. Other targets preflight only their own Chrome, FFmpeg, or API requirements.

@@ -14,7 +14,7 @@ The desired product is a simple, Codex-like macOS workspace that makes this prod
 
 Build a local-first macOS desktop application that turns each imported text file into one or more independent Episodes through a resumable production DAG:
 
-1. A configurable CLI Agent extracts narratable text, story beats, protagonist states, and candidate episode boundaries with a selected model and Skills.
+1. An app-admitted production CLI Agent extracts narratable text, story beats, protagonist states, and candidate episode boundaries with a selected model and Skills.
 2. MiniMax produces a single-narrator Narration Master with a selectable fantasy male or female voice, configurable punctuation pauses, a default rate near 320 Chinese characters per minute, and a 300-character-per-minute duration fallback.
 3. The actual locked narration determines Episode boundaries and all downstream timing. Episodes target complete story breaks after five minutes and never merge Source Scripts.
 4. The application derives a frame-accurate Timeline and SRT, analyzes locally supplied BGM, and prepares a narration-led rough audio cut.
@@ -24,6 +24,8 @@ Build a local-first macOS desktop application that turns each imported text file
 8. The application renders the selected images with slow push, pull, horizontal pan, or vertical pan, mixes narration and BGM, burns subtitles, and exports an MP4 plus a complete Delivery Bundle.
 
 The interface uses a quiet Codex-inspired macOS visual language: a project sidebar, a clearly visible production-stage rail, a focused central workspace, a contextual inspector, and an expandable Agent console.
+
+CLI discovery and interactive console access are intentionally broader than production access. Version one may discover canonical Codex and Kimi installations plus user-added custom CLIs for interactive console sessions. A discovered or runnable CLI is not thereby eligible for a production role. Only a canonical Codex installation that has passed the application's fresh isolation and sandbox probe may receive the app-issued `production_batch_v1` capability required by production batch runs. Kimi and custom CLIs remain available in the Agent console but cannot run the production DAG in version one.
 
 ## User Stories
 
@@ -36,8 +38,8 @@ The interface uses a quiet Codex-inspired macOS visual language: a project sideb
 7. As a creator, I want section headings excluded from narration while their content remains included, so that structural labels are not spoken aloud.
 8. As a creator, I want an Agent to identify hooks, body content, ending hooks, dialogue, and story beats, so that manual cleanup is reduced.
 9. As a creator, I want to inspect and edit extracted narration text, so that model mistakes are correctable.
-10. As a creator, I want the application to discover Codex CLI, Kimi CLI, and custom CLI Agents, so that I can choose the service that fits the task.
-11. As a creator, I want to configure an Agent, model, and Skills for each production role, so that quality and token cost are controllable.
+10. As a creator, I want the application to discover Codex CLI, Kimi CLI, and custom CLI Agents for interactive console sessions, so that I can use the local tools that fit exploratory work without implying production access.
+11. As a creator, I want to configure an eligible Agent, model, and Skills for each production role, so that quality and token cost are controllable without admitting an unverified CLI into the production DAG.
 12. As a creator, I want default Agent Profiles to work without composing prompts manually, so that the first production is simple.
 13. As a creator, I want to see streaming CLI output, so that I know what an Agent is doing.
 14. As a creator, I want to reply to an interactive CLI request from the application, so that I do not need a separate terminal.
@@ -104,6 +106,15 @@ The interface uses a quiet Codex-inspired macOS visual language: a project sideb
 75. As a creator, I want every product-facing label, setting, state, empty view, notification, warning, and recovery action written in Simplified Chinese, so that the application is coherent and immediately usable.
 76. As a creator, I want concise Apple-like copy with short verb-led actions and calm explanations, so that a complex workflow still feels simple.
 
+## Agent Production Admission Acceptance
+
+- CLI synchronization may discover canonical Codex, canonical Kimi, and user-added custom installations for interactive use. Discovery, executable availability, and interactive capability alone never grant production access.
+- Production admission is provider-neutral at its consumer seam: Main settings, the Renderer, and the batch runtime accept an installation only when the current app-local record carries the app-issued `production_batch_v1` capability.
+- Version one issues `production_batch_v1` only to a canonical Codex installation after a fresh application-owned probe verifies the required stage-write and outside-stage isolation properties. A registry edit, imported Project, Profile, custom-installation form, or CLI self-report cannot issue or preserve that grant independently.
+- Production-role selectors show only currently admitted installations. Kimi and custom CLIs remain selectable in the Agent console and are labeled `仅限 Agent 控制台`; an admitted installation is labeled `可用于生产` there.
+- Importing a portable Agent Profile whose bound installation is missing or no longer admitted does not invalidate or rewrite the Profile. Starting its production role fails deterministically with `agent.cli_production_unavailable`, does not retry automatically, and offers exactly one recovery action: `打开 Agent 设置`.
+- Adding or editing a custom CLI cannot self-assert `production_batch_v1`, even when the submitted capability list or an app-local registry file contains that value.
+
 ## Implementation Decisions
 
 - Build the first shippable prototype with Electron, React, and TypeScript. This is the shortest path to macOS packaging, a Codex-like interface, interactive CLI subprocesses, Playwright-controlled Chrome, and local media tooling. Native SwiftUI is not part of the first prototype.
@@ -112,7 +123,7 @@ The interface uses a quiet Codex-inspired macOS visual language: a project sideb
 - Persist each Project as a portable file package with versioned JSON documents, content hashes, append-only run events, atomic writes, and a single-writer lock. Do not use SQLite, Core Data, IndexedDB, or an application database.
 - Persist DAG node state with explicit dependencies, input hashes, output references, attempts, checkpoints, and invalidation. A changed input marks only transitive dependents stale.
 - Keep secrets in an application-level encrypted secret store backed by macOS protection. Pass a secret only to the process invocation that needs it.
-- Support two CLI execution modes behind one Agent Runner seam: structured batch runs and interactive PTY sessions. Codex batch runs use the stable non-interactive CLI with JSONL events and JSON Schema-constrained final output. Do not make the product depend on the experimental Codex app server.
+- Support two CLI execution modes behind one Agent Runner seam: structured production batch runs and interactive PTY sessions. Version-one batch runs use only a probe-qualified canonical Codex installation carrying the fresh app-issued `production_batch_v1` capability, through the stable non-interactive CLI with JSONL events and JSON Schema-constrained final output. Interactive sessions may use discovered Codex, Kimi, or custom CLIs and never inherit production admission merely by running successfully. Do not make the product depend on the experimental Codex app server.
 - Make long Script Analysis runs controllable by exact run identity. Stopping a run records cancellation without retrying it. `继续恢复` may only publish a complete, validated local result with zero provider calls; an interrupted, failed, or cancelled ephemeral run requires an explicit linked `重新运行`, and reopening a Project never launches a provider.
 - Discover available models dynamically where a CLI supports discovery. Default Agent Profiles may inherit the provider's recommended model so that the application does not freeze a deprecated identifier.
 - Bind each Agent Profile to a CLI, model selector, Skill list, prompt template, output schema, working directory, environment allowlist, timeout, and permission profile.
@@ -165,6 +176,7 @@ The interface uses a quiet Codex-inspired macOS visual language: a project sideb
 - Guaranteed unattended bypass of JiMeng login, CAPTCHA, verification, rate limits, or interface changes.
 - Simultaneously composing one Project for multiple Primary Aspect Ratios.
 - Final Cut Pro or Premiere editable timeline export in the first prototype.
+- Production batch execution through Kimi or a custom CLI. In version one these alternate runtimes are available only for interactive Agent-console sessions; supporting them in the production DAG requires a future isolation, credential, protocol, and structured-output decision.
 
 ## Further Notes
 

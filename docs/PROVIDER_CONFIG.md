@@ -2,13 +2,13 @@
 
 ## 1. Scope
 
-Provider configuration is global to the local application and can be overridden by Project references. Secret values never enter Projects. The Project stores only an Agent Profile ID, provider settings that are safe to share, and a secret slot ID.
+Provider configuration and runtime authority are local to the application. Projects may carry only safe provider settings and symbolic references; they cannot override executable identity, Credential Grants, probe evidence, or production admission. Secret values never enter Projects. The Project stores only an Agent Profile ID, provider settings that are safe to share, and a Secret Slot ID requirement.
 
 ## 2. Global settings
 
 Global non-secret settings include:
 
-- executable paths and detected versions;
+- executable paths, detected versions, and app-issued runtime capabilities;
 - provider base URLs or regions;
 - preferred models and voice IDs;
 - Skill discovery directories;
@@ -52,7 +52,9 @@ codex exec --ephemeral --json --strict-config \
   --output-schema <schema> -o <result> <prompt>
 ```
 
-`staticcomic_stage` is a named split-filesystem permission profile. Codex receives its minimal runtime reads, while the isolated stage is the sole workspace root and is read-only or writable according to the portable Profile. Sandbox-tool network access is disabled. Each discovery runs a bounded real probe that must both write inside the stage and fail to read a sibling sentinel outside it. Unless both conditions are proven, that installation is not registered as `可用`; ordinary capability or probe failures appear as `版本不支持`, while discovery setup failures use the existing unable-to-check problem flow. Product batch therefore fails closed.
+`staticcomic_stage` is a named split-filesystem permission profile. Codex receives its minimal runtime reads, while the isolated stage is the sole workspace root and is read-only or writable according to the portable Profile. Sandbox-tool network access is disabled. Each discovery runs a bounded real probe that must both write inside the stage and fail to read a sibling sentinel outside it. Only after both conditions are freshly proven may Main grant the canonical Codex Installation the application-local `production_batch_v1` capability; ordinary capability or probe failures appear as `版本不支持`, while discovery setup failures use the existing unable-to-check problem flow. Product batch therefore fails closed.
+
+`production_batch_v1` is application-issued authority, not portable configuration. A Project, imported Profile, hand-edited registry entry, Kimi Installation, or custom Installation cannot request or self-assert it. Production settings and runtime resolution use the same capability check; a missing or console-only binding fails with `agent.cli_production_unavailable` and leaves the Profile valid for remapping.
 
 The Production Engine does not spawn Codex from the Utility Process. Its `RemoteBatchAgentRunner` sends typed resolve and run reverse RPC to Main, where `LocalBatchAgentRunner` owns the isolated stage, child process, timeout, and local cancellation. D20 cancels a pending Main-owned run only when the Utility reverse-RPC boundary closes; it exposes no user-facing production cancel command.
 
@@ -74,9 +76,13 @@ Configuration:
 - machine-readable stream format;
 - timeout; `profile.retryLimit` remains declarative because D20 does not schedule automatic Kimi retries.
 
-The Kimi Adapter is exercised against the same structured-result, local process-cancellation, output-limit, and Skill-staging contract as Codex. This is contract coverage only: D20's product runtime resolver rejects every Kimi batch Profile. Product batch remains disabled until Kimi has a proven stage-only operating-system sandbox, an isolated home, and no global MCP authority. Interactive Kimi remains a user-controlled PTY session and does not execute the batch Profile.
+The Kimi Adapter is exercised against the same structured-result, local process-cancellation, output-limit, and Skill-staging contract as Codex. This is contract coverage only: Kimi receives no `production_batch_v1` capability and remains a user-controlled interactive PTY in version one. Product batch remains disabled until it has an isolated HOME; isolation from global MCP configuration, rules, and Skills; an operating-system-enforced stage-only sandbox with a real outside-sentinel probe; and an explicit network and credential policy.
 
 The CLI does not consume `KIMI_API_KEY` directly from the process environment. A future application-local Credential Grant may authorize an explicit, non-persistent `KIMI_MODEL_*` channel, but D20 releases neither channel; a portable Project declaration alone never releases a credential. Kimi's current official CLI supports model selection, custom Skill directories, session continuation, and stream-JSON output. See [Kimi environment variables](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html), [Kimi command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html), and [Kimi Skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html).
+
+### Custom CLI installations
+
+A custom CLI may be registered only for the interactive Agent console. Its accepted user-declared capabilities must exclude `production_batch_v1`; any production claim is rejected rather than stripped or trusted. Custom production batch support requires the same HOME, global MCP/rules/Skills, operating-system sandbox, outside-sentinel, network, and credential controls as a built-in provider, plus an application-owned batch protocol so executable-specific arguments and output behavior do not leak into the Production Engine interface.
 
 ## 6. Default runtime Agent Profiles
 
@@ -90,7 +96,7 @@ The application ships with editable defaults:
 | 即梦提示词 | Codex CLI | provider default | `staticcomic-jimeng-prompt` | Prompt Manifest |
 | 时间轴检查 | Codex CLI | provider default | `staticcomic-timeline-review` | Validation Report |
 
-The shipped defaults bind Codex. Users may change a Profile's Agent, model, Skills, permissions, or output Schema, but selecting Kimi does not grant product batch authority in D20; the run fails closed until the isolation requirements above are implemented.
+The shipped defaults bind Codex, but a Codex kind alone is not production authority: the exact local Installation must carry app-issued `production_batch_v1`. Users may choose another admitted Installation and change a Profile's model or Skills. Imported Profiles bound to Kimi or custom Installations remain valid, but those Installations are console-only in version one, so production fails closed until the Profile is remapped to an admitted Installation.
 
 Provider-default models are deliberate: current recommended model identifiers can change, while users can still pin a tested model when reproducibility matters.
 
@@ -158,4 +164,4 @@ Preflight reports one Chinese state per tool: `可用`, `未找到`, `版本不�
 
 ## 10. Preflight
 
-Before a production target starts, the engine checks only capabilities required by that target. For example, script analysis does not require Chrome or FFmpeg. Missing configuration emits one `interaction.required` event with a Chinese title, explanation, and action to open the correct settings section.
+Before a production target starts, the engine checks only capabilities required by that target. Agent-backed production requires `production_batch_v1` on the exact resolved Installation; interactive availability of Codex, Kimi, or a custom CLI is insufficient and is checked only when opening the Agent console. For example, Script Analysis does not require Kimi, Chrome, or FFmpeg. A missing or console-only Agent binding fails with `agent.cli_production_unavailable`; other missing configuration emits one `interaction.required` event with a Chinese title, explanation, and action to open the correct settings section.
