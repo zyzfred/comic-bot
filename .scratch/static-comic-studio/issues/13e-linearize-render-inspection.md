@@ -19,18 +19,23 @@ as `engine.response_invalid`.
 - [x] One Render inspection uses one coherent active lifecycle projection.
 - [x] A run that finishes during an async Project Store read cannot produce
       `status: running` with a null run ID or another Schema-invalid mixture.
+- [x] A run that starts during an async Project Store read cannot combine its
+      persisted `running` state with the preceding null active lifecycle.
 - [x] The strict Render snapshot validator remains unchanged.
-- [x] A deterministic gated engine test covers the active-to-terminal race.
+- [x] Deterministic gated engine tests cover both active-to-terminal and
+      terminal-to-active races without requiring one concurrency strategy.
 - [x] Focused, full, and packaged release gates pass.
 
 ## Verification
 
-- Red: the gated public Production Engine test returned a Schema-invalid
-  `running` snapshot after the active run finished during the authority read;
-  a second red test reproduced an active run without its staged Final Timeline.
+- Red: gated public Production Engine tests returned Schema-invalid snapshots
+  when an active run finished during the authority read, when a new run started
+  during that read, and when an active run temporarily lacked its persisted
+  Final Timeline. Mutation-checking the final reverse-race test without the
+  lifecycle revision guard reproduced `render.snapshot_invalid`.
 - Green: `pnpm exec vitest run tests/engine/final-render.test.ts
-  tests/engine/utility-production-render-bridge.test.ts` — 15/15 passed.
+  tests/engine/utility-production-batch-bridge.test.ts` — 48/48 passed.
 - `pnpm typecheck` — passed.
 - Packaged production DAG stress — 20/20 passed in 3.3 minutes.
-- `pnpm test` — 166 files passed, 1 skipped; 1,835 tests passed, 1 skipped.
+- `pnpm test` — 166 files passed, 1 skipped; 1,836 tests passed, 1 skipped.
 - `pnpm test:e2e` — 21/21 packaged Electron tests passed.

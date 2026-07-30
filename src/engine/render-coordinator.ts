@@ -45,6 +45,7 @@ interface TerminalRenderRecoveryProjection {
 
 export class RenderCoordinator {
   private active: ActiveRender | null = null;
+  private lifecycleRevision = 0;
   private readonly terminalRecoveries = new Map<
     string,
     TerminalRenderRecoveryProjection
@@ -94,6 +95,7 @@ export class RenderCoordinator {
       began: false,
     };
     this.active = active;
+    this.lifecycleRevision += 1;
     void this.prepareAndDrive(active, input, adapter);
   }
 
@@ -116,6 +118,21 @@ export class RenderCoordinator {
   }
 
   async inspect(episodeId: string): Promise<EpisodeRenderSnapshot> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const snapshot = await this.inspectAtLifecycleRevision(episodeId);
+      if (snapshot !== null) return snapshot;
+    }
+    throw new ProductionProblem(
+      "render.authority_changed",
+      "The video render changed while it was inspected.",
+      { retryable: true },
+    );
+  }
+
+  private async inspectAtLifecycleRevision(
+    episodeId: string,
+  ): Promise<EpisodeRenderSnapshot | null> {
+    const lifecycleRevision = this.lifecycleRevision;
     const active = this.active?.episodeId === episodeId ? this.active : null;
     const activeProjection =
       active === null
@@ -135,6 +152,7 @@ export class RenderCoordinator {
       episodeId,
     );
     const state = await this.projectStore.inspectEpisodeRender(episodeId);
+    if (lifecycleRevision !== this.lifecycleRevision) return null;
     if (
       state.projectRevision !== this.projectStore.inspect().revision ||
       state.timelineRevision !== timelineBundle.timeline.revision
@@ -454,7 +472,10 @@ export class RenderCoordinator {
     } catch {
       // A temporary-directory cleanup failure must not strand cancellation.
     } finally {
-      if (this.active === active) this.active = null;
+      if (this.active === active) {
+        this.active = null;
+        this.lifecycleRevision += 1;
+      }
       active.finish();
     }
   }
