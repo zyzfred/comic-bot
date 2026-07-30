@@ -24,8 +24,9 @@ disagree while the focused test stayed green.
       keeps only the `darwin-arm64` unpacked `node-pty` prebuild.
 - [x] The rebuilt ZIP passes archive integrity validation and receives fresh
       ZIP and `app.asar` hashes.
-- [x] Focused contracts, type checking, the desktop-safe full suite, schema,
-      copy, secret, and diff gates pass before handoff.
+- [x] Focused contracts, type checking, schema, copy, secret, and diff gates
+      pass; the historical pre-final-review desktop-safe full result is scoped
+      below and does not satisfy parent Ticket 13's `5cd4cfb` full gate.
 
 ## TDD evidence
 
@@ -36,14 +37,16 @@ disagree while the focused test stayed green.
 
 ## Verification
 
-- `app.asar`: 16,866,834 bytes, SHA-256
-  `f4f07d577ea218958c34ecf15ee2b5ff5d7c35c57df2deaa2d7c6b100c52f7ec`
-- ZIP: 123,848,135 bytes, SHA-256
-  `dcd86ba4e5fa2567219c387ed33f74290d654a1b66114984fd0d6184d5d70374`
+- `app.asar`: 16,866,777 bytes, SHA-256
+  `be7c8401edd7173ed9b1da3d31d6c10c03c99c21c4cdfd40cf7a49084fe8b38e`
+- ZIP: 123,849,411 bytes, SHA-256
+  `ff9b8b80bc2f5d2007c4ee856ffbaf17482b0bcb68d08f122475f7b460b15e1e`
 - `unzip -t` reports no errors.
 - Direct ASAR inspection finds no `node-pty/deps/winpty`,
   `node-pty/third_party/conpty`, non-arm64 Darwin prebuild, or Windows prebuild
   entry.
-- The desktop-safe suite passes 177 files with one skipped; 1,922 tests pass
-  with one skipped. Type, Schema, copy, secret, and diff gates pass.
+- At the pre-final-review `debbffc` source point, the desktop-safe suite passed
+  177 files with one skipped and 1,922 tests with one skipped. The final
+  `5cd4cfb` full-suite status is tracked separately by parent Ticket 13 and must
+  not be inferred from this historical ticket-level result.
 - No application, browser, or real provider workflow was launched.

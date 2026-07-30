@@ -98,7 +98,7 @@ CLI discovery and interactive console access are intentionally broader than prod
 67. As a creator, I want a visible warning for Manual Padding Gaps, so that an under-five-minute video is not published accidentally.
 68. As a creator, I want export warnings to be non-blocking, so that I can finish the missing time in another editor.
 69. As a creator, I want every production stage to show ready, running, waiting, failed, stale, and complete states, so that the workflow is understandable.
-70. As a creator, I want long jobs to survive application restarts, so that hours of generation are not lost.
+70. As a creator, I want long jobs to survive application restarts without silently repeating paid submissions, so that hours of generation and provider spend are not lost.
 71. As a creator, I want changes to invalidate only dependent outputs, so that unaffected work and token spending are preserved.
 72. As a creator, I want light and dark appearances using macOS conventions, so that the application feels native.
 73. As a creator, I want keyboard navigation and visible focus states, so that dense production work remains efficient.
@@ -115,6 +115,16 @@ CLI discovery and interactive console access are intentionally broader than prod
 - Importing a portable Agent Profile whose bound installation is missing or no longer admitted does not invalidate or rewrite the Profile. Starting its production role fails deterministically with `agent.cli_production_unavailable`, does not retry automatically, and offers exactly one recovery action: `打开 Agent 设置`.
 - Adding or editing a custom CLI cannot self-assert `production_batch_v1`, even when the submitted capability list or an app-local registry file contains that value.
 
+## Narration Submission Safety Acceptance
+
+- A narration request may have reached the speech provider even when the application did not receive or durably acknowledge its task identity. That boundary is an **Uncertain Narration Submission**, not a normal retryable failure.
+- An Uncertain Narration Submission persists as `failed` with `narration.submission_uncertain`, `retryable: false`, and the original `submitting` checkpoint and generation ID retained. Restart, Source replacement, Script Analysis changes, narration edits, and narration invalidation must preserve that evidence.
+- Ordinary generate and retry actions are unavailable while that state exists. Starting replacement work requires a separate user confirmation bound to the exact retained generation ID; an absent, malformed, wrong, or stale confirmation is rejected atomically before any provider request.
+- A failed narration node with no valid checkpoint is `narration.checkpoint_invalid`, remains non-retryable, and is preserved across the same invalidation paths. It cannot be converted into a new paid submission by editing upstream inputs.
+- If the provider task identity was durably stored but the local acknowledgement was lost, reopening inspects the persisted checkpoint and continues the known task instead of creating another one.
+- The recovery UI explains the duplicate-task and fee risk in provider-neutral language using `语音服务`. Provider names, endpoints, response formats, and task semantics remain inside the selected Narration Adapter and its configuration surfaces.
+- Automatic recovery from an uncertain submit boundary is forbidden until an Adapter can prove a reliable provider idempotency key or reconcile the exact provider task without creating a replacement.
+
 ## Implementation Decisions
 
 - Build the first shippable prototype with Electron, React, and TypeScript. This is the shortest path to macOS packaging, a Codex-like interface, interactive CLI subprocesses, Playwright-controlled Chrome, and local media tooling. Native SwiftUI is not part of the first prototype.
@@ -128,11 +138,13 @@ CLI discovery and interactive console access are intentionally broader than prod
 - Discover available models dynamically where a CLI supports discovery. Default Agent Profiles may inherit the provider's recommended model so that the application does not freeze a deprecated identifier.
 - Bind each Agent Profile to a CLI, model selector, Skill list, prompt template, output schema, working directory, environment allowlist, timeout, and permission profile.
 - Treat MiniMax as a Narration Adapter. Calibrate provider speed against measured Chinese characters per minute instead of assuming the provider's numeric speed scale maps directly.
+- Persist a `submitting` generation before a formal narration request can cross the Adapter boundary. If the request may have been accepted but its task identity is not durably known, retain that generation as non-retryable uncertainty. Only a distinct confirmation carrying the exact retained generation ID may atomically replace it; invalidation is never permission to resubmit. A durably stored task identity remains resumable even when the checkpoint-write acknowledgement is lost.
 - Generate narration before final Episode boundaries. Use Agent-proposed semantic candidates, align them against real audio, and select the first complete boundary at or after five minutes.
 - Treat the locked audio checksum and duration as the authority for downstream cache keys. Text changes after lock require explicit narration regeneration.
 - Analyze BGM locally and keep narration as the timing leader. Visual cuts may snap to a nearby beat within a bounded tolerance; speech is never time-stretched to a beat.
 - Use one editable Character Design per protagonist state and one Text Identity per recurring supporting entity. Do not require reference assets for supporting entities.
 - Control a separately opened, app-dedicated Chrome profile through Playwright. Human verification pauses the relevant node instead of failing the entire Project.
+- Treat readiness of that app-dedicated Chrome profile as a required Candidate-generation step in the real user journey. Login and security verification happen in the visible dedicated window, require an explicit user acknowledgement before resuming, and cannot be satisfied by an unrelated browser profile.
 - Encapsulate JiMeng selectors, page-state recognition, supported model values, ratio selection, uploads, and downloads in a versioned Browser Image Generator Adapter.
 - Retain every downloaded Candidate Image and select candidate one deterministically. Candidate evaluation by another model is excluded by default.
 - Render deterministic simulated motion, audio mix, subtitle burn-in, and delivery media locally through a Render Engine backed by FFmpeg-compatible tooling.
@@ -152,6 +164,7 @@ CLI discovery and interactive console access are intentionally broader than prod
 - Test secret isolation by asserting Delivery Bundles, logs, events, and Project files never contain configured test secrets.
 - Test Agent Runner adapters with contract fixtures for streaming events, structured output, cancellation, timeout, and interactive input.
 - Test narration duration policy with deterministic fake MiniMax audio metadata and separate opt-in contract tests against real credentials.
+- Test uncertain narration submission at the Production Engine, persistence, Desktop IPC, Renderer, and Adapter boundaries: no provider call occurs without the exact retained generation confirmation; invalidation preserves the safety state; a durably stored provider task resumes without resubmission.
 - Test Timeline compilation with exact frame assertions at 30 fps and round-trip SRT derivation.
 - Test candidate-one selection and user overrides without any vision-model mock.
 - Test Browser Image Generator behavior against a local JiMeng page fixture; keep real-site smoke tests opt-in because selectors and login are externally unstable.

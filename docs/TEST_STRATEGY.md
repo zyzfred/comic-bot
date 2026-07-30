@@ -58,6 +58,11 @@ pnpm package:mac
 
 Agents record the exact commands and outputs in the completed local ticket.
 
+This command contract describes available entry points, not their desktop-safety
+classification. In particular, plain `pnpm test` includes
+`tests/images/jimeng-browser-adapter.test.ts`, which launches browser automation
+against a local fixture. It must not be described or run as the no-browser suite.
+
 ## 6. Test layers
 
 ### Production Engine behavior
@@ -104,6 +109,12 @@ Create Project → configure fixture providers → import script → analyze →
 
 Real MiniMax, Codex, Kimi, and JiMeng tests are opt-in and never run in ordinary CI. They use local encrypted credentials and scrub outputs before reports. JiMeng requires visible Chrome and may stop for user verification; a human blocker is an expected state, not a flaky assertion.
 
+Real use always includes an explicit JiMeng authentication step in the
+application-owned visible Chrome Profile. A session from the Codex in-app browser,
+default Chrome, or another Profile cannot satisfy this step. Opening or focusing
+that Profile, acknowledging login, inspecting session expiry, and submitting a paid
+generation all require fresh user authorization during acceptance.
+
 ## 8. Copy audit
 
 The product-copy catalog is `zh-CN`. A static test finds user-facing literal strings outside the catalog. Allowed exceptions are provider names, model IDs, file names, paths, raw Agent console output, and technical details opened explicitly by the user.
@@ -131,3 +142,65 @@ Any sentinel occurrence fails the build.
 ## 10. Bug workflow
 
 Use `diagnosing-bugs` before hypothesizing. Build one deterministic, fast, red-capable reproduction command that asserts the user's exact symptom. Turn the minimized reproduction into a regression test before applying the fix, then run the original reproduction again.
+
+## 11. Local execution tiers
+
+### Tier 0 — no window and no browser automation
+
+These checks may run without taking over the desktop:
+
+```bash
+pnpm typecheck
+pnpm schema:check
+pnpm copy:check
+pnpm secret:scan
+pnpm package:mac
+pnpm make:mac
+git diff --check
+```
+
+Packaging is a background build only. It does not authorize launching the resulting
+application. A no-window command can still consume substantial CPU, I/O, or process
+time, so the complete suite is not an automatic Tier 0 first check. Schedule the
+following command once on a stable idle host, keep the run bounded, and report an
+incomplete result instead of retrying automatically or indefinitely when host
+scheduling is severely distorted:
+
+```bash
+pnpm test -- --exclude tests/images/jimeng-browser-adapter.test.ts --maxWorkers=1
+```
+
+This single-worker command is the final full-suite evidence when it completes;
+higher parallelism can be useful during development but is not the final stability
+gate on a busy shared host.
+
+### Tier 1 — headless browser automation, opt-in
+
+The JiMeng browser adapter contract uses a dedicated temporary Profile and local
+fixture, but it still launches Chrome automation:
+
+```bash
+pnpm test -- tests/images/jimeng-browser-adapter.test.ts --maxWorkers=1
+```
+
+Run it only after fresh user approval. Plain `pnpm test` also includes this layer and
+therefore is not a Tier 0 command.
+
+### Tier 2 — visible local application, opt-in
+
+These commands open Electron windows and can steal focus:
+
+```bash
+pnpm smoke:electron
+pnpm test:e2e
+```
+
+Run them only after fresh user approval. A historical packaged E2E result does not
+prove that a newer Release package has been launched.
+
+### Tier 3 — real browser session or provider, explicit authorization
+
+`pnpm smoke:jimeng:manual`, application-owned JiMeng login/expiry recovery, real
+Codex or MiniMax work, and any paid JiMeng generation are separate human acceptance
+operations. Each requires fresh authorization, local credential hygiene, and
+redacted evidence. No fixture result can replace these real-provider gates.

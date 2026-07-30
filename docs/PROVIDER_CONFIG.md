@@ -117,6 +117,8 @@ Shipped global-region defaults use `speech-2.8-hd`, male `Chinese (Mandarin)_Gen
 
 The Adapter uses synchronous T2A only for a bounded preview and calibration sample. Preview text is collected with a 200-code-point bounded iterator. Formal narration uploads pause-marked UTF-8 text, creates an asynchronous long-text task, polls no faster than the documented limit, and downloads the result immediately because the generated file is available for only nine hours. Pause markup uses a linear suffix index and source-range chunks, including for punctuation-heavy near-limit input. The full submit/poll/download/persist lifecycle shares one global `tts` slot. Completion means audio and normalized sentence timestamps have been copied into the Project and hashed, not merely that a provider task succeeded. See [MiniMax async guide](https://platform.minimax.io/docs/guides/speech-t2a-async) and [task status API](https://platform.minimax.io/docs/api-reference/speech-t2a-async-query).
 
+The Adapter treats task creation as a paid side-effect boundary. A lost or malformed task-creation response becomes non-retryable `narration.submission_uncertain`; the Production Engine applies the same classification when task creation returns but its task-ID checkpoint cannot be proven durable. In either case the Engine retains the original `submitting` generation and requires a separate confirmation carrying that exact generation ID before any replacement request. If the task-ID checkpoint did commit and only the acknowledgement was lost, the Engine rereads it and continues the existing task. Provider configuration does not weaken this rule, and automatic recovery is disabled until this Adapter has a reliable idempotency key or an exact task-reconciliation mechanism. Product-facing recovery copy uses `语音服务`; MiniMax response and task details remain inside this Adapter boundary.
+
 Characters per minute never passes through as MiniMax's numeric `speed`. The Main-owned calibrated Adapter first measures the selected model/voice at provider speed 1 with a punctuation-free Chinese sample, then maps the requested CPM against that observed baseline. Unknown, out-of-range, or unmeasurable calibrations fail closed.
 
 The retrieved bundle and total expanded entries are each capped at 64 MiB and streamed into a private, app-profile staging directory owned by the single running Electron instance. A dedicated decoder worker inflates ZIP entries, scans MP3 frames, and validates sentence timing away from Electron Main's event loop. Main sends Utility only a short-lived staging capability with path, byte length, SHA-256, media metadata, and normalized timings; Utility reopens the single-link regular file without following symlinks, verifies its exact bytes with cancellation still active, and releases the capability in `finally`. Late and abandoned descriptors are also released, with a ten-minute lease as the final backstop. Unknown archive layouts fail as `narration.artifact_invalid`; the Utility Process and Project never receive provider URLs, credentials, task tokens, or raw bundle metadata. Draft and locked-Master playback use a revocable, Range-aware `static-comic-media:` capability, so whole formal audio buffers never cross Main IPC or preload. Renderer deliberately does not decode formal tracks into full PCM; it shows sentence timing until a trusted worker can produce a fixed-size derived waveform envelope.
@@ -149,7 +151,10 @@ There is no JiMeng API key in version one. Authentication occurs in visible Chro
 When Candidate Image generation reaches `login_required`, the workspace presents
 `打开 Chrome`; after the user completes login, `我已登录` validates the expected
 page state and resumes the waiting stage. Version one has no separate Settings-level
-`检查登录` action.
+`检查登录` action. This app-dedicated browser authentication is a required real-user
+step: a login in another Chrome profile does not satisfy it, and the application
+never automates past login or security verification without the matching explicit
+user acknowledgement.
 
 ## 9. Media tools
 

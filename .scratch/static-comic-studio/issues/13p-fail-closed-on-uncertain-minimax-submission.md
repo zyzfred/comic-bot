@@ -31,8 +31,10 @@ the uncertainty or bypass an explicit user decision.
 - [x] The Chinese UI hides ordinary generate/retry actions, explains the
       duplicate-task/fee risk, and requires an independent, generation-bound
       confirmation before re-submission.
-- [x] Focused tests, type checking, the desktop-safe full suite, Schema, copy,
-      secret, diff, package, and static-review gates pass before handoff.
+- [x] Focused tests, type checking, Schema, copy, secret, diff, package, and
+      static-review gates pass before handoff; the final desktop-safe full
+      suite remains an unmet parent Ticket 13 gate after an intentionally
+      aborted host-distorted run.
 
 ## TDD evidence
 
@@ -51,14 +53,25 @@ the uncertainty or bypass an explicit user decision.
 ## Verification
 
 - The cross-layer focused suite passes 12 files and 213 tests.
-- The desktop-safe suite passes 177 files with one skipped; 1,922 tests pass
-  with one skipped. The JiMeng browser adapter is explicitly excluded.
+- On 2026-07-30, a desktop-safe full run against `5cd4cfb` explicitly excluded
+  the JiMeng browser adapter and used `maxWorkers=1`. Severe host-scheduling
+  distortion produced six timeout/timing failures: BGM 3, Agent Profile
+  symlink 1, CLI hanging probe 1, and Storyboard checkpoint 1. The Storyboard
+  case took about 939 seconds and its file about 1,008 seconds. The run was
+  intentionally aborted to stop consuming the user's machine and is not
+  reported as green or complete.
+- The same four affected files passed a focused `maxWorkers=1` rerun at 4/4
+  files and 136/136 tests in 125.70 seconds. No Vitest or test-runner process
+  remained. This result does not satisfy the full-suite gate; that gate must be
+  scheduled explicitly on a stable idle host and must not be retried
+  automatically or indefinitely.
 - Type checking, Schema 26/26, Chinese copy 4/4, repository secret scan (597
-  files), package secret scan (796 files), and `git diff --check` pass.
+  files), ticket tracker 1/1, and `git diff --check` were rerun and pass.
+  The existing package secret scan (796 files) also passes.
 - The rebuilt `app.asar` contains the uncertainty code, exact confirmation
-  field, and Chinese risk copy. It is 16,866,834 bytes with SHA-256
-  `f4f07d577ea218958c34ecf15ee2b5ff5d7c35c57df2deaa2d7c6b100c52f7ec`.
-- The rebuilt ZIP is 123,848,135 bytes with SHA-256
-  `dcd86ba4e5fa2567219c387ed33f74290d654a1b66114984fd0d6184d5d70374`;
+  field, and Chinese risk copy. It is 16,866,777 bytes with SHA-256
+  `be7c8401edd7173ed9b1da3d31d6c10c03c99c21c4cdfd40cf7a49084fe8b38e`.
+- The rebuilt ZIP is 123,849,411 bytes with SHA-256
+  `ff9b8b80bc2f5d2007c4ee856ffbaf17482b0bcb68d08f122475f7b460b15e1e`;
   archive integrity passes.
 - No application, browser, real provider, or paid operation was launched.

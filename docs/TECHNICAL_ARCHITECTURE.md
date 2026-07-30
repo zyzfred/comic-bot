@@ -133,6 +133,8 @@ D10 implements this console separately from batch Profile execution. A selected 
 
 Preview identity includes the normalized voice, preferred/effective rate, pauses, and pronunciation dictionary. Downloaded drafts retain the preferred rate separately from the effective fallback rate, and lock performs a final Source/analysis/spoken-text authority comparison before committing the master.
 
+The public seam is provider-neutral and treats a request that may have crossed the paid submit boundary without a durable task identity as an **Uncertain Narration Submission**. That state retains its generation checkpoint, exposes no ordinary retry, and can be replaced only by an exact generation-bound user confirmation that the domain validates atomically before calling an Adapter. Upstream invalidation may stale derived narration lineage, but it cannot erase uncertain-submit or invalid-checkpoint safety evidence.
+
 ### Timeline Compiler
 
 **Interface:** compile a locked Narration Master, aligned text, Beat Map, Storyboard Shots, image selections, and output settings into one valid Timeline.
@@ -216,7 +218,7 @@ The D20 `dag/state.json` implementation persists:
 
 Explicit Adapter/Profile versions, retry schedules, and provider logs/usage are later scheduler-state targets, not D20 DAG fields. Ticket 03 records Profile/Schema/prompt/runtime fingerprints, a manual retry chain, and sanitized usage in the separate `agents/runs/agent_run_<id>.json` audit documents.
 
-D20 Source replacement marks Script Analysis and its registered transitive dependents `stale`. Generalized invalidation across the remaining production nodes and artifact garbage collection remain later scheduler work; immutable artifact files are retained in the meantime.
+Source replacement and other authority changes normally mark Script Analysis and registered transitive dependents `stale`. An existing `narration.submission_uncertain` or `narration.checkpoint_invalid` node is the safety exception: its failed state and checkpoint evidence survive Source, Analysis, and narration invalidation while downstream derived nodes still become stale. Immutable artifact files are retained.
 
 ## 8. Concurrency
 
@@ -304,7 +306,13 @@ Each default profile inherits the CLI provider's recommended model unless the us
 
 The default Adapter uses MiniMax asynchronous long-text speech generation because its official API supports long input, audio metadata, and precise sentence-level subtitle timestamps. The generated file URL is temporary, so the Adapter downloads the audio immediately into the Project before marking the node successful. See the [MiniMax API overview](https://platform.minimax.io/docs/api-reference/api-overview).
 
-The Production Engine runs the provider lifecycle outside its serialized command queue, but the complete formal TTS lifecycle shares the production DAG's single global `tts` slot. It checkpoints `submitting`, `polling`, `downloading`, and `downloaded` with only hashes and provider task/file IDs. Application shutdown suspends local polling without cancelling the durable provider task; a replacement Utility Process projects all resumable narration nodes from one DAG read and resumes polling or downloading through the abortable slot. Submitting tasks without a durable provider ID are marked retryably failed in one atomic DAG mutation and their no-longer-useful checkpoints are removed, avoiding duplicate billing and near-limit state growth. Normal authority reconciliation indexes DAG nodes by Source and does not read analysis bodies for Sources without active narration work. If post-open recovery fails, the engine stops recovery work and releases the Project lock before preserving the original error; close likewise releases the lock even when coordinator shutdown fails.
+The Production Engine runs the provider lifecycle outside its serialized command queue, but the complete formal TTS lifecycle shares the production DAG's single global `tts` slot. It checkpoints `submitting`, `polling`, `downloading`, and `downloaded` with only hashes plus provider task/file IDs once they are known. Application shutdown suspends local polling without cancelling a durable provider task; a replacement Utility Process projects all resumable narration nodes from one DAG read and resumes polling or downloading through the abortable slot.
+
+`submitting` is the paid side-effect boundary. If task creation may have reached the Adapter but the provider task identity is not durably known, response loss, Utility-boundary loss, or a checkpoint-write gap becomes `failed` + `narration.submission_uncertain` + `retryable: false`; the original generation and `submitting` checkpoint remain persisted. If the provider task checkpoint did commit and only its acknowledgement was lost, the coordinator rereads Project state and continues that exact task. A running node with no checkpoint instead becomes non-retryable `narration.checkpoint_invalid`.
+
+Both safety states survive Source replacement, Analysis publication or invalidation, effective-text edits, and narration invalidation. Renderer hides ordinary generate/retry actions for uncertainty and obtains a separate confirmation for the exact retained `generationId`. Production Engine and Project Store repeat that comparison atomically at the transition to a new `submitting` generation; absent, wrong, or stale confirmation fails before Adapter invocation. No restart path automatically resubmits uncertainty. Such automation remains forbidden until the Adapter can prove provider idempotency or reconcile one exact task without creating new paid work.
+
+Normal authority reconciliation indexes DAG nodes by Source and does not read analysis bodies for Sources without active narration work. If post-open recovery fails, the engine stops recovery work and releases the Project lock before preserving the original error; close likewise releases the lock even when coordinator shutdown fails.
 
 MiniMax credentials, endpoints, calibration, and HTTP remain Main-owned. Preview extraction advances through at most 200 Unicode code points, and pause markup uses one linear suffix index plus bounded source-range chunks, so a near-limit punctuation-heavy script cannot trigger quadratic Main-thread scanning or full-text preview arrays. Formal downloads are capped at 64 MiB and streamed to a private app-profile staging file; a dedicated worker performs ZIP inflation, MP3 frame scanning, and sentence-timing validation away from Main's event loop. One Electron instance owns that profile root, so startup orphan cleanup cannot delete another process's active artifact. The typed reverse RPC carries provider-neutral settings, task/file IDs, and a short-lived staging descriptor rather than formal audio bytes. Utility reopens that regular single-link file without following symlinks, verifies its size and SHA-256, copies it into the Project, and releases the descriptor in `finally`; cancellation remains live through that verification, late responses release immediately, and an unacknowledged lease expires after ten minutes. Application shutdown first lets Utility persist resumable suspension, then stops the stager. Renderer playback receives only a revocable `static-comic-media:` URL backed by a Main-verified Project artifact and Range responses, never a Project path or whole formal audio buffer through IPC. The privileged scheme permits credential-free CORS and is named in both `media-src` and `connect-src`; formal tracks are not decoded into full PCM in Renderer, so the Voice stage uses its timing ruler until a trusted worker supplies a fixed-size derived waveform envelope.
 
@@ -464,6 +472,7 @@ Bundle creation and publication are rooted in already-opened Project and `delive
 - Local form state is permitted for unsaved edits.
 - Every command uses the latest known revision to detect stale windows.
 - A changed snapshot scope triggers targeted re-query rather than replacing a giant global object.
+- Narration submit uncertainty is projected independently from ordinary retryability. Renderer uses provider-neutral `语音服务` copy, requires a dedicated confirmation dialog bound to the projected generation ID, and never treats a locked-master invalidation confirmation as paid-resubmission authority.
 - The Agent console and Chrome takeover are secondary surfaces; the six-stage production path remains visually primary.
 
 ## 18. Verification strategy
@@ -476,7 +485,7 @@ Most behavior is tested through `ProductionEngine.execute`, `inspect`, and `even
 
 - Batch Agent Runner: reverse RPC, shared `production_batch_v1` admission, rejection of Project/user/self-asserted authority, complete execution-plan comparison, isolated-stage inputs, Codex split-filesystem sentinel probing, Skill hashes, JSONL, schema result, exact-run user cancellation, Utility-boundary lifecycle cancellation, Secret Slot fail-closed behavior, and redaction. Kimi is exercised only as an Adapter contract implementation.
 - Interactive Agent Console: validated Installation selection, PTY input/output, resize, cancellation, and redaction; no batch workspace, Skill injection, or Profile secret release.
-- MiniMax: request mapping and status polling against a deterministic HTTP fixture; real API smoke test opt-in.
+- MiniMax: request mapping and status polling against a deterministic HTTP fixture; response loss at task creation maps to non-retryable uncertain submission, while an already durable task identity resumes without resubmission; real API smoke test opt-in.
 - Chrome/JiMeng: Playwright against a local fixture; real account smoke test manual.
 - Render Engine: short media fixture, ffprobe-visible assertions.
 

@@ -14,7 +14,7 @@ All product-facing copy is Simplified Chinese.
 
 Allowed non-Chinese content:
 
-- provider and product names such as Codex、Kimi、MiniMax、Chrome、即梦;
+- provider and product names such as Codex、Kimi、MiniMax、Chrome、即梦 when identity is required by configuration, selection, or an explicitly opened technical detail;
 - model identifiers;
 - file names and paths;
 - raw CLI/provider output inside the clearly labeled Agent console;
@@ -38,8 +38,8 @@ Development languages, code identifiers, test names, and commit messages are unr
 ### Error pattern
 
 ```text
-Title: 无法连接 MiniMax
-Body: 请检查 API Key 和网络连接，然后再试一次。
+Title: 无法连接语音服务
+Body: 请检查密钥和网络连接，然后再试一次。
 Primary: 再试一次
 Secondary: 打开设置
 Detail disclosure: 查看详情
@@ -251,6 +251,16 @@ Copy:
 - `已降至每分钟 300 字`
 - `仍需人工补足 12.7 秒`
 
+Uncertain-submit state (`narration.submission_uncertain`):
+
+- Treat it as a failed, non-retryable safety state, not as a stale draft or a normal service error. Keep the retained generation visible to the controller but do not expose its ID as ordinary product copy.
+- Replace ordinary `生成旁白` and `再试一次` actions with exactly one dedicated action: `我已确认，重新生成`. The state card uses `语音任务状态待确认` and `上次请求可能已被语音服务接收。重新提交可能产生重复任务和费用。请先确认语音任务状态。`
+- The dedicated action opens an independent confirmation dialog. It is not satisfied by a prior “旁白母版将失效” confirmation and is not cached or reused. Use `可能重复生成旁白`, `暂不生成`, and `仍要重新生成`, with body `如果语音服务已接收上一次任务，再次生成可能产生重复任务和费用。仅在确认没有可用任务后继续。`
+- Confirmation carries the exact retained narration generation ID to the domain command. If the generation is absent or changed before execution, no provider request starts and the workspace remains blocked. Closing the dialog or choosing `暂不生成` performs no mutation.
+- Source replacement, Script Analysis changes, narration text edits, and narration invalidation do not clear this card or restore ordinary generation actions. A missing-checkpoint state (`narration.checkpoint_invalid`) is likewise non-retryable and offers no paid resubmission path.
+- When a provider task ID was durably checkpointed but its acknowledgement was lost, the workspace follows the resumed existing task instead of presenting a replacement-generation action. Automatic recovery from true submission uncertainty is allowed only after the active Narration Adapter can prove reliable idempotency or exact task reconciliation.
+- Finished UI copy at this boundary is provider-neutral and says `语音服务`; provider names and response details remain in Adapter configuration or explicitly disclosed technical detail.
+
 ### Episode and subtitle stage
 
 - The Source list exposes whether a locked Narration Master is ready, stale, or still waiting; `生成分集` and `更新分集` are scoped to the selected Source.
@@ -349,6 +359,8 @@ raw browser error.
 - a Delivery Manual Padding warning remains non-blocking and reports both seconds and the exact frame count.
 
 Local preview and final rendering never ask for JiMeng login. Candidate generation treats the app-owned Chrome profile as unauthenticated until that same profile reports readiness; a login in an unrelated browser profile cannot bypass this step. The app opens the dedicated browser for login or security verification and resumes only after the user confirms the matching action. Cookies and credentials remain browser-owned and never appear in Project state or Final-stage requests.
+
+This browser-authentication step is mandatory in the real Candidate-generation journey. The application must never infer readiness from another Chrome profile, silently reuse the user's everyday browser, or skip the explicit `我已登录` / `我已完成验证` acknowledgement.
 
 Copy:
 
