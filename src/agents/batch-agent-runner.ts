@@ -102,6 +102,7 @@ export interface BatchAgentRunner {
     request: BatchAgentResolveRequest,
   ): Promise<BatchAgentRuntimeIdentity>;
   run(request: BatchAgentRunRequest): Promise<BatchAgentRunResult>;
+  cancel(runId: string): Promise<boolean>;
 }
 
 export function isBatchAgentTaskContext(

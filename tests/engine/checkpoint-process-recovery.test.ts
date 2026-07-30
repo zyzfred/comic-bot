@@ -123,10 +123,38 @@ test(
           type: "source.analysis",
           input: { sourceId: metadata.sourceId },
         }),
-      ).resolves.toMatchObject({ status: "complete" });
+      ).resolves.toMatchObject({
+        status: "failed",
+        problem: {
+          code: "script.analysis_resume_available",
+          messageKey: "script.analysis.resume_available",
+        },
+        agentRunAction: { kind: "resume", runId: runBeforeKill.id },
+      });
       await expect(
         readScriptAnalysisDagNode(packagePath, metadata.sourceId),
-      ).resolves.toMatchObject({ status: "succeeded" });
+      ).resolves.toMatchObject({
+        status: "failed",
+        problem: {
+          code: "script.analysis_resume_available",
+          messageKey: "script.analysis.resume_available",
+        },
+      });
+
+      await expect(
+        engine.execute({
+          type: "production.run",
+          commandId: "command_reject_implicit_sigkill_checkpoint_resume",
+          input: {
+            target: {
+              kind: "script_analysis",
+              sourceId: metadata.sourceId,
+            },
+            expectedSourceSha256: metadata.sourceSha256,
+          },
+        }),
+      ).rejects.toMatchObject({ code: "script.analysis_resume_required" });
+      expect(resumedRunner.runCount).toBe(0);
 
       await engine.execute({
         type: "production.run",
@@ -134,6 +162,7 @@ test(
         input: {
           target: { kind: "script_analysis", sourceId: metadata.sourceId },
           expectedSourceSha256: metadata.sourceSha256,
+          intent: { kind: "resume", expectedRunId: runBeforeKill.id },
         },
       });
 
@@ -145,6 +174,15 @@ test(
       await expect(readOnlyAgentRun(packagePath)).resolves.toEqual(
         runBeforeKill,
       );
+      await expect(
+        engine.inspect({
+          type: "source.analysis",
+          input: { sourceId: metadata.sourceId },
+        }),
+      ).resolves.toMatchObject({ status: "complete" });
+      await expect(
+        readScriptAnalysisDagNode(packagePath, metadata.sourceId),
+      ).resolves.toMatchObject({ status: "succeeded", attempts: 1 });
     } finally {
       if (worker !== null) {
         await killWorker(worker).catch(() => undefined);

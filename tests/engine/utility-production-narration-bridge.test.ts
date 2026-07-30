@@ -955,6 +955,10 @@ class BlockingPreviewNarrationAdapter implements NarrationAdapter {
 }
 
 class FixtureScriptAnalysisRunner implements BatchAgentRunner {
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     return {
       kind: "codex" as const,

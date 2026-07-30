@@ -464,6 +464,10 @@ class RefreshingCharacterRunner implements BatchAgentRunner {
     | "conflicting" = "initial";
   characterRunCount = 0;
 
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     return {
       kind: "codex" as const,

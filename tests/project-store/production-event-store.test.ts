@@ -138,6 +138,33 @@ test("delivery operation identity survives the strict production event log bound
   await reopened.close(packagePath);
 });
 
+test("Script Analysis run identity survives the strict production event log boundary", async () => {
+  const packagePath = await createPackage();
+  const runId = "agent_run_cancel_resume_fixture";
+  const store = new ProductionEventStore();
+  await store.open(packagePath, "project_script_run_event");
+
+  expect(
+    store.append(packagePath, {
+      type: "script.analysis.started",
+      projectId: "project_script_run_event",
+      sourceId: "source_first",
+      runId,
+      occurredAt: "2026-07-29T01:04:00.000Z",
+    }),
+  ).toMatchObject({ cursor: 1, runId });
+  await store.close(packagePath);
+
+  const reopened = new ProductionEventStore();
+  await expect(
+    reopened.open(packagePath, "project_script_run_event"),
+  ).resolves.toMatchObject({
+    cursor: 1,
+    events: [expect.objectContaining({ runId })],
+  });
+  await reopened.close(packagePath);
+});
+
 test("the production event boundary rejects a raw delivery command id", async () => {
   const packagePath = await createPackage();
   const store = new ProductionEventStore();

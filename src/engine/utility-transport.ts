@@ -15,7 +15,28 @@ import type {
 } from "../images/browser-image-generator";
 import type { DeliverySecretScanFileDescriptor } from "../shared/delivery-secret-scan";
 
-export const productionUtilityProtocolVersion = 19 as const;
+export const productionUtilityProtocolVersion = 20 as const;
+
+export function isProductionCancelCommand(
+  value: unknown,
+): value is Extract<ProductionCommand, { type: "production.cancel" }> {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["commandId", "input", "type"]) ||
+    value.type !== "production.cancel" ||
+    !isTransportIdentifier(value.commandId) ||
+    !isRecord(value.input) ||
+    !hasExactKeys(value.input, ["expectedRunId", "target"]) ||
+    !isAgentRunIdentifier(value.input.expectedRunId) ||
+    !isRecord(value.input.target) ||
+    !hasExactKeys(value.input.target, ["kind", "sourceId"]) ||
+    value.input.target.kind !== "script_analysis" ||
+    !isSourceIdentifier(value.input.target.sourceId)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export type ProductionUtilityRequestBody =
   | {
@@ -341,3 +362,41 @@ export type ProductionUtilityMessage =
   | ProductionUtilityDeliverySecretScanRequest
   | ProductionUtilityDeliverySecretScanCancel
   | ProductionUtilityShutdownComplete;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  expectedKeys: readonly string[],
+): boolean {
+  const actualKeys = Object.keys(value);
+  return (
+    actualKeys.length === expectedKeys.length &&
+    expectedKeys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function isTransportIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
+  );
+}
+
+function isAgentRunIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^agent_run_[A-Za-z0-9_-]{1,150}$/u.test(value)
+  );
+}
+
+function isSourceIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^source_[A-Za-z0-9_-]{1,153}$/u.test(value)
+  );
+}

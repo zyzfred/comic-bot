@@ -1981,6 +1981,10 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
   runCalls = 0;
   executionFingerprint = "7".repeat(64);
 
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     this.resolveCalls += 1;
     return {

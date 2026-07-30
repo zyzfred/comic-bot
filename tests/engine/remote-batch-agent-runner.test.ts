@@ -135,6 +135,42 @@ describe("RemoteBatchAgentRunner", () => {
     ).rejects.toMatchObject({ code: "agent.batch_parent_unavailable" });
   });
 
+  it("cancels only the matching Agent run and keeps its request pending for the terminal response", async () => {
+    const postMessage = vi.fn();
+    const runner = new RemoteBatchAgentRunner(postMessage);
+    const run = runner.run(fixtureRunRequest("agent_run_exact_cancel"));
+    const request = postMessage.mock.calls[0]?.[0];
+
+    await expect(runner.cancel("agent_run_successor")).resolves.toBe(false);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+
+    await expect(runner.cancel("agent_run_exact_cancel")).resolves.toBe(true);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      kind: "batch-agent-cancel",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: request.id,
+    });
+    await expect(
+      Promise.race([run.then(() => "resolved", () => "rejected"), tick()]),
+    ).resolves.toBe("pending");
+
+    runner.receive({
+      kind: "batch-agent-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: request.id,
+      ok: false,
+      problem: {
+        code: "agent.batch_cancelled",
+        message: "agent.batch_cancelled",
+        retryable: false,
+      },
+    });
+    await expect(run).rejects.toMatchObject({
+      code: "agent.batch_cancelled",
+      retryable: false,
+    });
+  });
+
   it("preserves only the structured retry policy from a batch failure", async () => {
     const postMessage = vi.fn();
     const runner = new RemoteBatchAgentRunner(postMessage);
@@ -177,5 +213,37 @@ function fixtureProjectIdentity(packagePath: string) {
     packagePath,
     device: "1",
     inode: "1",
+  };
+}
+
+function fixtureRunRequest(runId: string) {
+  const projectPath = "/tmp/story.static-comic";
+  return {
+    runId,
+    expectedOutputSchemaSha256: "b".repeat(64),
+    expectedRuntimeIdentity: {
+      kind: "codex" as const,
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "gpt-5",
+      adapterVersion: "script-analysis-v1",
+      executionFingerprint: "a".repeat(64),
+    },
+    profileId: "profile_script_editor",
+    projectPath,
+    expectedProjectIdentity: fixtureProjectIdentity(projectPath),
+    source: {
+      id: "source_1",
+      originalFilename: "story.txt",
+      importedAt: "2026-07-28T00:00:00.000Z",
+      sha256: "a".repeat(64),
+      relativePath: "sources/source_1.txt",
+      analysisStatus: "ready" as const,
+    },
+    sourceText: "正文",
+    structure: {
+      narrationText: "正文",
+      sections: [],
+    },
   };
 }

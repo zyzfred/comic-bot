@@ -565,6 +565,7 @@ const scriptAnalysisProblemMessageKeys = new Map<string, string>([
   ["agent.batch_timed_out", "script.analysis.failed"],
   ["agent.batch_unavailable", "script.analysis.failed"],
   ["agent.run_interrupted", "script.analysis.interrupted"],
+  ["script.analysis_resume_available", "script.analysis.resume_available"],
   ["script.analysis_failed", "script.analysis.failed"],
   ["script.analysis_invalid", "script.analysis.invalid"],
   ["script_analysis.resource_limit", "script.analysis.resource_limit"],
@@ -909,6 +910,110 @@ export class DagStateStore {
     });
   }
 
+  async markScriptAnalysisRecovered(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: Record<string, string>,
+    output: DagArtifactOutput,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertScriptAnalysisInputHashes(inputHashes);
+    assertArtifactOutput(output);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          (node) =>
+            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        );
+        if (analysis === undefined) {
+          throw new DagStateStoreProblem("dag_state.not_found");
+        }
+        if (analysis.inputHashes.source_sha256 !== inputHashes.source_sha256) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (analysis.status === "succeeded") {
+          if (
+            equalJson(analysis.inputHashes, inputHashes) &&
+            analysis.outputs.length === 1 &&
+            equalJson(analysis.outputs[0], output)
+          ) {
+            return document;
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          !["running", "failed"].includes(analysis.status) ||
+          analysis.startedAt === undefined ||
+          !equalJson(analysis.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = analysis.startedAt;
+        const finishedAt = terminalTimestamp(this.now(), startedAt);
+        const hasGeneratedNarration = document.nodes.some(
+          ({ id }) => id === narrationLockNodeId(sourceId),
+        );
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === analysis.id) {
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              inputHashes: { ...inputHashes },
+              cacheKey: hashCanonical(inputHashes),
+              outputs: [{ ...output }],
+              attempts: node.attempts,
+              startedAt,
+              finishedAt,
+            };
+          }
+          if (
+            node.scope.sourceId === sourceId &&
+            node.dependencies.includes(analysis.id)
+          ) {
+            const base = withoutDerivedExecutionState(node);
+            if (
+              node.status === "stale" &&
+              node.type === "narration.synthesize" &&
+              (node.attempts > 0 || hasGeneratedNarration)
+            ) {
+              return {
+                ...base,
+                status: "stale",
+                inputHashes: {},
+                outputs: [],
+              };
+            }
+            return {
+              ...base,
+              status: "ready",
+              inputHashes: { analysis: output.sha256 },
+              outputs: [],
+            };
+          }
+          return node;
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        const statePath = await stateDocumentPath(packagePath);
+        await atomicReplaceFile(
+          statePath,
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async markScriptAnalysisRunning(
     packagePath: string,
     projectId: string,
@@ -1014,6 +1119,65 @@ export class DagStateStore {
           return {
             ...node,
             status: "failed",
+            outputs: [],
+            finishedAt,
+            problem: { ...problem },
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: finishedAt,
+          nodes,
+        });
+        const statePath = await stateDocumentPath(packagePath);
+        await atomicReplaceFile(
+          statePath,
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markScriptAnalysisCancelled(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    problem: DagStateProblem,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertScriptAnalysisCancellationProblem(problem);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          (node) =>
+            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        );
+        if (analysis === undefined) {
+          throw new DagStateStoreProblem("dag_state.not_found");
+        }
+        if (analysis.status === "cancelled") {
+          if (equalJson(analysis.problem, problem)) {
+            return document;
+          }
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (analysis.status !== "running" || analysis.startedAt === undefined) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const finishedAt = terminalTimestamp(this.now(), analysis.startedAt);
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== analysis.id) {
+            return node;
+          }
+          return {
+            ...node,
+            status: "cancelled",
             outputs: [],
             finishedAt,
             problem: { ...problem },
@@ -7963,6 +8127,15 @@ function assertScriptAnalysisProblem(problem: DagStateProblem): void {
     problem.severity !== "error" ||
     typeof problem.retryable !== "boolean"
   ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function assertScriptAnalysisCancellationProblem(
+  problem: DagStateProblem,
+): void {
+  assertScriptAnalysisProblem(problem);
+  if (problem.code !== "agent.batch_cancelled" || problem.retryable) {
     throw new DagStateStoreProblem("dag_state.invalid");
   }
 }

@@ -13,16 +13,19 @@ import type {
 } from "../shared/script-analysis-contract";
 import {
   nextSourceScriptIndex,
+  projectScriptAnalysisActiveRun,
   projectScriptAnalysisProgressPhase,
   reconcileCompletedNarrationSave,
   reconcileNarrationDraft,
   NarrationInvalidationDialog,
   runProjectSourcesRefresh,
   scriptAnalysisProblemCopy,
+  scriptAnalysisProblemCodeForSnapshot,
   sourceReplacementChangedContent,
   stageRailStateFor,
   ScriptInspectorView,
   ScriptWorkspaceView,
+  scriptSourceSelectionAllowed,
 } from "./app";
 import type { DesktopProductionEvent } from "../shared/desktop-api";
 
@@ -84,7 +87,20 @@ const completedAnalysis: SourceAnalysisSnapshot = {
     ],
     protagonistCandidates: [],
   },
+  agentRunAction: null,
 };
+
+test("a running Script Analysis pins its Source until the run is terminal", () => {
+  expect(
+    scriptSourceSelectionAllowed("source_running", "source_other", true),
+  ).toBe(false);
+  expect(
+    scriptSourceSelectionAllowed("source_running", "source_running", true),
+  ).toBe(true);
+  expect(
+    scriptSourceSelectionAllowed("source_running", "source_other", false),
+  ).toBe(true);
+});
 
 test("the stage rail exposes persisted downstream staleness", () => {
   expect(
@@ -201,7 +217,7 @@ test.each([
 function findButtonByText(
   node: ReactNode,
   label: string,
-): ReactElement<{ onClick?: () => void }> | null {
+): ReactElement<{ onClick?: (event?: unknown) => void }> | null {
   if (Array.isArray(node)) {
     for (const child of node) {
       const match = findButtonByText(child, label);
@@ -209,7 +225,12 @@ function findButtonByText(
     }
     return null;
   }
-  if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(node)) {
+  if (
+    !isValidElement<{
+      children?: ReactNode;
+      onClick?: (event?: unknown) => void;
+    }>(node)
+  ) {
     return null;
   }
   if (node.type === "button" && textContent(node.props.children) === label) {
@@ -428,6 +449,7 @@ test("a running Script analysis exposes an indeterminate progress announcement",
         status: "running",
         analysis: null,
         problem: null,
+        agentRunAction: null,
       },
       draftNarration: "",
       dirty: false,
@@ -451,6 +473,259 @@ test("a running Script analysis exposes an indeterminate progress announcement",
   expect(markup).not.toContain("aria-valuenow");
   expect(markup).toContain("正在检查可复用结果…");
   expect(markup).toContain('aria-live="polite"');
+});
+
+test("a started Script Analysis event exposes an exact run-bound stop action", () => {
+  const onCancel = vi.fn();
+  const activeRun = projectScriptAnalysisActiveRun(
+    null,
+    {
+      cursor: 8,
+      type: "script.analysis.started",
+      projectId: "project_fixture",
+      sourceId: source.id,
+      runId: "agent_run_active_fixture",
+      occurredAt: "2026-07-30T00:00:00.000Z",
+    },
+    source.id,
+  );
+  const view = ScriptWorkspaceView({
+    sources: [{ ...source, analysisStatus: "running" }],
+    selectedSourceId: source.id,
+    analysis: {
+      sourceId: source.id,
+      status: "running",
+      analysis: null,
+      problem: null,
+      agentRunAction: null,
+    },
+    draftNarration: "",
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: true,
+    activeRunId: activeRun?.runId ?? null,
+    stopping: false,
+    problemCode: null,
+    resultDisposition: null,
+    onImport: vi.fn(),
+    onReplace: vi.fn(),
+    onSelectSource: vi.fn(),
+    onAnalyze: vi.fn(),
+    onCancel,
+    onChangeNarration: vi.fn(),
+  });
+
+  const stop = findButtonByText(view, "停止分析");
+  expect(stop).not.toBeNull();
+  stop!.props.onClick?.();
+  expect(onCancel).toHaveBeenCalledWith("agent_run_active_fixture");
+});
+
+test("a late terminal event cannot clear a successor Script Analysis run", () => {
+  const successor = {
+    sourceId: source.id,
+    runId: "agent_run_successor_fixture",
+  };
+  const event = (runId: string): DesktopProductionEvent => ({
+    cursor: 9,
+    type: "script.analysis.cancelled",
+    projectId: "project_fixture",
+    sourceId: source.id,
+    runId,
+    occurredAt: "2026-07-30T00:00:01.000Z",
+  });
+
+  expect(
+    projectScriptAnalysisActiveRun(
+      successor,
+      event("agent_run_predecessor_fixture"),
+      source.id,
+    ),
+  ).toEqual(successor);
+  expect(
+    projectScriptAnalysisActiveRun(
+      successor,
+      event(successor.runId),
+      source.id,
+    ),
+  ).toBeNull();
+});
+
+test("a pending stop uses a calm disabled action label", () => {
+  const markup = renderToStaticMarkup(
+    createElement(ScriptWorkspaceView, {
+      sources: [{ ...source, analysisStatus: "running" }],
+      selectedSourceId: source.id,
+      analysis: {
+        sourceId: source.id,
+        status: "running",
+        analysis: null,
+        problem: null,
+        agentRunAction: {
+          kind: "cancel",
+          runId: "agent_run_stopping_fixture",
+        },
+      },
+      draftNarration: "",
+      dirty: false,
+      loading: false,
+      importing: false,
+      running: true,
+      activeRunId: "agent_run_stopping_fixture",
+      stopping: true,
+      problemCode: null,
+      resultDisposition: null,
+      onImport: vi.fn(),
+      onReplace: vi.fn(),
+      onSelectSource: vi.fn(),
+      onAnalyze: vi.fn(),
+      onCancel: vi.fn(),
+      onChangeNarration: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("正在停止…");
+  expect(markup).toContain("disabled");
+  expect(markup).not.toContain(">停止分析<");
+});
+
+test.each([
+  {
+    kind: "resume" as const,
+    label: "继续恢复",
+    problem: {
+      code: "script.analysis_resume_available",
+      messageKey: "script.analysis.resume_available",
+      retryable: true,
+    },
+    title: "可以继续恢复",
+    body: "本地已有完整结果，继续恢复不会再次调用 Agent。",
+  },
+  {
+    kind: "retry" as const,
+    label: "重新运行",
+    problem: {
+      code: "agent.run_interrupted",
+      messageKey: "script.analysis.interrupted",
+      retryable: true,
+    },
+    title: "剧本分析已中断",
+    body: "上次运行未完成，不会自动再次调用 Agent。确认后可重新运行。",
+  },
+])(
+  "a $kind continuation exposes its exact action and calm explanation",
+  ({ kind, label, problem, title, body }) => {
+    const onAnalyze = vi.fn();
+    const runId = `agent_run_${kind}_fixture`;
+    const view = ScriptWorkspaceView({
+      sources: [{ ...source, analysisStatus: "failed" }],
+      selectedSourceId: source.id,
+      analysis: {
+        sourceId: source.id,
+        status: "failed",
+        analysis: null,
+        problem,
+        agentRunAction: { kind, runId },
+      },
+      draftNarration: "",
+      dirty: false,
+      loading: false,
+      importing: false,
+      running: false,
+      problemCode: null,
+      resultDisposition: null,
+      onImport: vi.fn(),
+      onReplace: vi.fn(),
+      onSelectSource: vi.fn(),
+      onAnalyze,
+      onChangeNarration: vi.fn(),
+    });
+
+    expect(renderToStaticMarkup(view)).toContain(title);
+    expect(renderToStaticMarkup(view)).toContain(body);
+    const action = findButtonByText(view, label);
+    expect(action).not.toBeNull();
+    action!.props.onClick?.();
+    expect(onAnalyze).toHaveBeenCalledWith({
+      kind,
+      expectedRunId: runId,
+    });
+  },
+);
+
+test("a resumed result states that no Agent call was repeated", () => {
+  const markup = renderToStaticMarkup(
+    createElement(ScriptWorkspaceView, {
+      sources: [source],
+      selectedSourceId: source.id,
+      analysis: completedAnalysis,
+      draftNarration: completedAnalysis.analysis!.narrationText,
+      dirty: false,
+      loading: false,
+      importing: false,
+      running: false,
+      problemCode: null,
+      resultDisposition: "resumed",
+      onImport: vi.fn(),
+      onReplace: vi.fn(),
+      onSelectSource: vi.fn(),
+      onAnalyze: vi.fn(),
+      onChangeNarration: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("已继续恢复分析结果");
+  expect(markup).toContain("本次使用本地已完成结果，没有再次调用 Agent。");
+});
+
+test("a cancelled run is reported calmly without a generic failure claim", () => {
+  const onAnalyze = vi.fn();
+  const cancelledSnapshot: SourceAnalysisSnapshot = {
+    sourceId: source.id,
+    status: "failed",
+    analysis: null,
+    problem: {
+      code: "agent.batch_cancelled",
+      messageKey: "script.analysis.cancelled",
+      retryable: false,
+    },
+    agentRunAction: {
+      kind: "retry",
+      runId: "agent_run_cancelled_fixture",
+    },
+  };
+  const view = ScriptWorkspaceView({
+    sources: [{ ...source, analysisStatus: "failed" }],
+    selectedSourceId: source.id,
+    analysis: cancelledSnapshot,
+    draftNarration: "",
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: false,
+    problemCode: null,
+    resultDisposition: null,
+    onImport: vi.fn(),
+    onReplace: vi.fn(),
+    onSelectSource: vi.fn(),
+    onAnalyze,
+    onChangeNarration: vi.fn(),
+  });
+  const markup = renderToStaticMarkup(view);
+
+  expect(markup).toContain("剧本分析已取消");
+  expect(markup).toContain("原剧本没有更改，需要时可重新运行。");
+  expect(markup).toContain("重新运行");
+  expect(markup).not.toContain("无法分析剧本");
+  expect(scriptAnalysisProblemCodeForSnapshot(cancelledSnapshot)).toBeNull();
+  const rerun = findButtonByText(view, "重新运行");
+  expect(rerun).not.toBeNull();
+  rerun!.props.onClick?.();
+  expect(onAnalyze).toHaveBeenCalledWith({
+    kind: "retry",
+    expectedRunId: "agent_run_cancelled_fixture",
+  });
 });
 
 test("only the selected Source Script's ordered Production Events drive its progress phase", () => {
@@ -509,6 +784,7 @@ test("an invalid structured result offers a Chinese retry without exposing raw v
             messageKey: "script.analysis.invalid",
             retryable: true,
           },
+          agentRunAction: null,
         },
         draftNarration: "",
         dirty: false,
@@ -558,6 +834,7 @@ test("a Script resource limit offers a clear replacement action without a futile
           messageKey: "script.analysis.resource_limit",
           retryable: false,
         },
+        agentRunAction: null,
       },
       draftNarration: "",
       dirty: false,
@@ -585,35 +862,43 @@ test("a Script resource limit offers a clear replacement action without a futile
 
 test("a timed-out Script Analysis names the timeout and points to connectivity recovery", () => {
   const noop = vi.fn();
+  const onAnalyze = vi.fn();
   const failedSource = { ...source, analysisStatus: "failed" as const };
-  const markup = renderToStaticMarkup(
-    createElement(ScriptWorkspaceView, {
-      sources: [failedSource],
-      selectedSourceId: failedSource.id,
-      analysis: {
-        sourceId: failedSource.id,
-        status: "failed",
-        analysis: null,
-        problem: {
-          code: "agent.batch_timed_out",
-          messageKey: "script.analysis.failed",
-          retryable: true,
-        },
-      },
-      draftNarration: "",
-      dirty: false,
-      loading: false,
-      importing: false,
-      running: false,
-      problemCode: "agent.batch_timed_out",
-      resultDisposition: null,
-      onImport: noop,
-      onReplace: noop,
-      onSelectSource: noop,
-      onAnalyze: noop,
-      onChangeNarration: noop,
-    }),
+  const analysis: SourceAnalysisSnapshot = {
+    sourceId: failedSource.id,
+    status: "failed",
+    analysis: null,
+    problem: {
+      code: "agent.batch_timed_out",
+      messageKey: "script.analysis.failed",
+      retryable: true,
+    },
+    agentRunAction: {
+      kind: "retry",
+      runId: "agent_run_timed_out_fixture",
+    },
+  };
+  expect(scriptAnalysisProblemCodeForSnapshot(analysis)).toBe(
+    "agent.batch_timed_out",
   );
+  const view = ScriptWorkspaceView({
+    sources: [failedSource],
+    selectedSourceId: failedSource.id,
+    analysis,
+    draftNarration: "",
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: false,
+    problemCode: "agent.batch_timed_out",
+    resultDisposition: null,
+    onImport: noop,
+    onReplace: noop,
+    onSelectSource: noop,
+    onAnalyze,
+    onChangeNarration: noop,
+  });
+  const markup = renderToStaticMarkup(view);
 
   expect(markup).toContain("剧本分析超时");
   expect(markup).toContain(
@@ -621,7 +906,15 @@ test("a timed-out Script Analysis names the timeout and points to connectivity r
   );
   expect(markup).toContain(">再试一次<");
   expect(markup).not.toContain("请检查剧本整理 Agent 的设置");
+  expect(markup).not.toContain("剧本分析已中断");
   expect(markup).not.toContain("agent.batch_timed_out");
+  const retry = findButtonByText(view, "再试一次");
+  expect(retry).not.toBeNull();
+  retry!.props.onClick?.({ type: "click" });
+  expect(onAnalyze).toHaveBeenCalledWith({
+    kind: "retry",
+    expectedRunId: "agent_run_timed_out_fixture",
+  });
 });
 
 test("a failed reanalysis keeps the previous narration without reporting validation success", () => {
@@ -702,6 +995,7 @@ test("a runtime-stale analysis explains that analysis must be updated", () => {
         status: "stale",
         analysis: null,
         problem: null,
+        agentRunAction: null,
       },
       draftNarration: "",
       dirty: false,

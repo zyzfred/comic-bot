@@ -2195,6 +2195,10 @@ class CharacterFixtureRunner implements BatchAgentRunner {
   executionFingerprint = "a".repeat(64);
   resolveFailure: Error | null = null;
 
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     this.resolveCount += 1;
     if (this.resolveFailure !== null) {

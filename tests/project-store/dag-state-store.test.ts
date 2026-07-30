@@ -532,6 +532,192 @@ test("markScriptAnalysisFailed persists one allowlisted terminal problem for the
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
 });
 
+test("markScriptAnalysisCancelled terminates the running attempt without increasing attempts", async () => {
+  const packagePath = await createProjectPackage();
+  const timestamps = [
+    "2026-07-28T01:00:00.000Z",
+    "2026-07-28T01:01:00.000Z",
+    "2026-07-28T01:02:00.000Z",
+    "2026-07-28T01:03:00.000Z",
+  ];
+  const store = new DagStateStore({ now: () => timestamps.shift()! });
+  const projectId = "project_dag_fixture";
+  const sourceId = "source_dag_fixture";
+  const sourceHash = "a".repeat(64);
+  const inputHashes = scriptAnalysisInputHashes(sourceHash);
+  const problem = {
+    code: "agent.batch_cancelled",
+    messageKey: "script.analysis.cancelled",
+    severity: "error" as const,
+    retryable: false,
+  };
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+  );
+
+  const cancelled = await store.markScriptAnalysisCancelled(
+    packagePath,
+    projectId,
+    sourceId,
+    problem,
+  );
+
+  expect(cancelled).toMatchObject({
+    revision: 4,
+    updatedAt: "2026-07-28T01:03:00.000Z",
+    nodes: [
+      {
+        id: `node_script_analyze_${sourceId}`,
+        status: "cancelled",
+        inputHashes,
+        outputs: [],
+        attempts: 1,
+        startedAt: "2026-07-28T01:02:00.000Z",
+        finishedAt: "2026-07-28T01:03:00.000Z",
+        problem,
+      },
+      {
+        id: `node_characters_extract_${sourceId}`,
+        status: "pending",
+        inputHashes: {},
+      },
+      {
+        id: `node_narration_synthesize_${sourceId}`,
+        status: "pending",
+        inputHashes: {},
+      },
+    ],
+  });
+  const statePath = join(packagePath, "dag/state.json");
+  const bytesBeforeRepeat = await readFile(statePath);
+
+  await expect(
+    store.markScriptAnalysisCancelled(
+      packagePath,
+      projectId,
+      sourceId,
+      problem,
+    ),
+  ).resolves.toEqual(cancelled);
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
+});
+
+test.each(["running", "failed"] as const)(
+  "markScriptAnalysisRecovered publishes a persisted result from %s without adding an attempt",
+  async (terminalStatus) => {
+    const packagePath = await createProjectPackage();
+    const timestamps = [
+      "2026-07-28T01:00:00.000Z",
+      "2026-07-28T01:01:00.000Z",
+      "2026-07-28T01:02:00.000Z",
+      "2026-07-28T01:03:00.000Z",
+      "2026-07-28T01:04:00.000Z",
+    ];
+    const store = new DagStateStore({ now: () => timestamps.shift()! });
+    const projectId = "project_dag_fixture";
+    const sourceId = `source_recovered_${terminalStatus}`;
+    const sourceHash = "a".repeat(64);
+    const inputHashes = scriptAnalysisInputHashes(sourceHash);
+    const output = {
+      name: "script_analysis",
+      artifactId: `artifact_script_analysis_${sourceId}`,
+      sha256: "c".repeat(64),
+    };
+    await store.create(packagePath, projectId);
+    await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+    await store.markScriptAnalysisRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      inputHashes,
+    );
+    if (terminalStatus === "failed") {
+      await store.markScriptAnalysisFailed(packagePath, projectId, sourceId, {
+        code: "agent.batch_timed_out",
+        messageKey: "script.analysis.failed",
+        severity: "error",
+        retryable: true,
+      });
+    }
+    const statePath = join(packagePath, "dag/state.json");
+    const bytesBeforeFingerprintConflict = await readFile(statePath);
+
+    await expect(
+      store.markScriptAnalysisRecovered(
+        packagePath,
+        projectId,
+        sourceId,
+        {
+          ...inputHashes,
+          runtime_execution_fingerprint: "9".repeat(64),
+        },
+        output,
+      ),
+    ).rejects.toMatchObject({ code: "dag_state.conflict" });
+    await expect(readFile(statePath)).resolves.toEqual(
+      bytesBeforeFingerprintConflict,
+    );
+
+    const recovered = await store.markScriptAnalysisRecovered(
+      packagePath,
+      projectId,
+      sourceId,
+      inputHashes,
+      output,
+    );
+
+    expect(recovered).toMatchObject({
+      revision: terminalStatus === "running" ? 4 : 5,
+      updatedAt:
+        terminalStatus === "running"
+          ? "2026-07-28T01:03:00.000Z"
+          : "2026-07-28T01:04:00.000Z",
+      nodes: [
+        {
+          id: `node_script_analyze_${sourceId}`,
+          status: "succeeded",
+          inputHashes,
+          outputs: [output],
+          attempts: 1,
+          startedAt: "2026-07-28T01:02:00.000Z",
+          finishedAt:
+            terminalStatus === "running"
+              ? "2026-07-28T01:03:00.000Z"
+              : "2026-07-28T01:04:00.000Z",
+        },
+        {
+          id: `node_characters_extract_${sourceId}`,
+          status: "ready",
+          inputHashes: { analysis: output.sha256 },
+        },
+        {
+          id: `node_narration_synthesize_${sourceId}`,
+          status: "ready",
+          inputHashes: { analysis: output.sha256 },
+        },
+      ],
+    });
+    expect(recovered.nodes[0]).not.toHaveProperty("problem");
+    const bytesBeforeRepeat = await readFile(statePath);
+
+    await expect(
+      store.markScriptAnalysisRecovered(
+        packagePath,
+        projectId,
+        sourceId,
+        inputHashes,
+        output,
+      ),
+    ).resolves.toEqual(recovered);
+    await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
+  },
+);
+
 test("markScriptAnalysisSucceeded completes a running attempt without counting it twice", async () => {
   const packagePath = await createProjectPackage();
   const timestamps = [

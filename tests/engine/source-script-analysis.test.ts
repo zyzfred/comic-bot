@@ -115,6 +115,7 @@ test("one imported Source Script excludes structural headings while preserving n
     input: { sourceId: source.id },
   });
   expect(result.status).toBe("complete");
+  expect(result.agentRunAction).toBeNull();
   expect(result.analysis).not.toBeNull();
   const narrationText = result.analysis!.narrationText;
   expect(narrationText).not.toContain("【爆款 Hook】：");
@@ -171,12 +172,18 @@ test("one imported Source Script excludes structural headings while preserving n
     "{ malformed cached analysis",
     "utf8",
   );
-  await expect(
-    engine.inspect({ type: "source.analysis", input: { sourceId: source.id } }),
-  ).resolves.toMatchObject({
+  const malformedSnapshot = await engine.inspect({
+    type: "source.analysis",
+    input: { sourceId: source.id },
+  });
+  expect(malformedSnapshot).toMatchObject({
     sourceId: source.id,
     status: "failed",
     analysis: null,
+    agentRunAction: {
+      kind: "retry",
+      runId: result.analysis!.agentRunId,
+    },
   });
   await engine.execute({
     type: "production.run",
@@ -184,6 +191,10 @@ test("one imported Source Script excludes structural headings while preserving n
     input: {
       target: { kind: "script_analysis", sourceId: source.id },
       expectedSourceSha256: source.sha256,
+      intent: {
+        kind: "retry",
+        expectedRunId: result.analysis!.agentRunId,
+      },
     },
   });
   const recoveredCache = await engine.inspect({
@@ -309,12 +320,21 @@ test("one imported Source Script excludes structural headings while preserving n
   expect(runner.runCount).toBe(4);
 
   runner.returnInvalidResult = false;
+  const failedAttempt = await engine.inspect({
+    type: "source.analysis",
+    input: { sourceId: source.id },
+  });
+  expect(failedAttempt.agentRunAction).toMatchObject({ kind: "retry" });
   await engine.execute({
     type: "production.run",
     commandId: "command_retry_valid_agent_result",
     input: {
       target: { kind: "script_analysis", sourceId: source.id },
       expectedSourceSha256: staleSources.sources[0]!.sha256,
+      intent: {
+        kind: "retry",
+        expectedRunId: failedAttempt.agentRunAction!.runId,
+      },
     },
   });
   await expect(
@@ -628,6 +648,10 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
   returnInvalidResult = false;
   model = "fixture-script-model";
   executionFingerprint = "a".repeat(64);
+
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
 
   async resolve(_request: BatchAgentResolveRequest) {
     return {

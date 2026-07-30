@@ -55,7 +55,7 @@ flowchart LR
 
 - A Renderer crash loses only transient presentation state; it rehydrates from a Project snapshot and event cursor.
 - A utility-process crash is restarted by Electron Main. The Production Engine reopens the Project, finds interrupted nodes, and resumes only from persisted checkpoints.
-- Utility shutdown closes the reverse-RPC boundary and cancels any Main-owned batch run associated with that Utility request. This boundary shutdown and the local runner's process-lifecycle controls are D20's only cancellation paths; D20 exposes no user-facing Production Engine cancel command.
+- Utility shutdown closes the reverse-RPC boundary and cancels any Main-owned batch run associated with that Utility request. This lifecycle cleanup is distinct from the user-facing Script Analysis stop path: a strictly validated `production.cancel` command bypasses only the Utility Host's ordinary serial command queue, binds the expected Source and `runId`, and cannot cancel a successor run.
 - A CLI, Chrome, MiniMax, or FFmpeg failure is an Adapter failure scoped to one DAG node or item, not an application crash.
 - Project writes use temporary files plus atomic rename. A partially written document is never treated as current.
 
@@ -74,6 +74,7 @@ interface ProductionEngine {
 ### Invariants
 
 - The target command contract separates acceptance from terminal completion. D20 keeps `production.run` backward-compatible by awaiting Script Analysis before returning its receipt; its ordered `ProductionEvent` stream remains live while that request is pending.
+- Before `script.analysis.started` becomes observable, the matching Agent Run and DAG `running` state are durable. Its event carries the active `runId`; `production.cancel` addresses that exact run while the original `production.run` path remains the sole writer of its succeeded, failed, or cancelled terminal state.
 - Every command has an idempotency key or command ID.
 - Every snapshot has a revision and event cursor.
 - The UI reads a snapshot, then subscribes after that cursor without losing intervening events.
@@ -112,7 +113,9 @@ Project and DAG versions are independent contracts. `project.json` writes only `
 **Interface:** execute an ephemeral `ProfileExecutionPlan` with validated stage inputs and a Project-relative output contract.
 **Hides:** CLI arguments, JSONL parsing, model flags, isolated-stage construction, Skill materialization, timeouts, result validation, and credential-scoped environments.
 
-D20 implements this boundary for Script Analysis with two concrete halves. `RemoteBatchAgentRunner` lives beside the Production Engine in the Utility Process and sends typed resolve and run requests to Electron Main. Main owns `LocalBatchAgentRunner`, local executable discovery, stage creation, CLI child processes, and local timeout/cancellation control. Closing the Utility boundary cancels its pending Main-owned run; this is recovery plumbing, not a user command. Before execution Main derives a runtime-only plan from the portable Agent Profile, application-local CLI Installation, verified Project Skill hashes, output Schema, and stage inputs. The runner stages only `TASK.json`, `OUTPUT_SCHEMA.json`, and authorized Skill copies; executable paths, resolved Skill paths, environment mappings, and secret values never enter the Project package. Every staged Skill is canonically rehashed against its ID binding, and the staged Schema is checked against the execution Profile hash before provider launch. The resolved executable identity, capabilities, Profile, Schema, Skills, model policy, and provider-default session nonce contribute to the execution fingerprint. The complete runtime plan is resolved and compared again after staging, and the second resolved plan is the one launched.
+D20 implements this boundary for Script Analysis with two concrete halves. `RemoteBatchAgentRunner` lives beside the Production Engine in the Utility Process and sends typed resolve, run, and exact-run cancellation requests to Electron Main. Main owns `LocalBatchAgentRunner`, local executable discovery, stage creation, CLI child processes, and local timeout/cancellation control. A user stop targets only the reverse-RPC request mapped to the expected `runId`; the request remains pending so its original execution path records the terminal audit, DAG state, and event. Closing the Utility boundary instead drops the transport request and performs lifecycle cleanup. Before execution Main derives a runtime-only plan from the portable Agent Profile, application-local CLI Installation, verified Project Skill hashes, output Schema, and stage inputs. The runner stages only `TASK.json`, `OUTPUT_SCHEMA.json`, and authorized Skill copies; executable paths, resolved Skill paths, environment mappings, and secret values never enter the Project package. Every staged Skill is canonically rehashed against its ID binding, and the staged Schema is checked against the execution Profile hash before provider launch. The resolved executable identity, capabilities, Profile, Schema, Skills, model policy, and provider-default session nonce contribute to the execution fingerprint. The complete runtime plan is resolved and compared again after staging, and the second resolved plan is the one launched.
+
+Script Analysis continuation is file-backed rather than process-backed. Reopen evaluates the terminal lineage head against the current Source/Profile/Schema/runtime fingerprint and validates the content-addressed output before offering an action. A complete unpublished result can be explicitly resumed with zero provider calls, zero new Agent Runs, and no attempt increment. A failed, interrupted, cancelled, missing, or invalid result can only be explicitly retried, creating one linked successor run. Reopen itself never invokes a provider; an already published success only repairs the DAG.
 
 ### Interactive Agent Console
 
@@ -451,7 +454,7 @@ Bundle creation and publication are rooted in already-opened Project and `delive
 - Renderer state is a projection of Production Engine snapshots plus ordered events.
 - Script Analysis events travel Utility → Main → narrow preload subscription → Renderer. The Renderer filters them by selected Source ID and never renders provider JSONL or raw exceptions.
 - Render events carry their Episode ID across the same typed bridge, and the Final workspace refreshes only that selected Episode.
-- The Script Analysis run IPC remains pending until the Production Engine has completed or failed and Main has read the terminal projection; progress events are therefore independent of the command response.
+- The Script Analysis run IPC remains pending until the Production Engine has completed, failed, or been cancelled and Main has read the terminal projection; progress events are therefore independent of the command response. A separate exact-`runId` cancel IPC can run concurrently, then refreshes the authoritative snapshot instead of inferring success from response order.
 - TanStack Query or an equivalent cache may manage queries in memory, but no browser persistence is authoritative.
 - Local form state is permitted for unsaved edits.
 - Every command uses the latest known revision to detect stale windows.
@@ -466,7 +469,7 @@ Most behavior is tested through `ProductionEngine.execute`, `inspect`, and `even
 
 ### Adapter contract tests
 
-- Batch Agent Runner: reverse RPC, complete execution-plan comparison, isolated-stage inputs, Codex split-filesystem sentinel probing, Skill hashes, JSONL, schema result, Utility-boundary/local-process cancellation, Secret Slot fail-closed behavior, and redaction. Kimi is exercised only as an Adapter contract implementation.
+- Batch Agent Runner: reverse RPC, complete execution-plan comparison, isolated-stage inputs, Codex split-filesystem sentinel probing, Skill hashes, JSONL, schema result, exact-run user cancellation, Utility-boundary lifecycle cancellation, Secret Slot fail-closed behavior, and redaction. Kimi is exercised only as an Adapter contract implementation.
 - Interactive Agent Console: validated Installation selection, PTY input/output, resize, cancellation, and redaction; no batch workspace, Skill injection, or Profile secret release.
 - MiniMax: request mapping and status polling against a deterministic HTTP fixture; real API smoke test opt-in.
 - Chrome/JiMeng: Playwright against a local fixture; real account smoke test manual.

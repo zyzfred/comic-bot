@@ -404,6 +404,10 @@ test("narration saves reject stale inputs and mark the related Episode for atten
 });
 
 class ValidScriptAnalysisRunner implements BatchAgentRunner {
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     return {
       kind: "codex" as const,

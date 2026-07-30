@@ -468,6 +468,29 @@ export interface ScriptAnalysisInputHashes extends Record<string, string> {
   contract_version: string;
 }
 
+export interface InspectScriptAnalysisContinuationInput {
+  sourceId: string;
+  profileId: string;
+  cacheFingerprint: string;
+  runtimeExecutionFingerprint: string;
+}
+
+export type ScriptAnalysisContinuation =
+  | { kind: "none" }
+  | {
+      kind: "retry";
+      runId: string;
+      attempt: number;
+      finishedAt: string;
+    }
+  | {
+      kind: "resume";
+      runId: string;
+      inputHashes: ScriptAnalysisInputHashes;
+      artifact: StoredSourceAnalysisArtifact;
+      configurationKey: string;
+    };
+
 export type CharacterDesignInputHashes = DagCharacterDesignInputHashes;
 
 export interface CharacterDesignDagState {
@@ -2042,16 +2065,18 @@ export class ProjectStore {
     }
   }
 
-  async readSourceAnalysisArtifact(
+  private async readSourceAnalysisArtifact(
     sourceId: string,
     cacheKey: string,
     artifact: StoredSourceAnalysisArtifact,
   ): Promise<unknown | null> {
     const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
     const expectedPath =
       `sources/analysis/${sourceId}.${cacheKey}.` +
       `${artifact.sha256}.analysis.json`;
     if (
+      !/^[a-f0-9]{64}$/u.test(cacheKey) ||
       artifact.relativePath !== expectedPath ||
       !/^[a-f0-9]{64}$/u.test(artifact.sha256)
     ) {
@@ -2164,6 +2189,54 @@ export class ProjectStore {
     }
   }
 
+  async markSourceAnalysisRecovered(
+    sourceId: string,
+    inputHashes: ScriptAnalysisInputHashes,
+    artifact?: StoredSourceAnalysisArtifact,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (source.sha256 !== inputHashes.source_sha256) {
+      throw new ProductionProblem(
+        "source.changed",
+        "The Source Script changed before its production state could be saved.",
+      );
+    }
+    const recoveredArtifact =
+      artifact ??
+      (source.analysisPath === undefined
+        ? undefined
+        : {
+            relativePath: source.analysisPath,
+            sha256: analysisContentSha256(source.analysisPath),
+          });
+    if (
+      recoveredArtifact === undefined ||
+      !/^[a-f0-9]{64}$/u.test(recoveredArtifact.sha256)
+    ) {
+      throw new ProductionProblem(
+        "source.analysis_invalid",
+        "The Source Script analysis artifact is unavailable.",
+      );
+    }
+    try {
+      await this.dagStateStore.markScriptAnalysisRecovered(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        inputHashes,
+        {
+          name: "script_analysis",
+          artifactId: `artifact_script_analysis_${sourceId}`,
+          sha256: recoveredArtifact.sha256,
+        },
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("source.analysis_save_failed", error);
+    }
+  }
+
   async markSourceAnalysisRunning(
     sourceId: string,
     inputHashes: ScriptAnalysisInputHashes,
@@ -2197,6 +2270,25 @@ export class ProjectStore {
     findSourceReference(openProject.manifest, sourceId);
     try {
       await this.dagStateStore.markScriptAnalysisFailed(
+        openProject.packagePath,
+        openProject.manifest.id,
+        sourceId,
+        dagProblemFromAgentRun(problem),
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("source.analysis_save_failed", error);
+    }
+  }
+
+  async markSourceAnalysisCancelled(
+    sourceId: string,
+    problem: AgentRunProblem,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, sourceId);
+    try {
+      await this.dagStateStore.markScriptAnalysisCancelled(
         openProject.packagePath,
         openProject.manifest.id,
         sourceId,
@@ -2409,6 +2501,31 @@ export class ProjectStore {
     } catch (error) {
       throw asProjectProblem("agent.run_persistence_failed", error);
     }
+  }
+
+  async inspectScriptAnalysisContinuation(
+    input: InspectScriptAnalysisContinuationInput,
+  ): Promise<ScriptAnalysisContinuation> {
+    const openProject = await this.inspectVerifiedProject();
+    findSourceReference(openProject.manifest, input.sourceId);
+    let candidate: AgentRunDocument | null;
+    try {
+      candidate = await this.agentRunStore.findRetry(
+        openProject.packagePath,
+        openProject.manifest.id,
+        input,
+      );
+    } catch (error) {
+      throw asProjectProblem("agent.run_persistence_failed", error);
+    }
+    if (candidate === null) {
+      return { kind: "none" };
+    }
+    return this.evaluateScriptAnalysisContinuation(
+      openProject,
+      input,
+      candidate,
+    );
   }
 
   async readSourceAnalysis(sourceId: string): Promise<unknown | null> {
@@ -12099,6 +12216,105 @@ export class ProjectStore {
     }
   }
 
+  private async evaluateScriptAnalysisContinuation(
+    openProject: OpenProject,
+    input: InspectScriptAnalysisContinuationInput,
+    candidate: AgentRunDocument,
+  ): Promise<ScriptAnalysisContinuation> {
+    const retry = {
+      kind: "retry" as const,
+      runId: candidate.id,
+      attempt: candidate.attempt,
+      finishedAt: candidate.finishedAt!,
+    };
+    if (candidate.status !== "succeeded") {
+      const isExplicitUserCancellation =
+        scriptAnalysisCancellationProblem(candidate) !== null;
+      return candidate.problem?.retryable === false &&
+        !isExplicitUserCancellation
+        ? { kind: "none" }
+        : retry;
+    }
+    const source = findSourceReference(openProject.manifest, input.sourceId);
+    const inputHashes = scriptAnalysisInputHashesFromRun(candidate);
+    if (
+      candidate.role !== "script_editor" ||
+      candidate.sourceId !== input.sourceId ||
+      candidate.profileId !== input.profileId ||
+      candidate.inputHashes.cache !== input.cacheFingerprint ||
+      candidate.runner.executionFingerprint !==
+        input.runtimeExecutionFingerprint ||
+      inputHashes === null ||
+      inputHashes.source_sha256 !== source.sha256 ||
+      inputHashes.runtime_execution_fingerprint !==
+        input.runtimeExecutionFingerprint ||
+      inputHashes.contract_version !== sha256("script-analysis/v2")
+    ) {
+      return retry;
+    }
+
+    const executionProfile =
+      await this.inspectScriptEditorExecutionProfile();
+    if (
+      executionProfile.profile.id !== input.profileId ||
+      executionProfile.profileSha256 !== candidate.profileSha256 ||
+      executionProfile.outputSchemaSha256 !== candidate.outputSchemaSha256
+    ) {
+      return retry;
+    }
+
+    const output = candidate.output;
+    if (
+      output === undefined ||
+      output.schemaId !== "script-analysis/v2" ||
+      output.valid !== true
+    ) {
+      return retry;
+    }
+    const storedAnalysis = await this.readSourceAnalysisArtifact(
+      input.sourceId,
+      input.cacheFingerprint,
+      output,
+    );
+    if (storedAnalysis === null) {
+      return retry;
+    }
+    const loaded = await this.loadSourceScript(input.sourceId, source.sha256);
+    try {
+      assertValidScriptAnalysis(storedAnalysis, {
+        sourceId: input.sourceId,
+        sourceSha256: source.sha256,
+        agentRunId: candidate.id,
+        sourceText: loaded.sourceText,
+      });
+    } catch {
+      return retry;
+    }
+
+    const configurationKey = executionProfile.configurationKey;
+    const currentSource = findSourceReference(
+      this.inspect().manifest,
+      input.sourceId,
+    );
+    if (
+      currentSource.analysisPath === output.relativePath &&
+      currentSource.analysisCacheKey === input.cacheFingerprint &&
+      currentSource.analysisConfigurationKey === configurationKey
+    ) {
+      return { kind: "none" };
+    }
+    return {
+      kind: "resume",
+      runId: candidate.id,
+      inputHashes,
+      artifact: {
+        relativePath: output.relativePath,
+        sha256: output.sha256,
+      },
+      configurationKey,
+    };
+  }
+
   private async reconcileRunningAgentNodes(
     runs: readonly AgentRunDocument[],
   ): Promise<void> {
@@ -12110,9 +12326,10 @@ export class ProjectStore {
     const latestRunByRecoveryKey = indexLatestAgentRuns(runs);
     this.fileSystemBoundary.onReopenOperation?.("run.indexed", runs.length);
     for (const node of state.nodes) {
+      const isFailedCheckpoint = node.status === "failed";
       if (
         node.type !== "script.analyze" ||
-        node.status !== "running" ||
+        (node.status !== "running" && !isFailedCheckpoint) ||
         node.scope.sourceId === undefined
       ) {
         continue;
@@ -12124,6 +12341,41 @@ export class ProjectStore {
         recoveryKey === null
           ? undefined
           : latestRunByRecoveryKey.get(recoveryKey);
+      if (isFailedCheckpoint) {
+        const cacheKey = terminalRun?.inputHashes.cache;
+        if (
+          terminalRun !== undefined &&
+          terminalRun.status !== "queued" &&
+          terminalRun.status !== "running" &&
+          terminalRun.status !== "waiting_for_user" &&
+          cacheKey !== undefined
+        ) {
+          const continuation = await this.evaluateScriptAnalysisContinuation(
+            openProject,
+            {
+              sourceId,
+              profileId: openProject.manifest.agentProfileRefs.scriptEditor,
+              cacheFingerprint: cacheKey,
+              runtimeExecutionFingerprint:
+                node.inputHashes.runtime_execution_fingerprint ?? "",
+            },
+            terminalRun,
+          );
+          const inputHashes = scriptAnalysisInputHashesFromRun(terminalRun);
+          if (
+            continuation.kind === "none" &&
+            inputHashes !== null &&
+            terminalRun.output !== undefined
+          ) {
+            await this.markSourceAnalysisRecovered(
+              sourceId,
+              inputHashes,
+              terminalRun.output,
+            );
+          }
+        }
+        continue;
+      }
       if (
         terminalRun === undefined ||
         terminalRun.status === "queued" ||
@@ -12137,53 +12389,48 @@ export class ProjectStore {
         });
         continue;
       }
-      if (terminalRun.status !== "succeeded") {
-        await this.markSourceAnalysisFailed(
+      const cancellationProblem =
+        scriptAnalysisCancellationProblem(terminalRun);
+      if (cancellationProblem !== null) {
+        await this.markSourceAnalysisCancelled(
           sourceId,
-          terminalRun.problem ?? {
-            code: "script.analysis_failed",
-            messageKey: "script.analysis.failed",
-            retryable: true,
-          },
+          cancellationProblem,
         );
         continue;
       }
-
-      const inputHashes = scriptAnalysisInputHashesFromRun(terminalRun)!;
       const cacheKey = terminalRun.inputHashes.cache;
-      const output = terminalRun.output;
-      if (
-        output === undefined ||
-        output.schemaId !== "script-analysis/v2" ||
-        cacheKey === undefined
-      ) {
+      if (cacheKey === undefined) {
         await this.markSourceAnalysisFailed(
           sourceId,
-          analysisRecoveryProblem(),
+          terminalRun.problem ?? analysisRecoveryProblem(),
         );
         continue;
       }
-      const storedAnalysis = await this.readSourceAnalysisArtifact(
-        sourceId,
-        cacheKey,
-        output,
+      const continuation = await this.evaluateScriptAnalysisContinuation(
+        openProject,
+        {
+          sourceId,
+          profileId: openProject.manifest.agentProfileRefs.scriptEditor,
+          cacheFingerprint: cacheKey,
+          runtimeExecutionFingerprint:
+            node.inputHashes.runtime_execution_fingerprint ?? "",
+        },
+        terminalRun,
       );
-      if (storedAnalysis === null) {
+      if (continuation.kind !== "none") {
         await this.markSourceAnalysisFailed(
           sourceId,
-          analysisRecoveryProblem(),
+          continuation.kind === "resume"
+            ? analysisResumeAvailableProblem()
+            : terminalRun.status === "succeeded"
+              ? analysisRecoveryProblem()
+              : (terminalRun.problem ?? analysisRecoveryProblem()),
         );
         continue;
       }
-      const loaded = await this.loadSourceScript(sourceId);
-      try {
-        assertValidScriptAnalysis(storedAnalysis, {
-          sourceId,
-          sourceSha256: loaded.source.sha256,
-          agentRunId: terminalRun.id,
-          sourceText: loaded.sourceText,
-        });
-      } catch {
+      const inputHashes = scriptAnalysisInputHashesFromRun(terminalRun);
+      const output = terminalRun.output;
+      if (inputHashes === null || output === undefined) {
         await this.markSourceAnalysisFailed(sourceId, {
           code: "script.analysis_invalid",
           messageKey: "script.analysis.invalid",
@@ -12191,26 +12438,7 @@ export class ProjectStore {
         });
         continue;
       }
-
-      const source = findSourceReference(this.inspect().manifest, sourceId);
-      const configurationKey = scriptAnalysisConfigurationKey({
-        profileSha256: terminalRun.profileSha256,
-        outputSchemaSha256: terminalRun.outputSchemaSha256,
-      });
-      if (
-        source.analysisPath !== output.relativePath ||
-        source.analysisCacheKey !== cacheKey ||
-        source.analysisConfigurationKey !== configurationKey
-      ) {
-        await this.activateSourceAnalysis(
-          sourceId,
-          loaded.source.sha256,
-          configurationKey,
-          cacheKey,
-          output,
-        );
-      }
-      await this.markSourceAnalysisSucceeded(sourceId, inputHashes, output);
+      await this.markSourceAnalysisRecovered(sourceId, inputHashes, output);
     }
 
     for (const node of state.nodes) {
@@ -13396,12 +13624,22 @@ async function reconcileInterruptedScriptAnalysisRuns(
     }
     const running = scriptAnalysisNode(state, run.sourceId);
     if (running.status === "running") {
-      await store.markScriptAnalysisFailed(
-        packagePath,
-        manifest.id,
-        run.sourceId,
-        dagProblemFromAgentRun(run.problem),
-      );
+      const cancellationProblem = scriptAnalysisCancellationProblem(run);
+      if (cancellationProblem === null) {
+        await store.markScriptAnalysisFailed(
+          packagePath,
+          manifest.id,
+          run.sourceId,
+          dagProblemFromAgentRun(run.problem),
+        );
+      } else {
+        await store.markScriptAnalysisCancelled(
+          packagePath,
+          manifest.id,
+          run.sourceId,
+          dagProblemFromAgentRun(cancellationProblem),
+        );
+      }
     }
   }
 }
@@ -13631,6 +13869,14 @@ function analysisRecoveryProblem(): AgentRunProblem {
   return {
     code: "source.analysis_save_failed",
     messageKey: "script.analysis.failed",
+    retryable: true,
+  };
+}
+
+function analysisResumeAvailableProblem(): AgentRunProblem {
+  return {
+    code: "script.analysis_resume_available",
+    messageKey: "script.analysis.resume_available",
     retryable: true,
   };
 }
@@ -14112,6 +14358,18 @@ function narrationGenerationIdFromMaster(
     );
   }
   return generationId;
+}
+
+function scriptAnalysisCancellationProblem(
+  run: AgentRunDocument,
+): AgentRunProblem | null {
+  const problem = run.problem;
+  return run.status === "cancelled" &&
+    problem?.code === "agent.batch_cancelled" &&
+    problem.messageKey === "script.analysis.cancelled" &&
+    problem.retryable === false
+    ? problem
+    : null;
 }
 
 function dagProblemFromAgentRun(problem: AgentRunProblem): DagStateProblem {

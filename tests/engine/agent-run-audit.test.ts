@@ -15,13 +15,21 @@ import {
   serializeBatchAgentTask,
 } from "../../src/agents/batch-agent-task";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
-import type { ProductionEngine } from "../../src/engine/production-engine";
+import {
+  ProductionProblem,
+  type ProductionEngine,
+} from "../../src/engine/production-engine";
 import { DagStateStore } from "../../src/project-store/dag-state-store";
-import { ProjectStore } from "../../src/project-store/project-store";
+import {
+  ProjectStore,
+  type ScriptAnalysisInputHashes,
+} from "../../src/project-store/project-store";
 import {
   serializeAgentRunDocument,
   serializeAgentRunEvent,
   type AgentRunDocument,
+  type AgentRunEvent,
+  type AgentRunOutput,
 } from "../../src/shared/agent-run-contract";
 
 const temporaryRoots: string[] = [];
@@ -178,6 +186,14 @@ test("a successful Script Analysis persists a portable Agent Run and append-only
       cache: cacheSha256,
     },
   });
+  await expect(
+    fixture.projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: document.profileId as string,
+      cacheFingerprint: (document.inputHashes as Record<string, string>).cache!,
+      runtimeExecutionFingerprint: "a".repeat(64),
+    }),
+  ).resolves.toEqual({ kind: "none" });
 
   const output = document.output as { relativePath: string; sha256: string };
   const outputBytes = await readFile(
@@ -222,6 +238,85 @@ test("a successful Script Analysis persists a portable Agent Run and append-only
   });
   await expect(readFile(documentPath, "utf8")).resolves.toBe(
     persistedBeforeReopen,
+  );
+});
+
+test("a DAG-start failure cannot strand an Agent Run before provider launch", async () => {
+  const runner = new AuditFixtureRunner();
+  const projectStore = new OneShotDagStartFailureProjectStore();
+  const fixture = await createAuditFixture(runner, projectStore);
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_before_dag_start",
+      input: {
+        target: { kind: "script_analysis", sourceId: fixture.source.id },
+        expectedSourceSha256: fixture.source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "source.analysis_save_failed" });
+  expect(runner.runCount).toBe(0);
+  await expect(readAgentRunDocuments(fixture.packagePath)).resolves.toEqual([]);
+  await expect(
+    readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+  ).resolves.toMatchObject({ status: "ready", attempts: 0 });
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_retry_after_dag_start_failure",
+      input: {
+        target: { kind: "script_analysis", sourceId: fixture.source.id },
+        expectedSourceSha256: fixture.source.sha256,
+      },
+    }),
+  ).resolves.toMatchObject({ status: "accepted" });
+  expect(runner.runCount).toBe(1);
+  await expect(readAgentRunDocuments(fixture.packagePath)).resolves.toEqual([
+    expect.objectContaining({ status: "succeeded", attempt: 1 }),
+  ]);
+});
+
+test("a published cache repairs a failed DAG without inventing an attempt", async () => {
+  const runner = new AuditFixtureRunner();
+  const projectStore = new OneShotAnalysisSuccessFailureProjectStore();
+  const fixture = await createAuditFixture(runner, projectStore);
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_publish_before_dag_terminal_failure",
+      input: {
+        target: { kind: "script_analysis", sourceId: fixture.source.id },
+        expectedSourceSha256: fixture.source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "source.analysis_save_failed" });
+  expect(runner.runCount).toBe(1);
+  expect(projectStore.inspect().manifest.sources[0]).toHaveProperty(
+    "analysisPath",
+  );
+  await expect(
+    readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+  ).resolves.toMatchObject({ status: "failed", attempts: 1 });
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_repair_published_cache_without_attempt",
+      input: {
+        target: { kind: "script_analysis", sourceId: fixture.source.id },
+        expectedSourceSha256: fixture.source.sha256,
+      },
+    }),
+  ).resolves.toMatchObject({ status: "accepted" });
+  expect(runner.runCount).toBe(1);
+  await expect(
+    readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+  ).resolves.toMatchObject({ status: "succeeded", attempts: 1 });
+  await expect(readAgentRunDocuments(fixture.packagePath)).resolves.toHaveLength(
+    1,
   );
 });
 
@@ -335,11 +430,7 @@ test.each([
       documentFilename!,
     );
     const serializedDocument = await readFile(documentPath, "utf8");
-    const document = JSON.parse(serializedDocument) as {
-      status: string;
-      eventsPath: string;
-      problem: { code: string; messageKey: string; retryable: boolean };
-    };
+    const document = JSON.parse(serializedDocument) as AgentRunDocument;
     expect(document).toMatchObject({
       status: "failed",
       problem: {
@@ -388,7 +479,27 @@ test.each([
       status: "failed",
       analysis: null,
       problem: { code: auditCode, retryable },
+      agentRunAction: retryable
+        ? { kind: "retry", runId: document.id }
+        : null,
     });
+    await expect(
+      fixture.projectStore.inspectScriptAnalysisContinuation({
+        sourceId: fixture.source.id,
+        profileId: document.profileId,
+        cacheFingerprint: document.inputHashes.cache!,
+        runtimeExecutionFingerprint: document.runner.executionFingerprint,
+      }),
+    ).resolves.toEqual(
+      retryable
+        ? {
+            kind: "retry",
+            runId: document.id,
+            attempt: document.attempt,
+            finishedAt: document.finishedAt,
+          }
+        : { kind: "none" },
+    );
 
     await fixture.engine.execute({
       type: "project.close",
@@ -413,6 +524,9 @@ test.each([
         messageKey: expectedMessageKey,
         retryable,
       },
+      agentRunAction: retryable
+        ? { kind: "retry", runId: document.id }
+        : null,
     });
   },
 );
@@ -462,6 +576,19 @@ test("a repeated failed Script Analysis forms one explicit retry chain", async (
       },
     }),
   ).rejects.toMatchObject({ code: "script_analysis.schema_invalid" });
+  const [failedAttempt] = await readAgentRunDocuments(fixture.packagePath);
+  expect(failedAttempt).toMatchObject({ status: "failed", attempt: 1 });
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_repeat_failed_without_retry_intent",
+      input: {
+        target: { kind: "script_analysis", sourceId: fixture.source.id },
+        expectedSourceSha256: fixture.source.sha256,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "script.analysis_retry_required" });
+  expect(runner.runCount).toBe(1);
   runner.mode = "valid";
   await fixture.engine.execute({
     type: "production.run",
@@ -469,6 +596,7 @@ test("a repeated failed Script Analysis forms one explicit retry chain", async (
     input: {
       target: { kind: "script_analysis", sourceId: fixture.source.id },
       expectedSourceSha256: fixture.source.sha256,
+      intent: { kind: "retry", expectedRunId: failedAttempt!.id },
     },
   });
 
@@ -516,6 +644,8 @@ test("a retry remains ordered when the wall clock moves backwards", async () => 
         },
       }),
     ).rejects.toMatchObject({ code: "script_analysis.schema_invalid" });
+    const [failedAttempt] = await readAgentRunDocuments(fixture.packagePath);
+    expect(failedAttempt).toMatchObject({ status: "failed", attempt: 1 });
 
     vi.setSystemTime(new Date("2026-07-28T00:01:00.000Z"));
     runner.mode = "valid";
@@ -526,6 +656,7 @@ test("a retry remains ordered when the wall clock moves backwards", async () => 
         input: {
           target: { kind: "script_analysis", sourceId: fixture.source.id },
           expectedSourceSha256: fixture.source.sha256,
+          intent: { kind: "retry", expectedRunId: failedAttempt!.id },
         },
       }),
     ).resolves.toMatchObject({ status: "accepted" });
@@ -548,7 +679,162 @@ test("a retry remains ordered when the wall clock moves backwards", async () => 
   }
 });
 
-test("a succeeded but unactivated Agent Run is reused without another Agent call", async () => {
+test("reopening repairs the DAG only when the succeeded Agent Run is already published", async () => {
+  const runner = new AuditFixtureRunner();
+  const fixture = await createAuditFixture(runner);
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_run_before_published_recovery",
+    input: {
+      target: { kind: "script_analysis", sourceId: fixture.source.id },
+      expectedSourceSha256: fixture.source.sha256,
+    },
+  });
+  const [terminalRun] = await readAgentRunDocuments(fixture.packagePath);
+  expect(terminalRun).toMatchObject({ status: "succeeded", attempt: 1 });
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_published_recovery",
+  });
+  const dagStore = new DagStateStore();
+  await dagStore.invalidateScriptAnalysis(
+    fixture.packagePath,
+    fixture.projectId,
+    fixture.source.id,
+    fixture.source.sha256,
+  );
+  await dagStore.markScriptAnalysisRunning(
+    fixture.packagePath,
+    fixture.projectId,
+    fixture.source.id,
+    {
+      source_sha256: terminalRun!.inputHashes.source!,
+      agent_profile_sha256: terminalRun!.inputHashes.profile!,
+      output_schema_sha256: terminalRun!.inputHashes.outputSchema!,
+      runtime_execution_fingerprint: terminalRun!.inputHashes.runtime!,
+      contract_version: terminalRun!.inputHashes.contract!,
+    },
+  );
+
+  const projectStore = new ProjectStore();
+  const reopened = createProductionEngine({ agentRunner: runner, projectStore });
+  openEngines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_open_for_published_recovery",
+    input: { packagePath: fixture.packagePath },
+  });
+
+  expect(projectStore.inspect().manifest.sources[0]).toMatchObject({
+    analysisPath: terminalRun!.output!.relativePath,
+    analysisCacheKey: terminalRun!.inputHashes.cache,
+  });
+  await expect(
+    readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+  ).resolves.toMatchObject({ status: "succeeded", attempts: 2 });
+  await expect(
+    projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: terminalRun!.profileId,
+      cacheFingerprint: terminalRun!.inputHashes.cache!,
+      runtimeExecutionFingerprint:
+        terminalRun!.runner.executionFingerprint,
+    }),
+  ).resolves.toEqual({ kind: "none" });
+  expect(runner.runCount).toBe(1);
+});
+
+test.each([
+  [
+    "resume checkpoint",
+    {
+      code: "script.analysis_resume_available",
+      messageKey: "script.analysis.resume_available",
+      severity: "error" as const,
+      retryable: true,
+    },
+  ],
+  [
+    "ordinary failure checkpoint",
+    {
+      code: "source.analysis_save_failed",
+      messageKey: "script.analysis.failed",
+      severity: "error" as const,
+      retryable: true,
+    },
+  ],
+] as const)("reopening repairs a published success from a %s", async (_label, checkpointProblem) => {
+  const runner = new AuditFixtureRunner();
+  const fixture = await createAuditFixture(runner);
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_run_before_published_resume_checkpoint",
+    input: {
+      target: { kind: "script_analysis", sourceId: fixture.source.id },
+      expectedSourceSha256: fixture.source.sha256,
+    },
+  });
+  const [terminalRun] = await readAgentRunDocuments(fixture.packagePath);
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_published_resume_checkpoint",
+  });
+  const inputHashes = {
+    source_sha256: terminalRun!.inputHashes.source!,
+    agent_profile_sha256: terminalRun!.inputHashes.profile!,
+    output_schema_sha256: terminalRun!.inputHashes.outputSchema!,
+    runtime_execution_fingerprint: terminalRun!.inputHashes.runtime!,
+    contract_version: terminalRun!.inputHashes.contract!,
+  };
+  const dagStore = new DagStateStore();
+  await dagStore.invalidateScriptAnalysis(
+    fixture.packagePath,
+    fixture.projectId,
+    fixture.source.id,
+    fixture.source.sha256,
+  );
+  await dagStore.markScriptAnalysisRunning(
+    fixture.packagePath,
+    fixture.projectId,
+    fixture.source.id,
+    inputHashes,
+  );
+  await dagStore.markScriptAnalysisFailed(
+    fixture.packagePath,
+    fixture.projectId,
+    fixture.source.id,
+    checkpointProblem,
+  );
+
+  const projectStore = new ProjectStore();
+  const reopened = createProductionEngine({ agentRunner: runner, projectStore });
+  openEngines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_open_after_published_resume_checkpoint",
+    input: { packagePath: fixture.packagePath },
+  });
+
+  expect(projectStore.inspect().manifest.sources[0]).toMatchObject({
+    analysisPath: terminalRun!.output!.relativePath,
+    analysisCacheKey: terminalRun!.inputHashes.cache,
+  });
+  await expect(
+    readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+  ).resolves.toMatchObject({ status: "succeeded", attempts: 2 });
+  await expect(
+    projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: terminalRun!.profileId,
+      cacheFingerprint: terminalRun!.inputHashes.cache!,
+      runtimeExecutionFingerprint:
+        terminalRun!.runner.executionFingerprint,
+    }),
+  ).resolves.toEqual({ kind: "none" });
+  expect(runner.runCount).toBe(1);
+});
+
+test("reopening preserves a succeeded unpublished Agent Run as an explicit resume", async () => {
   const runner = new AuditFixtureRunner();
   const fixture = await createAuditFixture(runner);
   await fixture.engine.execute({
@@ -628,34 +914,202 @@ test("a succeeded but unactivated Agent Run is reused without another Agent call
       ["run.lookup", 1],
     ]),
   );
+  expect(projectStore.inspect().manifest.sources[0]).not.toHaveProperty(
+    "analysisPath",
+  );
+  await expect(
+    readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+  ).resolves.toMatchObject({
+    status: "failed",
+    attempts: 2,
+    problem: {
+      code: "script.analysis_resume_available",
+      messageKey: "script.analysis.resume_available",
+      retryable: true,
+    },
+  });
+  await expect(
+    projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: terminalRun.profileId,
+      cacheFingerprint: terminalRun.inputHashes.cache!,
+      runtimeExecutionFingerprint: "b".repeat(64),
+    }),
+  ).resolves.toEqual({
+    kind: "retry",
+    runId: terminalRun.id,
+    attempt: terminalRun.attempt,
+    finishedAt: terminalRun.finishedAt,
+  });
+  await expect(
+    projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: terminalRun.profileId,
+      cacheFingerprint: terminalRun.inputHashes.cache!,
+      runtimeExecutionFingerprint: terminalRun.runner.executionFingerprint,
+    }),
+  ).resolves.toEqual({
+    kind: "resume",
+    runId: terminalRun.id,
+    inputHashes: {
+      source_sha256: terminalRun.inputHashes.source,
+      agent_profile_sha256: terminalRun.inputHashes.profile,
+      output_schema_sha256: terminalRun.inputHashes.outputSchema,
+      runtime_execution_fingerprint: terminalRun.inputHashes.runtime,
+      contract_version: terminalRun.inputHashes.contract,
+    },
+    artifact: {
+      relativePath: terminalRun.output!.relativePath,
+      sha256: terminalRun.output!.sha256,
+    },
+    configurationKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
+  });
+
   await expect(
     reopened.inspect({
       type: "source.analysis",
       input: { sourceId: fixture.source.id },
     }),
-  ).resolves.toMatchObject({ status: "complete" });
+  ).resolves.toMatchObject({
+    status: "failed",
+    analysis: null,
+    problem: {
+      code: "script.analysis_resume_available",
+      messageKey: "script.analysis.resume_available",
+    },
+    agentRunAction: { kind: "resume", runId: terminalRun.id },
+  });
+  await reopened.execute({
+    type: "production.run",
+    commandId: "command_explicitly_resume_unpublished_success",
+    input: {
+      target: { kind: "script_analysis", sourceId: fixture.source.id },
+      expectedSourceSha256: fixture.source.sha256,
+      intent: { kind: "resume", expectedRunId: terminalRun.id },
+    },
+  });
+
+  expect(projectStore.inspect().manifest.sources[0]).toMatchObject({
+    analysisPath: terminalRun.output!.relativePath,
+    analysisCacheKey: terminalRun.inputHashes.cache,
+  });
   await expect(
     readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
   ).resolves.toMatchObject({ status: "succeeded", attempts: 2 });
-  await reopened.execute({
+  expect(runner.runCount).toBe(1);
+  const runFiles = await readdir(join(fixture.packagePath, "agents/runs"));
+  expect(runFiles.filter((name) => name.endsWith(".json"))).toHaveLength(1);
+});
+
+test("a succeeded Agent Run with missing persisted output requires an explicit retry", async () => {
+  const runner = new AuditFixtureRunner();
+  const fixture = await createAuditFixture(runner);
+  await fixture.engine.execute({
     type: "production.run",
-    commandId: "command_recover_unactivated_success",
+    commandId: "command_run_before_missing_output",
     input: {
       target: { kind: "script_analysis", sourceId: fixture.source.id },
       expectedSourceSha256: fixture.source.sha256,
     },
   });
+  const [terminalRun] = await readAgentRunDocuments(fixture.packagePath);
+  expect(terminalRun).toMatchObject({ status: "succeeded", attempt: 1 });
+  await rm(
+    join(fixture.packagePath, terminalRun!.output!.relativePath),
+    { force: true },
+  );
 
-  expect(runner.runCount).toBe(1);
   await expect(
-    reopened.inspect({
-      type: "source.analysis",
-      input: { sourceId: fixture.source.id },
+    fixture.projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: terminalRun!.profileId,
+      cacheFingerprint: terminalRun!.inputHashes.cache!,
+      runtimeExecutionFingerprint:
+        terminalRun!.runner.executionFingerprint,
     }),
-  ).resolves.toMatchObject({ status: "complete" });
-  const runFiles = await readdir(join(fixture.packagePath, "agents/runs"));
-  expect(runFiles.filter((name) => name.endsWith(".json"))).toHaveLength(1);
+  ).resolves.toEqual({
+    kind: "retry",
+    runId: terminalRun!.id,
+    attempt: terminalRun!.attempt,
+    finishedAt: terminalRun!.finishedAt,
+  });
 });
+
+test.each([
+  ["schema identity", "schema"],
+  ["content-addressed reference", "reference"],
+  ["document semantics", "semantic"],
+  ["current Agent Profile", "profile"],
+] as const)(
+  "a succeeded Agent Run with invalid %s requires an explicit retry",
+  async (_label, invalidity) => {
+    const runner = new AuditFixtureRunner();
+    const fixture = await createAuditFixture(runner);
+    await fixture.engine.execute({
+      type: "production.run",
+      commandId: `command_run_before_invalid_${invalidity}`,
+      input: {
+        target: { kind: "script_analysis", sourceId: fixture.source.id },
+        expectedSourceSha256: fixture.source.sha256,
+      },
+    });
+    const [terminalRun] = await readAgentRunDocuments(fixture.packagePath);
+    expect(terminalRun).toMatchObject({ status: "succeeded", attempt: 1 });
+    let output: AgentRunOutput = terminalRun!.output!;
+    if (invalidity === "profile") {
+      const profiles = await fixture.projectStore.inspectAgentProfiles();
+      const scriptEditor = profiles.profiles.find(
+        ({ role }) => role === "script_editor",
+      )!;
+      await fixture.projectStore.updateAgentProfile(
+        {
+          ...scriptEditor,
+          promptTemplate: `${scriptEditor.promptTemplate}\n保持新的叙事节奏。`,
+        },
+        profiles.revision,
+      );
+    } else if (invalidity === "schema") {
+      output = { ...output, schemaId: "script-analysis-invalid/v1" };
+    } else if (invalidity === "reference") {
+      output = { ...output, sha256: "f".repeat(64) };
+    } else {
+      const persisted = JSON.parse(
+        await readFile(join(fixture.packagePath, output.relativePath), "utf8"),
+      ) as Record<string, unknown>;
+      const serialized = `${JSON.stringify(
+        { ...persisted, agentRunId: "agent_run_unrelated" },
+        null,
+        2,
+      )}\n`;
+      const sha256 = sha256Text(serialized);
+      const relativePath =
+        `sources/analysis/${fixture.source.id}.` +
+        `${terminalRun!.inputHashes.cache}.${sha256}.analysis.json`;
+      await writeFile(join(fixture.packagePath, relativePath), serialized, "utf8");
+      output = { ...output, relativePath, sha256 };
+    }
+    const rewritten = await replaceSucceededRunOutput(
+      fixture.packagePath,
+      terminalRun!,
+      output,
+    );
+
+    await expect(
+      fixture.projectStore.inspectScriptAnalysisContinuation({
+        sourceId: fixture.source.id,
+        profileId: rewritten.profileId,
+        cacheFingerprint: rewritten.inputHashes.cache!,
+        runtimeExecutionFingerprint:
+          rewritten.runner.executionFingerprint,
+      }),
+    ).resolves.toEqual({
+      kind: "retry",
+      runId: rewritten.id,
+      attempt: rewritten.attempt,
+      finishedAt: rewritten.finishedAt,
+    });
+  },
+);
 
 test("a cancelled Script Analysis records a non-retryable cancelled run", async () => {
   const runner = new AuditFixtureRunner();
@@ -693,6 +1147,33 @@ test("a cancelled Script Analysis records a non-retryable cancelled run", async 
       retryable: false,
     },
   });
+  await expect(
+    fixture.projectStore.inspectScriptAnalysisContinuation({
+      sourceId: fixture.source.id,
+      profileId: document.profileId,
+      cacheFingerprint: document.inputHashes.cache!,
+      runtimeExecutionFingerprint: document.runner.executionFingerprint,
+    }),
+  ).resolves.toEqual({
+    kind: "retry",
+    runId: document.id,
+    attempt: document.attempt,
+    finishedAt: document.finishedAt,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.analysis",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: {
+      code: "agent.batch_cancelled",
+      messageKey: "script.analysis.cancelled",
+      retryable: false,
+    },
+    agentRunAction: { kind: "retry", runId: document.id },
+  });
   const events = (
     await readFile(join(fixture.packagePath, document.eventsPath), "utf8")
   )
@@ -701,6 +1182,94 @@ test("a cancelled Script Analysis records a non-retryable cancelled run", async 
     .map((line) => (JSON.parse(line) as { type: string }).type);
   expect(events).toEqual(["started", "cancelled"]);
 });
+
+test.each([
+  ["terminal document", false],
+  ["terminal event before document replacement", true],
+] as const)(
+  "reopening preserves a durable cancellation from the %s checkpoint",
+  async (_checkpoint, restoreRunningDocument) => {
+    const runner = new AuditFixtureRunner();
+    runner.mode = "cancel";
+    const fixture = await createAuditFixture(runner);
+    await expect(
+      fixture.engine.execute({
+        type: "production.run",
+        commandId: `command_cancel_before_reopen_${String(restoreRunningDocument)}`,
+        input: {
+          target: { kind: "script_analysis", sourceId: fixture.source.id },
+          expectedSourceSha256: fixture.source.sha256,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "agent.batch_cancelled" });
+    const [cancelledRun] = await readAgentRunDocuments(fixture.packagePath);
+    await fixture.engine.execute({
+      type: "project.close",
+      commandId: `command_close_cancel_checkpoint_${String(restoreRunningDocument)}`,
+    });
+
+    const dagStore = new DagStateStore();
+    await dagStore.markScriptAnalysisRunning(
+      fixture.packagePath,
+      fixture.projectId,
+      fixture.source.id,
+      {
+        source_sha256: cancelledRun!.inputHashes.source!,
+        agent_profile_sha256: cancelledRun!.inputHashes.profile!,
+        output_schema_sha256: cancelledRun!.inputHashes.outputSchema!,
+        runtime_execution_fingerprint: cancelledRun!.inputHashes.runtime!,
+        contract_version: cancelledRun!.inputHashes.contract!,
+      },
+    );
+    if (restoreRunningDocument) {
+      const { finishedAt: _finishedAt, problem: _problem, ...startedRun } =
+        cancelledRun!;
+      await writeFile(
+        join(
+          fixture.packagePath,
+          "agents/runs",
+          `${cancelledRun!.id}.json`,
+        ),
+        serializeAgentRunDocument({
+          ...startedRun,
+          status: "running",
+        }),
+        "utf8",
+      );
+    }
+
+    const reopened = createProductionEngine({
+      agentRunner: new AuditFixtureRunner(),
+    });
+    openEngines.push(reopened);
+    await reopened.execute({
+      type: "project.open",
+      commandId: `command_open_cancel_checkpoint_${String(restoreRunningDocument)}`,
+      input: { packagePath: fixture.packagePath },
+    });
+
+    await expect(
+      readScriptAnalysisDagNode(fixture.packagePath, fixture.source.id),
+    ).resolves.toMatchObject({
+      status: "cancelled",
+      attempts: 2,
+      problem: {
+        code: "agent.batch_cancelled",
+        messageKey: "script.analysis.cancelled",
+        retryable: false,
+      },
+    });
+    const [recoveredRun] = await readAgentRunDocuments(fixture.packagePath);
+    expect(recoveredRun).toMatchObject({
+      id: cancelledRun!.id,
+      status: "cancelled",
+      problem: {
+        code: "agent.batch_cancelled",
+        retryable: false,
+      },
+    });
+  },
+);
 
 test("opening a Project records an interrupted running Agent Run exactly once", async () => {
   const fixture = await createAuditFixture(new AuditFixtureRunner());
@@ -739,6 +1308,7 @@ test("opening a Project records an interrupted running Agent Run exactly once", 
       profile: "a".repeat(64),
       outputSchema: "b".repeat(64),
       runtime: "d".repeat(64),
+      cache: "9".repeat(64),
       contract: "e".repeat(64),
     },
     eventsPath,
@@ -762,8 +1332,10 @@ test("opening a Project records an interrupted running Agent Run exactly once", 
   );
 
   const reopen = async (commandSuffix: string) => {
+    const projectStore = new ProjectStore();
     const engine = createProductionEngine({
       agentRunner: new AuditFixtureRunner(),
+      projectStore,
     });
     openEngines.push(engine);
     await engine.execute({
@@ -771,12 +1343,21 @@ test("opening a Project records an interrupted running Agent Run exactly once", 
       commandId: `command_recover_interrupted_audit_${commandSuffix}`,
       input: { packagePath: fixture.packagePath },
     });
+    const continuation =
+      await projectStore.inspectScriptAnalysisContinuation({
+        sourceId: fixture.source.id,
+        profileId: runningDocument.profileId,
+        cacheFingerprint: runningDocument.inputHashes.cache!,
+        runtimeExecutionFingerprint:
+          runningDocument.runner.executionFingerprint,
+      });
     await engine.execute({
       type: "project.close",
       commandId: `command_close_recovered_audit_${commandSuffix}`,
     });
+    return continuation;
   };
-  await reopen("first");
+  const firstContinuation = await reopen("first");
   const recoveredDocument = JSON.parse(
     await readFile(documentPath, "utf8"),
   ) as AgentRunDocument;
@@ -792,6 +1373,12 @@ test("opening a Project records an interrupted running Agent Run exactly once", 
       messageKey: "script.analysis.interrupted",
       retryable: true,
     },
+  });
+  expect(firstContinuation).toEqual({
+    kind: "retry",
+    runId,
+    attempt: 1,
+    finishedAt: recoveredDocument.finishedAt,
   });
   expect(
     recoveredEvents
@@ -812,7 +1399,7 @@ test("opening a Project records an interrupted running Agent Run exactly once", 
     },
   });
 
-  await reopen("second");
+  await expect(reopen("second")).resolves.toEqual(firstContinuation);
   await expect(readFile(documentPath, "utf8")).resolves.toBe(
     serializeAgentRunDocument(recoveredDocument),
   );
@@ -821,7 +1408,10 @@ test("opening a Project records an interrupted running Agent Run exactly once", 
   ).resolves.toBe(recoveredEvents);
 });
 
-async function createAuditFixture(runner: AuditFixtureRunner) {
+async function createAuditFixture(
+  runner: AuditFixtureRunner,
+  projectStore: ProjectStore = new ProjectStore(),
+) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agent-audit-"));
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "Agent 审计.staticcomic");
@@ -829,7 +1419,7 @@ async function createAuditFixture(runner: AuditFixtureRunner) {
     process.cwd(),
     "tests/fixtures/fanren-script-sample.txt",
   );
-  const engine = createProductionEngine({ agentRunner: runner });
+  const engine = createProductionEngine({ agentRunner: runner, projectStore });
   openEngines.push(engine);
   await engine.execute({
     type: "project.create",
@@ -852,6 +1442,7 @@ async function createAuditFixture(runner: AuditFixtureRunner) {
   const sources = await engine.inspect({ type: "project.sources" });
   return {
     engine,
+    projectStore,
     packagePath,
     projectId: project.project.id,
     source: sources.sources[0]!,
@@ -874,6 +1465,36 @@ async function readAgentRunDocuments(
   );
 }
 
+async function replaceSucceededRunOutput(
+  packagePath: string,
+  run: AgentRunDocument,
+  output: AgentRunOutput,
+): Promise<AgentRunDocument> {
+  const rewritten = { ...run, output };
+  await writeFile(
+    join(packagePath, "agents/runs", `${run.id}.json`),
+    serializeAgentRunDocument(rewritten),
+    "utf8",
+  );
+  const eventPath = join(packagePath, run.eventsPath);
+  const events = (await readFile(eventPath, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as AgentRunEvent);
+  await writeFile(
+    eventPath,
+    events
+      .map((event) =>
+        serializeAgentRunEvent(
+          event.type === "succeeded" ? { ...event, output } : event,
+        ),
+      )
+      .join(""),
+    "utf8",
+  );
+  return rewritten;
+}
+
 class AuditFixtureRunner implements BatchAgentRunner {
   mode:
     | "valid"
@@ -887,6 +1508,10 @@ class AuditFixtureRunner implements BatchAgentRunner {
   lastRequest: BatchAgentRunRequest | null = null;
   onRunStarted?: () => void;
   runBarrier?: Promise<void>;
+
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
 
   async resolve(_request: BatchAgentResolveRequest) {
     return {
@@ -978,6 +1603,42 @@ class AuditFixtureRunner implements BatchAgentRunner {
           }
         : { inputTokens: 101, cachedInputTokens: 23, outputTokens: 47 },
     };
+  }
+}
+
+class OneShotDagStartFailureProjectStore extends ProjectStore {
+  #failNextStart = true;
+
+  override async markSourceAnalysisRunning(
+    sourceId: string,
+    inputHashes: ScriptAnalysisInputHashes,
+  ): Promise<void> {
+    if (this.#failNextStart) {
+      this.#failNextStart = false;
+      throw new ProductionProblem(
+        "source.analysis_save_failed",
+        "Fixture DAG start failure.",
+      );
+    }
+    await super.markSourceAnalysisRunning(sourceId, inputHashes);
+  }
+}
+
+class OneShotAnalysisSuccessFailureProjectStore extends ProjectStore {
+  #failNextSuccess = true;
+
+  override async markSourceAnalysisSucceeded(
+    sourceId: string,
+    inputHashes: ScriptAnalysisInputHashes,
+  ): Promise<void> {
+    if (this.#failNextSuccess) {
+      this.#failNextSuccess = false;
+      throw new ProductionProblem(
+        "source.analysis_save_failed",
+        "Fixture DAG terminal failure.",
+      );
+    }
+    await super.markSourceAnalysisSucceeded(sourceId, inputHashes);
   }
 }
 

@@ -14,7 +14,10 @@ import type {
   ProductionUtilityResponse,
   ProductionUtilitySubscribe,
 } from "./utility-transport";
-import { productionUtilityProtocolVersion } from "./utility-transport";
+import {
+  isProductionCancelCommand,
+  productionUtilityProtocolVersion,
+} from "./utility-transport";
 
 export interface ProductionUtilityParentPort {
   postMessage(message: ProductionUtilityMessage): void;
@@ -110,6 +113,12 @@ export function startProductionUtilityHost(
       return;
     }
     if (data.kind !== "request") {
+      return;
+    }
+    if (isProductionCancelRequest(data)) {
+      void handleRequest(data).then((message) =>
+        parentPort.postMessage(message),
+      );
       return;
     }
     const response = operationQueue.then(() => handleRequest(data));
@@ -280,6 +289,15 @@ export function startProductionUtilityHost(
       }
     }
   }
+}
+
+function isProductionCancelRequest(
+  request: ProductionUtilityRequest,
+): boolean {
+  return (
+    request.operation === "execute" &&
+    isProductionCancelCommand(request.payload)
+  );
 }
 
 function isExternalBoundaryMessage(

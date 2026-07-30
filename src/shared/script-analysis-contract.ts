@@ -112,12 +112,18 @@ export interface SourceAnalysisProblem {
   retryable: boolean;
 }
 
+export type SourceAnalysisAgentRunAction =
+  | { kind: "cancel"; runId: string }
+  | { kind: "resume"; runId: string }
+  | { kind: "retry"; runId: string };
+
 export interface SourceAnalysisSnapshot {
   sourceId: string;
   status: SourceAnalysisStatus;
   analysis: ScriptAnalysisDocument | null;
   effectiveNarrationText?: string | null;
   problem: SourceAnalysisProblem | null;
+  agentRunAction: SourceAnalysisAgentRunAction | null;
 }
 
 export interface ScriptAnalysisExpectations {

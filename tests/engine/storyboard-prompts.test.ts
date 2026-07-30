@@ -5248,6 +5248,10 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   promptExecutionFingerprint = "8".repeat(64);
   preserveUnchangedPromptLineages = false;
 
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   constructor(
     private readonly sentence: string,
     private readonly useAllNarrationSegments = false,

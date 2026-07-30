@@ -38,6 +38,7 @@ import type {
 import type {
   DesktopResult,
   DesktopProductionEvent,
+  RunSourceAnalysisRequest,
   ScriptAnalysisProgressPhase,
   StaticComicDesktopApi,
 } from "../shared/desktop-api";
@@ -88,6 +89,11 @@ import {
   useNarrationWorkspace,
 } from "./narration-workspace-controller";
 import { runSourceScriptImport } from "./script-workspace-controller";
+import {
+  cancelSourceAnalysisAndRefresh,
+  refreshSourceAnalysisAfterRunFailure,
+  runSourceAnalysisWithIntent,
+} from "./script-analysis-control";
 
 const stages = [
   "stage.script",
@@ -1223,14 +1229,17 @@ export interface ScriptWorkspaceViewProps {
   replacing?: boolean;
   saving?: boolean;
   running: boolean;
+  activeRunId?: string | null;
+  stopping?: boolean;
   analysisPhase?: ScriptAnalysisProgressPhase | null;
   problemCode: string | null;
-  resultDisposition: "generated" | "reused" | null;
+  resultDisposition: "generated" | "reused" | "resumed" | null;
   onImport: () => void;
   onRetryLoad?: () => void;
   onReplace: () => void;
   onSelectSource: (sourceId: string) => void;
-  onAnalyze: () => void;
+  onAnalyze: (intent?: ScriptAnalysisRunIntent) => void;
+  onCancel?: (runId: string) => void;
   onSaveNarration?: () => void;
   onOpenSettings?: () => void;
   onReopenProject?: () => void;
@@ -1249,6 +1258,8 @@ export function ScriptWorkspaceView({
   replacing = false,
   saving = false,
   running,
+  activeRunId = null,
+  stopping = false,
   analysisPhase = null,
   problemCode,
   resultDisposition,
@@ -1257,6 +1268,7 @@ export function ScriptWorkspaceView({
   onReplace,
   onSelectSource,
   onAnalyze,
+  onCancel = () => {},
   onSaveNarration = () => {},
   onOpenSettings = () => {},
   onReopenProject = () => {},
@@ -1264,12 +1276,23 @@ export function ScriptWorkspaceView({
 }: ScriptWorkspaceViewProps) {
   const selectedSource =
     sources.find(({ id }) => id === selectedSourceId) ?? null;
-  const progressCopy = scriptAnalysisProgressCopy(analysisPhase);
+  const progressCopy = stopping
+    ? "script.analysis.stopping"
+    : scriptAnalysisProgressCopy(analysisPhase);
+  const continuationIntent = scriptAnalysisRunIntentForAction(
+    analysis?.agentRunAction ?? null,
+  );
+  const continuationNotice = scriptAnalysisContinuationNotice(analysis);
   const problemAction: { label: CopyKey; run: () => void } | null =
     problemCode === null
       ? null
       : isProjectRecoveryProblem(problemCode)
         ? { label: "action.reopenProject", run: onReopenProject }
+        : isScriptCancelProblem(problemCode) && activeRunId !== null
+          ? {
+              label: "action.tryAgain",
+              run: () => onCancel(activeRunId),
+            }
         : isNarrationSaveProblem(problemCode)
           ? { label: "action.tryAgain", run: onSaveNarration }
           : isAgentSettingsProblem(problemCode)
@@ -1281,7 +1304,10 @@ export function ScriptWorkspaceView({
                 ? { label: "action.replaceSource", run: onReplace }
                 : isSourceFileProblem(problemCode)
                   ? { label: "action.chooseAgain", run: onReplace }
-                  : { label: "action.tryAgain", run: onAnalyze };
+                  : {
+                      label: "action.tryAgain",
+                      run: () => onAnalyze(continuationIntent),
+                    };
   return (
     <section
       className="script-workspace"
@@ -1421,18 +1447,35 @@ export function ScriptWorkspaceView({
                         replacing ? "script.replacing" : "action.replaceSource",
                       )}
                     </button>
-                    {problemCode === null ||
-                    !isScriptResourceLimitProblem(problemCode) ? (
+                    {activeRunId !== null ? (
+                      <button
+                        className="button button-secondary"
+                        type="button"
+                        disabled={stopping}
+                        onClick={() => onCancel(activeRunId)}
+                      >
+                        {text(
+                          stopping
+                            ? "script.analysis.stopping"
+                            : "action.stopAnalysis",
+                        )}
+                      </button>
+                    ) : problemCode === null ||
+                      !isScriptResourceLimitProblem(problemCode) ? (
                       <button
                         className="button button-primary"
                         type="button"
                         disabled={running || importing || replacing || saving}
-                        onClick={onAnalyze}
+                        onClick={() => onAnalyze(continuationIntent)}
                       >
                         {text(
-                          selectedSource.analysisStatus === "ready"
-                            ? "action.analyzeScript"
-                            : "action.reanalyze",
+                          continuationIntent?.kind === "resume"
+                            ? "action.resumeAnalysis"
+                            : continuationIntent?.kind === "retry"
+                              ? "agent.rerun"
+                              : selectedSource.analysisStatus === "ready"
+                                ? "action.analyzeScript"
+                                : "action.reanalyze",
                         )}
                       </button>
                     ) : null}
@@ -1486,6 +1529,28 @@ export function ScriptWorkspaceView({
               >
                 <strong>{text("script.analysis.reused")}</strong>
                 <span>{text("script.analysis.reused.body")}</span>
+              </div>
+            ) : null}
+            {resultDisposition === "resumed" ? (
+              <div
+                className="script-analysis-notice"
+                role="status"
+                aria-label={text("script.analysis.status")}
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                <strong>{text("script.analysis.resumed")}</strong>
+                <span>{text("script.analysis.resumed.body")}</span>
+              </div>
+            ) : null}
+            {continuationNotice !== null ? (
+              <div
+                className="script-analysis-notice"
+                role="status"
+                aria-label={text("script.analysis.status")}
+              >
+                <strong>{text(continuationNotice.title)}</strong>
+                <span>{text(continuationNotice.body)}</span>
               </div>
             ) : null}
             {analysis?.status === "stale" ||
@@ -1554,6 +1619,49 @@ export function ScriptWorkspaceView({
   );
 }
 
+export type ScriptAnalysisRunIntent = NonNullable<
+  RunSourceAnalysisRequest["intent"]
+>;
+
+export function scriptAnalysisRunIntentForAction(
+  action: SourceAnalysisSnapshot["agentRunAction"],
+): ScriptAnalysisRunIntent | undefined {
+  if (action?.kind === "resume" || action?.kind === "retry") {
+    return { kind: action.kind, expectedRunId: action.runId };
+  }
+  return undefined;
+}
+
+function scriptAnalysisContinuationNotice(
+  analysis: SourceAnalysisSnapshot | null,
+): { title: CopyKey; body: CopyKey } | null {
+  if (analysis?.agentRunAction?.kind === "resume") {
+    return {
+      title: "script.analysis.resume_available",
+      body: "script.analysis.resume_available.body",
+    };
+  }
+  if (
+    analysis?.problem?.code === "agent.batch_cancelled" ||
+    analysis?.problem?.messageKey === "script.analysis.cancelled"
+  ) {
+    return {
+      title: "script.analysis.cancelled",
+      body: "script.analysis.cancelled.body",
+    };
+  }
+  if (
+    analysis?.problem?.code === "agent.run_interrupted" ||
+    analysis?.problem?.messageKey === "script.analysis.interrupted"
+  ) {
+    return {
+      title: "script.analysis.interrupted",
+      body: "script.analysis.interrupted.body",
+    };
+  }
+  return null;
+}
+
 export function scriptAnalysisProgressCopy(
   phase: ScriptAnalysisProgressPhase | null,
 ): CopyKey {
@@ -1579,7 +1687,7 @@ export interface ScriptInspectorViewProps {
   loading: boolean;
   running: boolean;
   problemCode: string | null;
-  resultDisposition: "generated" | "reused" | null;
+  resultDisposition: "generated" | "reused" | "resumed" | null;
 }
 
 export function ScriptInspectorView({
@@ -1679,6 +1787,11 @@ export function scriptAnalysisProblemCopy(
         title: "script.problem.recovery.title",
         body: "script.problem.recovery.body",
       }
+    : isScriptCancelProblem(code)
+      ? {
+          title: "script.problem.cancel.title",
+          body: "script.problem.cancel.body",
+        }
     : isDuplicateSourceSelectionProblem(code)
     ? {
         title: "script.problem.duplicateImport.title",
@@ -1740,6 +1853,13 @@ function isScriptResourceLimitProblem(code: string): boolean {
 
 function isScriptTimeoutProblem(code: string): boolean {
   return code === "agent.batch_timed_out";
+}
+
+function isScriptCancelProblem(code: string): boolean {
+  return (
+    code === "script.analysis_cancel_failed" ||
+    code === "script.analysis_not_running"
+  );
 }
 
 function isSourceCapacityProblem(code: string): boolean {
@@ -2318,9 +2438,11 @@ interface ScriptWorkspaceController {
   replacing: boolean;
   saving: boolean;
   running: boolean;
+  activeRunId: string | null;
+  stopping: boolean;
   analysisPhase: ScriptAnalysisProgressPhase | null;
   problemCode: string | null;
-  resultDisposition: "generated" | "reused" | null;
+  resultDisposition: "generated" | "reused" | "resumed" | null;
   stageState: StageState;
   stageStates?: ProductionStageStates;
   importSource(): Promise<void>;
@@ -2328,7 +2450,8 @@ interface ScriptWorkspaceController {
   reloadSources(): Promise<ProjectSourcesSnapshot | null>;
   replaceSource(): Promise<void>;
   selectSource(sourceId: string): void;
-  analyzeSource(): Promise<void>;
+  analyzeSource(intent?: ScriptAnalysisRunIntent): Promise<void>;
+  cancelAnalysis(runId: string): Promise<void>;
   saveNarration(): Promise<void>;
   changeNarration(value: string): void;
 }
@@ -2366,19 +2489,26 @@ function useScriptWorkspace(
     string | null
   >(null);
   const [running, setRunning] = useState(false);
+  const [activeAnalysisRun, setActiveAnalysisRun] =
+    useState<ActiveScriptAnalysisRun | null>(null);
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
   const [analysisPhase, setAnalysisPhase] =
     useState<ScriptAnalysisProgressPhase | null>(null);
   const [problemCode, setProblemCode] = useState<string | null>(null);
   const [resultDisposition, setResultDisposition] = useState<
-    "generated" | "reused" | null
+    "generated" | "reused" | "resumed" | null
   >(null);
   const analysisRequestRef = useRef(0);
 
   useEffect(() => {
     setAnalysisPhase(null);
+    setStoppingRunId(null);
     return window.staticComic.onProductionEvent((event) => {
       setAnalysisPhase((current) =>
         projectScriptAnalysisProgressPhase(current, event, selectedSourceId),
+      );
+      setActiveAnalysisRun((current) =>
+        projectScriptAnalysisActiveRun(current, event, selectedSourceId),
       );
     });
   }, [projectRevision, selectedSourceId]);
@@ -2424,6 +2554,8 @@ function useScriptWorkspace(
     const requestId = ++analysisRequestRef.current;
     if (selectedSourceId === null) {
       setAnalysis(null);
+      setActiveAnalysisRun(null);
+      setStoppingRunId(null);
       setAnalysisLoading(false);
       return;
     }
@@ -2443,6 +2575,7 @@ function useScriptWorkspace(
           return;
         }
         setAnalysis(result.value);
+        setActiveAnalysisRun(activeScriptAnalysisRunForSnapshot(result.value));
         setSourcesSnapshot((current) =>
           current === null
             ? current
@@ -2455,7 +2588,7 @@ function useScriptWorkspace(
                 ),
               },
         );
-        setProblemCode(result.value.problem?.code ?? null);
+        setProblemCode(scriptAnalysisProblemCodeForSnapshot(result.value));
         const narration =
           result.value.effectiveNarrationText ??
           result.value.analysis?.narrationText;
@@ -2490,6 +2623,8 @@ function useScriptWorkspace(
     selectedSourceId === null ? "" : (drafts[selectedSourceId] ?? "");
   const baselineNarration =
     selectedSourceId === null ? "" : (baselines[selectedSourceId] ?? "");
+  const scriptAnalysisOperationActive =
+    running || activeAnalysisRun !== null || stoppingRunId !== null;
 
   const refreshSources = async (
     reportProblem = true,
@@ -2518,8 +2653,30 @@ function useScriptWorkspace(
     }
   };
 
+  const applySourceAnalysisSnapshot = (
+    sourceId: string,
+    snapshot: SourceAnalysisSnapshot,
+  ): void => {
+    setAnalysis(snapshot);
+    setProblemCode(scriptAnalysisProblemCodeForSnapshot(snapshot));
+    setActiveAnalysisRun(activeScriptAnalysisRunForSnapshot(snapshot));
+    setSourcesSnapshot((current) =>
+      current === null
+        ? current
+        : {
+            ...current,
+            sources: current.sources.map((source) =>
+              source.id === sourceId
+                ? { ...source, analysisStatus: snapshot.status }
+                : source,
+            ),
+          },
+    );
+  };
+
   const reloadSources = async (): Promise<ProjectSourcesSnapshot | null> => {
-    const scriptOperationActive = importing || replacing || saving || running;
+    const scriptOperationActive =
+      importing || replacing || saving || scriptAnalysisOperationActive;
     if (scriptOperationActive) {
       return runProjectSourcesRefresh(
         "user_reload",
@@ -2541,7 +2698,7 @@ function useScriptWorkspace(
   };
 
   const importSource = async (): Promise<void> => {
-    if (importing || replacing || saving || running) {
+    if (importing || replacing || saving || scriptAnalysisOperationActive) {
       return;
     }
     setImporting(true);
@@ -2576,7 +2733,7 @@ function useScriptWorkspace(
       importing ||
       replacing ||
       saving ||
-      running
+      scriptAnalysisOperationActive
     ) {
       return;
     }
@@ -2624,6 +2781,7 @@ function useScriptWorkspace(
             status: "stale",
             analysis: null,
             problem: null,
+            agentRunAction: null,
           });
           setDrafts((current) => {
             const next = { ...current };
@@ -2645,13 +2803,15 @@ function useScriptWorkspace(
     }
   };
 
-  const analyzeSource = async (): Promise<void> => {
+  const analyzeSource = async (
+    intent: ScriptAnalysisRunIntent = { kind: "start" },
+  ): Promise<void> => {
     if (
       selectedSource === null ||
       importing ||
       replacing ||
       saving ||
-      running
+      scriptAnalysisOperationActive
     ) {
       return;
     }
@@ -2664,6 +2824,7 @@ function useScriptWorkspace(
       status: "failed",
       analysis: null,
       problem: null,
+      agentRunAction: null,
     };
     const markSourceAnalysisFailed = (): void => {
       setSourcesSnapshot((current) =>
@@ -2701,13 +2862,17 @@ function useScriptWorkspace(
     try {
       const outcome = await runDesktopCommandWithNarrationConfirmation(
         (confirmLockedMasterInvalidation) =>
-          window.staticComic.runSourceAnalysis({
-            sourceId: selectedSource.id,
-            expectedSourceSha256: selectedSource.sha256,
-            ...(confirmLockedMasterInvalidation
-              ? { confirmLockedMasterInvalidation: true }
-              : {}),
-          }),
+          runSourceAnalysisWithIntent(
+            window.staticComic,
+            {
+              sourceId: selectedSource.id,
+              expectedSourceSha256: selectedSource.sha256,
+              intent,
+              ...(confirmLockedMasterInvalidation
+                ? { confirmLockedMasterInvalidation: true }
+                : {}),
+            },
+          ),
         false,
         "script_analysis",
         confirmLockedMasterInvalidation,
@@ -2718,6 +2883,7 @@ function useScriptWorkspace(
       const result = outcome.result;
       if (!result.ok) {
         if (result.problem.code === "narration.confirmation_required") {
+          setActiveAnalysisRun(null);
           setAnalysis(previousAnalysis);
           setSourcesSnapshot((current) =>
             current === null
@@ -2736,26 +2902,27 @@ function useScriptWorkspace(
           );
           return;
         }
+        const refreshed = await refreshSourceAnalysisAfterRunFailure(
+          window.staticComic,
+          selectedSource.id,
+        );
+        if (refreshed !== null) {
+          applySourceAnalysisSnapshot(selectedSource.id, refreshed);
+          if (refreshed.problem === null && refreshed.agentRunAction === null) {
+            setProblemCode(result.problem.code);
+          }
+          await refreshSources(false);
+          return;
+        }
+        setActiveAnalysisRun(null);
         setProblemCode(result.problem.code);
         setAnalysis(previousAnalysis ?? failedAnalysis);
         markSourceAnalysisFailed();
         return;
       }
       const nextAnalysis = result.value.snapshot;
-      setAnalysis(nextAnalysis);
+      applySourceAnalysisSnapshot(selectedSource.id, nextAnalysis);
       setResultDisposition(result.value.resultDisposition);
-      setSourcesSnapshot((current) =>
-        current === null
-          ? current
-          : {
-              ...current,
-              sources: current.sources.map((source) =>
-                source.id === selectedSource.id
-                  ? { ...source, analysisStatus: nextAnalysis.status }
-                  : source,
-              ),
-            },
-      );
       const narration =
         nextAnalysis.effectiveNarrationText ??
         nextAnalysis.analysis?.narrationText;
@@ -2779,12 +2946,41 @@ function useScriptWorkspace(
       await refreshSources(false);
     } catch {
       consumeLockedMasterConfirmation();
+      setActiveAnalysisRun(null);
       setProblemCode("source.analysis_failed");
       setAnalysis(previousAnalysis ?? failedAnalysis);
       markSourceAnalysisFailed();
     } finally {
       setRunning(false);
       setAnalysisPhase(null);
+    }
+  };
+
+  const cancelAnalysis = async (runId: string): Promise<void> => {
+    if (
+      selectedSource === null ||
+      activeAnalysisRun?.sourceId !== selectedSource.id ||
+      activeAnalysisRun.runId !== runId ||
+      stoppingRunId !== null
+    ) {
+      return;
+    }
+    setStoppingRunId(runId);
+    setProblemCode(null);
+    setResultDisposition(null);
+    try {
+      const outcome = await cancelSourceAnalysisAndRefresh(
+        window.staticComic,
+        { sourceId: selectedSource.id, expectedRunId: runId },
+      );
+      if (outcome.kind === "failed") {
+        setProblemCode(outcome.problemCode);
+        return;
+      }
+      applySourceAnalysisSnapshot(selectedSource.id, outcome.snapshot);
+      await refreshSources(false);
+    } finally {
+      setStoppingRunId((current) => (current === runId ? null : current));
     }
   };
 
@@ -2799,7 +2995,7 @@ function useScriptWorkspace(
       importing ||
       replacing ||
       saving ||
-      running
+      scriptAnalysisOperationActive
     ) {
       return;
     }
@@ -2883,7 +3079,7 @@ function useScriptWorkspace(
     selectedSource,
     analysis,
     loading: loading || analysisLoading,
-    running,
+    running: scriptAnalysisOperationActive,
     problemCode,
   });
 
@@ -2906,7 +3102,11 @@ function useScriptWorkspace(
     importing,
     replacing,
     saving,
-    running,
+    running: scriptAnalysisOperationActive,
+    activeRunId: activeAnalysisRun?.runId ?? null,
+    stopping:
+      activeAnalysisRun !== null &&
+      stoppingRunId === activeAnalysisRun.runId,
     analysisPhase,
     problemCode,
     resultDisposition,
@@ -2918,7 +3118,7 @@ function useScriptWorkspace(
     refreshProjectSources: () =>
       runProjectSourcesRefresh(
         "narration_revision_sync",
-        importing || replacing || saving || running,
+        importing || replacing || saving || scriptAnalysisOperationActive,
         () => refreshSources(),
       ),
     reloadSources,
@@ -2927,9 +3127,12 @@ function useScriptWorkspace(
       analysisRequestRef.current += 1;
       setAnalysisLoading(false);
       setSavedNarrationSourceId(null);
+      setActiveAnalysisRun(null);
+      setStoppingRunId(null);
       setSelectedSourceId(sourceId);
     },
     analyzeSource,
+    cancelAnalysis,
     saveNarration,
     changeNarration: (value) => {
       if (selectedSourceId !== null) {
@@ -2941,6 +3144,14 @@ function useScriptWorkspace(
       }
     },
   };
+}
+
+export function scriptSourceSelectionAllowed(
+  currentSourceId: string | null,
+  nextSourceId: string,
+  scriptAnalysisRunning: boolean,
+): boolean {
+  return !scriptAnalysisRunning || currentSourceId === nextSourceId;
 }
 
 export function projectScriptAnalysisProgressPhase(
@@ -2958,10 +3169,69 @@ export function projectScriptAnalysisProgressPhase(
     case "script.analysis.cache_reused":
     case "script.analysis.completed":
     case "script.analysis.failed":
+    case "script.analysis.cancelled":
       return null;
     default:
       return current;
   }
+}
+
+export interface ActiveScriptAnalysisRun {
+  sourceId: string;
+  runId: string;
+}
+
+export function activeScriptAnalysisRunForSnapshot(
+  snapshot: SourceAnalysisSnapshot,
+): ActiveScriptAnalysisRun | null {
+  return snapshot.agentRunAction?.kind === "cancel"
+    ? { sourceId: snapshot.sourceId, runId: snapshot.agentRunAction.runId }
+    : null;
+}
+
+export function scriptAnalysisProblemCodeForSnapshot(
+  snapshot: SourceAnalysisSnapshot,
+): string | null {
+  const problem = snapshot.problem;
+  if (
+    problem === null ||
+    problem.code === "agent.batch_cancelled" ||
+    problem.code === "agent.run_interrupted" ||
+    problem.code === "script.analysis_resume_available" ||
+    problem.messageKey === "script.analysis.cancelled" ||
+    problem.messageKey === "script.analysis.interrupted" ||
+    problem.messageKey === "script.analysis.resume_available"
+  ) {
+    return null;
+  }
+  return problem.code;
+}
+
+export function projectScriptAnalysisActiveRun(
+  current: ActiveScriptAnalysisRun | null,
+  event: DesktopProductionEvent,
+  selectedSourceId: string | null,
+): ActiveScriptAnalysisRun | null {
+  if (selectedSourceId === null || event.sourceId !== selectedSourceId) {
+    return current;
+  }
+  if (
+    event.type === "script.analysis.started" &&
+    event.runId !== undefined &&
+    /^agent_run_[A-Za-z0-9_-]{1,150}$/u.test(event.runId)
+  ) {
+    return { sourceId: selectedSourceId, runId: event.runId };
+  }
+  if (
+    current !== null &&
+    event.runId === current.runId &&
+    (event.type === "script.analysis.completed" ||
+      event.type === "script.analysis.failed" ||
+      event.type === "script.analysis.cancelled")
+  ) {
+    return null;
+  }
+  return current;
 }
 
 export function scriptStageStateFor(input: {
@@ -3136,7 +3406,14 @@ function ProjectWorkspace({
     });
   };
   const selectSourceWithDraftProtection = (sourceId: string) => {
-    if (scriptWorkspace.selectedSourceId === sourceId) {
+    if (
+      !scriptSourceSelectionAllowed(
+        scriptWorkspace.selectedSourceId,
+        sourceId,
+        scriptWorkspace.running,
+      ) ||
+      scriptWorkspace.selectedSourceId === sourceId
+    ) {
       return;
     }
     continueAfterWorkspaceDraftDiscard(() =>
@@ -3359,6 +3636,7 @@ function ProjectWorkspace({
               loading={characterWorkspace.loading}
               running={characterWorkspace.running}
               mutating={characterWorkspace.mutating}
+              sourceSelectionDisabled={scriptWorkspace.running}
               generationReady={
                 scriptWorkspace.selectedSource?.analysisStatus === "complete"
               }
@@ -3393,6 +3671,7 @@ function ProjectWorkspace({
               reviewLoading={episodeWorkspace.reviewLoading}
               running={episodeWorkspace.running}
               saving={episodeWorkspace.saving}
+              sourceSelectionDisabled={scriptWorkspace.running}
               problemCode={episodeWorkspace.problemCode}
               problemContext={episodeWorkspace.problemContext}
               onSelectSource={selectSourceWithDraftProtection}
@@ -3414,6 +3693,8 @@ function ProjectWorkspace({
               replacing={scriptWorkspace.replacing}
               saving={scriptWorkspace.saving}
               running={scriptWorkspace.running}
+              activeRunId={scriptWorkspace.activeRunId}
+              stopping={scriptWorkspace.stopping}
               analysisPhase={scriptWorkspace.analysisPhase}
               problemCode={scriptWorkspace.problemCode}
               resultDisposition={scriptWorkspace.resultDisposition}
@@ -3421,7 +3702,12 @@ function ProjectWorkspace({
               onRetryLoad={() => void scriptWorkspace.reloadSources()}
               onReplace={() => void scriptWorkspace.replaceSource()}
               onSelectSource={selectSourceWithDraftProtection}
-              onAnalyze={() => void scriptWorkspace.analyzeSource()}
+              onAnalyze={(intent) =>
+                void scriptWorkspace.analyzeSource(intent)
+              }
+              onCancel={(runId) =>
+                void scriptWorkspace.cancelAnalysis(runId)
+              }
               onSaveNarration={() => void scriptWorkspace.saveNarration()}
               onOpenSettings={() =>
                 navigateWorkspaceWithDraftProtection("settings")
@@ -3451,6 +3737,7 @@ function ProjectWorkspace({
               recoveryOnly={narrationWorkspace.revisionSyncRequired}
               disabled={
                 narrationWorkspace.loading ||
+                scriptWorkspace.running ||
                 scriptWorkspace.selectedSource === null
               }
               onSelectSource={selectSourceWithDraftProtection}

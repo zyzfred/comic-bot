@@ -133,6 +133,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.sourceAnalysis, request),
   runSourceAnalysis: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceAnalysisRun, request),
+  cancelSourceAnalysis: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceAnalysisCancel, request),
   getCharacterDesigns: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceCharacterDesigns, request),
   runCharacterDesigns: (request) =>

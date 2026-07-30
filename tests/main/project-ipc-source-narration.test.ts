@@ -708,3 +708,192 @@ test("the Script Analysis IPC forwards only an explicit locked-master invalidati
   });
   expect(execute).not.toHaveBeenCalled();
 });
+
+test("the Script Analysis IPC forwards one resume intent and reports a resumed result", async () => {
+  const expectedRunId = "agent_run_resume_fixture";
+  const snapshot = {
+    sourceId: "source_fixture",
+    status: "complete",
+    analysis: { agentRunId: expectedRunId },
+    problem: null
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted"
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn()
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.analysis-run");
+  const request = {
+    sourceId: "source_fixture",
+    expectedSourceSha256: "a".repeat(64),
+    intent: { kind: "resume", expectedRunId } as const
+  };
+
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: { snapshot, resultDisposition: "resumed" }
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "production.run",
+    commandId: expect.stringMatching(/^command_/u),
+    input: {
+      target: { kind: "script_analysis", sourceId: "source_fixture" },
+      expectedSourceSha256: "a".repeat(64),
+      intent: { kind: "resume", expectedRunId }
+    }
+  });
+});
+
+test("the Script Analysis IPC accepts only exact start and retry intents", async () => {
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted"
+  });
+  const inspect = vi.fn().mockResolvedValue({
+    sourceId: "source_fixture",
+    status: "complete",
+    analysis: { agentRunId: "agent_run_result_fixture" },
+    problem: null
+  });
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn()
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.analysis-run");
+  const base = {
+    sourceId: "source_fixture",
+    expectedSourceSha256: "a".repeat(64)
+  };
+  const intents = [
+    { kind: "start" },
+    { kind: "retry", expectedRunId: "agent_run_retry_fixture" }
+  ] as const;
+
+  for (const intent of intents) {
+    await expect(handler!({}, { ...base, intent })).resolves.toMatchObject({
+      ok: true
+    });
+  }
+  expect(
+    execute.mock.calls.map(([command]) => command.input.intent)
+  ).toEqual(intents);
+
+  for (const intent of [
+    { kind: "start", expectedRunId: "agent_run_unexpected" },
+    { kind: "resume" },
+    { kind: "retry", expectedRunId: "../../private" },
+    { kind: "unknown" },
+    {
+      kind: "resume",
+      expectedRunId: "agent_run_resume_fixture",
+      provider: "must-not-cross"
+    }
+  ]) {
+    await expect(handler!({}, { ...base, intent })).resolves.toEqual({
+      ok: false,
+      problem: { code: "desktop.request_rejected" }
+    });
+  }
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
+test("the Script Analysis cancel IPC accepts only one run-bound request and returns the inspected snapshot", async () => {
+  const snapshot = {
+    sourceId: "source_fixture",
+    status: "cancelled",
+    analysis: null,
+    problem: {
+      code: "agent.batch_cancelled",
+      messageKey: "script.analysis.cancelled",
+      retryable: false
+    }
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted"
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn()
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.analysis-cancel");
+  const request = {
+    sourceId: "source_fixture",
+    expectedRunId: "agent_run_cancel_fixture"
+  };
+
+  expect(handler).toBeDefined();
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: snapshot
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "production.cancel",
+    commandId: expect.stringMatching(/^command_/u),
+    input: {
+      target: { kind: "script_analysis", sourceId: "source_fixture" },
+      expectedRunId: "agent_run_cancel_fixture"
+    }
+  });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "source.analysis",
+    input: { sourceId: "source_fixture" }
+  });
+
+  for (const malformed of [
+    { ...request, provider: "must-not-cross" },
+    { ...request, expectedRunId: "../../private" },
+    { ...request, expectedRunId: "agent_run_fixture", sourceId: "source/../x" }
+  ]) {
+    await expect(handler!({}, malformed)).resolves.toEqual({
+      ok: false,
+      problem: { code: "desktop.request_rejected" }
+    });
+  }
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+test("the Script Analysis cancel IPC maps production failures into a DesktopResult", async () => {
+  const execute = vi.fn().mockRejectedValue(
+    new ProductionProblem(
+      "script.analysis_not_running",
+      "internal cancellation state must not cross IPC",
+      { retryable: false }
+    )
+  );
+  const inspect = vi.fn();
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn()
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.analysis-cancel");
+
+  await expect(handler!({}, {
+    sourceId: "source_fixture",
+    expectedRunId: "agent_run_cancel_fixture"
+  })).resolves.toEqual({
+    ok: false,
+    problem: {
+      code: "script.analysis_not_running",
+      retryable: false
+    }
+  });
+  expect(inspect).not.toHaveBeenCalled();
+});

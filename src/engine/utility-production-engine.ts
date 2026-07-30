@@ -84,7 +84,10 @@ import type {
   ProductionUtilityResponse,
   ProductionUtilitySubscriptionEnded,
 } from "./utility-transport";
-import { productionUtilityProtocolVersion } from "./utility-transport";
+import {
+  isProductionCancelCommand,
+  productionUtilityProtocolVersion,
+} from "./utility-transport";
 
 const startupTimeoutMs = 5_000;
 const queryTimeoutMs = 15_000;
@@ -424,6 +427,12 @@ export class UtilityProductionEngine implements ProductionEngine {
       (command.type === "episode.render.start" ||
         command.type === "episode.render.cancel") &&
       !isEpisodeRenderCommand(command)
+    ) {
+      throw invalidUtilityRequest();
+    }
+    if (
+      command.type === "production.cancel" &&
+      !isProductionCancelCommand(command)
     ) {
       throw invalidUtilityRequest();
     }
@@ -918,7 +927,7 @@ export class UtilityProductionEngine implements ProductionEngine {
       return;
     }
     if (isBatchAgentCancel(message)) {
-      this.cancelBatchAgentRequest(child, message.id);
+      this.requestBatchAgentCancellation(child, message.id);
       return;
     }
     if (isNarrationAdapterRequest(message)) {
@@ -1182,31 +1191,43 @@ export class UtilityProductionEngine implements ProductionEngine {
     }
     for (const [id, pending] of this.pendingBatchAgentRequests) {
       if (pending.child === child) {
-        this.cancelBatchAgentRequest(child, id);
+        this.dropBatchAgentRequest(child, id);
       }
     }
   }
 
-  private cancelBatchAgentRequest(child: UtilityProcess, id: string): void {
+  private requestBatchAgentCancellation(
+    child: UtilityProcess,
+    id: string,
+  ): void {
+    const pending = this.pendingBatchAgentRequests.get(id);
+    if (pending?.child !== child) {
+      return;
+    }
+    if (pending.runId !== undefined) {
+      this.cancelBatchAgentRun(pending.runId);
+    }
+  }
+
+  private dropBatchAgentRequest(child: UtilityProcess, id: string): void {
     const pending = this.pendingBatchAgentRequests.get(id);
     if (pending?.child !== child) {
       return;
     }
     this.pendingBatchAgentRequests.delete(id);
     if (pending.runId !== undefined) {
-      const runner = this.batchAgentRunner as
-        | (BatchAgentRunner & {
-            cancel?(runId: string): boolean | Promise<boolean>;
-          })
-        | undefined;
-      try {
-        const cancellation = runner?.cancel?.(pending.runId);
-        if (cancellation !== undefined) {
-          void Promise.resolve(cancellation).catch(() => undefined);
-        }
-      } catch {
-        // Dropping the response still closes this transport request safely.
+      this.cancelBatchAgentRun(pending.runId);
+    }
+  }
+
+  private cancelBatchAgentRun(runId: string): void {
+    try {
+      const cancellation = this.batchAgentRunner?.cancel(runId);
+      if (cancellation !== undefined) {
+        void cancellation.catch(() => undefined);
       }
+    } catch {
+      // The original request remains responsible for its terminal response.
     }
   }
 

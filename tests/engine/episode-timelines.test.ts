@@ -1918,6 +1918,10 @@ function sentenceTiming(
 class EpisodeScriptAnalysisRunner implements BatchAgentRunner {
   constructor(private readonly sentences: readonly string[]) {}
 
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     return {
       kind: "codex" as const,

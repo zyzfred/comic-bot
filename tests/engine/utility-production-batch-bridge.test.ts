@@ -21,16 +21,51 @@ import type {
   BatchAgentRunResult,
   BatchAgentRunner,
 } from "../../src/agents/batch-agent-runner";
+import type { ProductionCommand } from "../../src/engine/production-engine";
 import { UtilityProductionEngine } from "../../src/engine/utility-production-engine";
-import { productionUtilityProtocolVersion } from "../../src/engine/utility-transport";
+import {
+  isProductionCancelCommand,
+  productionUtilityProtocolVersion,
+} from "../../src/engine/utility-transport";
 import { assertValidCharacterDesignCatalog } from "../../src/shared/character-design-contract";
 import {
   assertValidStoryboardDocument,
   createStoryboardDocument,
 } from "../../src/shared/storyboard-contract";
 
-it("uses utility protocol v19 for batch Source import commands", () => {
-  expect(productionUtilityProtocolVersion).toBe(19);
+it("uses utility protocol v20 for cancellable production commands", () => {
+  expect(productionUtilityProtocolVersion).toBe(20);
+});
+
+it("strictly validates the maximum Source ID at the production cancel boundary", () => {
+  const command = {
+    type: "production.cancel",
+    commandId: "command_cancel_boundary",
+    input: {
+      target: {
+        kind: "script_analysis",
+        sourceId: `source_${"a".repeat(153)}`,
+      },
+      expectedRunId: "agent_run_boundary",
+    },
+  };
+
+  expect(isProductionCancelCommand(command)).toBe(true);
+  expect(
+    isProductionCancelCommand({
+      ...command,
+      input: {
+        ...command.input,
+        target: {
+          ...command.input.target,
+          sourceId: `source_${"a".repeat(154)}`,
+        },
+      },
+    }),
+  ).toBe(false);
+  expect(
+    isProductionCancelCommand({ ...command, unexpected: true }),
+  ).toBe(false);
 });
 
 class FakeUtilityProcess extends EventEmitter {
@@ -203,6 +238,45 @@ class FakeUtilityProcess extends EventEmitter {
 }
 
 beforeEach(() => mocks.fork.mockReset());
+
+it.each([
+  {
+    label: "an unexpected field",
+    input: {
+      target: { kind: "script_analysis", sourceId: "source_valid" },
+      expectedRunId: "agent_run_valid",
+      unexpected: true,
+    },
+  },
+  {
+    label: "a malformed Agent run ID",
+    input: {
+      target: { kind: "script_analysis", sourceId: "source_valid" },
+      expectedRunId: "successor_run",
+    },
+  },
+  {
+    label: "a malformed Source ID",
+    input: {
+      target: { kind: "script_analysis", sourceId: "../source" },
+      expectedRunId: "agent_run_valid",
+    },
+  },
+])("rejects production.cancel with $label before transport", async ({ input }) => {
+  const engine = new UtilityProductionEngine("/app/production-utility.js");
+  await expect(
+    engine.execute({
+      type: "production.cancel",
+      commandId: "command_cancel_invalid",
+      input,
+    } as unknown as ProductionCommand),
+  ).rejects.toMatchObject({
+    code: "engine.request_invalid",
+    retryable: false,
+  });
+  expect(mocks.fork).not.toHaveBeenCalled();
+  await engine.shutdown();
+});
 
 it.each([true, false])(
   "waits for Utility exit when kill returns %s",
@@ -667,6 +741,7 @@ it("delegates a utility batch resolution to the injected main-process runner", a
       secretValues: ["must-not-cross-processes"],
     }),
     run: vi.fn(),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -757,6 +832,7 @@ it.each(
         [field]: invalidValue,
       }),
       run: vi.fn(),
+      cancel: vi.fn().mockResolvedValue(false),
     };
     const engine = new UtilityProductionEngine(
       "/app/production-utility.js",
@@ -803,6 +879,7 @@ it("delegates a structured batch run without transporting runtime secrets", asyn
   const runner: BatchAgentRunner = {
     resolve: vi.fn(),
     run: vi.fn().mockResolvedValue({ structuredOutput: { schemaVersion: 1 } }),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -896,6 +973,98 @@ it("delegates a structured batch run without transporting runtime secrets", asyn
   await engine.shutdown();
 });
 
+it("keeps an explicitly cancelled batch request pending for its terminal response", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  let finish: ((value: BatchAgentRunResult) => void) | undefined;
+  const runner: BatchAgentRunner = {
+    resolve: vi.fn(),
+    run: vi.fn(
+      (): Promise<BatchAgentRunResult> =>
+        new Promise<BatchAgentRunResult>((resolve) => {
+          finish = resolve;
+        }),
+    ),
+    cancel: vi.fn().mockResolvedValue(true),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    runner,
+  );
+  const starting = engine.start();
+  child.emit("message", {
+    kind: "ready",
+    protocolVersion: productionUtilityProtocolVersion,
+  });
+  await starting;
+  await authorizeProject(engine, "/tmp/story.staticcomic");
+  const payload = {
+    runId: "agent_run_explicit_cancel",
+    expectedOutputSchemaSha256: "b".repeat(64),
+    expectedRuntimeIdentity: {
+      kind: "codex" as const,
+      installationId: "codex_default",
+      version: "1.0.0",
+      model: "gpt-5",
+      adapterVersion: "script-analysis-v1",
+      executionFingerprint: "a".repeat(64),
+    },
+    profileId: "profile_script_editor",
+    projectPath: "/tmp/story.staticcomic",
+    expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
+    source: {
+      id: "source_1",
+      relativePath: "sources/source_1.txt",
+      originalFilename: "story.txt",
+      sha256: "a".repeat(64),
+      importedAt: "2026-07-28T00:00:00.000Z",
+      analysisStatus: "ready" as const,
+    },
+    sourceText: "正文",
+    structure: { narrationText: "正文", sections: [] },
+  };
+
+  child.emit("message", {
+    kind: "batch-agent-request",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_explicit_cancel",
+    operation: "run",
+    payload,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  child.emit("message", {
+    kind: "batch-agent-cancel",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_explicit_cancel",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(runner.cancel).toHaveBeenCalledWith("agent_run_explicit_cancel");
+  expect(
+    child.posted.filter(
+      (message) =>
+        typeof message === "object" &&
+        message !== null &&
+        "kind" in message &&
+        message.kind === "batch-agent-response" &&
+        "id" in message &&
+        message.id === "batch_explicit_cancel",
+    ),
+  ).toHaveLength(0);
+
+  finish?.({ structuredOutput: { schemaVersion: 1 } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(child.posted).toContainEqual({
+    kind: "batch-agent-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "batch_explicit_cancel",
+    ok: true,
+    value: { structuredOutput: { schemaVersion: 1 } },
+  });
+
+  await engine.shutdown();
+});
+
 it("delegates a validated Prompt Writer context across the Utility batch bridge", async () => {
   const child = new FakeUtilityProcess();
   mocks.fork.mockReturnValue(child);
@@ -904,6 +1073,7 @@ it("delegates a validated Prompt Writer context across the Utility batch bridge"
     run: vi.fn().mockResolvedValue({
       structuredOutput: { schemaVersion: 1, prompts: [] },
     }),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -1037,6 +1207,7 @@ it("rejects a utility batch request outside the currently open Project", async (
       executionFingerprint: "a".repeat(64),
     }),
     run: vi.fn(),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -1091,6 +1262,7 @@ it("never authorizes a main-process Provider for a newer read-only Project", asy
   const runner: BatchAgentRunner = {
     resolve: vi.fn(),
     run: vi.fn(),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -1153,6 +1325,7 @@ it("rejects a utility batch request when the path matches but its Project identi
       executionFingerprint: "a".repeat(64),
     }),
     run: vi.fn(),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -1225,6 +1398,7 @@ it("authorizes batch requests against the utility's canonical Project path", asy
       executionFingerprint: "a".repeat(64),
     }),
     run: vi.fn(),
+    cancel: vi.fn().mockResolvedValue(false),
   };
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",

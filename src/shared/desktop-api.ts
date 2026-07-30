@@ -127,6 +127,7 @@ export const desktopChannels = {
   projectSources: "source.project-list",
   sourceAnalysis: "source.analysis",
   sourceAnalysisRun: "source.analysis-run",
+  sourceAnalysisCancel: "source.analysis-cancel",
   sourceCharacterDesigns: "source.character-designs",
   sourceCharacterDesignsRun: "source.character-designs-run",
   sourceCharacterDesignsChange: "source.character-designs-change",
@@ -398,11 +399,19 @@ export interface SourceAnalysisRequest {
 export interface RunSourceAnalysisRequest extends SourceAnalysisRequest {
   expectedSourceSha256: string;
   confirmLockedMasterInvalidation?: boolean;
+  intent?:
+    | { kind: "start" }
+    | { kind: "resume"; expectedRunId: string }
+    | { kind: "retry"; expectedRunId: string };
 }
 
 export interface RunSourceAnalysisResult {
   snapshot: SourceAnalysisSnapshot;
-  resultDisposition: "generated" | "reused";
+  resultDisposition: "generated" | "reused" | "resumed";
+}
+
+export interface CancelSourceAnalysisRequest extends SourceAnalysisRequest {
+  expectedRunId: string;
 }
 
 export interface CharacterDesignsRequest {
@@ -513,6 +522,7 @@ export interface DesktopProductionEvent {
   episodeId?: string;
   deliveryId?: string;
   operationId?: string;
+  runId?: string;
   phase?: ScriptAnalysisProgressPhase;
 }
 
@@ -663,6 +673,9 @@ export interface StaticComicDesktopApi {
   runSourceAnalysis(
     request: RunSourceAnalysisRequest
   ): Promise<DesktopResult<RunSourceAnalysisResult>>;
+  cancelSourceAnalysis(
+    request: CancelSourceAnalysisRequest
+  ): Promise<DesktopResult<SourceAnalysisSnapshot>>;
   getCharacterDesigns(
     request: CharacterDesignsRequest
   ): Promise<DesktopResult<CharacterDesignsSnapshot>>;

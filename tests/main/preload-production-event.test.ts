@@ -50,6 +50,7 @@ test("the preload Production Event listener forwards typed events and cleans up 
     type: "episode.render.progress",
     projectId: "project_fixture",
     sourceId: "source_fixture",
+    runId: "agent_run_fixture",
     episodeId: "episode_fixture",
     occurredAt: "2026-07-28T00:00:00.000Z"
   };

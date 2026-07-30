@@ -24,6 +24,7 @@ test("Production Events reach live desktop windows and the bridge can be release
     type: "script.analysis.progress",
     projectId: "project_fixture",
     sourceId: "source_fixture",
+    runId: "agent_run_fixture",
     phase: "validating",
     occurredAt: "2026-07-28T00:00:00.000Z"
   };

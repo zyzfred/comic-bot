@@ -126,6 +126,7 @@ export interface EpisodeTimelineWorkspaceProps {
   reviewLoading: boolean;
   running: boolean;
   saving: boolean;
+  sourceSelectionDisabled?: boolean;
   problemCode: string | null;
   problemContext?: "load" | "generate" | null;
   onSelectSource(sourceId: string): void;
@@ -372,6 +373,7 @@ export function EpisodeTimelineWorkspace({
   reviewLoading,
   running,
   saving,
+  sourceSelectionDisabled = false,
   problemCode,
   problemContext = null,
   onSelectSource,
@@ -424,7 +426,9 @@ export function EpisodeTimelineWorkspace({
             <span>{text("episode.source")}</span>
             <select
               value={selectedSourceId ?? ""}
-              disabled={loading || running || saving}
+              disabled={
+                sourceSelectionDisabled || loading || running || saving
+              }
               onChange={(event) => onSelectSource(event.currentTarget.value)}
             >
               {sourceOptions.map((option) => (

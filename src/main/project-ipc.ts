@@ -19,6 +19,7 @@ import {
 import { readLocalReferenceCandidate } from "../characters/local-reference-import";
 import type {
   CreateProjectRequest,
+  CancelSourceAnalysisRequest,
   ChangeCharacterDesignsRequest,
   CharacterDesignDesktopMutationResult,
   CharacterDesignsRequest,
@@ -1728,6 +1729,9 @@ export function registerProjectIpc(
               sourceId: request.sourceId
             },
             expectedSourceSha256: request.expectedSourceSha256,
+            ...(request.intent === undefined
+              ? {}
+              : { intent: request.intent }),
             ...(request.confirmLockedMasterInvalidation === undefined
               ? {}
               : {
@@ -1743,13 +1747,46 @@ export function registerProjectIpc(
           value: {
             snapshot,
             resultDisposition:
-              previousRunId !== null && previousRunId === nextRunId
-                ? "reused"
-                : "generated"
+              request.intent?.kind === "resume"
+                ? "resumed"
+                : previousRunId !== null && previousRunId === nextRunId
+                  ? "reused"
+                  : "generated"
           }
         };
       } catch (error) {
         return problemResult(error, "source.analysis_failed");
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceAnalysisCancel,
+    async (
+      event,
+      request: CancelSourceAnalysisRequest
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectAnalysis>>>> => {
+      if (!isTrustedMainFrame(event) || !isCancelSourceAnalysisRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "production.cancel",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: {
+              kind: "script_analysis",
+              sourceId: request.sourceId
+            },
+            expectedRunId: request.expectedRunId
+          }
+        });
+        return {
+          ok: true,
+          value: await inspectAnalysis(engine, request.sourceId)
+        };
+      } catch (error) {
+        return problemResult(error, "script.analysis_cancel_failed");
       }
     }
   );
@@ -2945,17 +2982,45 @@ function isRunSourceAnalysisRequest(
   value: unknown
 ): value is RunSourceAnalysisRequest {
   return (
-    (hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) ||
-      hasExactObjectKeys(value, [
+    hasRequiredAllowedKeys(
+      value,
+      ["expectedSourceSha256", "sourceId"],
+      [
         "confirmLockedMasterInvalidation",
         "expectedSourceSha256",
+        "intent",
         "sourceId"
-      ])) &&
+      ]
+    ) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedSourceSha256 === "string" &&
     sha256Pattern.test(value.expectedSourceSha256) &&
     (!("confirmLockedMasterInvalidation" in value) ||
-      typeof value.confirmLockedMasterInvalidation === "boolean")
+      typeof value.confirmLockedMasterInvalidation === "boolean") &&
+    (!("intent" in value) || isRunSourceAnalysisIntent(value.intent))
+  );
+}
+
+function isRunSourceAnalysisIntent(
+  value: unknown
+): value is NonNullable<RunSourceAnalysisRequest["intent"]> {
+  return (
+    (hasExactObjectKeys(value, ["kind"]) && value.kind === "start") ||
+    (hasExactObjectKeys(value, ["expectedRunId", "kind"]) &&
+      (value.kind === "resume" || value.kind === "retry") &&
+      typeof value.expectedRunId === "string" &&
+      agentRunIdPattern.test(value.expectedRunId))
+  );
+}
+
+function isCancelSourceAnalysisRequest(
+  value: unknown
+): value is CancelSourceAnalysisRequest {
+  return (
+    hasExactObjectKeys(value, ["expectedRunId", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedRunId === "string" &&
+    agentRunIdPattern.test(value.expectedRunId)
   );
 }
 
@@ -4100,6 +4165,7 @@ function desktopProblem(
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const sourceIdPattern = /^source_[A-Za-z0-9_-]{1,153}$/u;
+const agentRunIdPattern = /^agent_run_[A-Za-z0-9_-]{1,150}$/u;
 const episodeIdPattern = /^episode_[A-Za-z0-9_-]{1,152}$/u;
 const storyboardShotIdPattern = /^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/u;
 const bgmClipIdPattern = /^bgm_clip_[A-Za-z0-9_-]{1,151}$/u;

@@ -28,6 +28,7 @@ export interface PersistedProductionEvent {
   episodeId?: string;
   deliveryId?: string;
   operationId?: string;
+  runId?: string;
   phase?: "preparing" | "cache_check" | "agent" | "validating" | "saving";
 }
 
@@ -471,6 +472,7 @@ function assertEvent(
     "episodeId",
     "deliveryId",
     "operationId",
+    "runId",
     "phase",
   ]);
   const unknownKeys = keys.filter((key) => !allowedKeys.has(key));
@@ -501,6 +503,9 @@ function assertEvent(
     ("operationId" in record &&
       (typeof record.operationId !== "string" ||
         !/^operation_[a-f0-9]{64}$/u.test(record.operationId))) ||
+    ("runId" in record &&
+      (typeof record.runId !== "string" ||
+        !/^agent_run_[A-Za-z0-9_-]{1,150}$/u.test(record.runId))) ||
     ("phase" in record &&
       record.phase !== "preparing" &&
       record.phase !== "cache_check" &&

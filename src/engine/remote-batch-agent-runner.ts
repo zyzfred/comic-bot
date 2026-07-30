@@ -17,6 +17,7 @@ import { productionUtilityProtocolVersion } from "./utility-transport";
 
 type PendingBatchAgentRequest = {
   operation: "resolve" | "run";
+  runId?: string;
   resolve(value: unknown): void;
   reject(error: unknown): void;
 };
@@ -41,6 +42,32 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
 
   run(request: BatchAgentRunRequest): Promise<BatchAgentRunResult> {
     return this.send("run", request);
+  }
+
+  async cancel(runId: string): Promise<boolean> {
+    if (this.closed) {
+      return false;
+    }
+    for (const [id, pending] of this.pending) {
+      if (pending.operation !== "run" || pending.runId !== runId) {
+        continue;
+      }
+      try {
+        this.postMessage({
+          kind: "batch-agent-cancel",
+          protocolVersion: productionUtilityProtocolVersion,
+          id,
+        });
+      } catch (error) {
+        throw new ProductionProblem(
+          "agent.batch_parent_unavailable",
+          "The batch Agent cancellation could not be sent to the main process.",
+          { cause: error },
+        );
+      }
+      return true;
+    }
+    return false;
   }
 
   receive(message: unknown): void {
@@ -116,6 +143,9 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
         operation,
+        ...(operation === "run"
+          ? { runId: (payload as BatchAgentRunRequest).runId }
+          : {}),
         resolve: (value) => resolve(value as T),
         reject
       });

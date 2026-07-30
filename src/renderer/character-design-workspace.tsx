@@ -95,6 +95,7 @@ export interface CharacterDesignWorkspaceProps {
   loading: boolean;
   running: boolean;
   mutating: boolean;
+  sourceSelectionDisabled?: boolean;
   generationReady: boolean;
   problemCode: string | null;
   invalidation: CharacterIdentityInvalidationImpact | null;
@@ -971,6 +972,7 @@ export function CharacterDesignWorkspace({
   loading,
   running,
   mutating,
+  sourceSelectionDisabled = false,
   generationReady,
   problemCode,
   invalidation,
@@ -1025,7 +1027,9 @@ export function CharacterDesignWorkspace({
               <select
                 aria-label={text("characters.source")}
                 value={selectedSourceId ?? ""}
-                disabled={loading || running || mutating}
+                disabled={
+                  sourceSelectionDisabled || loading || running || mutating
+                }
                 onChange={(event) => onSelectSource(event.currentTarget.value)}
               >
                 {sourceOptions.map((source) => (

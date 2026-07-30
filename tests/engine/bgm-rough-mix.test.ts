@@ -4986,6 +4986,10 @@ async function writeSparseRoughMixFixture(
 class OneSentenceAnalysisRunner implements BatchAgentRunner {
   constructor(private readonly sentence: string) {}
 
+  async cancel(_runId: string): Promise<boolean> {
+    return false;
+  }
+
   async resolve(_request: BatchAgentResolveRequest) {
     return {
       kind: "codex" as const,

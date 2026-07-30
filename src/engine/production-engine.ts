@@ -77,13 +77,24 @@ export type {
 
 export type ProductionRunInput =
   | {
+      target: { kind: "script_analysis"; sourceId: string };
+      expectedProjectRevision?: string;
+      expectedSourceSha256: string;
+      confirmLockedMasterInvalidation?: boolean;
+      intent?:
+        | { kind: "start" }
+        | { kind: "resume"; expectedRunId: string }
+        | { kind: "retry"; expectedRunId: string };
+    }
+  | {
       target: {
-        kind: "script_analysis" | "character_designs" | "episode_timelines";
+        kind: "character_designs" | "episode_timelines";
         sourceId: string;
       };
       expectedProjectRevision?: string;
       expectedSourceSha256: string;
       confirmLockedMasterInvalidation?: boolean;
+      intent?: never;
     }
   | {
       target: { kind: "storyboard"; episodeId: string };
@@ -355,6 +366,14 @@ export type ProductionCommand =
       type: "production.run";
       commandId: string;
       input: ProductionRunInput;
+    }
+  | {
+      type: "production.cancel";
+      commandId: string;
+      input: {
+        target: { kind: "script_analysis"; sourceId: string };
+        expectedRunId: string;
+      };
     };
 
 export type ProductionQuery =
@@ -552,6 +571,7 @@ export interface ProductionEvent {
   episodeId?: string;
   deliveryId?: string;
   operationId?: string;
+  runId?: string;
   phase?: "preparing" | "cache_check" | "agent" | "validating" | "saving";
 }
 
