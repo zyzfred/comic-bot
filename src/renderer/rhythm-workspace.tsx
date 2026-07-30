@@ -386,12 +386,13 @@ export type RhythmInspectorProps = Pick<
   | "snapshot"
   | "selectedClipId"
   | "timelineDurationFrames"
-  | "saving"
   | "problemCode"
   | "onChangeClip"
   | "onChangeDucking"
   | "onChangeSnapTolerance"
->;
+> & {
+  disabled: boolean;
+};
 
 function formatRhythmDuration(frames: number): string {
   const seconds = Math.floor(frames / 30);
@@ -439,7 +440,7 @@ export function RhythmInspector({
   snapshot,
   selectedClipId,
   timelineDurationFrames = null,
-  saving,
+  disabled,
   problemCode,
   onChangeClip,
   onChangeDucking,
@@ -461,7 +462,7 @@ export function RhythmInspector({
   }
 
   const clipDuration = selectedClip.timelineEndFrame - selectedClip.timelineStartFrame;
-  const writeBlocked = saving || problemCode === "bgm.plan_conflict";
+  const writeBlocked = disabled || problemCode === "bgm.plan_conflict";
   return (
     <div className="rhythm-inspector-form">
       <div className="rhythm-inspector-identity">
@@ -1176,7 +1177,7 @@ export function RhythmWorkspace({
                 snapshot={snapshot}
                 selectedClipId={selectedClip?.id ?? null}
                 timelineDurationFrames={timelineDurationFrames}
-                saving={saving}
+                disabled={busy}
                 problemCode={problemCode}
                 onChangeClip={onChangeClip}
                 onChangeDucking={onChangeDucking}

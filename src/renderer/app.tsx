@@ -3692,7 +3692,13 @@ function ProjectWorkspace({
               timelineDurationFrames={
                 episodeWorkspace.review?.episode.actualDurationFrames ?? null
               }
-              saving={rhythmWorkspace.saving}
+              disabled={
+                episodeWorkspace.reviewLoading ||
+                rhythmWorkspace.loading ||
+                rhythmWorkspace.importing ||
+                rhythmWorkspace.saving ||
+                rhythmWorkspace.generating
+              }
               problemCode={rhythmWorkspace.problemCode}
               onChangeClip={rhythmWorkspace.changeClip}
               onChangeDucking={rhythmWorkspace.changeDucking}

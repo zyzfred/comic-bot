@@ -272,6 +272,53 @@ test("未保存调整时分集选择仍可进入确认流程", () => {
   expect(findSelect(workspace, "当前分集")?.props.disabled).not.toBe(true);
 });
 
+test("导入期间检查器禁用编辑，避免静默忽略用户调整", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RhythmWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture_001", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture_001",
+      narrationSegments: [],
+      timelineDurationFrames: 9_000,
+      selectedClipId: "clip_rain",
+      auditioningTrackId: null,
+      auditioningRoughMix: false,
+      auditionUrl: null,
+      loading: false,
+      importing: true,
+      saving: false,
+      generating: false,
+      planDirty: false,
+      problemCode: null,
+      onImport: vi.fn(),
+      onSelectEpisode: vi.fn(),
+      onReload: vi.fn(),
+      onSelectClip: vi.fn(),
+      onMoveClip: vi.fn(),
+      onRemoveClip: vi.fn(),
+      onChangeClip: vi.fn(),
+      onChangeDucking: vi.fn(),
+      onChangeSnapTolerance: vi.fn(),
+      onAudition: vi.fn(),
+      onAuditionRoughMix: vi.fn(),
+      onStopAudition: vi.fn(),
+      onSavePlan: vi.fn(),
+      onGenerate: vi.fn(),
+    }),
+  );
+
+  const inspectorMarkup =
+    /<aside class="rhythm-inline-inspector">([\s\S]+)<\/aside>/u.exec(
+      markup,
+    )?.[1] ?? "";
+  expect(inspectorMarkup).not.toBe("");
+  const fieldsets = inspectorMarkup.match(/<fieldset(?: disabled="")?>/gu) ?? [];
+  expect(fieldsets.length).toBeGreaterThan(0);
+  expect(fieldsets.every((fieldset) => fieldset.includes(" disabled"))).toBe(
+    true,
+  );
+});
+
 test("库内没有片段的音乐可直接加入轨道", () => {
   const onAddTrack = vi.fn();
   const workspace = RhythmWorkspace({
@@ -496,7 +543,7 @@ test("外部权威冲突时所有依赖旧权威的控件均不可用", () => {
     snapshot,
     selectedClipId: "clip_rain",
     timelineDurationFrames: 9_000,
-    saving: false,
+    disabled: false,
     problemCode: "bgm.plan_conflict",
     onChangeClip: vi.fn(),
     onChangeDucking: vi.fn(),

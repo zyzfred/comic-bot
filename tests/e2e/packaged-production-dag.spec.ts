@@ -251,7 +251,12 @@ test("the packaged fixture completes the production DAG, requires browser authen
       expect(bgm.tracks[0]?.originalFilename).toBe("山门.wav");
       expect(bgm.clips).toHaveLength(1);
       const bgmGain = page.getByRole("spinbutton", { name: "音量 dB" });
+      await expect(importBgm).toBeEnabled();
+      await expect(bgmGain).toBeEnabled();
+      await expect(bgmGain).toHaveValue("-12");
+      await bgmGain.click();
       await bgmGain.fill("-11");
+      await expect(bgmGain).toHaveValue("-11");
       const saveBgmPlan = rhythmWorkspace.getByRole("button", {
         name: "保存调整",
       });
