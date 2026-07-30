@@ -73,6 +73,86 @@ test("create atomically persists one canonical empty DAG snapshot", async () => 
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeRepeat);
 });
 
+test("inspection started after a mutation observes its committed authority", async () => {
+  const packagePath = await createProjectPackage();
+  const timestamps = [
+    "2026-07-28T01:00:00.000Z",
+    "2026-07-28T01:01:00.000Z",
+  ];
+  const store = new DagStateStore({ now: () => timestamps.shift()! });
+  const projectId = "project_dag_fixture";
+  await store.create(packagePath, projectId);
+
+  const mutation = store.registerSource(
+    packagePath,
+    projectId,
+    "source_linearized_inspection",
+    "a".repeat(64),
+  );
+  const inspection = store.inspect(packagePath, projectId);
+  const [committed, inspected] = await Promise.all([mutation, inspection]);
+
+  expect(inspected).toEqual(committed);
+  expect(inspected.revision).toBe(2);
+});
+
+test("mutation started during an inspection waits for that reader", async () => {
+  const packagePath = await createProjectPackage();
+  const timestamps = [
+    "2026-07-28T01:00:00.000Z",
+    "2026-07-28T01:01:00.000Z",
+  ];
+  let gateNextRead = false;
+  let markReadStarted!: () => void;
+  let releaseRead!: () => void;
+  const readStarted = new Promise<void>((resolve) => {
+    markReadStarted = resolve;
+  });
+  const readReleased = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  const store = new DagStateStore({
+    now: () => timestamps.shift()!,
+    onOperation: async (operation) => {
+      if (operation !== "dag.read" || !gateNextRead) return;
+      gateNextRead = false;
+      markReadStarted();
+      await readReleased;
+    },
+  });
+  const projectId = "project_dag_fixture";
+  await store.create(packagePath, projectId);
+
+  gateNextRead = true;
+  let inspectionSettled = false;
+  const inspection = store.inspect(packagePath, projectId).finally(() => {
+    inspectionSettled = true;
+  });
+  await readStarted;
+  let mutationSettled = false;
+  const mutation = store
+    .registerSource(
+      packagePath,
+      projectId,
+      "source_reader_first",
+      "b".repeat(64),
+    )
+    .finally(() => {
+      mutationSettled = true;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const inspectionSettledBeforeRelease = inspectionSettled;
+  const mutationSettledBeforeRelease = mutationSettled;
+  releaseRead();
+  const [inspected, committed] = await Promise.all([inspection, mutation]);
+
+  expect(inspectionSettledBeforeRelease).toBe(false);
+  expect(mutationSettledBeforeRelease).toBe(false);
+  expect(inspected).toMatchObject({ revision: 1 });
+  expect(committed).toMatchObject({ revision: 2 });
+});
+
 test("registerSource creates one analysis node and its direct per-Source dependants", async () => {
   const packagePath = await createProjectPackage();
   const timestamps = [

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fileSystemConstants } from "node:fs";
 import { link, lstat, open, rename, rm } from "node:fs/promises";
@@ -573,6 +574,10 @@ const scriptAnalysisProblemMessageKeys = new Map<string, string>([
   ["source.changed", "script.analysis.failed"],
 ]);
 const mutationTails = new Map<string, Promise<void>>();
+const dagStateOperationContext = new AsyncLocalStorage<{
+  active: boolean;
+  key: string;
+}>();
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
 const validateDagStateSchema = ajv.compile<DagStateDocument>(dagStateSchema);
@@ -620,27 +625,29 @@ export class DagStateStore {
     projectId: string,
   ): Promise<DagStateDocument> {
     assertProjectId(projectId);
-    try {
-      const statePath = await stateDocumentPath(packagePath);
-      const serialized = await readStoredUtf8(statePath, maximumDagStateBytes);
-      let value: unknown;
+    return withDagStateMutation(packagePath, async () => {
       try {
-        value = JSON.parse(serialized) as unknown;
+        const statePath = await stateDocumentPath(packagePath);
+        const serialized = await readStoredUtf8(statePath, maximumDagStateBytes);
+        let value: unknown;
+        try {
+          value = JSON.parse(serialized) as unknown;
+        } catch (error) {
+          throw new DagStateStoreProblem("dag_state.invalid", { cause: error });
+        }
+        const document = assertDagStateDocument(value);
+        if (
+          document.projectId !== projectId ||
+          serializeDagState(document) !== serialized
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        await this.options.onOperation?.("dag.read", 1);
+        return document;
       } catch (error) {
-        throw new DagStateStoreProblem("dag_state.invalid", { cause: error });
+        throw asDagStateProblem(error);
       }
-      const document = assertDagStateDocument(value);
-      if (
-        document.projectId !== projectId ||
-        serializeDagState(document) !== serialized
-      ) {
-        throw new DagStateStoreProblem("dag_state.conflict");
-      }
-      this.options.onOperation?.("dag.read", 1);
-      return document;
-    } catch (error) {
-      throw asDagStateProblem(error);
-    }
+    });
   }
 
   async registerSource(
@@ -8870,6 +8877,10 @@ async function withDagStateMutation<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   const key = join(packagePath, "dag/state.json");
+  const activeContext = dagStateOperationContext.getStore();
+  if (activeContext?.active === true && activeContext.key === key) {
+    return operation();
+  }
   const previous = mutationTails.get(key) ?? Promise.resolve();
   let release = (): void => undefined;
   const gate = new Promise<void>((resolve) => {
@@ -8878,9 +8889,11 @@ async function withDagStateMutation<T>(
   const tail = previous.catch(() => undefined).then(() => gate);
   mutationTails.set(key, tail);
   await previous.catch(() => undefined);
+  const context = { active: true, key };
   try {
-    return await operation();
+    return await dagStateOperationContext.run(context, operation);
   } finally {
+    context.active = false;
     release();
     if (mutationTails.get(key) === tail) {
       mutationTails.delete(key);
