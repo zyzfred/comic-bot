@@ -197,7 +197,7 @@ test("every production DAG node uses a declared resource class", async () => {
   ).toEqual([]);
 });
 
-test("the release node records every completed Ticket 13 blocker", async () => {
+test("the release node records every Ticket 13 blocker", async () => {
   const deliveryDag = parse(
     await readFile("docs/delivery-dag.yaml", "utf8")
   ) as DeliveryDag;
@@ -205,19 +205,12 @@ test("the release node records every completed Ticket 13 blocker", async () => {
   const blockerFiles = (await readdir(issueDirectory))
     .filter((filename) => /^13[a-z]-.*\.md$/u.test(filename))
     .sort();
-  const completedBlockers = (
-    await Promise.all(
-      blockerFiles.map(async (filename) => ({
-        filename,
-        source: await readFile(`${issueDirectory}/${filename}`, "utf8")
-      }))
-    )
-  )
-    .filter(({ source }) => /^\*\*Status:\*\* complete$/mu.test(source))
-    .map(({ filename }) => filename.slice(0, 3).toUpperCase());
+  const releaseBlockers = blockerFiles.map((filename) =>
+    filename.slice(0, 3).toUpperCase()
+  );
   const releaseNode = deliveryDag.nodes.find((node) => node.id === "D110");
 
-  expect(releaseNode?.release_blockers?.slice().sort()).toEqual(completedBlockers);
+  expect(releaseNode?.release_blockers?.slice().sort()).toEqual(releaseBlockers);
 });
 
 test("every JSON Schema compiles and the published examples validate", async () => {
