@@ -4,7 +4,12 @@
 
 截至 2026-07-30（Asia/Shanghai），本地 release、隔离 E2E fixture、完整
 生产 DAG、真实 FFmpeg 渲染、重启恢复与 Delivery Bundle 自动化验收均已
-通过。Release 源码提交为 `2a79c91`。
+通过。最终 Release 源码提交为 `b8e8c0b`。
+
+用户已要求停止会抢占桌面焦点的可见 Electron 压力测试。最后一次完整可见
+Electron E2E 在 `e001d7c` 上 21/21 通过；随后 `b8e8c0b` 只收紧 Production
+Utility 关闭时等待真实进程退出的边界，并以无界面 TDD、79 项 Utility/
+shutdown 聚焦测试和全量源码测试验收。该提交未再次启动可见应用窗口。
 
 Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录与会话
 持久化已由用户在本机完成；真实 MiniMax 旁白、登录过期恢复和一次明确授权
@@ -14,12 +19,12 @@ Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录
 
 | 交付物 | 路径 | 大小 | SHA-256 |
 | --- | --- | ---: | --- |
-| macOS 应用 | `out/静态漫工作台-darwin-arm64/静态漫工作台.app` | — | `app.asar`: `cf2f62a15365ec56cffb5c00c0f9556e888089691455db887b9464c0fb791429` |
-| macOS ZIP | `out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip` | 139,084,834 bytes | `70eff2e181475244484f222e0777c7c732da036b7101d74181901bbe029d964c` |
+| macOS 应用 | `out/静态漫工作台-darwin-arm64/静态漫工作台.app` | — | `app.asar`: `06558dd0b2b3f34649beb62001fe82b36c6c037523127303991b8793136f840d` |
+| macOS ZIP | `out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip` | 139,084,686 bytes | `fc4d1fd1cece6748b769cc55e4746e4e7d055e1390353f9fc466f673bb3278d2` |
 
 - 应用名：`静态漫工作台`
 - Bundle ID：`com.staticcomic.studio`
-- `app.asar`：20,279,416 bytes
+- `app.asar`：20,281,762 bytes
 - ZIP 完整性：`unzip -tq` 通过
 - 交付形式：未签名本地 macOS 应用；签名、公证、自动更新与 App Store
   分发不属于第一版范围。
@@ -28,10 +33,10 @@ Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录
 
 - Release：`静态漫工作台` / `com.staticcomic.studio`
 - Fixture：`静态漫工作台 E2E` / `com.staticcomic.studio.e2e`
-- Fixture `app.asar`：20,017,148 bytes，SHA-256
-  `74633028dbacb5e55e4b4d04c5d0b286fd204adc680c30620b3a1416c8936acc`
+- Fixture `app.asar`：20,019,262 bytes，SHA-256
+  `75b24e55c0f917829449d99f9cff7fbdc9ccb9f9280ee20efc7067a76965d2c3`
 - Fixture 打包脚本在打包前后校验 release `app.asar`；最终 release 哈希均为
-  `cf2f62a15365ec56cffb5c00c0f9556e888089691455db887b9464c0fb791429`。
+  `06558dd0b2b3f34649beb62001fe82b36c6c037523127303991b8793136f840d`。
 - Release 未包含 fixture 入口或 fixture 标记；两者使用独立入口、应用名、
   Bundle ID 与输出目录。
 
@@ -48,16 +53,16 @@ Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录
 
 | 门槛 | 结果 |
 | --- | --- |
-| 全量单元/集成测试 | 166 个测试文件通过、1 个跳过；1,829 个测试通过、1 个跳过；170.08 秒 |
-| Electron E2E | 21/21 通过；完整 packaged DOM 生产链 9.2 秒 |
-| 连续链稳定性 | 无中途 reload/reopen 的完整生产链额外 10/10 通过 |
-| 最终包启动冒烟 | 2/2 通过，2.8 秒 |
+| 全量单元/集成测试 | `b8e8c0b`：166 个测试文件通过、1 个跳过；1,837 个测试通过、1 个跳过；174.20 秒 |
+| Electron E2E | `e001d7c`：21/21 通过；完整 packaged DOM 生产链 11.8 秒 |
+| 连续链稳定性 | 早期修复基线曾 20/20；后续共享桌面压力运行暴露关闭竞态并按用户要求停止；`b8e8c0b` 后未再运行可见压力测试 |
+| 最终包启动冒烟 | `e001d7c` 的 release 启动 2/2 通过；`b8e8c0b` 未重启可见应用，ZIP 完整性通过 |
 | TypeScript | `pnpm typecheck` 通过 |
 | Schema | 24/24 通过 |
 | 中文文案 | 4/4 通过 |
-| 秘密扫描 | 554 个文件通过 |
+| 秘密扫描 | 562 个文件通过 |
 | 差异检查 | `git diff --check` 通过 |
-| 独立代码审查 | Storyboard 修复无 P0/P1/P2；打包审查的代码侧发现均已关闭 |
+| 独立代码审查 | 13D–13H 最终静态复审无 P0–P3；打包审查的代码侧发现均已关闭 |
 
 完整 E2E 只通过界面触发生产动作：配置 MiniMax、导入并分析剧本、生成并
 确认角色、生成并锁定旁白、生成分集、导入 BGM、保存混音与生成粗剪、生成
@@ -112,11 +117,12 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
 - 关闭适配器并重新启动独立验收后，同一专属 Profile 直接恢复为 `ready`；
   证明登录会话可跨适配器重启复用，且未借用 Codex 内置浏览器或默认 Chrome
   的 Cookie。
-- 验收运行的是 release 源码提交 `2a79c91` 中的生产适配器入口
+- 验收运行的是源码提交 `2a79c91` 中的生产适配器入口
   `scripts/manual-jimeng-smoke.mjs`，与应用共用同一专属 Profile，不等同于
   在 release Renderer 内完成真实站点的完整生产行程。首次人工接管后的输出为
   `验收通过：即梦页面已就绪，未提交任何生成。`；独立重启后的输出相同，且
-  不再要求登录。
+  不再要求登录。该入口及即梦生产适配器从 `2a79c91` 到最终 Release 源码
+  `b8e8c0b` 无差异。
 - 尚未获得一次真实付费生图授权，因此没有执行付费点击。
 - 2026-07-30，用户亲自在 release 应用的
   `设置 → 服务与密钥 → MiniMax` 中完成配置；界面只显示`已配置`，验收过程
@@ -167,6 +173,35 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   - 真实 Codex 分析在 600 秒边界超时，DAG 与进程清理正确，但 UI 错误指向
     Agent 设置。
   - 修复后专属显示`剧本分析超时`与命令行服务连接恢复路径；不增加自动重试。
+  - 修复提交：`85678ca`；工单依赖修正：`10129bb`。
+- [13D — Block Rhythm Inspector while busy](../.scratch/static-comic-studio/issues/13d-block-rhythm-inspector-while-busy.md)
+  - Rhythm 加载、导入、保存或生成期间统一禁用 Inspector，避免编辑与异步结果
+    互相覆盖。
+  - 修复提交：`fd3a5ee`。
+- [13E — Linearize active Render inspection](../.scratch/static-comic-studio/issues/13e-linearize-render-inspection.md)
+  - 运行结束与运行启动两个方向均以生命周期代次重取稳定快照；严格 Schema
+    校验保持不变，持续抖动返回可重试 `render.authority_changed`。
+  - 修复提交：`52d9ba9`、`1f35788`；测试泛化：`800d470`、`5f05e92`。
+- [13F — Disable Stage navigation during protected operations](../.scratch/static-comic-studio/issues/13f-disable-stage-navigation-during-protected-operations.md)
+  - Rhythm 与 Storyboard 受保护操作期间使用原生 disabled Stage 按钮，终态后
+    在同一挂载实例恢复。
+  - 修复提交：`f33e39e`；packaged 回归：`f6f68dd`、`62ad6df`。
+- [13G — Linearize DAG state inspection](../.scratch/static-comic-studio/issues/13g-linearize-dag-state-inspection.md)
+  - `dag/state.json` 公共读取与写入共享串行 authority，内部重入避免死锁，
+    消除原子 rename 窗口中的 `dag_state.conflict`。
+  - 修复提交：`70e1da3`。
+- [13H — Wait for the Production Utility to exit on shutdown](../.scratch/static-comic-studio/issues/13h-wait-for-utility-exit-on-shutdown.md)
+  - Main 收到 shutdown acknowledgement 并发送 kill 后，对真实 PID 等待
+    `exit` 或 2 秒边界；`kill()` 返回 true/false 均覆盖。
+  - 修复提交：`b8e8c0b`；无界面 Utility/shutdown 聚焦测试 79/79。
+
+## 可见测试边界
+
+2026-07-30，用户明确要求停止会循环打开、输入、点击和关闭窗口的 Electron
+压力测试，因为它会干扰同一桌面的正常工作。该测试已立即以退出码 130 停止，
+并确认没有残留 E2E、Playwright 或 fixture 进程。之后只运行无界面测试与
+后台打包；任何新的可见 Electron、浏览器或真实供应商操作都必须先获得用户
+明确同意。
 
 ## 可重复命令
 
