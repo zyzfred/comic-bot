@@ -17,7 +17,7 @@
 - [x] Product-facing labels, settings, statuses, empty states, notifications, warnings, and recovery actions are Simplified Chinese in the approved Apple-like voice.
 - [x] Every release blocker becomes a durable local bug ticket with reproduction steps.
 - [x] Project format v2 migration and future-version read-only compatibility from Ticket 13A pass before packaging.
-- [ ] The regenerated final handoff references the spec, DAG, commits,
+- [x] The regenerated final handoff references the spec, DAG, commits,
       verification commands, outputs, and every remaining external limitation.
 
 **Automated evidence:** current Release source commit `5cd4cfb` passed the

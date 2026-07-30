@@ -2,7 +2,7 @@
 
 | 文档项 | 对应代码/产物位置 | 当前状态 | 差异描述 | 差异类型 | 影响范围 | 建议动作 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `/private/tmp/static-comic-studio-next-session-handoff.md` | HEAD、13O/13P/审查修复、最终 ZIP | 严重过时 | 父任务刷新前仍指向 `b8e8c0b`、旧哈希与旧测试数字，遗漏 13I–13P 和 `5cd4cfb` | 文档过时 | 下一会话全部决策 | 更新文档 |
+| `/private/tmp/static-comic-studio-next-session-handoff.md` | HEAD、13O/13P/审查修复、最终 ZIP | 已重生成 | 已写入 `5cd4cfb`、文档基线 `8cd72fa`、最终哈希、full 有界中止、授权边界与剩余门槛，旧事实已移除 | 已解决 | 下一会话全部决策 | 保持与验收记录同步 |
 | `README.md` 当前 Release | 最终 ZIP/ASAR | 工作树已对齐，待固定 | 已写入 `5cd4cfb`、最终哈希、single-worker full 有界中止且门禁未满足，以及安全首次打开说明 | 已解决 | 交付识别、完整性检查 | 随文档批次提交 |
 | `docs/FINAL_ACCEPTANCE.md` 交付物 | 最终 ZIP/ASAR 与提交链 | 工作树已对齐，待固定 | 已记录最终大小/哈希、13P in-ASAR、package secret 796、current-package smoke 未授权、incomplete full 与 4 files 136/136 聚焦复核 | 已解决 | 验收与复核 | 随文档批次提交 |
 | `IMPLEMENTATION_GOAL.md` 当前 checkpoint | 13O/13P complete、最终审查修复 | 工作树已对齐，待固定 | 已记录 `5cd4cfb`、最终产物、full 有界中止、136/136 聚焦复核与无遗留进程 | 已解决 | 实施前沿 | 随文档批次提交 |

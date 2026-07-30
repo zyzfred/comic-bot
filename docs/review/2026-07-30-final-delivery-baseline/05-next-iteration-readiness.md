@@ -23,9 +23,8 @@
 ### P1
 
 1. 仅在稳定空闲宿主上经明确安排执行一次有界的 `5cd4cfb` single-worker desktop-safe full，并把完整结果与同一提交/产物绑定；不得自动或无限重跑。
-2. 刷新 `/private/tmp/static-comic-studio-next-session-handoff.md`，移除 `b8e8c0b` 与旧哈希。
-3. 取得用户新授权后，仅执行一次当前最终包的有界启动/退出 smoke。
-4. 分别取得真实供应商与费用授权，完成真实 Script Analysis/MiniMax 锁定、即梦过期恢复、一次付费生成、同一真实 Project 的 MP4/Bundle 与哈希。
+2. 取得用户新授权后，仅执行一次当前最终包的有界启动/退出 smoke。
+3. 分别取得真实供应商与费用授权，完成真实 Script Analysis/MiniMax 锁定、即梦过期恢复、一次付费生成、同一真实 Project 的 MP4/Bundle 与哈希。
 
 ## 后续应固化的测试与门禁
 
@@ -39,7 +38,7 @@
 
 1. `docs/FINAL_ACCEPTANCE.md`、`README.md` 与 `IMPLEMENTATION_GOAL.md` 已在父任务工作树写入最终提交、产物和真实 pending 状态，待整批固定与复核。
 2. PRD、架构、数据契约、UI、Provider Config 与测试策略已在父任务工作树吸收 MiniMax 安全态和桌面授权边界，待整批固定与复核。
-3. `/private/tmp/static-comic-studio-next-session-handoff.md` 仍需最终重生成，不能增量修补旧数字。
+3. `/private/tmp/static-comic-studio-next-session-handoff.md` 已从头重生成并绑定文档基线 `8cd72fa`；后续不得从旧数字增量拼接。
 
 ## 需要收紧的架构边界
 
@@ -62,7 +61,7 @@
 
 ### 阶段 A：自动化封板
 
-先按本次未满足结果刷新权威文档和 handoff；完整 single-worker full 只在稳定空闲宿主上经明确安排做一次有界后台运行，不启动窗口，不自动重跑。
+权威文档和 handoff 已刷新；完整 single-worker full 只在稳定空闲宿主上经明确安排做一次有界后台运行，不启动窗口，不自动重跑。
 
 ### 阶段 B：经授权运行
 

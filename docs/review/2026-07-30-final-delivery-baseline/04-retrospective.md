@@ -28,7 +28,7 @@
 
 ### 源码、工单、包和证据尚未由机器绑定
 
-当前包已同时包含 13O、13P 与 `5cd4cfb` 审查修复，先前“包只含 13O”的漂移已经消除。README、FINAL_ACCEPTANCE 与 IMPLEMENTATION_GOAL 已在父任务工作树中对齐；临时 handoff 仍是旧状态。缺少机器可读 build manifest，仍会让“代码已修”“包已包含”“文档已刷新”依赖人工同步。
+当前包已同时包含 13O、13P 与 `5cd4cfb` 审查修复，先前“包只含 13O”的漂移已经消除。README、FINAL_ACCEPTANCE、IMPLEMENTATION_GOAL 与临时 handoff 已对齐。缺少机器可读 build manifest，仍会让“代码已修”“包已包含”“文档已刷新”依赖人工同步。
 
 ### 门禁是命令约定，不是可执行发布策略
 
@@ -52,7 +52,7 @@ MiniMax task 创建、即梦付费点击、下载和本地 checkpoint 跨越不�
 
 ## 增加变更成本的文档问题
 
-- `/private/tmp` handoff 与仓库事实完全脱节。
+- `/private/tmp` handoff 曾与仓库事实完全脱节；本轮已从头重生成，但仍需持续人工同步。
 - 验收数字和哈希手工复制到 README、goal、ticket、FINAL_ACCEPTANCE 多处。
 - PRD/架构/数据/UI 文档没有一个统一位置描述“远端副作用不确定态”。
 - 测试策略没有把用户的桌面安全边界编码为默认命令。

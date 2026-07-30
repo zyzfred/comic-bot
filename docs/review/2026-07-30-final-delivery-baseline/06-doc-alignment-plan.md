@@ -15,7 +15,7 @@
 - `5cd4cfb` 的最终单 worker desktop-safe full 已运行，但因严重宿主调度失真有界中止，完整门禁未满足；受影响 4 files 136/136 通过不能替代 full。
 - 当前最终包从未启动；未经用户新授权不得补跑。
 - 真实供应商四项尚未完成；未经逐项费用/操作授权不得执行。
-- `/private/tmp/static-comic-studio-next-session-handoff.md` 在父任务刷新前仍是旧事实源。
+- `/private/tmp/static-comic-studio-next-session-handoff.md` 已从头重生成并绑定文档基线 `8cd72fa`。
 
 ## 目标文档与顺序
 
@@ -60,7 +60,7 @@
 - `README.md` 当前状态
 - `/private/tmp/static-comic-studio-next-session-handoff.md`
 
-动作：从同一最终证据写入 commit、工具链、测试结果、ZIP/ASAR 哈希和 current-package smoke 状态。临时 handoff 必须重生成，不从旧文件逐段修补。
+动作：已从同一最终证据写入 commit、工具链、测试结果、ZIP/ASAR 哈希和 current-package smoke 状态；后续不从旧文件逐段拼接。
 
 ## 可以立即写成当前事实的内容
 
@@ -90,8 +90,6 @@
 
 ## 推荐执行顺序
 
-1. 先按本次未满足结果复核并固定当前权威文档工作树。
-2. 重生成临时 handoff。
-3. 只在稳定空闲宿主上经明确安排执行一次有界 full；不自动或无限重跑。
-4. 获得用户新授权，执行一次当前包 smoke。
-5. 再进入真实供应商逐项授权链。
+1. 只在稳定空闲宿主上经明确安排执行一次有界 full；不自动或无限重跑。
+2. 获得用户新授权，执行一次当前包 smoke。
+3. 再进入真实供应商逐项授权链。
