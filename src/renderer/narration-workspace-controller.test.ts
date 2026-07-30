@@ -23,30 +23,25 @@ import {
   runNarrationSettingsChange,
 } from "./narration-workspace-controller";
 
-test("a persisted non-retryable narration problem keeps its recovery policy when presented", () => {
+test.each([
+  "narration.checkpoint_invalid",
+  "narration.submission_uncertain",
+])("a persisted submission safety problem %s cannot be hidden by a transient problem", (code) => {
   const failedSnapshot: SourceNarrationSnapshot = {
     ...snapshot,
     status: "failed",
     problem: {
-      code: "narration.checkpoint_invalid",
+      code,
       retryable: false,
     },
   };
 
-  expect(
-    narrationSnapshotWithProblem(
-      failedSnapshot,
-      "narration.checkpoint_invalid",
-    ),
-  ).toBe(failedSnapshot);
+  expect(narrationSnapshotWithProblem(failedSnapshot, code)).toBe(
+    failedSnapshot,
+  );
   expect(
     narrationSnapshotWithProblem(failedSnapshot, "narration.reload_failed"),
-  ).toMatchObject({
-    problem: {
-      code: "narration.reload_failed",
-      retryable: true,
-    },
-  });
+  ).toBe(failedSnapshot);
 });
 
 test("narration commands use the latest Source projection revision instead of the Project-open revision", () => {

@@ -518,9 +518,9 @@ test("an uncertain paid submission hides blind retry and requires a dedicated co
     }),
   });
 
-  expect(markup).toContain("等待确认 MiniMax 任务");
+  expect(markup).toContain("等待确认语音任务");
   expect(markup).toContain(
-    "上次请求可能已被 MiniMax 接收。重新提交可能产生重复任务和费用。请先确认 MiniMax 任务状态。",
+    "上次请求可能已被语音服务接收。重新提交可能产生重复任务和费用。请先确认语音任务状态。",
   );
   expect(markup).toContain(">我已确认，重新生成<");
   expect(markup).not.toContain(">再试一次<");
@@ -538,11 +538,31 @@ test("an uncertain submission without a generation identity exposes no paid gene
     }),
   });
 
-  expect(markup).toContain("等待确认 MiniMax 任务");
-  expect(markup).toContain("MiniMax 任务状态待确认");
+  expect(markup).toContain("等待确认语音任务");
+  expect(markup).toContain("语音任务状态待确认");
   expect(markup).not.toContain(">我已确认，重新生成<");
   expect(markup).not.toContain(">再试一次<");
   expect(markup).not.toContain(">生成旁白<");
+});
+
+test("a transient workspace problem cannot hide an uncertain paid submission", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      generationId: "narration_generation_uncertain_transient_problem",
+      problem: {
+        code: "narration.submission_uncertain",
+        retryable: false,
+      },
+    }),
+    problemCode: "narration.reload_failed",
+  });
+
+  expect(markup).toContain("语音任务状态待确认");
+  expect(markup).toContain(">我已确认，重新生成<");
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain(">生成旁白<");
+  expect(markup).not.toContain(">重新载入<");
 });
 
 test("uncertain submission confirmation is bound to one generation and is never reused", async () => {
@@ -577,7 +597,7 @@ test("the uncertain submission dialog defaults to keeping the previous task", ()
 
   expect(markup).toContain("可能重复生成旁白");
   expect(markup).toContain(
-    "如果 MiniMax 已接收上一次任务，再次生成可能产生重复任务和费用。仅在确认没有可用任务后继续。",
+    "如果语音服务已接收上一次任务，再次生成可能产生重复任务和费用。仅在确认没有可用任务后继续。",
   );
   expect(markup).toMatch(/<button[^>]*autofocus=""[^>]*>暂不生成<\/button>/u);
   expect(markup).toContain(">仍要重新生成<");

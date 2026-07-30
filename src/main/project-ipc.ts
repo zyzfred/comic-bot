@@ -2881,42 +2881,14 @@ function isGenerateNarrationRequest(
   value: unknown
 ): value is GenerateNarrationRequest {
   if (
-    !(hasExactObjectKeys(value, [
+    !hasRequiredAndOptionalObjectKeys(value, [
       "confirmLockedMasterInvalidation",
       "expectedSourceSha256",
       "pausesSeconds",
       "preferredCharactersPerMinute",
       "sourceId",
       "voice"
-    ]) ||
-      hasExactObjectKeys(value, [
-        "confirmLockedMasterInvalidation",
-        "expectedSourceSha256",
-        "pausesSeconds",
-        "preferredCharactersPerMinute",
-        "pronunciationDictionary",
-        "sourceId",
-        "voice"
-      ]) ||
-      hasExactObjectKeys(value, [
-        "confirmLockedMasterInvalidation",
-        "confirmedUncertainGenerationId",
-        "expectedSourceSha256",
-        "pausesSeconds",
-        "preferredCharactersPerMinute",
-        "sourceId",
-        "voice"
-      ]) ||
-      hasExactObjectKeys(value, [
-        "confirmLockedMasterInvalidation",
-        "confirmedUncertainGenerationId",
-        "expectedSourceSha256",
-        "pausesSeconds",
-        "preferredCharactersPerMinute",
-        "pronunciationDictionary",
-        "sourceId",
-        "voice"
-      ])) ||
+    ], ["confirmedUncertainGenerationId", "pronunciationDictionary"]) ||
     typeof value.confirmLockedMasterInvalidation !== "boolean" ||
     ("confirmedUncertainGenerationId" in value &&
       (typeof value.confirmedUncertainGenerationId !== "string" ||
@@ -3383,6 +3355,21 @@ function hasExactObjectKeys(
     typeof value === "object" &&
     value !== null &&
     Object.keys(value).sort().join(",") === [...keys].sort().join(",")
+  );
+}
+
+function hasRequiredAndOptionalObjectKeys(
+  value: unknown,
+  requiredKeys: readonly string[],
+  optionalKeys: readonly string[]
+): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const allowedKeys = new Set([...requiredKeys, ...optionalKeys]);
+  return (
+    requiredKeys.every((key) => Object.hasOwn(value, key)) &&
+    Object.keys(value).every((key) => allowedKeys.has(key))
   );
 }
 

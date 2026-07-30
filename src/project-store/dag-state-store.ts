@@ -870,7 +870,7 @@ export class DagStateStore {
             node.scope.sourceId === sourceId &&
             node.dependencies.includes(analysis.id)
           ) {
-            if (isUncertainNarrationSubmission(node)) {
+            if (isUnsafeNarrationSubmissionState(node)) {
               return node;
             }
             const base = withoutDerivedExecutionState(node);
@@ -977,7 +977,7 @@ export class DagStateStore {
             node.scope.sourceId === sourceId &&
             node.dependencies.includes(analysis.id)
           ) {
-            if (isUncertainNarrationSubmission(node)) {
+            if (isUnsafeNarrationSubmissionState(node)) {
               return node;
             }
             const base = withoutDerivedExecutionState(node);
@@ -1457,6 +1457,12 @@ export class DagStateStore {
           narration.checkpoint !== undefined
             ? assertNarrationGenerationCheckpoint(narration.checkpoint)
             : null;
+        if (
+          narration.status === "failed" &&
+          narration.problem?.code === "narration.checkpoint_invalid"
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
         if (
           (uncertainCheckpoint !== null &&
             confirmedUncertainGenerationId !==
@@ -6031,7 +6037,7 @@ export class DagStateStore {
           if (!affectedNodeIds.has(node.id)) {
             return node;
           }
-          if (isUncertainNarrationSubmission(node)) {
+          if (isUnsafeNarrationSubmissionState(node)) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
@@ -6111,7 +6117,7 @@ export class DagStateStore {
           if (!affectedNodeIds.has(node.id)) {
             return node;
           }
-          if (isUncertainNarrationSubmission(node)) {
+          if (isUnsafeNarrationSubmissionState(node)) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
@@ -6194,7 +6200,7 @@ export class DagStateStore {
           if (!affectedNodeIds.has(node.id)) {
             return node;
           }
-          if (node.id === narration.id && isUncertainNarrationSubmission(node)) {
+          if (node.id === narration.id && isUnsafeNarrationSubmissionState(node)) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
@@ -6294,7 +6300,7 @@ export class DagStateStore {
         );
         const nodes = invalidatedNodes.map((node, index) => {
           const previous = document.nodes[index]!;
-          return isUncertainNarrationSubmission(previous) ? previous : node;
+          return isUnsafeNarrationSubmissionState(previous) ? previous : node;
         });
         const affectedNodeIds = new Set(
           nodes
@@ -6336,10 +6342,17 @@ export class DagStateStore {
   }
 }
 
-function isUncertainNarrationSubmission(node: DagStateNode): boolean {
+function isUnsafeNarrationSubmissionState(node: DagStateNode): boolean {
   if (
     node.type !== "narration.synthesize" ||
-    node.status !== "failed" ||
+    node.status !== "failed"
+  ) {
+    return false;
+  }
+  if (node.problem?.code === "narration.checkpoint_invalid") {
+    return true;
+  }
+  if (
     node.problem?.code !== "narration.submission_uncertain" ||
     node.checkpoint === undefined
   ) {

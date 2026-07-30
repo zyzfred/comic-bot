@@ -290,8 +290,7 @@ export class NarrationCoordinator {
     const stored = await this.projectStore.inspectNarrationState(input.sourceId);
     if (
       stored.synthesis.status === "failed" &&
-      stored.synthesis.problem?.code === "narration.checkpoint_invalid" &&
-      stored.checkpoint === null
+      stored.synthesis.problem?.code === "narration.checkpoint_invalid"
     ) {
       throw new ProductionProblem(
         "narration.checkpoint_invalid",

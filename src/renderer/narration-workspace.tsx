@@ -1135,6 +1135,12 @@ function resolveNarrationProblem(
   problemCode: string | null,
   snapshotProblem: { code: string; retryable: boolean } | null | undefined,
 ): { code: string; retryable: boolean } | null {
+  if (
+    snapshotProblem?.code === "narration.checkpoint_invalid" ||
+    snapshotProblem?.code === "narration.submission_uncertain"
+  ) {
+    return snapshotProblem;
+  }
   if (problemCode === null) {
     return snapshotProblem ?? null;
   }

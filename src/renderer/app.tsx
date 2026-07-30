@@ -2592,12 +2592,10 @@ function useNarrationSubmissionUncertainConfirmation(): NarrationSubmissionUncer
     null,
   );
   const resolverRef = useRef<((confirmed: boolean) => void) | null>(null);
-  const pendingGenerationIdRef = useRef<string | null>(null);
 
   const decide = useCallback((confirmed: boolean): void => {
     const resolve = resolverRef.current;
     resolverRef.current = null;
-    pendingGenerationIdRef.current = null;
     setPendingGenerationId(null);
     resolve?.(confirmed);
   }, []);
@@ -2608,7 +2606,6 @@ function useNarrationSubmissionUncertainConfirmation(): NarrationSubmissionUncer
     }
     return new Promise<boolean>((resolve) => {
       resolverRef.current = resolve;
-      pendingGenerationIdRef.current = generationId;
       setPendingGenerationId(generationId);
     });
   }, []);
@@ -2621,7 +2618,6 @@ function useNarrationSubmissionUncertainConfirmation(): NarrationSubmissionUncer
     return () => {
       resolverRef.current?.(false);
       resolverRef.current = null;
-      pendingGenerationIdRef.current = null;
     };
   }, []);
 

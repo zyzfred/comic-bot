@@ -1119,6 +1119,137 @@ test("a checkpoint commit whose acknowledgement is lost resumes the known provid
   expect(narrationAdapter.submittedRequests()).toHaveLength(1);
 });
 
+test("a persisted checkpoint-invalid failure blocks the paid path through the public engine", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-missing-checkpoint-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白检查点缺失.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const firstAdapter = new BlockingNarrationAdapter();
+  const firstEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: firstAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(firstEngine, packagePath, sourcePath);
+  const generationInput = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+  await firstEngine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_missing_checkpoint_fixture",
+    input: generationInput,
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      firstEngine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "processing" });
+  });
+  await firstEngine.execute({
+    type: "project.close",
+    commandId: "command_close_before_missing_checkpoint_fixture",
+  });
+
+  const statePath = join(packagePath, "dag/state.json");
+  const document = JSON.parse(await readFile(statePath, "utf8")) as {
+    nodes: Array<{
+      type: string;
+      scope: { sourceId?: string };
+      status: string;
+      startedAt?: string;
+      finishedAt?: string;
+      outputs: unknown[];
+      problem?: unknown;
+      checkpoint?: unknown;
+    }>;
+  };
+  const narration = document.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === source.id,
+  );
+  expect(narration?.checkpoint).toBeDefined();
+  Object.assign(narration!, {
+    status: "failed",
+    outputs: [],
+    finishedAt: narration!.startedAt ?? "2026-07-30T00:00:00.000Z",
+    problem: {
+      code: "narration.checkpoint_invalid",
+      messageKey: "narration.failed",
+      severity: "error",
+      retryable: false,
+    },
+  });
+  delete narration!.checkpoint;
+  await writeFile(
+    statePath,
+    `${JSON.stringify(sortJsonKeys(document), null, 2)}\n`,
+    "utf8",
+  );
+
+  const resumedAdapter = new BlockingNarrationAdapter();
+  const resumedEngine = createTrackedProductionEngine({
+    narrationAdapter: resumedAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  await resumedEngine.execute({
+    type: "project.open",
+    commandId: "command_open_missing_checkpoint_fixture",
+    input: { packagePath },
+  });
+  await expect(
+    resumedEngine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "narration.checkpoint_invalid", retryable: false },
+  });
+  const projectBeforeEdit = await resumedEngine.inspect({
+    type: "project.snapshot",
+  });
+  await resumedEngine.execute({
+    type: "source.narration.save",
+    commandId: "command_edit_while_checkpoint_is_invalid",
+    input: {
+      sourceId: source.id,
+      narrationText: `${"山".repeat(1_199)}海。`,
+      expectedProjectRevision: projectBeforeEdit.revision,
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  await expect(
+    resumedEngine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    problem: { code: "narration.checkpoint_invalid", retryable: false },
+  });
+  await expect(
+    resumedEngine.execute({
+      type: "narration.generate",
+      commandId: "command_reject_missing_checkpoint_resubmission",
+      input: generationInput,
+    }),
+  ).rejects.toMatchObject({ code: "narration.checkpoint_invalid" });
+  expect(resumedAdapter.submissions).toBe(0);
+});
+
 test("a corrupt downloaded draft reopens as recoverable and can be regenerated", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-corrupt-draft-"));
   temporaryRoots.push(rootPath);
@@ -2399,6 +2530,20 @@ class ThrowingAfterNarrationCheckpointProjectStore extends ProjectStore {
       throw new Error("fixture checkpoint acknowledgement loss");
     }
   }
+}
+
+function sortJsonKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonKeys);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, child]) => [key, sortJsonKeys(child)]),
+    );
+  }
+  return value;
 }
 
 function narrationTaskFixture(id: string, durationMilliseconds: number) {

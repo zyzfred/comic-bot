@@ -383,6 +383,7 @@ export function narrationSnapshotWithProblem(
   if (
     snapshot === null ||
     problemCode === null ||
+    isNarrationSubmissionSafetyProblem(snapshot.problem?.code) ||
     snapshot.problem?.code === problemCode
   ) {
     return snapshot;
@@ -391,6 +392,13 @@ export function narrationSnapshotWithProblem(
     ...snapshot,
     problem: { code: problemCode, retryable: true },
   };
+}
+
+function isNarrationSubmissionSafetyProblem(code: string | undefined): boolean {
+  return (
+    code === "narration.checkpoint_invalid" ||
+    code === "narration.submission_uncertain"
+  );
 }
 
 export function useNarrationWorkspace({

@@ -34,7 +34,7 @@ disagree while the focused test stayed green.
 - Green: the same contract passes 3/3 after the Forge filter rejects both
   Windows-only payload roots.
 
-## Rebuilt artifact evidence
+## Verification
 
 - `app.asar`: 16,866,834 bytes, SHA-256
   `f4f07d577ea218958c34ecf15ee2b5ff5d7c35c57df2deaa2d7c6b100c52f7ec`
