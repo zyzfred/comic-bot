@@ -2,7 +2,7 @@
 
 **Category:** bug
 **Status:** complete
-**Blocked by:** 13 — Package and run the real-provider acceptance journey
+**Blocked by:** 13A — Freeze Project format v2 and add compatibility migration
 
 **Found during:** Ticket 13 real-provider acceptance
 
