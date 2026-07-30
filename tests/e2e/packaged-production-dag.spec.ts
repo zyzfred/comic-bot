@@ -236,12 +236,23 @@ test("the packaged fixture completes the production DAG, requires browser authen
       const rhythmWorkspace = page.getByRole("region", {
         name: "节拍工作区",
       });
-      await stubOpenDialog(firstApplication, bgmPath);
+      const releaseBgmDialog = await stubDeferredOpenDialog(
+        firstApplication,
+        bgmPath,
+      );
       const importBgm = rhythmWorkspace
         .getByRole("button", { name: "导入音乐…" })
         .first();
+      const storyboardNavigation = page
+        .getByRole("navigation", { name: "制作阶段" })
+        .getByRole("button", { name: /^分镜/ });
       await expect(importBgm).toBeEnabled();
       await importBgm.click();
+      try {
+        await expect(storyboardNavigation).toBeDisabled();
+      } finally {
+        await releaseBgmDialog();
+      }
       let bgm = await pollDesktop<EpisodeBgmWorkspaceSnapshot>(
         page,
         "getEpisodeBgm",
@@ -252,6 +263,7 @@ test("the packaged fixture completes the production DAG, requires browser authen
       expect(bgm.clips).toHaveLength(1);
       const bgmGain = page.getByRole("spinbutton", { name: "音量 dB" });
       await expect(importBgm).toBeEnabled();
+      await expect(storyboardNavigation).toBeEnabled();
       await expect(bgmGain).toBeEnabled();
       await expect(bgmGain).toHaveValue("-12");
       await bgmGain.click();
@@ -710,6 +722,55 @@ async function stubOpenDialog(
       filePaths: [filePath],
     });
   }, selectedPath);
+}
+
+async function stubDeferredOpenDialog(
+  electronApplication: Awaited<ReturnType<typeof electron.launch>>,
+  selectedPath: string,
+): Promise<() => Promise<void>> {
+  const gateId = `dialog_gate_${randomUUID()}`;
+  await electronApplication.evaluate(
+    ({ dialog }, { filePath, id }) => {
+      type DialogGate = {
+        released: boolean;
+        resolve: (() => void) | null;
+      };
+      const processGlobal = globalThis as typeof globalThis & {
+        __staticComicDialogGates?: Map<string, DialogGate>;
+      };
+      const gates =
+        processGlobal.__staticComicDialogGates ?? new Map<string, DialogGate>();
+      processGlobal.__staticComicDialogGates = gates;
+      const gate: DialogGate = { released: false, resolve: null };
+      gates.set(id, gate);
+      dialog.showOpenDialog = () =>
+        new Promise((resolve) => {
+          gate.resolve = () => {
+            gates.delete(id);
+            resolve({ canceled: false, filePaths: [filePath] });
+          };
+          if (gate.released) gate.resolve();
+        });
+    },
+    { filePath: selectedPath, id: gateId },
+  );
+  return async () => {
+    await electronApplication.evaluate((_electron, id) => {
+      type DialogGate = {
+        released: boolean;
+        resolve: (() => void) | null;
+      };
+      const processGlobal = globalThis as typeof globalThis & {
+        __staticComicDialogGates?: Map<string, DialogGate>;
+      };
+      const gate = processGlobal.__staticComicDialogGates?.get(id);
+      if (gate === undefined) {
+        throw new Error("Deferred dialog gate is unavailable.");
+      }
+      gate.released = true;
+      gate.resolve?.();
+    }, gateId);
+  };
 }
 
 function minimalWaveFixture(): Buffer {

@@ -28,9 +28,10 @@ stage is ready.
 
 - Red: the packaged Renderer journey reached ready Storyboard authority while
   Stage navigation still looked actionable and its click was silently rejected.
-- Green: the packaged production DAG now asserts that Storyboard approval
-  disables Stage navigation, then enables and uses the same button in the same
-  mounted application after the operation completes — 1/1 passed.
+- Green: the packaged production DAG holds the BGM file chooser to verify
+  Rhythm import disables and then restores Stage navigation; it also verifies
+  Storyboard approval disables, then enables and uses the same button in the
+  same mounted application after the operation completes — 1/1 passed.
 - Disabled navigation uses native `disabled`, suppresses hover, uses the default
   cursor, and lowers opacity.
 - `pnpm typecheck` — passed.
