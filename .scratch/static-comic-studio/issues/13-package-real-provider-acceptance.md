@@ -25,7 +25,12 @@ record was committed as `821d9e1` in `docs/FINAL_ACCEPTANCE.md`.
 app-owned Chrome Profile. The production adapter returned `ready` without a paid
 submission, and an independent adapter restart reused only that dedicated Profile
 and immediately returned `ready` again. No credentials, cookies, account identifiers,
-or paid artifacts were recorded.
+or paid artifacts were recorded. The user also configured MiniMax inside the release
+app; only the non-sensitive `configured` status was inspected. `凡人1-out.txt` was
+copied into the real Project with source and Project-copy SHA-256
+`1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`.
+The Script Analysis node remains `ready` with zero attempts and Narration remains
+`pending`, so no Codex or MiniMax supplier call has occurred yet.
 
 **Remaining human gates:** real MiniMax narration lock; real expired-session takeover
 and recovery without an extra paid click; one explicitly authorized paid JiMeng
