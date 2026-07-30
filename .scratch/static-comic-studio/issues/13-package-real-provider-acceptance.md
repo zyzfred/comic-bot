@@ -18,8 +18,13 @@
 - [x] Project format v2 migration and future-version read-only compatibility from Ticket 13A pass before packaging.
 - [x] The final handoff references the spec, DAG, commits, verification commands, outputs, and any remaining external limitation.
 
-**Automated evidence:** release source commit `2a79c91`; the automated acceptance
-record was committed as `821d9e1` in `docs/FINAL_ACCEPTANCE.md`.
+**Automated evidence:** final Release source commit `b8e8c0b`; the current automated
+acceptance record was committed as `b3b7334` in `docs/FINAL_ACCEPTANCE.md`. The
+headless source suite passed 1,837 tests with one skipped. The last complete visible
+Electron E2E passed 21/21 at `e001d7c`; after the user required focus-stealing window
+cycles to stop, `b8e8c0b` was verified only with headless tests, static review, ZIP
+integrity, and background packaging. The final ZIP SHA-256 is
+`fc4d1fd1cece6748b769cc55e4746e4e7d055e1390353f9fc466f673bb3278d2`.
 
 **Real-provider evidence (2026-07-30):** the user completed JiMeng login in the
 app-owned Chrome Profile. The production adapter returned `ready` without a paid
@@ -29,12 +34,14 @@ or paid artifacts were recorded. The user also configured MiniMax inside the rel
 app; only the non-sensitive `configured` status was inspected. `凡人1-out.txt` was
 copied into the real Project with source and Project-copy SHA-256
 `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`.
-The Script Analysis node remains `ready` with zero attempts and Narration remains
-`pending` at setup time. After explicit cost approval, exactly one Codex Script
-Analysis attempt ran for the full 600-second Profile timeout and failed with
+At setup time the Script Analysis node was `ready` with zero attempts and Narration
+was `pending`. After explicit cost approval, exactly one Codex Script Analysis
+attempt ran for the full 600-second Profile timeout and failed with
 `agent.batch_timed_out`; no retry started, no analysis result was published, and
-the owned process group was cleaned. MiniMax remains `pending` with zero attempts.
+the owned process group was cleaned. The current Script Analysis evidence therefore
+contains one failed attempt; MiniMax remains `pending` with zero attempts.
 
-**Remaining human gates:** real MiniMax narration lock; real expired-session takeover
-and recovery without an extra paid click; one explicitly authorized paid JiMeng
-generation; redacted artifact evidence.
+**Remaining human gates:** successful real Script Analysis and MiniMax narration lock;
+real expired-session takeover and recovery without an extra paid click; one explicitly
+authorized paid JiMeng generation; redacted artifact evidence. Any new Electron,
+browser, or real-provider operation requires fresh explicit user approval.
