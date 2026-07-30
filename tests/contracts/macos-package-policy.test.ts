@@ -47,4 +47,24 @@ describe("macOS package policy", () => {
     ).toBe(true);
     expect(ignore("/node_modules/node-pty/package.json")).toBe(false);
   });
+
+  test("excludes Windows-only node-pty payload from the arm64 macOS package", () => {
+    const ignore = createForgeConfig().packagerConfig.ignore;
+
+    expect(ignore("/node_modules/node-pty/third_party/conpty")).toBe(true);
+    expect(
+      ignore(
+        "/node_modules/node-pty/third_party/conpty/1.23.251008001/win10-arm64/conpty.dll",
+      ),
+    ).toBe(true);
+    expect(
+      ignore(
+        "/node_modules/node-pty/third_party/conpty/1.23.251008001/win10-x64/OpenConsole.exe",
+      ),
+    ).toBe(true);
+    expect(ignore("/node_modules/node-pty/deps/winpty")).toBe(true);
+    expect(
+      ignore("/node_modules/node-pty/deps/winpty/src/agent/Agent.cc"),
+    ).toBe(true);
+  });
 });

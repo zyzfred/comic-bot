@@ -16,8 +16,22 @@ const releaseComposition: ForgeCompositionOptions = {
 
 const nodePtyPrebuildsRoot = "/node_modules/node-pty/prebuilds";
 const nodePtyDarwinArm64Root = `${nodePtyPrebuildsRoot}/darwin-arm64`;
+const nodePtyWindowsPayloadRoots = [
+  "/node_modules/node-pty/deps/winpty",
+  "/node_modules/node-pty/third_party/conpty",
+];
+
+function isPathAtOrBelow(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
 
 function shouldIgnorePackagedPath(path: string): boolean {
+  if (
+    nodePtyWindowsPayloadRoots.some((root) => isPathAtOrBelow(path, root))
+  ) {
+    return true;
+  }
+
   if (
     path.startsWith(`${nodePtyPrebuildsRoot}/`) &&
     path !== nodePtyDarwinArm64Root &&
