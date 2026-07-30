@@ -67,7 +67,9 @@ test("the packaged fixture completes the production DAG, requires browser authen
       const page = await firstApplication.firstWindow();
 
       await page.getByRole("button", { name: "新建项目" }).click();
-      await page.getByLabel("项目名称").fill("全链验收");
+      const projectTitle = page.getByLabel("项目名称");
+      await projectTitle.fill("全链验收");
+      await expect(projectTitle).toHaveValue("全链验收");
       await page.getByRole("button", { name: "选择位置" }).click();
       await page.getByRole("radio", { name: "竖屏 9:16" }).check();
       await page.getByRole("button", { name: "创建" }).click();
@@ -674,15 +676,24 @@ async function pollDesktop<T>(
   complete: (value: T) => boolean,
 ): Promise<T> {
   let latest: T | undefined;
-  await expect
-    .poll(
-      async () => {
-        latest = await desktopCall<T>(page, method, request);
-        return complete(latest);
-      },
-      { intervals: [10, 20, 50, 100], timeout: 10_000 },
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        async () => {
+          latest = await desktopCall<T>(page, method, request);
+          return complete(latest);
+        },
+        { intervals: [10, 20, 50, 100], timeout: 10_000 },
+      )
+      .toBe(true);
+  } catch (error) {
+    const serialized = JSON.stringify(latest) ?? "unavailable";
+    throw new Error(
+      `Desktop polling timed out for ${String(method)}. ` +
+        `Latest snapshot: ${serialized.slice(0, 4_000)}`,
+      { cause: error },
+    );
+  }
   return latest!;
 }
 

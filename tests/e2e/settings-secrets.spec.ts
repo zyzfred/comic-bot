@@ -42,10 +42,15 @@ test("configuring a MiniMax secret exposes only status and leaves the Project po
       }, temporaryRoot);
       const page = await electronApplication.firstWindow();
       await page.getByRole("button", { name: "新建项目" }).click();
-      await page.getByLabel("项目名称").fill("密钥隔离");
+      const projectTitle = page.getByLabel("项目名称");
+      await projectTitle.fill("密钥隔离");
+      await expect(projectTitle).toHaveValue("密钥隔离");
       await page.getByRole("button", { name: "选择位置" }).click();
       await page.getByRole("radio", { name: "竖屏 9:16" }).check();
       await page.getByRole("button", { name: "创建" }).click();
+      await expect(
+        page.getByRole("heading", { name: "密钥隔离", exact: true })
+      ).toBeVisible();
 
       await page.getByRole("button", { name: "设置", exact: true }).click();
       await expect(
