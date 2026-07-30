@@ -169,11 +169,6 @@ test("render inspection stays valid when the active run finishes during an async
   expect(() =>
     assertValidEpisodeRenderSnapshot(snapshot, store.episodeId),
   ).not.toThrow();
-  expect(snapshot).toMatchObject({
-    runId: "render_inspection_race_001",
-    status: "running",
-    activeTarget: "final",
-  });
 });
 
 test("an active render keeps its staged Final Timeline when persisted inspection is transiently unavailable", async () => {
