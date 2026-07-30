@@ -18,13 +18,14 @@
 - [x] Project format v2 migration and future-version read-only compatibility from Ticket 13A pass before packaging.
 - [x] The final handoff references the spec, DAG, commits, verification commands, outputs, and any remaining external limitation.
 
-**Automated evidence:** final Release source commit `b8e8c0b`; the current automated
-acceptance record was committed as `b3b7334` in `docs/FINAL_ACCEPTANCE.md`. The
-headless source suite passed 1,837 tests with one skipped. The last complete visible
-Electron E2E passed 21/21 at `e001d7c`; after the user required focus-stealing window
-cycles to stop, `b8e8c0b` was verified only with headless tests, static review, ZIP
-integrity, and background packaging. The final ZIP SHA-256 is
-`fc4d1fd1cece6748b769cc55e4746e4e7d055e1390353f9fc466f673bb3278d2`.
+**Automated evidence:** final Release source commit `778a00b` passed 1,899
+headless tests with one skipped; copy, Schema, secret, type, and diff gates are
+green. The last complete visible Electron E2E passed 21/21 at `e001d7c`; after
+the user required focus-stealing window cycles to stop, later changes were
+verified only with headless tests, static review, ZIP integrity, and background
+packaging. The unsigned macOS ZIP was rebuilt with the declared Node.js 24.18.0
+and pnpm 10.28.2 toolchain. Its SHA-256 is
+`c012a90ecc3a3916b6b83963462eb83d3fcb666cac2d720459540911630b3a76`.
 
 **Real-provider evidence (2026-07-30):** the user completed JiMeng login in the
 app-owned Chrome Profile. The production adapter returned `ready` without a paid

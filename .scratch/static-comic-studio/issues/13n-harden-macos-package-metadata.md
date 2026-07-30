@@ -56,4 +56,5 @@ Green evidence:
   `app.asar` is 20,309,041 bytes with SHA-256
   `047d37234f5d325e3085956b44be2222c46bd70ae5c734c9fb20ec86fe342bc4`.
 - Independent review found no P1/P2. All verification was headless; no
-  Electron, browser, provider, CLI, or paid operation was started.
+  Electron, browser, real production Agent CLI, provider, or paid operation was
+  started. Unit/integration tests may start only local fake CLI fixtures.
