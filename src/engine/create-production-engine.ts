@@ -480,11 +480,18 @@ class LocalProductionEngine implements ProductionEngine {
         }
         break;
       case "source.import":
+      case "source.import_batch":
         {
-          const source = await this.projectStore.importSourceScript(
-            command.input,
-          );
-          this.emit("source.imported", source.id);
+          const sources = await this.projectStore.importSourceScripts({
+            sourcePaths:
+              command.type === "source.import"
+                ? [command.input.sourcePath]
+                : command.input.sourcePaths,
+            expectedProjectRevision: command.input.expectedProjectRevision,
+          });
+          for (const source of sources) {
+            this.emit("source.imported", source.id);
+          }
         }
         break;
       case "source.replace":

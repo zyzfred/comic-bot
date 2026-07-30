@@ -163,6 +163,53 @@ test("a moved current Project is closed and revoked before opening a new selecti
   });
 });
 
+test("a recovery-required Project is closed before reopening the selected package", async () => {
+  electronBoundary.showOpenDialog.mockResolvedValueOnce({
+    canceled: false,
+    filePaths: ["/projects/recovering.staticcomic"],
+  });
+  const recoveredSnapshot = projectSnapshot(
+    "project_recovered",
+    "/projects/recovering.staticcomic",
+  );
+  const inspect = vi.fn(async (query: { type: string }) => {
+    if (query.type === "project.runtime_identity") {
+      throw new ProductionProblem(
+        "project.recovery_required",
+        "The current Project must be reopened.",
+      );
+    }
+    return recoveredSnapshot;
+  });
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const revokeAll = vi.fn();
+  registerProjectIpc(engineWith({ execute, inspect }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      release: vi.fn(),
+      revokeAll,
+    },
+  });
+
+  await expect(projectOpenHandler()({})).resolves.toEqual({
+    ok: true,
+    value: recoveredSnapshot,
+  });
+  expect(execute).toHaveBeenNthCalledWith(1, {
+    type: "project.close",
+    commandId: expect.stringMatching(/^command_/u),
+  });
+  expect(revokeAll).toHaveBeenCalledOnce();
+  expect(execute).toHaveBeenNthCalledWith(2, {
+    type: "project.open",
+    commandId: expect.stringMatching(/^command_/u),
+    input: { packagePath: "/projects/recovering.staticcomic" },
+  });
+});
+
 test("a moved current Project reports a lost session when the new selection also fails", async () => {
   electronBoundary.showOpenDialog.mockResolvedValueOnce({
     canceled: false,

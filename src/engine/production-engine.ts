@@ -144,6 +144,14 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "source.import_batch";
+      commandId: string;
+      input: {
+        sourcePaths: readonly string[];
+        expectedProjectRevision: string;
+      };
+    }
+  | {
       type: "source.replace";
       commandId: string;
       input: {

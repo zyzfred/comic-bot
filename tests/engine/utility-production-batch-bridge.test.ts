@@ -29,8 +29,8 @@ import {
   createStoryboardDocument,
 } from "../../src/shared/storyboard-contract";
 
-it("uses utility protocol v18 for version-bound Project identities", () => {
-  expect(productionUtilityProtocolVersion).toBe(18);
+it("uses utility protocol v19 for batch Source import commands", () => {
+  expect(productionUtilityProtocolVersion).toBe(19);
 });
 
 class FakeUtilityProcess extends EventEmitter {

@@ -130,7 +130,7 @@ async function replaceOpenProject(
   notice?: DesktopProblem;
 }> {
   let currentProjectIdentity = null;
-  let currentProjectIdentityInvalid = false;
+  let currentProjectSessionMustClose = false;
   try {
     currentProjectIdentity = await engine.inspect({
       type: "project.runtime_identity",
@@ -138,9 +138,10 @@ async function replaceOpenProject(
   } catch (error) {
     if (
       error instanceof ProductionProblem &&
-      error.code === "project.root_changed"
+      (error.code === "project.root_changed" ||
+        error.code === "project.recovery_required")
     ) {
-      currentProjectIdentityInvalid = true;
+      currentProjectSessionMustClose = true;
     } else if (
       !(error instanceof ProductionProblem) ||
       error.code !== "project.not_open"
@@ -148,7 +149,7 @@ async function replaceOpenProject(
       throw error;
     }
   }
-  if (currentProjectIdentity !== null || currentProjectIdentityInvalid) {
+  if (currentProjectIdentity !== null || currentProjectSessionMustClose) {
     let closeFailure: unknown;
     try {
       await engine.execute({
@@ -202,10 +203,10 @@ async function replaceOpenProject(
       }
     }
     if (currentProjectIdentity === null) {
-      if (currentProjectIdentityInvalid) {
+      if (currentProjectSessionMustClose) {
         throw new ProductionProblem(
           "project.session_lost",
-          "The previous Project identity was invalid and the selected Project could not be opened.",
+          "The previous Project session could not be inspected and the selected Project could not be opened.",
           { cause: openError },
         );
       }
@@ -343,21 +344,21 @@ export function registerProjectIpc(
         return rejectedRequest();
       }
       try {
-        const sourcePath = await showSourceScriptDialog();
-        if (sourcePath === null) {
+        const sourcePaths = await showSourceScriptDialog(true);
+        if (sourcePaths === null) {
           return { ok: true, value: null };
         }
         await engine.execute({
-          type: "source.import",
+          type: "source.import_batch",
           commandId: `command_${randomUUID()}`,
           input: {
-            sourcePath,
+            sourcePaths,
             expectedProjectRevision: request.expectedProjectRevision
           }
         });
         return { ok: true, value: await inspectSources(engine) };
       } catch (error) {
-        return problemResult(error, "source.import_failed");
+        return sourceImportProblemResult(error);
       }
     }
   );
@@ -3971,9 +3972,13 @@ async function showDirectoryDialog(): Promise<string | null> {
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
-async function showSourceScriptDialog(): Promise<string | null> {
+async function showSourceScriptDialog(multiple: true): Promise<string[] | null>;
+async function showSourceScriptDialog(multiple?: false): Promise<string | null>;
+async function showSourceScriptDialog(
+  multiple = false,
+): Promise<string | string[] | null> {
   const options: OpenDialogOptions = {
-    properties: ["openFile"],
+    properties: multiple ? ["openFile", "multiSelections"] : ["openFile"],
     filters: [
       {
         name: copy["script.fileFilter"],
@@ -3986,7 +3991,10 @@ async function showSourceScriptDialog(): Promise<string | null> {
     focusedWindow === null
       ? await dialog.showOpenDialog(options)
       : await dialog.showOpenDialog(focusedWindow, options);
-  return result.canceled ? null : (result.filePaths[0] ?? null);
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  return multiple ? result.filePaths : result.filePaths[0]!;
 }
 
 async function showCharacterReferenceDialog(): Promise<string | null> {
@@ -4053,6 +4061,28 @@ function problemResult<T>(
   return {
     ok: false,
     problem: desktopProblem(error, fallbackCode)
+  };
+}
+
+const sourceImportRetryProblemCodes = new Set([
+  "project.revision_stale",
+  "source.changed",
+  "source.empty",
+  "source.encoding_invalid",
+  "source.filename_invalid",
+  "source.not_regular",
+  "source.symlink_forbidden",
+  "source.too_large",
+  "source.unavailable",
+]);
+
+function sourceImportProblemResult<T>(error: unknown): DesktopResult<T> {
+  const problem = desktopProblem(error, "source.import_failed");
+  return {
+    ok: false,
+    problem: sourceImportRetryProblemCodes.has(problem.code)
+      ? { ...problem, code: "source.import_failed" }
+      : problem,
   };
 }
 

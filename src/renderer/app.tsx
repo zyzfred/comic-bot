@@ -87,6 +87,7 @@ import {
   runDesktopCommandWithNarrationConfirmation,
   useNarrationWorkspace,
 } from "./narration-workspace-controller";
+import { runSourceScriptImport } from "./script-workspace-controller";
 
 const stages = [
   "stage.script",
@@ -759,6 +760,34 @@ export async function reloadAgentAffectedWorkspaces({
   ]);
 }
 
+export function requestScriptDraftDiscard({
+  draftDirty,
+  confirmDiscard,
+  continueAction,
+}: {
+  draftDirty: boolean;
+  confirmDiscard(message: string): boolean;
+  continueAction(): void;
+}): boolean {
+  if (
+    draftDirty &&
+    !confirmDiscard(text("script.draft.discardConfirmation"))
+  ) {
+    return false;
+  }
+  continueAction();
+  return true;
+}
+
+export function hasUnsavedScriptDrafts(
+  drafts: Readonly<Record<string, string>>,
+  baselines: Readonly<Record<string, string>>,
+): boolean {
+  return Object.entries(drafts).some(
+    ([sourceId, draft]) => draft !== baselines[sourceId],
+  );
+}
+
 export function requestRhythmIdentityChange({
   planDirty,
   currentIdentity,
@@ -1204,6 +1233,7 @@ export interface ScriptWorkspaceViewProps {
   onAnalyze: () => void;
   onSaveNarration?: () => void;
   onOpenSettings?: () => void;
+  onReopenProject?: () => void;
   onChangeNarration: (value: string) => void;
 }
 
@@ -1229,11 +1259,29 @@ export function ScriptWorkspaceView({
   onAnalyze,
   onSaveNarration = () => {},
   onOpenSettings = () => {},
+  onReopenProject = () => {},
   onChangeNarration,
 }: ScriptWorkspaceViewProps) {
   const selectedSource =
     sources.find(({ id }) => id === selectedSourceId) ?? null;
   const progressCopy = scriptAnalysisProgressCopy(analysisPhase);
+  const problemAction: { label: CopyKey; run: () => void } | null =
+    problemCode === null
+      ? null
+      : isProjectRecoveryProblem(problemCode)
+        ? { label: "action.reopenProject", run: onReopenProject }
+        : isNarrationSaveProblem(problemCode)
+          ? { label: "action.tryAgain", run: onSaveNarration }
+          : isAgentSettingsProblem(problemCode)
+            ? { label: "action.openSettings", run: onOpenSettings }
+            : isSourceImportRetryProblem(problemCode)
+              ? { label: "action.chooseAgain", run: onImport }
+              : isScriptResourceLimitProblem(problemCode) ||
+                  isSourceCapacityProblem(problemCode)
+                ? { label: "action.replaceSource", run: onReplace }
+                : isSourceFileProblem(problemCode)
+                  ? { label: "action.chooseAgain", run: onReplace }
+                  : { label: "action.tryAgain", run: onAnalyze };
   return (
     <section
       className="script-workspace"
@@ -1257,13 +1305,17 @@ export function ScriptWorkspaceView({
                 className="button button-secondary problem-action"
                 type="button"
                 onClick={
-                  problemCode === "source.list_failed"
+                  isProjectRecoveryProblem(problemCode)
+                    ? onReopenProject
+                    : problemCode === "source.list_failed"
                     ? (onRetryLoad ?? onImport)
                     : onImport
                 }
               >
                 {text(
-                  problemCode === "source.list_failed"
+                  isProjectRecoveryProblem(problemCode)
+                    ? "action.reopenProject"
+                    : problemCode === "source.list_failed"
                     ? "action.tryAgain"
                     : "action.chooseAgain",
                 )}
@@ -1418,28 +1470,9 @@ export function ScriptWorkspaceView({
                 <button
                   className="button button-secondary problem-action"
                   type="button"
-                  onClick={
-                    isNarrationSaveProblem(problemCode)
-                      ? onSaveNarration
-                      : isAgentSettingsProblem(problemCode)
-                        ? onOpenSettings
-                        : isSourceFileProblem(problemCode) ||
-                            isSourceCapacityProblem(problemCode) ||
-                            isScriptResourceLimitProblem(problemCode)
-                          ? onReplace
-                          : onAnalyze
-                  }
+                  onClick={problemAction!.run}
                 >
-                  {text(
-                    isAgentSettingsProblem(problemCode)
-                      ? "action.openSettings"
-                      : isScriptResourceLimitProblem(problemCode) ||
-                          isSourceCapacityProblem(problemCode)
-                        ? "action.replaceSource"
-                      : isSourceFileProblem(problemCode)
-                        ? "action.chooseAgain"
-                        : "action.tryAgain",
-                  )}
+                  {text(problemAction!.label)}
                 </button>
               </div>
             ) : null}
@@ -1641,7 +1674,17 @@ interface ScriptAnalysisProblemCopy {
 export function scriptAnalysisProblemCopy(
   code: string,
 ): ScriptAnalysisProblemCopy {
-  return isSourceCapacityProblem(code)
+  return isProjectRecoveryProblem(code)
+    ? {
+        title: "script.problem.recovery.title",
+        body: "script.problem.recovery.body",
+      }
+    : isDuplicateSourceSelectionProblem(code)
+    ? {
+        title: "script.problem.duplicateImport.title",
+        body: "script.problem.duplicateImport.body",
+      }
+    : isSourceCapacityProblem(code)
     ? {
         title: "script.problem.sourceLimit.title",
         body: "script.problem.sourceLimit.body",
@@ -1675,6 +1718,20 @@ export function scriptAnalysisProblemCopy(
             title: "script.problem.analysis.title",
             body: "script.problem.analysis.body",
           };
+}
+
+function isDuplicateSourceSelectionProblem(code: string): boolean {
+  return code === "source.duplicate_selection";
+}
+
+function isProjectRecoveryProblem(code: string): boolean {
+  return code === "project.recovery_required";
+}
+
+function isSourceImportRetryProblem(code: string): boolean {
+  return (
+    isDuplicateSourceSelectionProblem(code) || code === "source.import_failed"
+  );
 }
 
 function isScriptResourceLimitProblem(code: string): boolean {
@@ -2254,6 +2311,7 @@ interface ScriptWorkspaceController {
   analysis: SourceAnalysisSnapshot | null;
   draftNarration: string;
   dirty: boolean;
+  hasUnsavedDrafts: boolean;
   saved: boolean;
   loading: boolean;
   importing: boolean;
@@ -2491,22 +2549,19 @@ function useScriptWorkspace(
     setProblemCode(null);
     setResultDisposition(null);
     try {
-      const latestSources = await refreshSources();
-      if (latestSources === null) {
+      const outcome = await runSourceScriptImport(
+        refreshSources,
+        (request) => window.staticComic.chooseAndImportSourceScript(request),
+      );
+      if (outcome.kind === "failed") {
+        setProblemCode(outcome.problemCode);
         return;
       }
-      const result = await window.staticComic.chooseAndImportSourceScript({
-        expectedProjectRevision: latestSources.revision,
-      });
-      if (!result.ok) {
-        setProblemCode(result.problem.code);
-        return;
-      }
-      if (result.value !== null) {
+      if (outcome.kind === "imported") {
         analysisRequestRef.current += 1;
         setAnalysisLoading(false);
-        setSourcesSnapshot(result.value);
-        setSelectedSourceId(result.value.sources.at(-1)?.id ?? null);
+        setSourcesSnapshot(outcome.snapshot);
+        setSelectedSourceId(outcome.selectedSourceId);
       }
     } catch {
       setProblemCode("source.import_failed");
@@ -2843,6 +2898,7 @@ function useScriptWorkspace(
     analysis,
     draftNarration,
     dirty: draftNarration !== baselineNarration,
+    hasUnsavedDrafts: hasUnsavedScriptDrafts(drafts, baselines),
     saved:
       savedNarrationSourceId === selectedSourceId &&
       draftNarration === baselineNarration,
@@ -3072,7 +3128,12 @@ function ProjectWorkspace({
     });
   };
   const reopenProjectWithDraftProtection = () => {
-    continueAfterWorkspaceDraftDiscard(onReopenProject);
+    requestScriptDraftDiscard({
+      draftDirty: scriptWorkspace.hasUnsavedDrafts,
+      confirmDiscard: (message) => window.confirm(message),
+      continueAction: () =>
+        continueAfterWorkspaceDraftDiscard(onReopenProject),
+    });
   };
   const selectSourceWithDraftProtection = (sourceId: string) => {
     if (scriptWorkspace.selectedSourceId === sourceId) {
@@ -3365,6 +3426,7 @@ function ProjectWorkspace({
               onOpenSettings={() =>
                 navigateWorkspaceWithDraftProtection("settings")
               }
+              onReopenProject={reopenProjectWithDraftProtection}
               onChangeNarration={scriptWorkspace.changeNarration}
             />
           ) : selectedStage === "stage.voice" ? (

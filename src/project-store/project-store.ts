@@ -323,6 +323,11 @@ interface ImportSourceScriptInput {
   expectedProjectRevision: string;
 }
 
+interface ImportSourceScriptsInput {
+  sourcePaths: readonly string[];
+  expectedProjectRevision: string;
+}
+
 interface ReplaceSourceScriptInput {
   sourceId: string;
   sourcePath: string;
@@ -1437,6 +1442,24 @@ export class ProjectStore {
   async importSourceScript(
     input: ImportSourceScriptInput,
   ): Promise<StoredSourceProjection> {
+    const source = (
+      await this.importSourceScripts({
+        sourcePaths: [input.sourcePath],
+        expectedProjectRevision: input.expectedProjectRevision,
+      })
+    )[0];
+    if (source === undefined) {
+      throw new ProductionProblem(
+        "source.import_failed",
+        "The Source Script was not imported.",
+      );
+    }
+    return source;
+  }
+
+  async importSourceScripts(
+    input: ImportSourceScriptsInput,
+  ): Promise<StoredSourceProjection[]> {
     const openProject = await this.inspectVerifiedProject();
     if (openProject.revision !== input.expectedProjectRevision) {
       throw new ProductionProblem(
@@ -1444,59 +1467,116 @@ export class ProjectStore {
         "The Project changed since it was last read.",
       );
     }
-    if (openProject.manifest.sources.length >= maximumWritableProjectSources) {
+    if (input.sourcePaths.length === 0) {
+      throw new ProductionProblem(
+        "source.import_failed",
+        "Select at least one Source Script.",
+      );
+    }
+    if (
+      input.sourcePaths.length >
+      maximumWritableProjectSources - openProject.manifest.sources.length
+    ) {
       throw new ProductionProblem(
         "source.resource_limit",
         "A Project can import at most 128 new Source Scripts.",
       );
     }
+    if (new Set(input.sourcePaths).size !== input.sourcePaths.length) {
+      throw new ProductionProblem(
+        "source.duplicate_selection",
+        "Choose each Source Script only once per import.",
+      );
+    }
 
-    const { originalFilename, sourceBytes } = await readSourceCandidate(
-      input.sourcePath,
-    );
-
-    const sourceId = `source_${randomUUID()}`;
-    const importedAt = new Date().toISOString();
-    const sourceSha256 = sha256(sourceBytes);
-    const relativePath = `sources/${sourceId}.${sourceSha256}.txt`;
-    const sourceReference: ProjectManifest["sources"][number] = {
-      id: sourceId,
-      relativePath,
-      originalFilename,
-      sha256: sourceSha256,
-      importedAt,
-    };
-    const manifest: ProjectManifest = {
-      ...openProject.manifest,
-      updatedAt: importedAt,
-      sources: [...openProject.manifest.sources, sourceReference],
-    };
-    assertProjectDocument(manifest);
-
+    const sourceReferences: ProjectManifest["sources"] = [];
+    const createdSourceFiles: Array<{
+      relativePath: string;
+      identity: CreatedFileIdentity;
+    }> = [];
     try {
       await assertSourceStorageDirectories(openProject.packagePath);
       await this.inspectVerifiedProject();
-      await atomicCreateOrVerifyFile(
-        join(openProject.packagePath, relativePath),
-        sourceBytes,
-        maximumSourceScriptBytes,
-      );
+      for (const sourcePath of input.sourcePaths) {
+        const { originalFilename, sourceBytes } = await readSourceCandidate(
+          sourcePath,
+        );
+        const sourceId = `source_${randomUUID()}`;
+        const importedAt = new Date().toISOString();
+        const sourceSha256 = sha256(sourceBytes);
+        const sourceReference = {
+          id: sourceId,
+          relativePath: `sources/${sourceId}.${sourceSha256}.txt`,
+          originalFilename,
+          sha256: sourceSha256,
+          importedAt,
+        } satisfies ProjectManifest["sources"][number];
+        await this.inspectVerifiedProject();
+        const identity = await createOrVerifySourceStorageFile(
+          openProject.packagePath,
+          sourceReference.relativePath,
+          sourceBytes,
+          maximumSourceScriptBytes,
+          this.fileSystemBoundary,
+        );
+        sourceReferences.push(sourceReference);
+        createdSourceFiles.push({
+          relativePath: sourceReference.relativePath,
+          identity,
+        });
+      }
+      const manifest: ProjectManifest = {
+        ...openProject.manifest,
+        updatedAt: sourceReferences.at(-1)!.importedAt,
+        sources: [...openProject.manifest.sources, ...sourceReferences],
+      };
+      assertProjectDocument(manifest);
       await this.replaceManifestWithDerivedState(
         manifest,
         openProject.revision,
         async () =>
-          this.dagStateStore.registerSource(
+          this.dagStateStore.registerSources(
             openProject.packagePath,
             openProject.manifest.id,
-            sourceId,
-            sourceSha256,
+            sourceReferences.map((source) => ({
+              sourceId: source.id,
+              sourceHash: source.sha256,
+            })),
           ),
       );
     } catch (error) {
+      if (
+        !(
+          error instanceof ProductionProblem &&
+          error.code === "project.recovery_required"
+        )
+      ) {
+        const rollbackErrors: unknown[] = [];
+        for (const sourceFile of createdSourceFiles.reverse()) {
+          if (!sourceFile.identity.created) continue;
+          try {
+            await this.inspectVerifiedProject();
+            await rollbackCreatedSourceStorageFile(
+              openProject.packagePath,
+              sourceFile.relativePath,
+              sourceFile.identity,
+              this.fileSystemBoundary,
+            );
+          } catch (rollbackError) {
+            rollbackErrors.push(rollbackError);
+          }
+        }
+        if (rollbackErrors.length > 0) {
+          throw asProjectProblem(
+            "source.import_failed",
+            new AggregateError([error, ...rollbackErrors]),
+          );
+        }
+      }
       throw asProjectProblem("source.import_failed", error);
     }
 
-    return sourceProjection(sourceReference);
+    return sourceReferences.map((source) => sourceProjection(source));
   }
 
   async replaceSourceScript(
@@ -17331,7 +17411,7 @@ async function createOrVerifySourceStorageFile(
   maximumBytes: number,
   boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
 ): Promise<CreatedFileIdentity> {
-  return withStableSourceStorageDirectories(
+  const access = await accessStableSourceStorageDirectories(
     packagePath,
     { access: "write", relativePath },
     boundary,
@@ -17342,6 +17422,10 @@ async function createOrVerifySourceStorageFile(
         maximumBytes,
       ),
   );
+  return {
+    ...access.result,
+    sourceStorageDirectoryIdentities: access.directoryIdentities,
+  };
 }
 
 async function createOrVerifyProjectStorageFile(
@@ -17423,6 +17507,7 @@ interface CreatedFileIdentity {
   created: boolean;
   device: bigint;
   inode: bigint;
+  sourceStorageDirectoryIdentities?: readonly SourceStorageDirectoryIdentity[];
 }
 
 async function rollbackCreatedRegularFile(
@@ -17451,11 +17536,18 @@ async function rollbackCreatedSourceStorageFile(
   expected: CreatedFileIdentity,
   boundary: Readonly<ProjectStoreFileSystemBoundary>,
 ): Promise<void> {
+  const originalDirectories = expected.sourceStorageDirectoryIdentities;
+  if (originalDirectories !== undefined) {
+    await assertStorageDirectoryIdentities(originalDirectories);
+  }
   await withStableSourceStorageDirectories(
     packagePath,
     { access: "write", relativePath },
     boundary,
     async () => {
+      if (originalDirectories !== undefined) {
+        await assertStorageDirectoryIdentities(originalDirectories);
+      }
       const path = join(packagePath, relativePath);
       const metadata = await lstatBigIntIfPresent(path);
       if (
@@ -17467,6 +17559,9 @@ async function rollbackCreatedSourceStorageFile(
         metadata.ino !== expected.inode
       ) {
         return;
+      }
+      if (originalDirectories !== undefined) {
+        await assertStorageDirectoryIdentities(originalDirectories);
       }
       await unlink(path);
       await syncDirectory(dirname(path));
@@ -17623,6 +17718,13 @@ function sourceStorageDirectoriesFor(
   }
   if (relativePath.startsWith("sources/narration/")) {
     return [packagePath, sourcesPath, join(sourcesPath, "narration")];
+  }
+  if (
+    /^sources\/source_[A-Za-z0-9_-]{1,128}\.[a-f0-9]{64}\.txt$/u.test(
+      relativePath,
+    )
+  ) {
+    return [packagePath, sourcesPath];
   }
   throw new Error("The Source storage artifact path is outside its boundary.");
 }

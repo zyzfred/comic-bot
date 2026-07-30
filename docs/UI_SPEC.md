@@ -216,6 +216,10 @@ Primary copy examples:
 ### Script stage
 
 - Source Script list on the left of the central workspace.
+- `导入剧本` opens one TXT picker that accepts one or multiple files,
+  preserves picker order, and selects the last newly imported Source after the
+  whole batch is published. A rejected selection offers `重新选择`; it
+  never redirects the user into replacing an existing Source.
 - Narratable text editor in the center.
 - Structured sections and Agent findings in the inspector.
 - Heading rows use `不朗读` status.

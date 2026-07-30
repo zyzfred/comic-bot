@@ -1,4 +1,9 @@
-import { createElement } from "react";
+import {
+  createElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 
@@ -93,6 +98,137 @@ test("the stage rail exposes persisted downstream staleness", () => {
     }),
   ).toBe("stale");
 });
+
+test("重复选择同一剧本时重开批量导入，不修改已有剧本", () => {
+  const onImport = vi.fn();
+  const onReplace = vi.fn();
+  const onAnalyze = vi.fn();
+  const view = ScriptWorkspaceView({
+    sources: [source],
+    selectedSourceId: source.id,
+    analysis: completedAnalysis,
+    draftNarration: completedAnalysis.analysis!.narrationText,
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: false,
+    problemCode: "source.duplicate_selection",
+    resultDisposition: null,
+    onImport,
+    onReplace,
+    onSelectSource: vi.fn(),
+    onAnalyze,
+    onChangeNarration: vi.fn(),
+  });
+
+  expect(scriptAnalysisProblemCopy("source.duplicate_selection")).toEqual({
+    title: "script.problem.duplicateImport.title",
+    body: "script.problem.duplicateImport.body",
+  });
+  const action = findButtonByText(view, "重新选择");
+  expect(action).not.toBeNull();
+
+  action!.props.onClick?.();
+
+  expect(onImport).toHaveBeenCalledOnce();
+  expect(onReplace).not.toHaveBeenCalled();
+  expect(onAnalyze).not.toHaveBeenCalled();
+});
+
+test("导入选择过期时重开导入，不改为分析或替换", () => {
+  const onImport = vi.fn();
+  const noop = vi.fn();
+  const view = ScriptWorkspaceView({
+    sources: [source],
+    selectedSourceId: source.id,
+    analysis: completedAnalysis,
+    draftNarration: completedAnalysis.analysis!.narrationText,
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: false,
+    problemCode: "source.import_failed",
+    resultDisposition: null,
+    onImport,
+    onReplace: noop,
+    onSelectSource: noop,
+    onAnalyze: noop,
+    onChangeNarration: noop,
+  });
+  const action = findButtonByText(view, "重新选择");
+  expect(action).not.toBeNull();
+
+  action!.props.onClick?.();
+
+  expect(onImport).toHaveBeenCalledOnce();
+  expect(noop).not.toHaveBeenCalled();
+});
+
+test.each([
+  { label: "空项目", sources: [] },
+  { label: "已有剧本", sources: [source] },
+])("$label 遇到批量发布恢复时重新打开项目", ({ sources }) => {
+  const onReopenProject = vi.fn();
+  const noop = vi.fn();
+  const view = ScriptWorkspaceView({
+    sources,
+    selectedSourceId: sources[0]?.id ?? null,
+    analysis: sources.length === 0 ? null : completedAnalysis,
+    draftNarration:
+      sources.length === 0 ? "" : completedAnalysis.analysis!.narrationText,
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: false,
+    problemCode: "project.recovery_required",
+    resultDisposition: null,
+    onImport: noop,
+    onReplace: noop,
+    onSelectSource: noop,
+    onAnalyze: noop,
+    onReopenProject,
+    onChangeNarration: noop,
+  });
+  const action = findButtonByText(view, "重新打开项目…");
+  expect(action).not.toBeNull();
+
+  action!.props.onClick?.();
+
+  expect(onReopenProject).toHaveBeenCalledOnce();
+  expect(noop).not.toHaveBeenCalled();
+});
+
+function findButtonByText(
+  node: ReactNode,
+  label: string,
+): ReactElement<{ onClick?: () => void }> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const match = findButtonByText(child, label);
+      if (match !== null) return match;
+    }
+    return null;
+  }
+  if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(node)) {
+    return null;
+  }
+  if (node.type === "button" && textContent(node.props.children) === label) {
+    return node;
+  }
+  return findButtonByText(node.props.children, label);
+}
+
+function textContent(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(textContent).join("");
+  }
+  return isValidElement<{ children?: ReactNode }>(node)
+    ? textContent(node.props.children)
+    : "";
+}
 
 test("narration revision sync refreshes Sources even while a Script action is busy", async () => {
   const latest = { revision: "b".repeat(64), sources: [] };

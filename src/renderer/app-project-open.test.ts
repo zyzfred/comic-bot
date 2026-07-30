@@ -5,11 +5,13 @@ import {
   chooseProjectToOpen,
   episodeReviewProblemForRhythm,
   finalSelectionAuthorityFor,
+  hasUnsavedScriptDrafts,
   projectOpenTransition,
   reloadAgentAffectedWorkspaces,
   reloadRhythmWorkspace,
   requestRhythmDraftDiscard,
   requestRhythmIdentityChange,
+  requestScriptDraftDiscard,
   requestStoryboardDraftDiscard,
   requestStoryboardShotChange,
 } from "./app";
@@ -155,6 +157,56 @@ test("未保存配乐调整必须确认后才能切换身份", () => {
   ).toBe(true);
   expect(discardPlan).toHaveBeenCalledOnce();
   expect(changeIdentity).toHaveBeenCalledWith("episode_second");
+});
+
+test("重新打开项目前确认放弃未保存的旁白修改", () => {
+  const confirmDiscard = vi.fn().mockReturnValue(false);
+  const reopenProject = vi.fn();
+
+  expect(
+    requestScriptDraftDiscard({
+      draftDirty: true,
+      confirmDiscard,
+      continueAction: reopenProject,
+    }),
+  ).toBe(false);
+  expect(confirmDiscard).toHaveBeenCalledWith(
+    "当前旁白修改尚未保存。要放弃修改并重新打开项目吗？",
+  );
+  expect(reopenProject).not.toHaveBeenCalled();
+
+  confirmDiscard.mockReturnValue(true);
+  expect(
+    requestScriptDraftDiscard({
+      draftDirty: true,
+      confirmDiscard,
+      continueAction: reopenProject,
+    }),
+  ).toBe(true);
+  expect(reopenProject).toHaveBeenCalledOnce();
+});
+
+test("编辑剧本 A 后切到未修改的剧本 B，重新打开仍确认放弃 A 的草稿", () => {
+  const confirmDiscard = vi.fn().mockReturnValue(false);
+  const reopenProject = vi.fn();
+  const drafts = {
+    source_a: "A 的未保存修改",
+    source_b: "B 的已保存旁白",
+  };
+  const baselines = {
+    source_a: "A 的已保存旁白",
+    source_b: "B 的已保存旁白",
+  };
+
+  expect(
+    requestScriptDraftDiscard({
+      draftDirty: hasUnsavedScriptDrafts(drafts, baselines),
+      confirmDiscard,
+      continueAction: reopenProject,
+    }),
+  ).toBe(false);
+  expect(confirmDiscard).toHaveBeenCalledOnce();
+  expect(reopenProject).not.toHaveBeenCalled();
 });
 
 test("离开节奏工作区统一先确认并丢弃未保存计划", () => {

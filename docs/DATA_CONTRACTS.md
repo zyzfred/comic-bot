@@ -13,6 +13,12 @@
 - Secret values, executable paths, resolved Skill paths, secret-to-environment mappings, and Credential Grants are forbidden in Project contracts. A Project may persist Secret Slot IDs only as requirements; configured status and grants remain application-local.
 - Writes use `document.tmp` followed by `fsync` and atomic rename. The previous valid document is retained until the replacement succeeds.
 - The released writer adds at most 128 Source Scripts to one portable Project. The frozen compatibility reader still accepts development-era Projects with up to 10,000 Sources; new libraries larger than 128 Sources are split into independent Projects.
+- One import selection may contain one or more TXT files. The writer validates
+  and stages every file in picker order before publishing one logical
+  manifest-and-DAG transaction. A pre-publication failure publishes none. If
+  the durability point cannot be proven after one authority file is replaced,
+  the Project enters `project.recovery_required`; reopening converges to the
+  previous authority or the complete batch and never exposes a partial batch.
 
 ## 2. Project package
 
