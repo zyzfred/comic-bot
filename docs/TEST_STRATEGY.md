@@ -49,6 +49,8 @@ The implementation scaffold must provide these stable commands:
 pnpm test -- <focused test>
 pnpm typecheck
 pnpm test
+pnpm test:desktop-safe
+pnpm test:browser
 pnpm test:e2e
 pnpm schema:check
 pnpm copy:check
@@ -58,10 +60,9 @@ pnpm package:mac
 
 Agents record the exact commands and outputs in the completed local ticket.
 
-This command contract describes available entry points, not their desktop-safety
-classification. In particular, plain `pnpm test` includes
-`tests/images/jimeng-browser-adapter.test.ts`, which launches browser automation
-against a local fixture. It must not be described or run as the no-browser suite.
+Plain `pnpm test` and `pnpm test:watch` exclude
+`tests/images/jimeng-browser-adapter.test.ts` by default. Browser automation is
+available only through the explicitly named `pnpm test:browser` entry point.
 
 ## 6. Test layers
 
@@ -151,6 +152,7 @@ These checks may run without taking over the desktop:
 
 ```bash
 pnpm typecheck
+pnpm test -- <focused test>
 pnpm schema:check
 pnpm copy:check
 pnpm secret:scan
@@ -167,7 +169,7 @@ incomplete result instead of retrying automatically or indefinitely when host
 scheduling is severely distorted:
 
 ```bash
-pnpm test -- --exclude tests/images/jimeng-browser-adapter.test.ts --maxWorkers=1
+pnpm test:desktop-safe
 ```
 
 This single-worker command is the final full-suite evidence when it completes;
@@ -180,11 +182,11 @@ The JiMeng browser adapter contract uses a dedicated temporary Profile and local
 fixture, but it still launches Chrome automation:
 
 ```bash
-pnpm test -- tests/images/jimeng-browser-adapter.test.ts --maxWorkers=1
+pnpm test:browser
 ```
 
-Run it only after fresh user approval. Plain `pnpm test` also includes this layer and
-therefore is not a Tier 0 command.
+Run it only after fresh user approval. Plain `pnpm test` and `pnpm test:watch`
+exclude this layer and therefore remain browser-free.
 
 ### Tier 2 — visible local application, opt-in
 

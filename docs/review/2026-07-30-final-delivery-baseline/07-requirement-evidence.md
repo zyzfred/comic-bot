@@ -75,7 +75,7 @@
 | 产品文案全部简体中文 | PRD、UI Spec | 中文 copy gate 4/4；最终 ASAR 含 provider-neutral 13P 风险文案 | 已证明 | 当前包 UI 尚未可见 smoke |
 | loading/waiting/failed/stale/complete 与恢复动作 | UI Spec | Renderer tests、historical packaged E2E | 已证明 | 当前包未启动 |
 | 不显示 raw exception | UI Spec | problem-copy contracts | 已证明 | 无当前已知缺口 |
-| 不循环抢占用户桌面 | 用户明确要求 | 自动可见测试已停止，当前审查未启动窗口 | 已证明（流程边界） | 默认脚本仍未固化该边界 |
+| 不循环抢占用户桌面 | 用户明确要求 | 自动可见测试已停止；13Q 使普通 test/watch 默认无浏览器，Browser/Electron/provider 明确 opt-in | 已证明（流程与命令边界） | 重型后台 full 仍需稳定空闲宿主上的一次有界安排 |
 
 ## Release 与最终交付需求
 

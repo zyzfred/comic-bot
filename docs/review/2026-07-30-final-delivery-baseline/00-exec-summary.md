@@ -43,7 +43,7 @@
 ### P2
 
 - Node 24.18.0 与 pnpm 10.28.2 已被记录，但发布命令尚未强制拒绝错误工具链，也没有机器可读 build manifest。
-- 默认 `pnpm test` 仍会收集可启动 Chrome 的即梦适配器测试；桌面安全门禁依赖显式 `--exclude`。
+- 13Q 已把普通 `pnpm test` 与 `pnpm test:watch` 固化为无浏览器入口；即梦适配器合同只由明确的 `pnpm test:browser` 启动。
 - 包内 796 文件秘密扫描已通过，但 ASAR/package secret verification 尚未固化为标准发布命令。
 - 仓库没有 CI；提交、全量门禁、包和证据的一致性仍依赖本机会话编排。
 - README 已在父任务工作树中对齐最终提交/哈希并加入未签名应用的安全首次打开说明；仍需随最终文档批次提交和复核。

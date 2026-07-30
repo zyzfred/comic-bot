@@ -32,7 +32,7 @@
 
 ### 门禁是命令约定，不是可执行发布策略
 
-仓库有丰富测试，但没有 CI，也没有统一的桌面安全 release 命令。Node 版本只警告，真实浏览器测试靠人工排除，ASAR 内容和构建来源依赖手工审计。最终阶段的风险不是测试数量不足，而是缺少把这些测试绑定到同一 commit/同一 artifact 的机制。
+仓库有丰富测试，但没有 CI，也没有统一的 release verifier。13Q 已使普通 test/watch 默认无浏览器，并把 `test:desktop-safe` 与 `test:browser` 分开；Node 版本仍只警告，ASAR 内容和构建来源仍依赖手工审计。最终阶段的风险不是测试数量不足，而是缺少把这些门禁绑定到同一 commit/同一 artifact 的机制。
 
 ### 可见 E2E 与共享桌面冲突
 

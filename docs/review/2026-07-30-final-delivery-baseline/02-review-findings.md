@@ -69,15 +69,15 @@
 - **是否需要同步更新文档：** 是。
 - **置信度：** 高
 
-### F-06 默认测试命令没有固化桌面安全边界
+### F-06 默认测试命令没有固化桌面安全边界，已关闭
 
-- **严重级别：** P2
+- **严重级别：** 已关闭（原 P2）
 - **领域：** 测试 / 运维
-- **现象：** `pnpm test` 默认收集 `tests/images/jimeng-browser-adapter.test.ts`；该测试可以启动真实 Chrome 的 headless context。当前安全全量依赖人工添加 `--exclude`。
-- **证据：** `scripts/run-tests.mjs`；即梦适配器测试；13P Verification 的显式排除记录。
-- **影响：** 下一维护者执行“全量测试”时可能在未经授权下触发浏览器进程并干扰共享桌面。
-- **建议：** 提供稳定的 `test:desktop-safe`，把 Browser adapter、Electron E2E 与真实 provider 设为三个明确 opt-in 层级。
-- **是否需要同步更新文档：** 是，尤其是 `docs/TEST_STRATEGY.md`。
+- **现象：** 13Q 已使 `pnpm test` 与 `pnpm test:watch` 默认排除 JiMeng Browser Adapter，并提供单工作线程 `test:desktop-safe`。
+- **证据：** 公共 package-command 合同先红后绿；普通 `pnpm test` 聚焦执行 1/1 通过且命令行自动携带排除规则；浏览器合同只由 `pnpm test:browser` 明确命名。
+- **影响：** 普通维护测试不再隐式启动 Chrome；浏览器、Electron 与真实 provider 保持独立 opt-in。
+- **建议：** 保持合同测试，禁止把浏览器合同重新并回普通命令。
+- **是否需要同步更新文档：** 已完成。
 - **置信度：** 高
 
 ### F-07 包内秘密扫描已通过但尚未成为标准门禁
@@ -119,6 +119,7 @@
 - 13P：`debbffc` 覆盖 provider response loss、Utility response loss、checkpoint write gap、重启、无效化、IPC、Renderer 与 generation-bound 确认。
 - 最终审查：`5cd4cfb` 关闭 Standards 4 项和 Spec 2+1 项，包括缺失 checkpoint 的持久 fail-closed、提交安全问题不被瞬时 UI 错误覆盖、严格 IPC 组合校验及相应高层测试；复核无剩余发现。
 - 最终包：ZIP/ASAR、架构、Windows/E2E 隔离、13P in-ASAR 与 package secret 796 均通过静态验证。
+- 13Q：普通测试与 watch 默认排除浏览器合同，`test:desktop-safe` 与 `test:browser` 的副作用边界由公共命令合同固定。
 
 ## Mutation / Invariant Audit
 

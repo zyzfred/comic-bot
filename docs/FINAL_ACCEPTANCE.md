@@ -277,10 +277,11 @@ git diff --check
 才能单次执行，并应在再次出现严重调度失真时停止，而不是无限重跑：
 
 ```bash
-pnpm test -- --exclude tests/images/jimeng-browser-adapter.test.ts --maxWorkers=1
+pnpm test:desktop-safe
 ```
 
 项目固定 Node 24.18.0 与 pnpm 10.28.2；系统默认 Node 不应替代该版本运行
-发布命令。普通 `pnpm test` 会包含即梦浏览器适配器，因此不属于无浏览器
-命令。`pnpm test:e2e`、真实即梦浏览器适配器、可见 Chrome、Electron
+发布命令。普通 `pnpm test` 与 `pnpm test:watch` 已默认排除即梦浏览器适配器；
+该合同只由明确的 `pnpm test:browser` 启动。`pnpm test:e2e`、
+`pnpm test:browser`、可见 Chrome、Electron
 以及任何真实供应商流程均需用户新一轮明确同意，因此不列入默认重复命令。
