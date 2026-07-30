@@ -15,6 +15,10 @@ import type {
   CliInstallationProjection,
   UpdateAgentProfileRequest
 } from "../shared/agent-settings-contract";
+import {
+  evaluateProductionAgentAdmission,
+  productionAgentUnavailableProblemCode
+} from "../shared/production-agent-admission";
 
 interface AgentSettingsServiceDependencies {
   loadProfiles(): Promise<AgentProfilesSnapshot>;
@@ -29,6 +33,7 @@ export type AgentSettingsProblemCode =
   | "agent.profile_read_only"
   | "agent.profile_update_rejected"
   | "agent.cli_unavailable"
+  | typeof productionAgentUnavailableProblemCode
   | "agent.model_invalid"
   | "agent.skills_invalid";
 
@@ -86,10 +91,13 @@ export class AgentSettingsService {
     );
     if (
       installation === undefined ||
-      installation.kind !== request.profile.runner.kind ||
-      !installation.capabilities.includes("interactive")
+      installation.kind !== request.profile.runner.kind
     ) {
-      throw new AgentSettingsProblem("agent.cli_unavailable");
+      throw new AgentSettingsProblem(productionAgentUnavailableProblemCode);
+    }
+    const admission = evaluateProductionAgentAdmission(installation);
+    if (!admission.admitted) {
+      throw new AgentSettingsProblem(admission.problemCode);
     }
     assertModel(request.profile.model, installation);
     assertSkills(request.profile.skills, skills);

@@ -207,9 +207,20 @@ function ownsActiveSession(
 
 function isStartRequest(value: unknown): value is StartAgentTerminalRequest {
   return (
-    exactObject(value, ["columns", "profileId", "rows"]) &&
+    (exactObject(value, ["columns", "profileId", "rows"]) ||
+      exactObject(value, [
+        "columns",
+        "installationId",
+        "profileId",
+        "rows"
+    ])) &&
     typeof value.profileId === "string" &&
+    value.profileId.length <= 128 &&
     /^agent_profile_[A-Za-z0-9_-]+$/u.test(value.profileId) &&
+    (!("installationId" in value) ||
+      (typeof value.installationId === "string" &&
+        value.installationId.length <= 128 &&
+        /^cli_installation_[A-Za-z0-9_-]+$/u.test(value.installationId))) &&
     validDimensions(value.columns, value.rows)
   );
 }

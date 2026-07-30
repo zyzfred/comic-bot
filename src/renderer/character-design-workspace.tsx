@@ -106,6 +106,7 @@ export interface CharacterDesignWorkspaceProps {
   onSelectSource(sourceId: string): void;
   onGenerate(): void;
   onReload(): void;
+  onOpenSettings(): void;
   onChange(change: CharacterDesignCatalogChange): void;
   onImportReference(characterDesignId: string): void;
   onRetryReferencePreviews(): void;
@@ -253,7 +254,7 @@ interface CharacterProblemPresentation {
   title: CopyKey;
   body: CopyKey;
   action: CopyKey;
-  actionKind: "generate" | "reload";
+  actionKind: "generate" | "reload" | "open_settings";
   tone: "attention" | "failed";
 }
 
@@ -261,6 +262,15 @@ function characterProblemPresentation(
   snapshot: CharacterDesignsSnapshot | null,
   problemCode: string | null,
 ): CharacterProblemPresentation | null {
+  if (problemCode === "agent.cli_production_unavailable") {
+    return {
+      title: "script.problem.productionCli.title",
+      body: "script.problem.productionCli.body",
+      action: "action.openAgentSettings",
+      actionKind: "open_settings",
+      tone: "failed",
+    };
+  }
   if (snapshot?.status === "stale") {
     return {
       title: "characters.problem.stale.title",
@@ -309,14 +319,22 @@ function CharacterProblemBanner({
   running,
   onGenerate,
   onReload,
+  onOpenSettings,
 }: {
   presentation: CharacterProblemPresentation;
   generationReady: boolean;
   running: boolean;
   onGenerate(): void;
   onReload(): void;
+  onOpenSettings(): void;
 }) {
   const generates = presentation.actionKind === "generate";
+  const action =
+    presentation.actionKind === "open_settings"
+      ? onOpenSettings
+      : generates
+        ? onGenerate
+        : onReload;
   return (
     <div
       className={`character-problem-banner is-${presentation.tone}`}
@@ -330,7 +348,7 @@ function CharacterProblemBanner({
         className="button button-secondary"
         type="button"
         disabled={generates && (!generationReady || running)}
-        onClick={generates ? onGenerate : onReload}
+        onClick={action}
       >
         {text(presentation.action)}
       </button>
@@ -981,6 +999,7 @@ export function CharacterDesignWorkspace({
   onSelectSource,
   onGenerate,
   onReload,
+  onOpenSettings,
   onChange,
   onImportReference,
   onRetryReferencePreviews,
@@ -1052,6 +1071,7 @@ export function CharacterDesignWorkspace({
               running={running}
               onGenerate={onGenerate}
               onReload={onReload}
+              onOpenSettings={onOpenSettings}
             />
           </div>
         ) : null}
@@ -1102,6 +1122,7 @@ export function CharacterDesignWorkspace({
                 running={running}
                 onGenerate={onGenerate}
                 onReload={onReload}
+                onOpenSettings={onOpenSettings}
               />
             )}
             {invalidation === null ? null : (

@@ -1183,8 +1183,42 @@ test.each([
   );
 
   expect(markup).toContain("无法分析剧本");
-  expect(markup).toContain("打开设置");
+  expect(markup).toContain("打开 Agent 设置");
   expect(markup).not.toContain(">再试一次<");
+});
+
+test("an ineligible production CLI offers only the Agent Settings recovery", () => {
+  const onOpenSettings = vi.fn();
+  const view = ScriptWorkspaceView({
+    sources: [source],
+    selectedSourceId: source.id,
+    analysis: completedAnalysis,
+    draftNarration: completedAnalysis.analysis!.narrationText,
+    dirty: false,
+    loading: false,
+    importing: false,
+    running: false,
+    problemCode: "agent.cli_production_unavailable",
+    resultDisposition: null,
+    onImport: vi.fn(),
+    onReplace: vi.fn(),
+    onSelectSource: vi.fn(),
+    onAnalyze: vi.fn(),
+    onOpenSettings,
+    onChangeNarration: vi.fn(),
+  });
+  const markup = renderToStaticMarkup(view);
+
+  expect(markup).toContain("无法用于生产任务");
+  expect(markup).toContain(
+    "当前命令行程序不可用于生产任务。请选择已通过生产检查的 Codex；Kimi 与自定义 CLI 仍可用于 Agent 控制台。",
+  );
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain(">重新分析<");
+  const action = findButtonByText(view, "打开 Agent 设置");
+  expect(action).not.toBeNull();
+  action!.props.onClick?.();
+  expect(onOpenSettings).toHaveBeenCalledOnce();
 });
 
 test("a Source Script list failure offers a read retry instead of a file chooser", () => {

@@ -548,6 +548,7 @@ const narrationGenerationInputKeys = [
   "source_sha256",
 ] as const;
 const scriptAnalysisProblemMessageKeys = new Map<string, string>([
+  ["agent.cli_production_unavailable", "script.analysis.failed"],
   ["agent.batch_cancelled", "script.analysis.cancelled"],
   ["agent.batch_configuration_changed", "script.analysis.failed"],
   ["agent.batch_configuration_invalid", "script.analysis.failed"],

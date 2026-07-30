@@ -8,10 +8,6 @@ import type { BatchAgentRunner } from "../agents/batch-agent-runner";
 import { discoverCliCapabilities } from "../agents/cli-discovery";
 import type { DiscoveredCliCapability } from "../agents/cli-discovery";
 import { CliInstallationStore } from "../agents/cli-installation-store";
-import {
-  buildInteractiveInvocation,
-  resolveGrantedSecretSlot,
-} from "../agents/agent-runner-adapter";
 import { UtilityAgentTerminal } from "../agents/utility-agent-terminal";
 import {
   UtilityProductionEngine,
@@ -24,6 +20,7 @@ import type { MainDeliverySecretScannerAuthority } from "../shared/delivery-secr
 import { registerAgentSettingsIpc } from "./agent-settings-ipc";
 import { AgentSettingsService } from "./agent-settings-service";
 import { registerAgentTerminalIpc } from "./agent-terminal-ipc";
+import { resolveInteractiveAgentTerminalStart } from "./agent-terminal-start-resolver";
 import { MainDeliverySecretScanner } from "./delivery-secret-scanner";
 import { ElectronSecretProtection } from "./electron-secret-protection";
 import {
@@ -219,60 +216,17 @@ export function startDesktopApplication(
           utilityEngine.inspect({ type: "project.snapshot" }),
           synchronizeCliInstallations(),
         ]);
-        const profile = profiles.profiles.find(
-          ({ id }) => id === request.profileId,
-        );
-        if (profile === undefined || !profile.enabled) {
-          throw new AgentStartProblem("agent.profile_unavailable");
-        }
-        const installation = (await installationStore.list()).find(
-          ({ installationId }) =>
-            installationId === profile.runner.installationId,
-        );
-        if (
-          installation === undefined ||
-          installation.kind !== profile.runner.kind ||
-          !installation.capabilities.includes("interactive")
-        ) {
-          throw new AgentStartProblem("agent.cli_unavailable");
-        }
-        const grantedSecretSlot = resolveGrantedSecretSlot({
-          kind: profile.runner.kind,
-          installationId: installation.installationId,
-          profileSecretSlotIds: profile.secretSlotIds,
+        return resolveInteractiveAgentTerminalStart(request, {
+          profiles,
+          project,
+          installations: await installationStore.list(),
+          homePath: homeDirectory,
           // Credential Grants are application-local authority. Ticket 02 does
           // not expose grant management, so a portable Project declaration
           // alone can never release a configured secret.
           localGrants: [],
+          getSecret: (slotId) => secretStore.get(slotId),
         });
-        const secret =
-          grantedSecretSlot !== null
-            ? await secretStore.get(grantedSecretSlot)
-            : null;
-        const invocation = buildInteractiveInvocation({
-          kind: profile.runner.kind,
-          capabilities: installation.capabilities,
-          executablePath: installation.executablePath,
-          projectPath: project.project.packagePath,
-          homePath: homeDirectory,
-          model: profile.model,
-          secret,
-          columns: request.columns,
-          rows: request.rows,
-        });
-        return {
-          invocation,
-          projection: {
-            profileId: profile.id,
-            profileLabel: profile.label,
-            runnerKind: profile.runner.kind,
-            model:
-              profile.model.strategy === "provider_default"
-                ? copy["agent.model.providerDefault"]
-                : profile.model.model,
-            skillIds: profile.skills.map(({ id }) => id),
-          },
-        };
       },
     });
     createWindow();
@@ -316,11 +270,4 @@ export function startDesktopApplication(
       narrationFileStager,
     }).finally(() => app.quit());
   });
-}
-
-class AgentStartProblem extends Error {
-  constructor(readonly code: string) {
-    super(code);
-    this.name = "AgentStartProblem";
-  }
 }

@@ -2,6 +2,7 @@ import type { CliKind } from "./settings-contract";
 
 export interface StartAgentTerminalRequest {
   profileId: string;
+  installationId?: string;
   columns: number;
   rows: number;
 }

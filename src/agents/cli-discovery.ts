@@ -243,7 +243,7 @@ async function existingExecutables(candidates: string[]): Promise<string[]> {
         continue;
       }
       resolved.add(canonicalPath);
-      executables.push(candidate);
+      executables.push(canonicalPath);
     } catch {
       // Absence and unreadable candidates are projected as not found; raw OS
       // errors never leave this adapter.

@@ -274,6 +274,27 @@ test("参考图预览失败时用户可以直接重试", () => {
   expect(retry).toHaveBeenCalledOnce();
 });
 
+test("生产 Agent 不可用时角色工作台只打开 Agent 设置", () => {
+  const openSettings = vi.fn();
+  const generate = vi.fn();
+  const reload = vi.fn();
+  const tree = renderWorkspace(
+    { ...initialSnapshot, status: "failed" },
+    [],
+    {
+      problemCode: "agent.cli_production_unavailable",
+      onGenerate: generate,
+      onReload: reload,
+      onOpenSettings: openSettings,
+    },
+  );
+
+  clickButton(tree, "打开 Agent 设置");
+  expect(openSettings).toHaveBeenCalledOnce();
+  expect(generate).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+});
+
 type WorkspaceProps = Parameters<typeof CharacterDesignWorkspace>[0];
 
 function renderWorkspace(
@@ -299,6 +320,7 @@ function renderWorkspace(
     onSelectSource: vi.fn(),
     onGenerate: vi.fn(),
     onReload: vi.fn(),
+    onOpenSettings: vi.fn(),
     onChange: (change) => changes.push(change),
     onImportReference: vi.fn(),
     onRetryReferencePreviews: vi.fn(),

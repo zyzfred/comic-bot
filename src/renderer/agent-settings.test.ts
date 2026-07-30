@@ -12,7 +12,8 @@ import {
   nextAgentProfileTabIndex,
   agentSettingsWithInstallation,
   agentSettingsProblemCopyFor,
-  buildAgentProfileUpdateRequest
+  buildAgentProfileUpdateRequest,
+  productionAgentInstallations
 } from "./app";
 
 const hashA = "a".repeat(64);
@@ -60,21 +61,11 @@ test("a Codex Agent Profile update binds the fixed installation, model, and disc
 });
 
 test.each([
-  [
-    "Kimi",
-    "cli_installation_kimi_default",
-    "kimi",
-    "cli_installation_kimi_default"
-  ],
-  [
-    "custom",
-    "cli_installation_local-tool",
-    "custom",
-    "cli_installation_local-tool"
-  ]
+  ["Kimi", "cli_installation_kimi_default"],
+  ["custom", "cli_installation_local-tool"]
 ] as const)(
-  "%s selection applies the portable installation without changing credential requirements",
-  (_label, selectedInstallationId, kind, installationId) => {
+  "a console-only %s installation cannot be submitted for a production Profile",
+  (_label, selectedInstallationId) => {
     const request = buildAgentProfileUpdateRequest(
       agentSettingsSnapshot(),
       "agent_profile_script_editor",
@@ -86,20 +77,17 @@ test.each([
       }
     );
 
-    expect(request).toMatchObject({
-      expectedRevision: "profiles-revision-1",
-      profile: {
-        runner: { kind, installationId },
-        model: {
-          strategy: "provider_default",
-          reasoningEffort: "provider_default"
-        },
-        secretSlotIds: ["secret_slot_existing_requirement"]
-      }
-    });
-    expect(request?.profile.model).not.toHaveProperty("model");
+    expect(request).toBeNull();
   }
 );
+
+test("production Profile choices contain only admitted installations", () => {
+  expect(
+    productionAgentInstallations(agentSettingsSnapshot().installations).map(
+      ({ installationId }) => installationId
+    )
+  ).toEqual(["cli_installation_codex_default"]);
+});
 
 test("an Agent Profile without a discovered Skill cannot be saved", () => {
   expect(
@@ -220,6 +208,18 @@ test("a stale Agent Profile update explains that the latest settings must be rel
   );
 });
 
+test("a revoked production admission explains the console-only boundary", () => {
+  const resolved = agentSettingsProblemCopyFor(
+    "agent.cli_production_unavailable",
+    "save"
+  );
+
+  expect(copy[resolved.title]).toBe("无法用于生产任务");
+  expect(copy[resolved.body]).toBe(
+    "当前命令行程序不可用于生产任务。请选择已通过生产检查的 Codex；Kimi 与自定义 CLI 仍可用于 Agent 控制台。"
+  );
+});
+
 test.each([
   ["load", "无法读取 Agent 配置"],
   ["save", "无法保存 Agent 配置"],
@@ -300,6 +300,9 @@ function installation(
     kind,
     label,
     version: "1.0.0",
-    capabilities: ["model_selection"]
+    capabilities:
+      kind === "codex"
+        ? ["production_batch_v1", "model_selection"]
+        : ["model_selection"]
   };
 }

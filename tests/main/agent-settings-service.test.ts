@@ -55,6 +55,49 @@ function installation(
 }
 
 describe("AgentSettingsService", () => {
+  it("rejects a console-only Kimi installation before updating a production Profile", async () => {
+    const current = profile();
+    const execute = vi.fn();
+    const service = new AgentSettingsService({
+      loadProfiles: vi.fn(async () => ({
+        revision: "b".repeat(64),
+        profiles: [current]
+      })),
+      loadSkills: vi.fn(async () => [
+        { id: "staticcomic-script-editor", sha256: hash }
+      ]),
+      updateProfile: execute,
+      installationStore: {
+        list: vi.fn(async () => [
+          installation({
+            installationId: "cli_installation_kimi_default",
+            kind: "kimi",
+            executablePath: "/private/kimi",
+            capabilities: ["interactive", "stream_json"]
+          })
+        ]),
+        addCustom: vi.fn()
+      },
+      synchronizeCliInstallations: vi.fn(async () => undefined)
+    });
+
+    await expect(
+      service.update({
+        expectedRevision: "b".repeat(64),
+        profile: {
+          ...current,
+          runner: {
+            ...current.runner,
+            kind: "kimi",
+            installationId: "cli_installation_kimi_default",
+            structuredOutput: "stream_json"
+          }
+        }
+      })
+    ).rejects.toMatchObject({ code: "agent.cli_production_unavailable" });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("returns only path-free CLI projections after synchronizing discoveries", async () => {
     const synchronize = vi.fn(async () => undefined);
     const list = vi.fn(async () => [
@@ -103,7 +146,7 @@ describe("AgentSettingsService", () => {
     expect(JSON.stringify(snapshot)).not.toContain("executablePath");
   });
 
-  it("rebuilds an update from the current profile and only changes editable bindings", async () => {
+  it("rebuilds an admitted production update from the current profile and only changes editable bindings", async () => {
     const current = profile();
     const execute = vi.fn(async (_request: UpdateAgentProfileRequest) => ({
       commandId: "command_test",
@@ -121,10 +164,11 @@ describe("AgentSettingsService", () => {
       installationStore: {
         list: vi.fn(async () => [
           installation({
-            installationId: "cli_installation_custom_fixture",
-            kind: "custom",
-            executablePath: "/private/tool",
-            capabilities: ["interactive", "model_selection"]
+            capabilities: [
+              "production_batch_v1",
+              "interactive",
+              "model_selection"
+            ]
           })
         ]),
         addCustom: vi.fn()
@@ -139,8 +183,8 @@ describe("AgentSettingsService", () => {
       secretSlotIds: ["secret_slot_custom_agent_token"],
       runner: {
         ...current.runner,
-        kind: "custom",
-        installationId: "cli_installation_custom_fixture"
+        kind: "codex",
+        installationId: "cli_installation_codex_default"
       },
       model: {
         strategy: "provider_default",
@@ -165,11 +209,11 @@ describe("AgentSettingsService", () => {
           },
           secretSlotIds: [],
           runner: {
-            kind: "custom",
-            installationId: "cli_installation_custom_fixture",
-            mode: "interactive",
-            workingDirectoryPolicy: "project_root",
-            structuredOutput: "none",
+            kind: "codex",
+            installationId: "cli_installation_codex_default",
+            mode: "batch",
+            workingDirectoryPolicy: "isolated_stage",
+            structuredOutput: "jsonl_and_schema",
             sessionResume: false
           },
           model: {
@@ -187,7 +231,7 @@ describe("AgentSettingsService", () => {
     });
   });
 
-  it("rejects provider model syntax for a custom installation even if its registry entry claims model selection", async () => {
+  it("rejects a custom production binding even if its registry entry claims model selection", async () => {
     const current = profile();
     const execute = vi.fn();
     const service = new AgentSettingsService({
@@ -226,7 +270,7 @@ describe("AgentSettingsService", () => {
           model: { strategy: "pinned", model: "custom-model" }
         }
       })
-    ).rejects.toMatchObject({ code: "agent.model_invalid" });
+    ).rejects.toMatchObject({ code: "agent.cli_production_unavailable" });
     expect(execute).not.toHaveBeenCalled();
   });
 

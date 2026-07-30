@@ -117,6 +117,38 @@ test("分镜读取失败只显示可恢复的中文问题与一个动作", () =>
   expect(markup).not.toContain("storyboard.workspace_failed");
 });
 
+test("不可用的分镜或提示词生产 Agent 只引导打开 Agent 设置", () => {
+  const markup = renderToStaticMarkup(
+    createElement(StoryboardWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      selectedShotId: "shot_cliff",
+      draftDirty: false,
+      loading: false,
+      operation: null,
+      problemCode: "agent.cli_production_unavailable",
+      onSelectEpisode: vi.fn(),
+      onSelectShot: vi.fn(),
+      onGenerate: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onReload: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onRetryShot: vi.fn(),
+      onApprove: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("无法用于生产任务");
+  expect(markup).toContain(
+    "当前命令行程序不可用于生产任务。请选择已通过生产检查的 Codex；Kimi 与自定义 CLI 仍可用于 Agent 控制台。",
+  );
+  expect(markup).toContain(">打开 Agent 设置<");
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).toMatch(/<button[^>]*disabled[^>]*>生成分镜<\/button>/u);
+  expect(markup).not.toContain("agent.cli_production_unavailable");
+});
+
 test.each([
   "storyboard.image_model_invalid",
   "storyboard.image_model_save_failed",

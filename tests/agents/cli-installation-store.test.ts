@@ -60,6 +60,7 @@ test("built-in CLI Installations persist only in Application Support with privat
       executablePath: "/opt/homebrew/bin/codex",
       version: "0.144.1",
       capabilities: [
+        "production_batch_v1",
         "batch_jsonl",
         "output_schema",
         "model_selection",
@@ -185,6 +186,47 @@ test("a chosen custom executable is probed and stored outside the Project", asyn
   });
   expect(await store.list()).toEqual([installation]);
   expect(await readdir(projectPath)).toEqual([]);
+});
+
+test("a custom CLI cannot self-assert production batch admission", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-cli-store-"));
+  temporaryRoots.push(rootPath);
+  const store = new CliInstallationStore(join(rootPath, "Application Support"));
+
+  await expect(
+    store.addCustom({
+      executablePath: join(rootPath, "missing-custom-cli"),
+      capabilities: ["interactive", "production_batch_v1"]
+    })
+  ).rejects.toMatchObject({
+    code: "cli.installation_capabilities_invalid"
+  });
+});
+
+test("replacing a custom CLI cannot self-assert production batch admission", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-cli-store-"));
+  temporaryRoots.push(rootPath);
+  const executableDirectory = join(rootPath, "custom-cli");
+  await mkdir(executableDirectory);
+  const executablePath = await installFixture(
+    executableDirectory,
+    "assistant",
+  );
+  const store = new CliInstallationStore(join(rootPath, "Application Support"));
+  const original = await store.addCustom({
+    executablePath,
+    capabilities: ["interactive"],
+  });
+
+  await expect(
+    store.replaceCustom(original.installationId, {
+      executablePath: join(rootPath, "missing-custom-cli"),
+      capabilities: ["interactive", "production_batch_v1"],
+    }),
+  ).rejects.toMatchObject({
+    code: "cli.installation_capabilities_invalid",
+  });
+  await expect(store.list()).resolves.toEqual([original]);
 });
 
 test("custom executable selection rejects relative, directory, and non-executable paths", async () => {
@@ -384,6 +426,39 @@ test("invalid or unversioned registry data is rejected before use", async () => 
     new CliInstallationStore(applicationSupportPath).list()
   ).rejects.toMatchObject({ code: "cli.installation_registry_invalid" });
 });
+
+test.each([
+  ["Kimi", "kimi", "cli_installation_kimi_default"],
+  ["custom", "custom", "cli_installation_custom_fixture"]
+] as const)(
+  "a %s registry record cannot claim application-issued production admission",
+  async (_label, kind, installationId) => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-cli-store-"));
+    temporaryRoots.push(rootPath);
+    const applicationSupportPath = join(rootPath, "Application Support");
+    const registryDirectory = join(applicationSupportPath, "cli-installations");
+    await mkdir(registryDirectory, { recursive: true });
+    await writeFile(
+      join(registryDirectory, "registry.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        installations: [
+          {
+            installationId,
+            kind,
+            executablePath: `/usr/local/bin/${kind}`,
+            version: "1.2.3",
+            capabilities: ["interactive", "production_batch_v1"]
+          }
+        ]
+      })
+    );
+
+    await expect(
+      new CliInstallationStore(applicationSupportPath).list()
+    ).rejects.toMatchObject({ code: "cli.installation_registry_invalid" });
+  }
+);
 
 test("a valid CLI registry over one MiB is rejected before use", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-cli-store-"));

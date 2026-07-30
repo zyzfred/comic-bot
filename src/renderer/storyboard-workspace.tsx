@@ -81,6 +81,7 @@ export interface StoryboardWorkspaceProps {
   onChangeProjectImageModel(model: StoryboardImageModel): void;
   onReload(): void;
   onReopenProject?(): void;
+  onOpenSettings?(): void;
   onRetryShot(shotId: string): void;
   onApprove(): void;
 }
@@ -102,7 +103,13 @@ interface StoryboardProblemPresentation {
   title: CopyKey;
   body: CopyKey;
   action: null | {
-    kind: "reload" | "reopen" | "generate" | "retry" | "approve";
+    kind:
+      | "reload"
+      | "reopen"
+      | "open_settings"
+      | "generate"
+      | "retry"
+      | "approve";
     label: CopyKey;
   };
 }
@@ -116,6 +123,13 @@ function storyboardProblemPresentation(
       title: "storyboard.problem.recoveryRequired.title",
       body: "storyboard.problem.recoveryRequired.body",
       action: { kind: "reopen", label: "action.reopenProject" },
+    };
+  }
+  if (code === "agent.cli_production_unavailable") {
+    return {
+      title: "script.problem.productionCli.title",
+      body: "script.problem.productionCli.body",
+      action: { kind: "open_settings", label: "action.openAgentSettings" },
     };
   }
   if (
@@ -489,6 +503,7 @@ export function StoryboardWorkspace({
   onChangeProjectImageModel,
   onReload,
   onReopenProject = () => undefined,
+  onOpenSettings = () => undefined,
   onRetryShot,
   onApprove,
 }: StoryboardWorkspaceProps) {
@@ -499,7 +514,9 @@ export function StoryboardWorkspace({
   const approving = operation?.kind === "approve";
   const awaitingApproval = snapshot?.status === "waiting_approval";
   const busy = loading || operation !== null;
-  const recoveryLocked = problemCode === "project.recovery_required";
+  const recoveryLocked =
+    problemCode === "project.recovery_required" ||
+    problemCode === "agent.cli_production_unavailable";
   const problemPresentation =
     problemCode === null
       ? null
@@ -512,6 +529,9 @@ export function StoryboardWorkspace({
         return;
       case "reopen":
         onReopenProject();
+        return;
+      case "open_settings":
+        onOpenSettings();
         return;
       case "generate":
         onGenerate(manualApproval ? "manual" : "automatic");
@@ -709,6 +729,7 @@ export function StoryboardShotInspector({
     (snapshot.status === "failed" &&
       snapshot.promptManifestRevision !== null) ||
     problemCode === "project.recovery_required" ||
+    problemCode === "agent.cli_production_unavailable" ||
     problemCode === "project.revision_stale" ||
     problemCode === "storyboard.revision_stale";
   const visualDescription = draft?.visualDescription ?? shot.visualDescription;

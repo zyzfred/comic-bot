@@ -46,6 +46,7 @@ import type {
   CliCapability,
   SecretStoreStatus,
 } from "../shared/settings-contract";
+import { evaluateProductionAgentAdmission } from "../shared/production-agent-admission";
 import {
   problemCopyFor,
   type ProblemContext,
@@ -186,7 +187,78 @@ export const defaultAgentTerminalStartRequest = {
   rows: 24,
 } as const satisfies StartAgentTerminalRequest;
 
+export function agentTerminalStartRequestForInstallation(
+  installationId: string,
+  columns: number = defaultAgentTerminalStartRequest.columns,
+  rows: number = defaultAgentTerminalStartRequest.rows,
+): StartAgentTerminalRequest {
+  return {
+    ...defaultAgentTerminalStartRequest,
+    installationId,
+    columns,
+    rows,
+  };
+}
+
 export const maximumAgentTerminalOutputCharacters = 65_536;
+
+export function interactiveAgentInstallations(
+  installations: readonly CliInstallationProjection[],
+): CliInstallationProjection[] {
+  return installations.filter((installation) =>
+    installation.capabilities.includes("interactive"),
+  );
+}
+
+export function agentConsoleInstallationStatusCopy(
+  installation: CliInstallationProjection,
+): CopyKey {
+  return evaluateProductionAgentAdmission(installation).admitted
+    ? "agent.console.productionReady"
+    : "agent.console.consoleOnly";
+}
+
+export function agentConsoleInstallationInventoryCopy({
+  loading,
+  problemCode,
+  installationCount,
+}: {
+  loading: boolean;
+  problemCode: string | null;
+  installationCount: number;
+}): CopyKey | null {
+  if (installationCount > 0) {
+    return null;
+  }
+  if (loading) {
+    return "agent.console.cliLoading";
+  }
+  return problemCode === null
+    ? "agent.console.cliEmpty"
+    : "agent.console.cliReadFailed";
+}
+
+export function agentConsoleInstallationRefreshKey({
+  open,
+  phase,
+  installationRevision,
+  retryRevision,
+}: {
+  open: boolean;
+  phase: AgentTerminalPhase;
+  installationRevision: number;
+  retryRevision: number;
+}): string | null {
+  if (
+    !open ||
+    phase === "starting" ||
+    phase === "running" ||
+    phase === "stopping"
+  ) {
+    return null;
+  }
+  return `${installationRevision}:${retryRevision}`;
+}
 
 export function finalSelectionAuthorityFor(
   snapshot: {
@@ -304,7 +376,11 @@ export function buildAgentProfileUpdateRequest(
   const installation = settings.installations.find(
     (candidate) => candidate.installationId === values.installationId,
   );
-  if (profile === undefined || installation === undefined) {
+  if (
+    profile === undefined ||
+    installation === undefined ||
+    !evaluateProductionAgentAdmission(installation).admitted
+  ) {
     return null;
   }
 
@@ -370,10 +446,24 @@ export function buildAgentProfileUpdateRequest(
   };
 }
 
+export function productionAgentInstallations(
+  installations: readonly CliInstallationProjection[],
+): CliInstallationProjection[] {
+  return installations.filter(
+    (installation) => evaluateProductionAgentAdmission(installation).admitted,
+  );
+}
+
 export function agentSettingsProblemCopyFor(
   code: string,
   context: AgentSettingsProblemContext,
 ): ProblemCopy {
+  if (code === "agent.cli_production_unavailable") {
+    return {
+      title: "script.problem.productionCli.title",
+      body: "script.problem.productionCli.body",
+    };
+  }
   if (code === "agent.profiles_stale") {
     return {
       title: "agent.settings.problem.conflict.title",
@@ -1296,7 +1386,7 @@ export function ScriptWorkspaceView({
         : isNarrationSaveProblem(problemCode)
           ? { label: "action.tryAgain", run: onSaveNarration }
           : isAgentSettingsProblem(problemCode)
-            ? { label: "action.openSettings", run: onOpenSettings }
+            ? { label: "action.openAgentSettings", run: onOpenSettings }
             : isSourceImportRetryProblem(problemCode)
               ? { label: "action.chooseAgain", run: onImport }
               : isScriptResourceLimitProblem(problemCode) ||
@@ -1461,7 +1551,8 @@ export function ScriptWorkspaceView({
                         )}
                       </button>
                     ) : problemCode === null ||
-                      !isScriptResourceLimitProblem(problemCode) ? (
+                      (!isScriptResourceLimitProblem(problemCode) &&
+                        !isProductionAgentUnavailableProblem(problemCode)) ? (
                       <button
                         className="button button-primary"
                         type="button"
@@ -1782,7 +1873,12 @@ interface ScriptAnalysisProblemCopy {
 export function scriptAnalysisProblemCopy(
   code: string,
 ): ScriptAnalysisProblemCopy {
-  return isProjectRecoveryProblem(code)
+  return isProductionAgentUnavailableProblem(code)
+    ? {
+        title: "script.problem.productionCli.title",
+        body: "script.problem.productionCli.body",
+      }
+    : isProjectRecoveryProblem(code)
     ? {
         title: "script.problem.recovery.title",
         body: "script.problem.recovery.body",
@@ -1872,6 +1968,7 @@ function isNarrationSaveProblem(code: string): boolean {
 
 function isAgentSettingsProblem(code: string): boolean {
   return (
+    code === "agent.cli_production_unavailable" ||
     code === "agent.batch_configuration_invalid" ||
     code === "agent.batch_unavailable" ||
     code === "agent.cli_unavailable" ||
@@ -1881,6 +1978,10 @@ function isAgentSettingsProblem(code: string): boolean {
     code === "agent.profiles_unavailable" ||
     code === "agent.output_schema_unavailable"
   );
+}
+
+function isProductionAgentUnavailableProblem(code: string): boolean {
+  return code === "agent.cli_production_unavailable";
 }
 
 function isSourceFileProblem(code: string): boolean {
@@ -3277,6 +3378,8 @@ function ProjectWorkspace({
     "stage" | "episodes" | "characters" | "settings"
   >("stage");
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [agentInstallationRevision, setAgentInstallationRevision] =
+    useState(0);
   const [inspectorWidth, setInspectorWidth] = useState<number>(
     inspectorWidths.initial,
   );
@@ -3624,6 +3727,9 @@ function ProjectWorkspace({
           {workspaceView === "settings" ? (
             <SecretSettings
               onAgentProfileChanged={reloadAfterAgentProfileChange}
+              onAgentInstallationChanged={() =>
+                setAgentInstallationRevision((current) => current + 1)
+              }
             />
           ) : workspaceView === "characters" ? (
             <CharacterDesignWorkspace
@@ -3647,6 +3753,9 @@ function ProjectWorkspace({
               onSelectSource={selectSourceWithDraftProtection}
               onGenerate={() => void characterWorkspace.generate()}
               onReload={() => void characterWorkspace.reload()}
+              onOpenSettings={() =>
+                navigateWorkspaceWithDraftProtection("settings")
+              }
               onChange={(change) => void characterWorkspace.change(change)}
               onImportReference={(characterDesignId) =>
                 void characterWorkspace.importReference(characterDesignId)
@@ -3851,6 +3960,9 @@ function ProjectWorkspace({
               }
               onReload={() => void storyboardWorkspace.reload()}
               onReopenProject={reopenProjectWithDraftProtection}
+              onOpenSettings={() =>
+                navigateWorkspaceWithDraftProtection("settings")
+              }
               onRetryShot={(shotId) =>
                 void storyboardWorkspace.retryShot(shotId)
               }
@@ -3923,6 +4035,7 @@ function ProjectWorkspace({
           )}
           <AgentConsole
             open={consoleOpen}
+            installationRevision={agentInstallationRevision}
             onToggle={() => setConsoleOpen((open) => !open)}
           />
         </section>
@@ -4142,6 +4255,7 @@ function ProjectWorkspace({
 
 interface AgentConsoleProps {
   open: boolean;
+  installationRevision: number;
   onToggle: () => void;
 }
 
@@ -4151,7 +4265,11 @@ const initialAgentTerminalProjection: AgentTerminalEventProjection = {
   problem: null,
 };
 
-function AgentConsole({ open, onToggle }: AgentConsoleProps) {
+function AgentConsole({
+  open,
+  installationRevision,
+  onToggle,
+}: AgentConsoleProps) {
   const [session, setSession] = useState<AgentTerminalSessionProjection | null>(
     null,
   );
@@ -4160,6 +4278,19 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
   );
   const [input, setInput] = useState("");
   const [sendingInput, setSendingInput] = useState(false);
+  const [consoleInstallations, setConsoleInstallations] = useState<
+    CliInstallationProjection[]
+  >([]);
+  const [selectedConsoleInstallationId, setSelectedConsoleInstallationId] =
+    useState<string | null>(null);
+  const [consoleInstallationsLoading, setConsoleInstallationsLoading] =
+    useState(false);
+  const [consoleInstallationsProblemCode, setConsoleInstallationsProblemCode] =
+    useState<string | null>(null);
+  const [
+    consoleInstallationsRetryRevision,
+    setConsoleInstallationsRetryRevision,
+  ] = useState(0);
   const terminalHostRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -4170,6 +4301,13 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
   const startingRef = useRef(false);
   const mountedRef = useRef(false);
   const pendingEventsRef = useRef<AgentTerminalPublicEvent[]>([]);
+  const consoleInstallationRefreshKey =
+    agentConsoleInstallationRefreshKey({
+      open,
+      phase: terminal.phase,
+      installationRevision,
+      retryRevision: consoleInstallationsRetryRevision,
+    });
 
   terminalInputEnabledRef.current = terminal.phase === "running";
 
@@ -4315,8 +4453,66 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
     });
   }, [open]);
 
+  useEffect(() => {
+    if (
+      consoleInstallationRefreshKey === null ||
+      activeSessionIdRef.current !== null
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setConsoleInstallationsLoading(true);
+    setConsoleInstallationsProblemCode(null);
+    void window.staticComic
+      .getAgentSettings()
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+        if (!result.ok) {
+          setConsoleInstallationsProblemCode(result.problem.code);
+          return;
+        }
+        const installations = interactiveAgentInstallations(
+          result.value.installations,
+        );
+        const profileInstallationId = result.value.profiles.profiles.find(
+          ({ id }) => id === defaultAgentTerminalStartRequest.profileId,
+        )?.runner.installationId;
+        setConsoleInstallations(installations);
+        setSelectedConsoleInstallationId((current) => {
+          const preferred = current ?? profileInstallationId;
+          return (
+            installations.find(
+              ({ installationId }) => installationId === preferred,
+            )?.installationId ??
+            installations[0]?.installationId ??
+            null
+          );
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setConsoleInstallationsProblemCode("agent.settings_unavailable");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setConsoleInstallationsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [consoleInstallationRefreshKey]);
+
   const startAgent = async () => {
-    if (startingRef.current) {
+    if (
+      startingRef.current ||
+      selectedConsoleInstallationId === null ||
+      consoleInstallationsLoading ||
+      consoleInstallationsProblemCode !== null
+    ) {
       return;
     }
     startingRef.current = true;
@@ -4334,13 +4530,11 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
       }
       const xterm = xtermRef.current;
       const result = await window.staticComic.startAgentTerminal(
-        xterm === null
-          ? defaultAgentTerminalStartRequest
-          : {
-              ...defaultAgentTerminalStartRequest,
-              columns: xterm.cols,
-              rows: xterm.rows,
-            },
+        agentTerminalStartRequestForInstallation(
+          selectedConsoleInstallationId,
+          xterm?.cols ?? defaultAgentTerminalStartRequest.columns,
+          xterm?.rows ?? defaultAgentTerminalStartRequest.rows,
+        ),
       );
       if (!mountedRef.current) {
         return;
@@ -4502,6 +4696,11 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
       <button
         className="button button-secondary agent-console-action"
         type="button"
+        disabled={
+          selectedConsoleInstallationId === null ||
+          consoleInstallationsLoading ||
+          consoleInstallationsProblemCode !== null
+        }
         onClick={() => void startAgent()}
       >
         {text("agent.start")}
@@ -4530,6 +4729,11 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
       <button
         className="button button-secondary agent-console-action"
         type="button"
+        disabled={
+          selectedConsoleInstallationId === null ||
+          consoleInstallationsLoading ||
+          consoleInstallationsProblemCode !== null
+        }
         onClick={() => void startAgent()}
       >
         {text("agent.rerun")}
@@ -4538,6 +4742,11 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
   }
 
   const problemAction = terminal.problem?.context;
+  const installationInventoryCopy = agentConsoleInstallationInventoryCopy({
+    loading: consoleInstallationsLoading,
+    problemCode: consoleInstallationsProblemCode,
+    installationCount: consoleInstallations.length,
+  });
 
   return (
     <section
@@ -4564,6 +4773,37 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
           <div className="agent-console-boundary">
             <p>{text("agent.rawOutput")}</p>
             <small>{text("agent.sessionHint")}</small>
+            <label className="agent-console-installation">
+              <span>{text("agent.console.cli")}</span>
+              <select
+                value={selectedConsoleInstallationId ?? ""}
+                disabled={
+                  consoleInstallationsLoading ||
+                  terminal.phase === "starting" ||
+                  terminal.phase === "running" ||
+                  terminal.phase === "stopping" ||
+                  consoleInstallationsProblemCode !== null
+                }
+                onChange={(event) =>
+                  setSelectedConsoleInstallationId(event.target.value)
+                }
+              >
+                {installationInventoryCopy === null ? null : (
+                  <option value="" disabled>
+                    {text(installationInventoryCopy)}
+                  </option>
+                )}
+                {consoleInstallations.map((installation) => (
+                  <option
+                    key={installation.installationId}
+                    value={installation.installationId}
+                  >
+                    {installation.label} · {installation.version} ·{" "}
+                    {text(agentConsoleInstallationStatusCopy(installation))}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="agent-console-controls">
             <span
@@ -4576,6 +4816,26 @@ function AgentConsole({ open, onToggle }: AgentConsoleProps) {
             {primaryControl}
           </div>
         </div>
+
+        {consoleInstallationsProblemCode === null ? null : (
+          <div className="agent-console-problem" role="alert">
+            <span>
+              <strong>{text("agent.console.cliProblem.title")}</strong>
+              {" · "}
+              {text("agent.console.cliProblem.body")}
+            </span>
+            <button
+              className="button button-quiet"
+              type="button"
+              disabled={consoleInstallationsLoading}
+              onClick={() =>
+                setConsoleInstallationsRetryRevision((current) => current + 1)
+              }
+            >
+              {text("action.tryAgain")}
+            </button>
+          </div>
+        )}
 
         {metadata.length > 0 ? (
           <dl
@@ -4689,8 +4949,10 @@ interface SecretProblemState {
 
 function SecretSettings({
   onAgentProfileChanged,
+  onAgentInstallationChanged,
 }: {
   onAgentProfileChanged(): void;
+  onAgentInstallationChanged(): void;
 }) {
   const [status, setStatus] = useState<SecretStoreStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -5014,7 +5276,10 @@ function SecretSettings({
         </div>
       </section>
 
-      <AgentProfileSettings onProfileChanged={onAgentProfileChanged} />
+      <AgentProfileSettings
+        onProfileChanged={onAgentProfileChanged}
+        onInstallationChanged={onAgentInstallationChanged}
+      />
 
       {editor !== null ? (
         <SecretEditorDialog
@@ -5036,8 +5301,10 @@ interface AgentProfileSettingsProblemState {
 
 function AgentProfileSettings({
   onProfileChanged,
+  onInstallationChanged,
 }: {
   onProfileChanged(): void;
+  onInstallationChanged(): void;
 }) {
   const [settings, setSettings] = useState<AgentSettingsSnapshot | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
@@ -5115,17 +5382,20 @@ function AgentProfileSettings({
   const dirty = formChanged || profileChanged;
   const busy = operation !== "idle";
   const editable = selectedProfile?.userEditable !== false;
+  const selectableInstallations =
+    settings === null
+      ? []
+      : productionAgentInstallations(settings.installations);
   const selectedInstallationAvailable =
-    settings !== null &&
     formValues !== null &&
-    settings.installations.some(
+    selectableInstallations.some(
       (installation) =>
         installation.installationId === formValues.installationId,
     );
   const selectedInstallation =
-    settings === null || formValues === null
+    formValues === null
       ? null
-      : (settings.installations.find(
+      : (selectableInstallations.find(
           (installation) =>
             installation.installationId === formValues.installationId,
         ) ?? null);
@@ -5194,9 +5464,7 @@ function AgentProfileSettings({
         return;
       }
       setSettings(agentSettingsWithInstallation(settings, installation));
-      reviseForm((current) =>
-        agentProfileFormWithInstallation(current, installation),
-      );
+      onInstallationChanged();
     } catch {
       setProblem({ code: "cli.installation_failed", context: "custom" });
     } finally {
@@ -5216,6 +5484,7 @@ function AgentProfileSettings({
   const retryProblem = () => {
     if (
       problem?.code === "agent.profiles_stale" ||
+      problem?.code === "agent.cli_production_unavailable" ||
       problem?.context === "load"
     ) {
       void loadAgentSettings(selectedProfileId);
@@ -5278,7 +5547,8 @@ function AgentProfileSettings({
             onClick={retryProblem}
           >
             {text(
-              problem.code === "agent.profiles_stale"
+              problem.code === "agent.profiles_stale" ||
+                problem.code === "agent.cli_production_unavailable"
                 ? "agent.settings.reload"
                 : problem.context === "custom"
                   ? "agent.settings.addCustomCli"
@@ -5383,7 +5653,7 @@ function AgentProfileSettings({
                         : ""
                     }
                     onChange={(event) => {
-                      const installation = settings.installations.find(
+                      const installation = selectableInstallations.find(
                         (candidate) =>
                           candidate.installationId === event.target.value,
                       );
@@ -5402,7 +5672,7 @@ function AgentProfileSettings({
                         {text("agent.settings.cliUnavailable")}
                       </option>
                     ) : null}
-                    {settings.installations.map((installation) => (
+                    {selectableInstallations.map((installation) => (
                       <option
                         value={installation.installationId}
                         key={installation.installationId}

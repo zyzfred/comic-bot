@@ -20,6 +20,10 @@ import type {
   AgentRole,
 } from "../shared/agent-profile-contract";
 import type { BatchAgentResolveRequest } from "../agents/batch-agent-runner";
+import {
+  evaluateProductionAgentAdmission,
+  productionAgentUnavailableProblemCode,
+} from "../shared/production-agent-admission";
 
 const maximumProfilesBytes = 1024 * 1024;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
@@ -53,11 +57,12 @@ export class ProjectBatchAgentRuntimeResolver implements LocalBatchAgentRuntimeR
     try {
       await assertExpectedProjectIdentity(request);
       const profile = await readProfile(request);
-      await this.synchronizeInstallationsOnce();
+      await this.synchronizeInstallations();
       const installation = findInstallation(
         await this.options.installationStore.list(),
         profile,
       );
+      assertBatchProfileConfiguration(profile);
       const executableIdentity = await verifiedExecutableIdentity(
         installation.executablePath,
       );
@@ -135,23 +140,22 @@ export class ProjectBatchAgentRuntimeResolver implements LocalBatchAgentRuntimeR
     }
   }
 
-  private async synchronizeInstallationsOnce(): Promise<void> {
-    if (this.installationSynchronization === null) {
-      const synchronization = Promise.resolve(
-        this.options.synchronizeCliInstallations(),
-      ).then(() => undefined);
-      this.installationSynchronization = synchronization;
-      try {
-        await synchronization;
-      } catch (error) {
-        if (this.installationSynchronization === synchronization) {
-          this.installationSynchronization = null;
-        }
-        throw error;
-      }
+  private async synchronizeInstallations(): Promise<void> {
+    if (this.installationSynchronization !== null) {
+      await this.installationSynchronization;
       return;
     }
-    await this.installationSynchronization;
+    const synchronization = Promise.resolve(
+      this.options.synchronizeCliInstallations(),
+    ).then(() => undefined);
+    this.installationSynchronization = synchronization;
+    try {
+      await synchronization;
+    } finally {
+      if (this.installationSynchronization === synchronization) {
+        this.installationSynchronization = null;
+      }
+    }
   }
 }
 
@@ -228,7 +232,15 @@ async function readProfile(
   if (
     profile === undefined ||
     !profile.enabled ||
-    !supportedProductionBatchRoles.has(profile.role) ||
+    !supportedProductionBatchRoles.has(profile.role)
+  ) {
+    throw configurationProblem();
+  }
+  return profile;
+}
+
+function assertBatchProfileConfiguration(profile: AgentProfile): void {
+  if (
     profile.runner.mode !== "batch" ||
     profile.runner.workingDirectoryPolicy !== "isolated_stage" ||
     profile.runner.sessionResume === true ||
@@ -239,7 +251,6 @@ async function readProfile(
   ) {
     throw configurationProblem();
   }
-  return profile;
 }
 
 function findInstallation(
@@ -251,9 +262,18 @@ function findInstallation(
   );
   if (
     installation === undefined ||
-    installation.kind !== profile.runner.kind ||
-    !isAbsolute(installation.executablePath)
+    installation.kind !== profile.runner.kind
   ) {
+    throw new LocalBatchAgentProblem(
+      productionAgentUnavailableProblemCode,
+      false,
+    );
+  }
+  const admission = evaluateProductionAgentAdmission(installation);
+  if (!admission.admitted) {
+    throw new LocalBatchAgentProblem(admission.problemCode, false);
+  }
+  if (!isAbsolute(installation.executablePath)) {
     throw configurationProblem();
   }
   return installation;

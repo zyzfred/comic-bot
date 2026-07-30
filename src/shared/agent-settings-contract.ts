@@ -3,8 +3,10 @@ import type {
   AgentProfilesSnapshot,
   ProjectSkill
 } from "./agent-profile-contract";
+import { productionBatchCapability } from "./production-agent-admission";
 
 export type PublicCliInstallationCapability =
+  | typeof productionBatchCapability
   | "interactive"
   | "batch_jsonl"
   | "output_schema"

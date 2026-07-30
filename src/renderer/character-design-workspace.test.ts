@@ -109,6 +109,7 @@ function renderWorkspace(
       onSelectSource: vi.fn(),
       onGenerate: vi.fn(),
       onReload: vi.fn(),
+      onOpenSettings: vi.fn(),
       onChange: vi.fn(),
       onImportReference: vi.fn(),
       onRetryReferencePreviews: vi.fn(),
@@ -374,6 +375,22 @@ test("a failed catalog offers retry while keeping the old catalog read-only", ()
   expect(markup).toContain("旧内容仅供查看。请再试一次。");
   expect(markup).toContain(">再试一次<");
   expect(markup).toContain("生成失败");
+});
+
+test("an ineligible production Agent routes Character recovery only to Agent settings", () => {
+  const markup = renderWorkspace({
+    snapshot: { ...unapprovedSnapshot, status: "failed" },
+    problemCode: "agent.cli_production_unavailable",
+    selectedIdentity: { kind: "character_design", id: "design_aqing_young" },
+  });
+
+  expect(markup).toContain("无法用于生产任务");
+  expect(markup).toContain(
+    "当前命令行程序不可用于生产任务。请选择已通过生产检查的 Codex；Kimi 与自定义 CLI 仍可用于 Agent 控制台。",
+  );
+  expect(markup).toContain(">打开 Agent 设置<");
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain("agent.cli_production_unavailable");
 });
 
 test("a mutation or reference import failure stays visible above a non-empty catalog and offers reload", () => {

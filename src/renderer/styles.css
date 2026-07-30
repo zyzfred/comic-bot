@@ -1660,6 +1660,35 @@ button.stage[aria-current="step"] .stage-node {
   font-size: 9px;
 }
 
+.agent-console-installation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.agent-console-installation select {
+  width: min(360px, 48vw);
+  min-width: 180px;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 6px;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--canvas);
+  color-scheme: dark;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-color-scheme: light) {
+  .agent-console-installation select {
+    color-scheme: light;
+  }
+}
+
 .agent-console-controls {
   flex: 0 0 auto;
   display: flex;

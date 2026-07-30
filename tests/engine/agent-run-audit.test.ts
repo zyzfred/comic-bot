@@ -396,6 +396,14 @@ test.each([
     "script.analysis.resource_limit",
     false,
   ],
+  [
+    "revoked production admission",
+    "production_unavailable" as const,
+    "agent.cli_production_unavailable",
+    "agent.cli_production_unavailable",
+    "script.analysis.failed",
+    false,
+  ],
 ])(
   "a %s persists a redacted failed Agent Run",
   async (
@@ -1501,6 +1509,7 @@ class AuditFixtureRunner implements BatchAgentRunner {
     | "invalid"
     | "resource_limit"
     | "semantic_invalid"
+    | "production_unavailable"
     | "throw"
     | "cancel" = "valid";
   runCount = 0;
@@ -1538,6 +1547,12 @@ class AuditFixtureRunner implements BatchAgentRunner {
     if (this.mode === "cancel") {
       throw Object.assign(new Error("SECRET_AUDIT_MARKER cancelled"), {
         code: "agent.batch_cancelled",
+        retryable: false,
+      });
+    }
+    if (this.mode === "production_unavailable") {
+      throw Object.assign(new Error("production admission was revoked"), {
+        code: "agent.cli_production_unavailable",
         retryable: false,
       });
     }

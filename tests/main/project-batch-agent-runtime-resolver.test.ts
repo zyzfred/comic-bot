@@ -60,6 +60,7 @@ test("the Project batch resolver produces an allowlisted local runtime without p
             executablePath,
             version: "1.2.3",
             capabilities: [
+              "production_batch_v1" as const,
               "batch_jsonl" as const,
               "output_schema" as const,
               "model_selection" as const,
@@ -148,7 +149,7 @@ test("the Project batch resolver produces an allowlisted local runtime without p
   expect(changedRuntime.identity.executionFingerprint).not.toBe(
     runtime.identity.executionFingerprint,
   );
-  expect(synchronized).toBe(1);
+  expect(synchronized).toBe(3);
 
   await projectStore.close();
 });
@@ -269,7 +270,7 @@ test("the production batch runner rejects an interactive Character Designer Prof
   await projectStore.close();
 });
 
-test("Kimi batch stays disabled until its filesystem authority is sandboxed", async () => {
+test("a console-only Kimi installation fails with the production-admission problem", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-kimi-sandbox-"));
   temporaryRoots.push(rootPath);
   const requestedProjectPath = join(rootPath, "kimi.staticcomic");
@@ -327,7 +328,163 @@ test("Kimi batch stays disabled until its filesystem authority is sandboxed", as
       expectedProjectIdentity,
     }),
   ).rejects.toMatchObject({
-    code: "agent.batch_configuration_invalid",
+    code: "agent.cli_production_unavailable",
+    retryable: false,
+  });
+
+  await projectStore.close();
+});
+
+test("an imported legacy custom Profile fails with the production-admission problem before batch configuration", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-custom-profile-"));
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "custom-profile.staticcomic"),
+    title: "旧版自定义 Agent",
+    primaryAspectRatio: "9:16",
+  });
+  const snapshot = await projectStore.inspectAgentProfiles();
+  const scriptEditor = snapshot.profiles.find(
+    ({ id }) => id === "agent_profile_script_editor",
+  )!;
+  await projectStore.updateAgentProfile(
+    {
+      ...scriptEditor,
+      runner: {
+        kind: "custom",
+        installationId: "cli_installation_custom_legacy",
+        mode: "interactive",
+        workingDirectoryPolicy: "project_root",
+        structuredOutput: "none",
+        sessionResume: false,
+      },
+    },
+    snapshot.revision,
+  );
+  const resolver = new ProjectBatchAgentRuntimeResolver({
+    homePath: rootPath,
+    pathValue: "/usr/bin:/bin",
+    synchronizeCliInstallations: async () => undefined,
+    installationStore: {
+      async list() {
+        return [
+          {
+            installationId: "cli_installation_custom_legacy",
+            kind: "custom" as const,
+            executablePath: process.execPath,
+            version: "1.0.0",
+            capabilities: ["interactive" as const],
+          },
+        ];
+      },
+    },
+  });
+
+  await expect(
+    resolver.resolve({
+      profileId: "agent_profile_script_editor",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+    }),
+  ).rejects.toMatchObject({
+    code: "agent.cli_production_unavailable",
+    retryable: false,
+  });
+
+  await projectStore.close();
+});
+
+test("production admission is refreshed before every batch resolve", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-admission-refresh-"));
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "admission-refresh.staticcomic"),
+    title: "刷新生产准入",
+    primaryAspectRatio: "9:16",
+  });
+  const expectedProjectIdentity = await readProjectIdentity(
+    openProject.packagePath,
+  );
+  await projectStore.close();
+
+  let probeAllowsProduction = true;
+  let registryAllowsProduction = false;
+  let synchronized = 0;
+  const resolver = new ProjectBatchAgentRuntimeResolver({
+    homePath: rootPath,
+    pathValue: "/usr/bin:/bin",
+    synchronizeCliInstallations: async () => {
+      synchronized += 1;
+      registryAllowsProduction = probeAllowsProduction;
+    },
+    installationStore: {
+      async list() {
+        return [
+          {
+            installationId: "cli_installation_codex_default",
+            kind: "codex" as const,
+            executablePath: process.execPath,
+            version: "1.2.3",
+            capabilities: registryAllowsProduction
+              ? [
+                  "production_batch_v1" as const,
+                  "batch_jsonl" as const,
+                  "output_schema" as const,
+                  "model_selection" as const,
+                ]
+              : [
+                  "batch_jsonl" as const,
+                  "output_schema" as const,
+                  "model_selection" as const,
+                ],
+          },
+        ];
+      },
+    },
+  });
+
+  await expect(
+    resolver.resolve({
+      profileId: "agent_profile_script_editor",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity,
+    }),
+  ).resolves.toMatchObject({ protocol: "codex" });
+
+  probeAllowsProduction = false;
+  await expect(
+    resolver.resolve({
+      profileId: "agent_profile_script_editor",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity,
+    }),
+  ).rejects.toMatchObject({
+    code: "agent.cli_production_unavailable",
+    retryable: false,
+  });
+  expect(synchronized).toBe(2);
+});
+
+test("a portable Profile whose local installation is missing fails with the production-admission problem", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-missing-cli-"));
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "missing-cli.staticcomic"),
+    title: "缺少生产 Agent",
+    primaryAspectRatio: "9:16",
+  });
+
+  await expect(
+    identityCheckingResolver(rootPath).resolve({
+      profileId: "agent_profile_script_editor",
+      projectPath: openProject.packagePath,
+      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+    }),
+  ).rejects.toMatchObject({
+    code: "agent.cli_production_unavailable",
     retryable: false,
   });
 
@@ -486,6 +643,7 @@ function productionResolver(rootPath: string, executablePath: string) {
             executablePath,
             version: "1.2.3",
             capabilities: [
+              "production_batch_v1" as const,
               "batch_jsonl" as const,
               "output_schema" as const,
               "model_selection" as const,

@@ -92,6 +92,7 @@ export interface LocalBatchAgentRunnerOptions {
 }
 
 export type LocalBatchAgentProblemCode =
+  | "agent.cli_production_unavailable"
   | "agent.batch_configuration_invalid"
   | "agent.batch_run_conflict"
   | "agent.batch_spawn_failed"

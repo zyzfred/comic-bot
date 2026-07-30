@@ -7,14 +7,20 @@ import type {
 } from "../shared/agent-terminal-contract";
 import {
   agentTerminalMetadataItems,
+  agentConsoleInstallationInventoryCopy,
+  agentConsoleInstallationRefreshKey,
   agentTerminalProblemCopyFor,
   agentTerminalStatusCopyFor,
   appendAgentTerminalOutput,
+  agentConsoleInstallationStatusCopy,
+  agentTerminalStartRequestForInstallation,
   defaultAgentTerminalStartRequest,
+  interactiveAgentInstallations,
   maximumAgentTerminalOutputCharacters,
   projectAgentTerminalEvent,
   type AgentTerminalEventProjection
 } from "./app";
+import type { CliInstallationProjection } from "../shared/agent-settings-contract";
 
 describe("Agent console presentation", () => {
   test("labels external output without overstating the redaction boundary", () => {
@@ -32,6 +38,119 @@ describe("Agent console presentation", () => {
       columns: 80,
       rows: 24
     });
+  });
+
+  test("binds a console start to the selected interactive installation", () => {
+    expect(
+      agentTerminalStartRequestForInstallation(
+        "cli_installation_kimi_default",
+        120,
+        36
+      )
+    ).toEqual({
+      ...defaultAgentTerminalStartRequest,
+      installationId: "cli_installation_kimi_default",
+      columns: 120,
+      rows: 36
+    });
+  });
+
+  test("keeps interactive Kimi and custom installations in the console with console-only labels", () => {
+    const installations: CliInstallationProjection[] = [
+      {
+        installationId: "cli_installation_codex_default",
+        kind: "codex",
+        label: "Codex CLI",
+        version: "1.2.3",
+        capabilities: ["interactive", "production_batch_v1"]
+      },
+      {
+        installationId: "cli_installation_kimi_default",
+        kind: "kimi",
+        label: "Kimi CLI",
+        version: "1.2.3",
+        capabilities: ["interactive"]
+      },
+      {
+        installationId: "cli_installation_custom_fixture",
+        kind: "custom",
+        label: "Story Helper",
+        version: "1.2.3",
+        capabilities: ["interactive"]
+      }
+    ];
+
+    expect(
+      interactiveAgentInstallations(installations).map(
+        ({ installationId }) => installationId
+      )
+    ).toEqual([
+      "cli_installation_codex_default",
+      "cli_installation_kimi_default",
+      "cli_installation_custom_fixture"
+    ]);
+    expect(
+      copy[agentConsoleInstallationStatusCopy(installations[0]!)]
+    ).toBe("可用于生产");
+    expect(
+      copy[agentConsoleInstallationStatusCopy(installations[1]!)]
+    ).toBe("仅限 Agent 控制台");
+    expect(
+      copy[agentConsoleInstallationStatusCopy(installations[2]!)]
+    ).toBe("仅限 Agent 控制台");
+  });
+
+  test("distinguishes a failed installation refresh from an empty console inventory", () => {
+    expect(
+      agentConsoleInstallationInventoryCopy({
+        loading: false,
+        problemCode: "agent.settings_unavailable",
+        installationCount: 0
+      })
+    ).toBe("agent.console.cliReadFailed");
+    expect(copy["agent.console.cliReadFailed"]).toBe(
+      "暂时无法读取命令行程序"
+    );
+    expect(copy["agent.console.cliProblem.title"]).toBe(
+      "无法读取命令行程序"
+    );
+    expect(copy["agent.console.cliProblem.body"]).toBe(
+      "请再试一次。已配置的命令行程序不会更改。"
+    );
+  });
+
+  test("an installation change invalidates an open console after the active session ends", () => {
+    const beforeChange = agentConsoleInstallationRefreshKey({
+      open: true,
+      phase: "idle",
+      installationRevision: 0,
+      retryRevision: 0
+    });
+    const afterChange = agentConsoleInstallationRefreshKey({
+      open: true,
+      phase: "idle",
+      installationRevision: 1,
+      retryRevision: 0
+    });
+
+    expect(beforeChange).not.toBeNull();
+    expect(afterChange).not.toBe(beforeChange);
+    expect(
+      agentConsoleInstallationRefreshKey({
+        open: true,
+        phase: "running",
+        installationRevision: 1,
+        retryRevision: 0
+      })
+    ).toBeNull();
+    expect(
+      agentConsoleInstallationRefreshKey({
+        open: true,
+        phase: "exited",
+        installationRevision: 1,
+        retryRevision: 0
+      })
+    ).toBe(afterChange);
   });
 
   test("shows the returned profile, CLI, model, and Skills metadata", () => {

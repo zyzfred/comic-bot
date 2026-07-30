@@ -20,6 +20,7 @@ import {
 } from "../node/bounded-regular-file";
 import type { DiscoveredCliCapability } from "./cli-discovery";
 import { runBoundedProcessProbe } from "./bounded-process-probe";
+import { productionBatchCapability } from "../shared/production-agent-admission";
 
 const registrySchemaVersion = 1;
 const registryDirectoryName = "cli-installations";
@@ -38,6 +39,7 @@ const semanticVersionPattern =
   /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
 
 export type CliInstallationCapability =
+  | typeof productionBatchCapability
   | "batch_jsonl"
   | "output_schema"
   | "stream_json"
@@ -129,7 +131,7 @@ export class CliInstallationStore {
   async addCustom(
     input: AddCustomCliInstallationInput
   ): Promise<CliInstallationRecord> {
-    const capabilities = normalizeCapabilities(input.capabilities);
+    const capabilities = normalizeCustomCapabilities(input.capabilities);
     await this.#exclusive(async () => {
       assertRegistryCanAddCustom(await this.#readDocument());
     });
@@ -161,7 +163,7 @@ export class CliInstallationStore {
       const document = await this.#readDocument();
       assertCustomInstallationExists(document, installationId);
     });
-    const capabilities = normalizeCapabilities(input.capabilities);
+    const capabilities = normalizeCustomCapabilities(input.capabilities);
     const executablePath = await validateExecutable(input.executablePath);
     const version = await probeVersion(executablePath);
     const replacement: CliInstallationRecord = {
@@ -378,7 +380,8 @@ function parseInstallationRecord(value: unknown): CliInstallationRecord {
     !Array.isArray(capabilities) ||
     capabilities.length > maximumRegistryCapabilities ||
     !capabilities.every(isInstallationCapability) ||
-    new Set(capabilities).size !== capabilities.length
+    new Set(capabilities).size !== capabilities.length ||
+    (capabilities.includes(productionBatchCapability) && kind !== "codex")
   ) {
     throw invalidRegistryProblem();
   }
@@ -430,6 +433,7 @@ function builtInCapabilities(
 ): CliInstallationCapability[] {
   return kind === "codex"
     ? [
+        productionBatchCapability,
         "batch_jsonl",
         "output_schema",
         "model_selection",
@@ -557,10 +561,23 @@ function normalizeCapabilities(
   return [...new Set(capabilities)];
 }
 
+function normalizeCustomCapabilities(
+  capabilities: readonly CliInstallationCapability[]
+): CliInstallationCapability[] {
+  const normalized = normalizeCapabilities(capabilities);
+  if (normalized.includes(productionBatchCapability)) {
+    throw new CliInstallationProblem(
+      "cli.installation_capabilities_invalid"
+    );
+  }
+  return normalized;
+}
+
 function isInstallationCapability(
   value: unknown
 ): value is CliInstallationCapability {
   return (
+    value === productionBatchCapability ||
     value === "batch_jsonl" ||
     value === "output_schema" ||
     value === "stream_json" ||

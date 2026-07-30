@@ -705,6 +705,30 @@ test("分镜存储需要恢复时检查器禁止所有写入", () => {
   expect(retryButton?.props.disabled).toBe(true);
 });
 
+test("生产 Agent 不可用时检查器不会再次提交镜头任务", () => {
+  const tree = resolveNode(
+    createElement(StoryboardShotInspector, {
+      snapshot,
+      selectedShotId: "shot_first",
+      draft: null,
+      draftDirty: false,
+      operation: null,
+      problemCode: "agent.cli_production_unavailable",
+      onChangeDraft: vi.fn(),
+      onSave: vi.fn(),
+      onRetry: vi.fn(),
+    }),
+    "production-agent-unavailable-inspector",
+  );
+  const retryButton = allNodes(tree).find(
+    (node) =>
+      node.type === "button" && textContent([node]).trim() === "重新生成本镜",
+  );
+
+  expect(controlByName(tree, "visual-description")?.props.disabled).toBe(true);
+  expect(retryButton?.props.disabled).toBe(true);
+});
+
 test("存在未保存的镜头修改时暂不允许确认整集分镜", () => {
   const tree = resolveNode(
     createElement(StoryboardWorkspace, {
