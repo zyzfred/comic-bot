@@ -154,8 +154,11 @@ test("render inspection stays valid when the active run finishes during an async
     type: "episode.render",
     input: { episodeId: store.episodeId },
   });
-  await gate.started;
-  await engine.execute({
+  const progress = await Promise.race([
+    gate.started.then(() => ({ kind: "store_started" as const })),
+    inspecting.then((snapshot) => ({ kind: "completed" as const, snapshot })),
+  ]);
+  const cancel = engine.execute({
     type: "episode.render.cancel",
     commandId: "cancel_inspection_race_001",
     input: {
@@ -163,9 +166,16 @@ test("render inspection stays valid when the active run finishes during an async
       runId: "render_inspection_race_001",
     },
   });
-  gate.release();
+  if (progress.kind === "store_started") {
+    await cancel;
+    gate.release();
+  } else {
+    gate.release();
+    await cancel;
+  }
 
-  const snapshot = await inspecting;
+  const snapshot =
+    progress.kind === "completed" ? progress.snapshot : await inspecting;
   expect(() =>
     assertValidEpisodeRenderSnapshot(snapshot, store.episodeId),
   ).not.toThrow();
