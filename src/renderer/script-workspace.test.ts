@@ -447,6 +447,47 @@ test("a Script resource limit offers a clear replacement action without a futile
   expect(markup).not.toContain("documentStrings");
 });
 
+test("a timed-out Script Analysis names the timeout and points to connectivity recovery", () => {
+  const noop = vi.fn();
+  const failedSource = { ...source, analysisStatus: "failed" as const };
+  const markup = renderToStaticMarkup(
+    createElement(ScriptWorkspaceView, {
+      sources: [failedSource],
+      selectedSourceId: failedSource.id,
+      analysis: {
+        sourceId: failedSource.id,
+        status: "failed",
+        analysis: null,
+        problem: {
+          code: "agent.batch_timed_out",
+          messageKey: "script.analysis.failed",
+          retryable: true,
+        },
+      },
+      draftNarration: "",
+      dirty: false,
+      loading: false,
+      importing: false,
+      running: false,
+      problemCode: "agent.batch_timed_out",
+      resultDisposition: null,
+      onImport: noop,
+      onReplace: noop,
+      onSelectSource: noop,
+      onAnalyze: noop,
+      onChangeNarration: noop,
+    }),
+  );
+
+  expect(markup).toContain("剧本分析超时");
+  expect(markup).toContain(
+    "剧本整理 Agent 等待时间过长，本次分析已停止，原剧本未更改。请确认命令行程序能够连接服务，然后再试一次。",
+  );
+  expect(markup).toContain(">再试一次<");
+  expect(markup).not.toContain("请检查剧本整理 Agent 的设置");
+  expect(markup).not.toContain("agent.batch_timed_out");
+});
+
 test("a failed reanalysis keeps the previous narration without reporting validation success", () => {
   const noop = vi.fn();
   const markup = renderToStaticMarkup(

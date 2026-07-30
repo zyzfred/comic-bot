@@ -124,8 +124,14 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
 - 验收剧本 `凡人1-out.txt` 已复制进真实 Project，Project 副本与源文件
   SHA-256 均为
   `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`。
-  `script.analyze` 仍为 `ready`、尝试次数为 0，旁白节点仍为 `pending`；日志
-  只有项目创建和剧本导入，没有供应商调用。
+- 用户授权最多一次 Codex 剧本分析及一次真实 MiniMax 旁白流程，总费用上限
+  ¥10，失败不自动重试。唯一一次 Codex 分析于 2026-07-30 14:07:19
+  （Asia/Shanghai）启动，在 Agent Profile 的 600 秒边界以
+  `agent.batch_timed_out` 失败；DAG 尝试次数为 1，未生成分析结果，子进程组已
+  清理，也没有启动第二次分析。
+- MiniMax 旁白节点仍为 `pending`、尝试次数为 0，因此预览、校准和正式旁白均
+  未调用。应用未提供供应商账单数据，验收记录不推断本次 Codex 尝试是否产生
+  实际费用。
 
 用户需完成：
 
@@ -143,6 +149,11 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
 真实登录过期恢复仍不得用 fixture 代替：已有测试证明机制会回到中文人工接管、
 保留 checkpoint 并避免第二次付费点击，但 Ticket 13 要求再以真实站点验证一次。
 
+真实 Codex 超时暴露了恢复文案缺口：运行终态准确持久化为
+`agent.batch_timed_out`，但界面曾泛化成“检查剧本整理 Agent 的设置”。13C
+已增加专属的“剧本分析超时”提示，说明运行已停止、原剧本未改，并引导确认
+命令行程序能够连接服务；它不重试也不改变真实供应商失败事实。
+
 ## 发布缺陷与审查
 
 - [13B — Unlock Storyboard when parallel prerequisites converge](../.scratch/static-comic-studio/issues/13b-unlock-storyboard-without-reopen.md)
@@ -152,6 +163,10 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
     lifecycle 均覆盖。
 - 打包审查发现的终态 `ready` 漏检、中途重开、伪 MP3 与传递依赖问题均在
   `2a79c91` 中关闭。
+- [13C — Name Script Analysis timeout in product recovery copy](../.scratch/static-comic-studio/issues/13c-name-script-analysis-timeout.md)
+  - 真实 Codex 分析在 600 秒边界超时，DAG 与进程清理正确，但 UI 错误指向
+    Agent 设置。
+  - 修复后专属显示`剧本分析超时`与命令行服务连接恢复路径；不增加自动重试。
 
 ## 可重复命令
 

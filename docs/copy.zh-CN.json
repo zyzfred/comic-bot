@@ -477,6 +477,8 @@
   "script.problem.validation.body": "Agent 返回的内容不完整，原剧本和已有结果均未更改。",
   "script.problem.resourceLimit.title": "剧本内容超出处理范围",
   "script.problem.resourceLimit.body": "请精简原文，或替换为较短的 TXT 文件。",
+  "script.problem.timeout.title": "剧本分析超时",
+  "script.problem.timeout.body": "剧本整理 Agent 等待时间过长，本次分析已停止，原剧本未更改。请确认命令行程序能够连接服务，然后再试一次。",
   "script.problem.sourceLimit.title": "项目中的剧本已达上限",
   "script.problem.sourceLimit.body": "一个项目最多可新增 128 个剧本。请替换现有剧本，或新建项目后继续。",
   "script.problem.analysis.title": "无法分析剧本",

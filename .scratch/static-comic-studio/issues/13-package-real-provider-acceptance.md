@@ -30,7 +30,10 @@ app; only the non-sensitive `configured` status was inspected. `凡人1-out.txt`
 copied into the real Project with source and Project-copy SHA-256
 `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`.
 The Script Analysis node remains `ready` with zero attempts and Narration remains
-`pending`, so no Codex or MiniMax supplier call has occurred yet.
+`pending` at setup time. After explicit cost approval, exactly one Codex Script
+Analysis attempt ran for the full 600-second Profile timeout and failed with
+`agent.batch_timed_out`; no retry started, no analysis result was published, and
+the owned process group was cleaned. MiniMax remains `pending` with zero attempts.
 
 **Remaining human gates:** real MiniMax narration lock; real expired-session takeover
 and recovery without an extra paid click; one explicitly authorized paid JiMeng

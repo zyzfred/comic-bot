@@ -1650,6 +1650,11 @@ export function scriptAnalysisProblemCopy(
         title: "script.problem.resourceLimit.title",
         body: "script.problem.resourceLimit.body",
       }
+    : isScriptTimeoutProblem(code)
+    ? {
+        title: "script.problem.timeout.title",
+        body: "script.problem.timeout.body",
+      }
     : isNarrationSaveProblem(code)
     ? {
         title: "script.problem.narrationSave.title",
@@ -1673,6 +1678,10 @@ export function scriptAnalysisProblemCopy(
 
 function isScriptResourceLimitProblem(code: string): boolean {
   return code === "script_analysis.resource_limit";
+}
+
+function isScriptTimeoutProblem(code: string): boolean {
+  return code === "agent.batch_timed_out";
 }
 
 function isSourceCapacityProblem(code: string): boolean {
