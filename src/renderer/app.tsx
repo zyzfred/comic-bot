@@ -3553,11 +3553,7 @@ export function ProjectNavigation({
             {text("project.assets")}
           </button>
         </li>
-        <li
-          className={`project-navigation-action${
-            consoleOpen ? " is-current" : ""
-          }`}
-        >
+        <li className="project-navigation-action">
           <button
             type="button"
             aria-expanded={consoleOpen}
