@@ -113,6 +113,14 @@ export function createForgeConfig(
     },
     makers: [
       {
+        name: "@electron-forge/maker-dmg",
+        platforms: ["darwin"],
+        config: {
+          format: "ULFO",
+          overwrite: true,
+        },
+      },
+      {
         name: "@electron-forge/maker-zip",
         platforms: ["darwin"],
       },

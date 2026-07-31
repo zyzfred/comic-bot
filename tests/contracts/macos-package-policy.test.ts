@@ -1,8 +1,42 @@
+import { readFile } from "node:fs/promises";
+
 import { describe, expect, test } from "vitest";
 
 import { createForgeConfig } from "../../forge.config";
 
 describe("macOS package policy", () => {
+  test("makes a DMG the primary delivery and retains the ZIP fallback", () => {
+    const makers = createForgeConfig().makers.map(
+      ({ name, platforms, config }) => ({ name, platforms, config }),
+    );
+
+    expect(makers).toEqual([
+      {
+        name: "@electron-forge/maker-dmg",
+        platforms: ["darwin"],
+        config: {
+          format: "ULFO",
+          overwrite: true,
+        },
+      },
+      {
+        name: "@electron-forge/maker-zip",
+        platforms: ["darwin"],
+        config: undefined,
+      },
+    ]);
+  });
+
+  test("pins the DMG maker to the shared Electron Forge version", async () => {
+    const manifest = JSON.parse(
+      await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { devDependencies: Record<string, string> };
+
+    expect(manifest.devDependencies["@electron-forge/maker-dmg"]).toBe(
+      manifest.devDependencies["@electron-forge/maker-zip"],
+    );
+  });
+
   test("keeps system-facing permission copy in Simplified Chinese and disables arbitrary transport loads", () => {
     const config = createForgeConfig();
 
