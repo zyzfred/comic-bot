@@ -41,6 +41,21 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   process.exitCode = 75;
 } else if (scenario === "exit-1") {
   process.exitCode = 1;
+} else if (scenario === "codex-turn-failed-exit-23") {
+  process.stdout.write(
+    `${JSON.stringify({ type: "thread.started", thread_id: "PRIVATE_THREAD_ID" })}\n`,
+  );
+  process.stdout.write(`${JSON.stringify({ type: "turn.started" })}\n`);
+  process.stdout.write(
+    `${JSON.stringify({ type: "error", message: "PRIVATE_DIAGNOSTIC_TEXT" })}\n`,
+  );
+  process.stdout.write(
+    `${JSON.stringify({ type: "turn.failed", error: { message: "PRIVATE_DIAGNOSTIC_TEXT" } })}\n`,
+  );
+  process.stderr.write("PRIVATE_STDERR_TEXT\n");
+  process.exitCode = 23;
+} else if (scenario === "signal-term") {
+  process.kill(process.pid, "SIGTERM");
 } else if (scenario === "strict-output-schema") {
   const schema = JSON.parse(readCodexOutputSchema());
   if (!isStrictOutputSchema(schema)) {

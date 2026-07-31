@@ -90,6 +90,30 @@ export interface LocalBatchAgentRunnerOptions {
   maximumTaskBytes?: number;
   processGroupSettleTimeoutMs?: number;
   killGracePeriodMs?: number;
+  diagnosticSink?: (diagnostic: LocalBatchAgentFailureDiagnostic) => void;
+}
+
+export type LocalBatchAgentProtocolStage =
+  | "before_protocol_output"
+  | "thread_started"
+  | "turn_started"
+  | "turn_error_observed"
+  | "turn_failed"
+  | "turn_completed";
+
+export type LocalBatchAgentExitSignal =
+  | "none"
+  | "SIGINT"
+  | "SIGTERM"
+  | "SIGKILL"
+  | "other";
+
+export interface LocalBatchAgentFailureDiagnostic {
+  schemaVersion: 1;
+  runId: string;
+  exitCode: number | null;
+  signal: LocalBatchAgentExitSignal;
+  protocolStage: LocalBatchAgentProtocolStage;
 }
 
 export type LocalBatchAgentProblemCode =
@@ -148,6 +172,7 @@ interface BatchProcessOptions {
 
 interface BatchProcessOutcome {
   exitCode: number | null;
+  exitSignal: NodeJS.Signals | null;
   interruption: LocalBatchAgentProblem | null;
 }
 
@@ -159,12 +184,16 @@ interface BatchProcessController {
 export class LocalBatchAgentRunner implements BatchAgentRunner {
   readonly #activeRuns = new Map<string, ActiveRun>();
   readonly #limits: ResolvedRunnerLimits;
+  readonly #diagnosticSink:
+    | ((diagnostic: LocalBatchAgentFailureDiagnostic) => void)
+    | undefined;
 
   constructor(
     private readonly runtimeResolver: LocalBatchAgentRuntimeResolver,
     options: LocalBatchAgentRunnerOptions = {},
   ) {
     this.#limits = resolveLimits(options);
+    this.#diagnosticSink = options.diagnosticSink;
   }
 
   async resolve(
@@ -238,6 +267,8 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         skillDirectories: stagedSkillDirectories,
         filesystem: stagedRuntime.filesystem ?? "stage_workspace_write",
       });
+      let protocolStage: LocalBatchAgentProtocolStage =
+        "before_protocol_output";
       const processController = startBatchProcess({
         executable: stagedRuntime.executablePath,
         args: provider.args,
@@ -248,6 +279,9 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         limits: this.#limits,
         acceptRecord: (record) => {
           assertNoSecret(record, stagedRuntime.secretValues);
+          if (stagedRuntime.protocol === "codex") {
+            protocolStage = observeCodexProtocolStage(protocolStage, record);
+          }
           provider.acceptRecord(record);
         },
       });
@@ -265,6 +299,15 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         throw outcome.interruption;
       }
       if (outcome.exitCode !== 0) {
+        if (stagedRuntime.protocol === "codex") {
+          this.#reportFailureDiagnostic({
+            schemaVersion: 1,
+            runId: request.runId,
+            exitCode: outcome.exitCode,
+            signal: normalizeExitSignal(outcome.exitSignal),
+            protocolStage,
+          });
+        }
         throw new LocalBatchAgentProblem(
           "agent.batch_process_failed",
           stagedRuntime.protocol === "kimi" && outcome.exitCode === 75,
@@ -322,6 +365,16 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       activeRun.interrupt?.();
     }
     await Promise.all(activeRuns.map(({ settled }) => settled));
+  }
+
+  #reportFailureDiagnostic(
+    diagnostic: LocalBatchAgentFailureDiagnostic,
+  ): void {
+    try {
+      this.#diagnosticSink?.(diagnostic);
+    } catch {
+      // Local diagnostics are best-effort and never replace the production error.
+    }
   }
 
   async #resolveRuntime(
@@ -468,6 +521,7 @@ function startBatchProcess(
   let forceKillTimeout: NodeJS.Timeout | undefined;
   let closed = false;
   let observedExitCode: number | null | undefined;
+  let observedExitSignal: NodeJS.Signals | null | undefined;
   const parser = new StrictJsonlParser(
     options.limits.maximumStdoutBytes,
     options.limits.maximumJsonlLineBytes,
@@ -507,6 +561,7 @@ function startBatchProcess(
     return {
       completion: Promise.resolve({
         exitCode: null,
+        exitSignal: null,
         interruption: new LocalBatchAgentProblem(
           "agent.batch_spawn_failed",
           true,
@@ -542,8 +597,9 @@ function startBatchProcess(
   child.once("error", () => {
     interrupt(new LocalBatchAgentProblem("agent.batch_spawn_failed", true));
   });
-  child.once("exit", (exitCode) => {
+  child.once("exit", (exitCode, exitSignal) => {
     observedExitCode = exitCode;
+    observedExitSignal = exitSignal;
     if (timeout !== undefined) {
       clearTimeout(timeout);
     }
@@ -551,7 +607,7 @@ function startBatchProcess(
       terminateOwnedProcess(child, true, "SIGKILL");
     }
   });
-  child.once("close", async (exitCode) => {
+  child.once("close", async (exitCode, exitSignal) => {
     closed = true;
     if (timeout !== undefined) {
       clearTimeout(timeout);
@@ -589,6 +645,8 @@ function startBatchProcess(
     }
     resolveCompletion({
       exitCode: observedExitCode === undefined ? exitCode : observedExitCode,
+      exitSignal:
+        observedExitSignal === undefined ? exitSignal : observedExitSignal,
       interruption,
     });
   });
@@ -1252,7 +1310,27 @@ function processGroupExists(processGroupId: number): boolean {
 function resolveLimits(
   options: LocalBatchAgentRunnerOptions,
 ): ResolvedRunnerLimits {
-  const limits = { ...defaultLimits, ...options };
+  const limits = {
+    maximumStdoutBytes:
+      options.maximumStdoutBytes ?? defaultLimits.maximumStdoutBytes,
+    maximumJsonlLineBytes:
+      options.maximumJsonlLineBytes ?? defaultLimits.maximumJsonlLineBytes,
+    maximumJsonlRecords:
+      options.maximumJsonlRecords ?? defaultLimits.maximumJsonlRecords,
+    maximumStderrBytes:
+      options.maximumStderrBytes ?? defaultLimits.maximumStderrBytes,
+    maximumResultBytes:
+      options.maximumResultBytes ?? defaultLimits.maximumResultBytes,
+    maximumSchemaBytes:
+      options.maximumSchemaBytes ?? defaultLimits.maximumSchemaBytes,
+    maximumTaskBytes:
+      options.maximumTaskBytes ?? defaultLimits.maximumTaskBytes,
+    processGroupSettleTimeoutMs:
+      options.processGroupSettleTimeoutMs ??
+      defaultLimits.processGroupSettleTimeoutMs,
+    killGracePeriodMs:
+      options.killGracePeriodMs ?? defaultLimits.killGracePeriodMs,
+  };
   if (
     !Object.values(limits).every(
       (value) => Number.isSafeInteger(value) && value > 0,
@@ -1261,6 +1339,48 @@ function resolveLimits(
     throw new RangeError("Batch Agent limits must be positive safe integers.");
   }
   return limits;
+}
+
+function observeCodexProtocolStage(
+  current: LocalBatchAgentProtocolStage,
+  record: unknown,
+): LocalBatchAgentProtocolStage {
+  if (!isRecord(record) || typeof record.type !== "string") {
+    return current;
+  }
+  switch (record.type) {
+    case "thread.started":
+      return "thread_started";
+    case "turn.started":
+      return "turn_started";
+    case "error":
+      return "turn_error_observed";
+    case "turn.failed":
+      return "turn_failed";
+    case "turn.completed":
+      return "turn_completed";
+    case "item.completed":
+      return isRecord(record.item) && record.item.type === "error"
+        ? "turn_error_observed"
+        : current;
+    default:
+      return current;
+  }
+}
+
+function normalizeExitSignal(
+  signal: NodeJS.Signals | null,
+): LocalBatchAgentExitSignal {
+  switch (signal) {
+    case null:
+      return "none";
+    case "SIGINT":
+    case "SIGTERM":
+    case "SIGKILL":
+      return signal;
+    default:
+      return "other";
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

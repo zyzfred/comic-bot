@@ -10,6 +10,7 @@ import {
   LocalBatchAgentProblem,
   LocalBatchAgentRunner,
   type LocalBatchAgentRuntime,
+  type LocalBatchAgentRunnerOptions,
 } from "../../src/agents/local-batch-agent-runner";
 import type { BatchAgentRunRequest } from "../../src/agents/batch-agent-runner";
 
@@ -96,10 +97,76 @@ test("Kimi exit 75 is retryable while an ordinary non-zero exit is permanent", a
   );
 });
 
+test("a failed Codex turn reports only safe process and protocol metadata", async () => {
+  const diagnostics: unknown[] = [];
+  const context = await processContext(
+    "codex-turn-failed-exit-23",
+    2_000,
+    "codex",
+    {
+      diagnosticSink: (diagnostic: unknown) => diagnostics.push(diagnostic),
+    } as LocalBatchAgentRunnerOptions,
+  );
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_process_failed", false),
+  );
+  expect(diagnostics).toEqual([
+    {
+      schemaVersion: 1,
+      runId: "agent_run_codex-turn-failed-exit-23",
+      exitCode: 23,
+      signal: "none",
+      protocolStage: "turn_failed",
+    },
+  ]);
+  expect(JSON.stringify(diagnostics)).not.toMatch(
+    /PRIVATE_|stderr|message|prompt|token/iu,
+  );
+});
+
+test("a signalled Codex process reports a normalized signal", async () => {
+  const diagnostics: unknown[] = [];
+  const context = await processContext("signal-term", 2_000, "codex", {
+    diagnosticSink: (diagnostic) => diagnostics.push(diagnostic),
+  });
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_process_failed", false),
+  );
+  expect(diagnostics).toEqual([
+    {
+      schemaVersion: 1,
+      runId: "agent_run_signal-term",
+      exitCode: null,
+      signal: "SIGTERM",
+      protocolStage: "before_protocol_output",
+    },
+  ]);
+});
+
+test("a diagnostic sink failure never replaces the Codex business error", async () => {
+  const context = await processContext(
+    "exit-1",
+    2_000,
+    "codex",
+    {
+      diagnosticSink: () => {
+        throw new Error("local diagnostic unavailable");
+      },
+    },
+  );
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_process_failed", false),
+  );
+});
+
 async function processContext(
   scenario: string,
   timeoutMs: number,
   protocol: "codex" | "kimi" = "codex",
+  runnerOptions: LocalBatchAgentRunnerOptions = {},
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-batch-process-"));
   temporaryRoots.push(rootPath);
@@ -107,7 +174,12 @@ async function processContext(
   const schemaPath = join(projectPath, "agents/schemas/result.schema.json");
   const leaderPidPath = join(rootPath, "leader.pid");
   const descendantPidPath = join(rootPath, "descendant.pid");
-  const schemaContents = JSON.stringify({ type: "object" });
+  const schemaContents = JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    required: [],
+    properties: {},
+  });
   await mkdir(dirname(schemaPath), { recursive: true });
   await writeFile(schemaPath, schemaContents, "utf8");
 
@@ -146,11 +218,14 @@ async function processContext(
       runtime.identity,
       createHash("sha256").update(schemaContents).digest("hex"),
     ),
-    runner: new LocalBatchAgentRunner({
-      async resolve() {
-        return runtime;
+    runner: new LocalBatchAgentRunner(
+      {
+        async resolve() {
+          return runtime;
+        },
       },
-    }),
+      runnerOptions,
+    ),
   };
 }
 

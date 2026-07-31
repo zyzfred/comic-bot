@@ -5,6 +5,7 @@ import { join } from "node:path";
 import copy from "../docs/copy.zh-CN.json";
 import { LocalBatchAgentRunner } from "./agents/local-batch-agent-runner";
 import { ProjectBatchAgentRuntimeResolver } from "./main/project-batch-agent-runtime-resolver";
+import { BatchAgentDiagnosticStore } from "./main/batch-agent-diagnostic-store";
 import {
   startDesktopApplication,
   type DesktopProductionServices,
@@ -30,6 +31,9 @@ startDesktopApplication({
 async function createProductionServices(
   context: Readonly<DesktopProductionServicesContext>,
 ): Promise<DesktopProductionServices> {
+  const batchAgentDiagnosticStore = new BatchAgentDiagnosticStore(
+    context.applicationSupportDirectory,
+  );
   const localBatchAgentRunner = new LocalBatchAgentRunner(
     new ProjectBatchAgentRuntimeResolver({
       homePath: context.homeDirectory,
@@ -37,6 +41,7 @@ async function createProductionServices(
       installationStore: context.installationStore,
       synchronizeCliInstallations: context.synchronizeCliInstallations,
     }),
+    { diagnosticSink: batchAgentDiagnosticStore.createSink() },
   );
   const fileDecoder = new WorkerMiniMaxNarrationFileDecoder(
     join(__dirname, "minimax-narration-decoder-worker.js"),
