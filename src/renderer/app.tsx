@@ -3479,6 +3479,112 @@ function stageNavigationBlocked(input: {
     : input.rhythmOperationBusy;
 }
 
+type ProjectWorkspaceView = "stage" | "episodes" | "characters" | "settings";
+
+interface ProjectNavigationProps {
+  projectTitle: string;
+  ratioLabel: string;
+  workspaceView: ProjectWorkspaceView;
+  consoleOpen: boolean;
+  onSelectCurrentProject(): void;
+  onSelectEpisodes(): void;
+  onSelectCharacters(): void;
+  onSelectSettings(): void;
+  onToggleAgentConsole(): void;
+}
+
+export function ProjectNavigation({
+  projectTitle,
+  ratioLabel,
+  workspaceView,
+  consoleOpen,
+  onSelectCurrentProject,
+  onSelectEpisodes,
+  onSelectCharacters,
+  onSelectSettings,
+  onToggleAgentConsole,
+}: ProjectNavigationProps) {
+  return (
+    <aside
+      className="project-sidebar"
+      role="navigation"
+      aria-label={text("project.navigation")}
+    >
+      <p className="eyebrow">{text("project.overview")}</p>
+      <h1>{projectTitle}</h1>
+      <p className="project-ratio-label">{ratioLabel}</p>
+      <ul className="project-navigation-list">
+        <li
+          className={`project-navigation-action${
+            workspaceView === "stage" ? " is-current" : ""
+          }`}
+        >
+          <button
+            type="button"
+            aria-current={workspaceView === "stage" ? "page" : undefined}
+            onClick={onSelectCurrentProject}
+          >
+            {text("project.current")}
+          </button>
+        </li>
+        <li
+          className={`project-navigation-action${
+            workspaceView === "episodes" ? " is-current" : ""
+          }`}
+        >
+          <button
+            type="button"
+            aria-current={workspaceView === "episodes" ? "page" : undefined}
+            onClick={onSelectEpisodes}
+          >
+            {text("project.episodes")}
+          </button>
+        </li>
+        <li
+          className={`project-navigation-action${
+            workspaceView === "characters" ? " is-current" : ""
+          }`}
+        >
+          <button
+            type="button"
+            aria-current={workspaceView === "characters" ? "page" : undefined}
+            onClick={onSelectCharacters}
+          >
+            {text("project.assets")}
+          </button>
+        </li>
+        <li
+          className={`project-navigation-action${
+            consoleOpen ? " is-current" : ""
+          }`}
+        >
+          <button
+            type="button"
+            aria-expanded={consoleOpen}
+            aria-controls="agent-console"
+            onClick={onToggleAgentConsole}
+          >
+            {text("settings.agents")}
+          </button>
+        </li>
+        <li
+          className={`project-navigation-action${
+            workspaceView === "settings" ? " is-current" : ""
+          }`}
+        >
+          <button
+            type="button"
+            aria-current={workspaceView === "settings" ? "page" : undefined}
+            onClick={onSelectSettings}
+          >
+            {text("project.settings")}
+          </button>
+        </li>
+      </ul>
+    </aside>
+  );
+}
+
 function ProjectWorkspace({
   snapshot,
   projectProblemCode,
@@ -3488,9 +3594,8 @@ function ProjectWorkspace({
   onReopenProject,
 }: ProjectWorkspaceProps) {
   const [selectedStage, setSelectedStage] = useState<StageKey>("stage.script");
-  const [workspaceView, setWorkspaceView] = useState<
-    "stage" | "episodes" | "characters" | "settings"
-  >("stage");
+  const [workspaceView, setWorkspaceView] =
+    useState<ProjectWorkspaceView>("stage");
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [agentInstallationRevision, setAgentInstallationRevision] =
     useState(0);
@@ -3755,70 +3860,25 @@ function ProjectWorkspace({
         className="project-layout"
         aria-label={text("project.workspaceLabel")}
       >
-        <aside
-          className="project-sidebar"
-          role="navigation"
-          aria-label={text("project.navigation")}
-        >
-          <p className="eyebrow">{text("project.overview")}</p>
-          <h1>{snapshot.project.title}</h1>
-          <p className="project-ratio-label">{ratioLabel}</p>
-          <ul className="project-navigation-list">
-            <li
-              className={workspaceView === "stage" ? "is-current" : undefined}
-            >
-              {text("project.current")}
-            </li>
-            <li
-              className={`project-navigation-action${
-                workspaceView === "episodes" ? " is-current" : ""
-              }`}
-            >
-              <button
-                type="button"
-                aria-current={workspaceView === "episodes" ? "page" : undefined}
-                onClick={() =>
-                  navigateWorkspaceWithDraftProtection("episodes")
-                }
-              >
-                {text("project.episodes")}
-              </button>
-            </li>
-            <li
-              className={`project-navigation-action${
-                workspaceView === "characters" ? " is-current" : ""
-              }`}
-            >
-              <button
-                type="button"
-                aria-current={
-                  workspaceView === "characters" ? "page" : undefined
-                }
-                onClick={() =>
-                  navigateWorkspaceWithDraftProtection("characters")
-                }
-              >
-                {text("project.assets")}
-              </button>
-            </li>
-            <li>{text("settings.agents")}</li>
-            <li
-              className={`project-navigation-action${
-                workspaceView === "settings" ? " is-current" : ""
-              }`}
-            >
-              <button
-                type="button"
-                aria-current={workspaceView === "settings" ? "page" : undefined}
-                onClick={() =>
-                  navigateWorkspaceWithDraftProtection("settings")
-                }
-              >
-                {text("project.settings")}
-              </button>
-            </li>
-          </ul>
-        </aside>
+        <ProjectNavigation
+          projectTitle={snapshot.project.title}
+          ratioLabel={ratioLabel}
+          workspaceView={workspaceView}
+          consoleOpen={consoleOpen}
+          onSelectCurrentProject={() =>
+            navigateWorkspaceWithDraftProtection("stage")
+          }
+          onSelectEpisodes={() =>
+            navigateWorkspaceWithDraftProtection("episodes")
+          }
+          onSelectCharacters={() =>
+            navigateWorkspaceWithDraftProtection("characters")
+          }
+          onSelectSettings={() =>
+            navigateWorkspaceWithDraftProtection("settings")
+          }
+          onToggleAgentConsole={() => setConsoleOpen((open) => !open)}
+        />
         <section className="project-main">
           <StageRail
             {...(workspaceView === "stage" ? { selectedStage } : {})}
@@ -4889,6 +4949,7 @@ function AgentConsole({
 
   return (
     <section
+      id="agent-console"
       className={`agent-console${open ? " is-open" : ""}`}
       aria-label={text("agent.console")}
     >
