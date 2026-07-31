@@ -49,6 +49,7 @@ The implementation scaffold must provide these stable commands:
 pnpm test -- <focused test>
 pnpm typecheck
 pnpm test
+pnpm test:watch
 pnpm test:desktop-safe
 pnpm test:browser
 pnpm test:e2e
@@ -62,7 +63,14 @@ Agents record the exact commands and outputs in the completed local ticket.
 
 Plain `pnpm test` and `pnpm test:watch` exclude
 `tests/images/jimeng-browser-adapter.test.ts` by default. Browser automation is
-available only through the explicitly named `pnpm test:browser` entry point.
+available for that JiMeng Browser Adapter contract only through the explicitly
+named `pnpm test:browser` entry point. Electron E2E and smoke commands remain
+separate higher-tier automation boundaries.
+
+Maintainers can inspect the externally observable command plan with
+`pnpm run <script> -- --print-plan`. Inspection exits before native-helper
+preparation, Vitest, Electron, Playwright, or Chrome starts; the contract test
+uses this interface instead of asserting package-manifest strings.
 
 ## 6. Test layers
 
@@ -174,7 +182,9 @@ pnpm test:desktop-safe
 
 This single-worker command is the final full-suite evidence when it completes;
 higher parallelism can be useful during development but is not the final stability
-gate on a busy shared host.
+gate on a busy shared host. The command has one 30-minute total deadline. On
+timeout it exits 124; on interruption or timeout it terminates the detached test
+process group it owns, including descendants, before returning control.
 
 ### Tier 1 — headless browser automation, opt-in
 

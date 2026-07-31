@@ -11,7 +11,7 @@
 | MiniMax 不确定提交语义 | `src/narration/*`、Coordinator、Store、IPC、UI | 代码/包完成，文档工作树已对齐 | PRD、架构、数据契约和 UI 规范已在父任务工作树统一描述 uncertain、invalid checkpoint 与 generation-bound 确认；尚待固定 | 待确认 | 付费安全、恢复 UX、接口 | 更新文档 |
 | Standards 4 项与 Spec 2+1 项 | `5cd4cfb` 及新增高层测试 | 已关闭 | 代码复核无剩余；父任务工作树已吸收最终 fail-closed 与 provider-neutral UI 事实 | 待确认 | 安全状态机、UI | 更新文档 |
 | “全部自动化发布门槛已通过” | 当前测试记录 | 表述过强 | `5cd4cfb` single-worker full 已运行，但宿主调度严重失真并在 6 个 timing/timeout failures 后为保护用户机器主动中止；4 files 136/136 通过不能替代完整 full | 文档过时 | 发布结论 | 更新文档 |
-| `docs/TEST_STRATEGY.md` 的默认 `pnpm test` | `package.json`、JiMeng adapter test | 已由 13Q 对齐 | 普通 test/watch 默认排除浏览器；`test:desktop-safe` 单工作线程运行，`test:browser` 明确 opt-in | 已解决 | 桌面干扰、维护流程 | 保持合同测试 |
+| `docs/TEST_STRATEGY.md` 的默认 `pnpm test` | `package.json`、JiMeng adapter test | 行为已由 13Q 对齐，发布门禁待完成 | 普通 test/watch 默认排除浏览器；`test:desktop-safe` 单工作线程、30 分钟总时限并清理所属进程组，`test:browser` 明确 opt-in；完整 full 尚待稳定空闲宿主 | 部分待验收 | 桌面干扰、维护流程 | 保持合同测试并完成一次 full |
 | Node 24.18.0 / pnpm 10.28.2 发布约束 | `.node-version`、`package.json`、`.npmrc` | 仅记录 | 有版本事实，缺少强制 guard 和 build manifest | 双方不完整 | 可复现构建 | 修正代码 |
 | Release package secret scan | `scripts/secret-scan.mjs`、最终 ASAR | 当前 796 文件通过、流程非正式 | 当前包证据成立，但默认扫描未固化相同 archive 检查 | 双方不完整 | 凭据泄漏防回归 | 修正代码 |
 | 未签名应用首次运行 | README、签名状态 | 工作树已对齐 | 已加入 Control-click、系统设置与“不关闭 Gatekeeper”说明；尚待文档批次固定 | 待确认 | 安装与支持成本 | 更新文档 |

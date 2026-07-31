@@ -1,7 +1,7 @@
 # 13Q — Make ordinary test commands browser-safe by default
 
 **Category:** enhancement
-**Status:** complete
+**Status:** in-progress
 **Blocked by:** 13P — Fail closed on an uncertain MiniMax paid submission
 
 **Found during:** final delivery baseline review after the user stopped
@@ -24,6 +24,10 @@ integration suite can therefore cross the user's explicit browser boundary.
       and runs the JiMeng Browser Adapter contract.
 - [x] The public package-command contract fails against the prior scripts and
       passes after the minimal script change.
+- [x] The bounded command enforces a total deadline and reaps its owned test
+      process group on timeout or interruption.
+- [ ] The final desktop-safe full suite completes before this ticket is marked
+      `complete`; focused green evidence alone does not satisfy handoff policy.
 - [x] Focused tests, type checking, copy, Schema, secret, ticket, and diff gates
       pass without starting Electron, Chrome, Playwright, or a real provider.
 
@@ -31,23 +35,39 @@ integration suite can therefore cross the user's explicit browser boundary.
 
 - Public seam: the package-manager commands maintainers invoke, not the private
   implementation of `run-tests.mjs`.
-- Red: `pnpm vitest run tests/contracts/desktop-safe-test-command.test.ts`
-  failed 1/1 because ordinary test/watch had no exclusion and the two explicit
-  commands were absent.
-- Green: the same focused contract passed 1/1 after changing only the four
-  package scripts.
-- Public-command proof: both `pnpm test --
-  tests/contracts/desktop-safe-test-command.test.ts` and
-  `pnpm test:desktop-safe -- tests/contracts/desktop-safe-test-command.test.ts`
-  passed 1/1; their echoed command lines contained the browser exclusion.
+- Initial red: `pnpm vitest run
+  tests/contracts/desktop-safe-test-command.test.ts` failed 1/1 because
+  ordinary test/watch had no exclusion and the two explicit commands were
+  absent.
+- Initial green: the same focused contract passed 1/1 after changing the four
+  package commands.
+- Review red 1: after replacing manifest-string assertions with public
+  `pnpm run <script> -- --print-plan` inspection, the focused contract failed
+  1/1 because the commands had no no-side-effect plan interface.
+- Review green 1: the public plan contract passed 1/1 after centralizing the
+  four modes in `run-tests.mjs`; plan inspection exits before native-helper
+  preparation or Vitest startup.
+- Review red 2: the focused contract passed the plan case and failed the owned
+  process-lifecycle case because the bounded runner exited 1 instead of 124
+  and did not yet own the fake hanging process group.
+- Review green 2: the focused contract passed 2/2 after the desktop-safe mode
+  gained a 30-minute total deadline, signal handling, exit code 124 on timeout,
+  and owned process-group termination.
 
 ## Verification
 
-- Focused policy contract: 1/1 passed through direct Vitest, ordinary
-  `pnpm test`, and bounded `pnpm test:desktop-safe`.
-- `pnpm typecheck` passed.
-- Schema 26/26, Chinese copy 4/4, repository secret scan across 599 files,
-  ticket contract 1/1, and `git diff --check` passed.
+- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
+  pnpm vitest run tests/contracts/desktop-safe-test-command.test.ts` passed
+  1 file and 2 tests; the timeout case verified both leader and descendant
+  processes were gone.
+- The same PATH-pinned focused contract passed 2/2 through ordinary
+  `pnpm test -- tests/contracts/desktop-safe-test-command.test.ts` and bounded
+  `pnpm test:desktop-safe --
+  tests/contracts/desktop-safe-test-command.test.ts`.
+- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
+  pnpm typecheck` passed.
+- Schema, Chinese copy, repository secret scan, ticket contract, and
+  `git diff --check` are rerun after the review documentation is aligned.
 - `pnpm test:browser` was intentionally not executed because it is now the
   explicit browser-authorization boundary.
 - No Electron, Chrome, Playwright, browser automation, or real provider was

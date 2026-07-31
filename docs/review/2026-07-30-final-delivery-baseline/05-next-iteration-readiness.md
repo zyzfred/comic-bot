@@ -28,7 +28,7 @@
 
 ## 后续应固化的测试与门禁
 
-- 保持 13Q 的 `test:desktop-safe` 与 `test:browser` 公共命令合同，禁止普通 test/watch 隐式恢复 Chrome。
+- 保持 13Q 的公共 plan、30 分钟 desktop-safe 进程组边界与 `test:browser` 合同，禁止普通 test/watch 隐式恢复 Chrome；完成一次 full 后再关闭工单。
 - 将实际 ASAR payload、E2E 隔离与 796 文件秘密扫描固化为 release verifier。
 - 生成 build manifest，绑定 commit、Node、pnpm、Electron、ZIP/ASAR/helper hash。
 - 保留已经落地的 MiniMax response loss、checkpoint gap、restart、invalidation、stale confirmation 与 Renderer 二次确认高层测试。
