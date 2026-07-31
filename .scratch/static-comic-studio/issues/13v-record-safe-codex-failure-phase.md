@@ -1,4 +1,4 @@
-# 13V — Record a safe Codex batch failure phase
+# 13V — Record a safe Codex batch failure boundary
 
 **Category:** bug
 **Status:** in-progress
@@ -26,26 +26,32 @@ stderr.
 - [x] `LocalBatchAgentRunner.run()` reports one allowlisted local diagnostic on
       a nonzero Codex exit while preserving the existing public business error.
 - [x] The diagnostic contains only schema version, Run ID, timestamp, exit code,
-      normalized signal, and protocol stage.
+      normalized signal, protocol stage, and one fixed failure class:
+      authentication, authorization/quota, network, service, configuration, or
+      unknown.
 - [x] Protocol stage is derived from allowlisted Codex JSONL event types without
       retaining an event record or any text field.
+- [x] Failure classification inspects only allowlisted Codex error envelopes in
+      memory and reduces them immediately to the fixed class; ordinary provider
+      items cannot affect the diagnostic.
 - [x] Main persists only the latest diagnostic under Application Support with a
       bounded, atomic, mode-0600, symlink-safe write; it never enters the Project.
 - [x] Diagnostic failure is best-effort and cannot replace or delay the
       production result.
 - [x] Focused Runner/Main tests, type checking, secret scanning, and diff checks
       pass without Electron, a browser, or a provider call.
-- [x] A rebuilt DMG and ZIP contain the diagnostic boundary and pass integrity
-      checks.
+- [ ] A rebuilt DMG and ZIP contain the classified diagnostic boundary and pass
+      integrity checks.
 - [ ] After fresh user approval, exactly one real Script Analysis succeeds or
       yields the new safe diagnostic without retry.
-- [ ] The desktop-safe full suite completes before this ticket is marked
-      `complete`.
+- [x] The desktop-safe full suite completes once with one worker on the fixed
+      Node 24.18.0 toolchain.
 
 ## Safety boundary
 
-- No raw stderr, stdout record, prompt, Source, Skill, response, token count,
-  credential, environment value, or provider URL may enter the diagnostic.
+- No raw stderr, stdout record, error message, prompt, Source, Skill, response,
+  token count, credential, environment value, or provider URL may enter the
+  diagnostic.
 - No real Codex request, MiniMax request, JiMeng action, browser automation, or
   Electron launch is authorized by this ticket.
 - The 2026-07-31 one-attempt authorization is exhausted and cannot be reused.
@@ -131,6 +137,11 @@ stderr.
   live in their own nested object.
 - The old lifecycle fixture's open object Schema was corrected to the 13U
   strict contract; production Schema compilation remains unchanged.
+- Classification red-green: a real Codex-shaped `item.completed` error with
+  `rate_limit_exceeded` first stayed `unknown`; the Adapter now recognizes only
+  its nested error envelope and emits `authorization_or_quota`. Table-driven
+  regression cases cover the six fixed classes, and a normal assistant item
+  containing a category word remains `unknown`.
 
 ## Verification
 
@@ -144,6 +155,10 @@ stderr.
 - The native descriptor-relative helper suite passed 1 file and 17 tests.
 - The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 612
   files; `git diff --check` passed.
+- With the fixed Node 24.18.0 and pnpm 10.28.2 toolchain,
+  `pnpm test:desktop-safe` passed 181 files and 1,990 tests, with one explicitly
+  skipped browser-adapter file/test. It ran once with one worker for 341.25
+  seconds and made no Electron, browser, or provider call.
 - Release source `8700ba7` was built in an isolated copy without launching the
   app. `release/8700ba7/静态漫工作台-0.1.0-arm64.dmg` is 123,054,012
   bytes with SHA-256

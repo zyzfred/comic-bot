@@ -55,6 +55,7 @@ test("concurrent records leave the last public call as the persisted latest docu
         exitCode: 23,
         signal: "none",
         protocolStage: "turn_failed",
+        failureClass: "unknown",
       }),
       store.record({
         schemaVersion: 1,
@@ -62,6 +63,7 @@ test("concurrent records leave the last public call as the persisted latest docu
         exitCode: 24,
         signal: "none",
         protocolStage: "turn_failed",
+        failureClass: "unknown",
       }),
     ]);
 
@@ -129,6 +131,7 @@ test("session initialization waits for complete helper output after parent exit"
         exitCode: 23,
         signal: "none",
         protocolStage: "turn_failed",
+        failureClass: "unknown",
       }),
     ).resolves.toBeUndefined();
   });

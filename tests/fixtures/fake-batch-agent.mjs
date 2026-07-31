@@ -47,7 +47,7 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   );
   process.stdout.write(`${JSON.stringify({ type: "turn.started" })}\n`);
   process.stdout.write(
-    `${JSON.stringify({ type: "error", message: "PRIVATE_DIAGNOSTIC_TEXT" })}\n`,
+    `${JSON.stringify({ type: "error", message: "authentication failed: PRIVATE_DIAGNOSTIC_TEXT" })}\n`,
   );
   process.stdout.write(
     `${JSON.stringify({ type: "turn.failed", error: { message: "PRIVATE_DIAGNOSTIC_TEXT" } })}\n`,

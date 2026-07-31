@@ -29,6 +29,14 @@ export type BatchProviderFailureDiagnosticStage =
   | "turn_failed"
   | "turn_completed";
 
+export type BatchProviderFailureClass =
+  | "authentication"
+  | "authorization_or_quota"
+  | "network"
+  | "service"
+  | "configuration"
+  | "unknown";
+
 export interface BatchProviderAdapterRequest {
   protocol: BatchProviderProtocol;
   executableArguments: readonly string[];
@@ -46,6 +54,7 @@ export interface BatchProviderAdapter {
   readonly failureDiagnosticStage:
     | BatchProviderFailureDiagnosticStage
     | undefined;
+  readonly failureDiagnosticClass: BatchProviderFailureClass | undefined;
   acceptRecord(record: unknown): void;
   finish(authoritativeFileText?: string): BatchAgentRunResult;
 }
@@ -86,6 +95,10 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
     return undefined;
   }
 
+  get failureDiagnosticClass(): BatchProviderFailureClass | undefined {
+    return undefined;
+  }
+
   acceptRecord(record: unknown): void {
     const usage = findUsage(record);
     if (usage !== undefined) {
@@ -108,8 +121,10 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
 
 class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
   readonly args: readonly string[];
-  #failureDiagnosticStage: BatchProviderFailureDiagnosticStage =
-    "before_protocol_output";
+  #failureDiagnostic = {
+    protocolStage: "before_protocol_output" as BatchProviderFailureDiagnosticStage,
+    failureClass: "unknown" as BatchProviderFailureClass,
+  };
 
   constructor(request: BatchProviderAdapterRequest) {
     super();
@@ -143,12 +158,16 @@ class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
   }
 
   override get failureDiagnosticStage(): BatchProviderFailureDiagnosticStage {
-    return this.#failureDiagnosticStage;
+    return this.#failureDiagnostic.protocolStage;
+  }
+
+  override get failureDiagnosticClass(): BatchProviderFailureClass {
+    return this.#failureDiagnostic.failureClass;
   }
 
   protected override acceptProviderRecord(record: unknown): void {
-    this.#failureDiagnosticStage = observeCodexFailureDiagnosticStage(
-      this.#failureDiagnosticStage,
+    this.#failureDiagnostic = observeCodexFailureDiagnostic(
+      this.#failureDiagnostic,
       record,
     );
   }
@@ -161,13 +180,35 @@ class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
   }
 }
 
-function observeCodexFailureDiagnosticStage(
-  current: BatchProviderFailureDiagnosticStage,
+function observeCodexFailureDiagnostic(
+  current: Readonly<{
+    protocolStage: BatchProviderFailureDiagnosticStage;
+    failureClass: BatchProviderFailureClass;
+  }>,
   record: unknown,
-): BatchProviderFailureDiagnosticStage {
+): {
+  protocolStage: BatchProviderFailureDiagnosticStage;
+  failureClass: BatchProviderFailureClass;
+} {
   if (!isRecord(record) || typeof record.type !== "string") {
     return current;
   }
+  const protocolStage = observeCodexFailureDiagnosticStage(
+    current.protocolStage,
+    record,
+  );
+  const classified = classifyCodexFailure(record);
+  return {
+    protocolStage,
+    failureClass:
+      classified === "unknown" ? current.failureClass : classified,
+  };
+}
+
+function observeCodexFailureDiagnosticStage(
+  current: BatchProviderFailureDiagnosticStage,
+  record: Record<string, unknown>,
+): BatchProviderFailureDiagnosticStage {
   switch (record.type) {
     case "thread.started":
       return "thread_started";
@@ -186,6 +227,137 @@ function observeCodexFailureDiagnosticStage(
     default:
       return current;
   }
+}
+
+const maximumCodexFailureHintCharacters = 1_024;
+
+function classifyCodexFailure(
+  record: Record<string, unknown>,
+): BatchProviderFailureClass {
+  switch (record.type) {
+    case "error":
+    case "turn.failed":
+      return classifyCodexFailurePayload(record);
+    case "item.completed": {
+      const item = isRecord(record.item) ? record.item : undefined;
+      return item !== undefined && item.type === "error"
+        ? classifyCodexFailurePayload(item)
+        : "unknown";
+    }
+    default:
+      return "unknown";
+  }
+}
+
+function classifyCodexFailurePayload(
+  payload: Record<string, unknown>,
+): BatchProviderFailureClass {
+  const nestedError = payload.error;
+  const error = isRecord(nestedError) ? nestedError : undefined;
+
+  // Error hints are only inspected in-memory and immediately reduced to a
+  // fixed enum. Regular provider records, prompts, and responses are excluded.
+  for (const candidate of [
+    payload.code,
+    payload.message,
+    nestedError,
+    error?.code,
+    error?.type,
+    error?.message,
+  ]) {
+    if (
+      typeof candidate !== "string" ||
+      candidate.length === 0 ||
+      candidate.length > maximumCodexFailureHintCharacters
+    ) {
+      continue;
+    }
+    const failureClass = classifyCodexFailureHint(candidate);
+    if (failureClass !== "unknown") {
+      return failureClass;
+    }
+  }
+  return "unknown";
+}
+
+function classifyCodexFailureHint(
+  hint: string,
+): BatchProviderFailureClass {
+  const normalized = hint
+    .toLowerCase()
+    .replace(/[_-]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (
+    includesFailureHint(normalized, [
+      "authentication",
+      "unauthorized",
+      "unauthorised",
+      "invalid api key",
+      "auth required",
+      "login required",
+      "token expired",
+    ])
+  ) {
+    return "authentication";
+  }
+  if (
+    includesFailureHint(normalized, [
+      "forbidden",
+      "permission denied",
+      "access denied",
+      "insufficient quota",
+      "rate limit",
+      "usage limit",
+      "model access",
+      "model not found",
+      "not entitled",
+    ])
+  ) {
+    return "authorization_or_quota";
+  }
+  if (
+    includesFailureHint(normalized, [
+      "network",
+      "connection",
+      "dns",
+      "tls",
+      "proxy",
+      "timed out",
+      "timeout",
+    ])
+  ) {
+    return "network";
+  }
+  if (
+    includesFailureHint(normalized, [
+      "server error",
+      "service unavailable",
+      "overloaded",
+      "internal error",
+    ])
+  ) {
+    return "service";
+  }
+  if (
+    includesFailureHint(normalized, [
+      "invalid request",
+      "output schema",
+      "configuration",
+      "unsupported",
+      "unknown option",
+    ])
+  ) {
+    return "configuration";
+  }
+  return "unknown";
+}
+
+function includesFailureHint(
+  value: string,
+  allowedHints: readonly string[],
+): boolean {
+  return allowedHints.some((hint) => value.includes(hint));
 }
 
 class KimiBatchProviderAdapter extends BaseBatchProviderAdapter {

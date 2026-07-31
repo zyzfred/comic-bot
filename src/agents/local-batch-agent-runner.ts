@@ -38,6 +38,7 @@ import {
   compileBatchProviderOutputSchema,
   createBatchProviderAdapter,
   type BatchProviderFailureDiagnosticStage,
+  type BatchProviderFailureClass,
   type BatchProviderModel,
   type BatchProviderProtocol,
 } from "./batch-provider-adapters";
@@ -111,6 +112,7 @@ export interface LocalBatchAgentFailureDiagnostic {
   exitCode: number | null;
   signal: LocalBatchAgentExitSignal;
   protocolStage: LocalBatchAgentProtocolStage;
+  failureClass: BatchProviderFailureClass;
 }
 
 export type LocalBatchAgentProblemCode =
@@ -275,7 +277,8 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       const outcome = await processController.completion;
       if (
         hasFailedProcessExit(outcome) &&
-        provider.failureDiagnosticStage !== undefined
+        provider.failureDiagnosticStage !== undefined &&
+        provider.failureDiagnosticClass !== undefined
       ) {
         this.#reportFailureDiagnostic({
           schemaVersion: 1,
@@ -283,6 +286,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
           exitCode: outcome.exitCode,
           signal: normalizeExitSignal(outcome.exitSignal),
           protocolStage: provider.failureDiagnosticStage,
+          failureClass: provider.failureDiagnosticClass,
         });
       }
       if (outcome.interruption !== null) {

@@ -63,6 +63,7 @@ test("record writes one bounded local failure document outside the Project", asy
     exitCode: 23,
     signal: "none",
     protocolStage: "turn_failed",
+    failureClass: "authentication",
   });
 
   const diagnosticPath = join(
@@ -76,6 +77,7 @@ test("record writes one bounded local failure document outside the Project", asy
     exitCode: 23,
     signal: "none",
     protocolStage: "turn_failed",
+    failureClass: "authentication",
   });
   expect((await stat(diagnosticPath)).mode & 0o777).toBe(0o600);
   const diagnosticDirectory = join(
@@ -113,6 +115,7 @@ test("record rejects a diagnostic path that is already a symbolic link", async (
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     }),
   ).rejects.toMatchObject({ code: "safe_delivery_fs.conflict" });
   expect(await readFile(outsidePath, "utf8")).toBe("PRIVATE_OUTSIDE_CONTENT");
@@ -145,6 +148,7 @@ test("the production sink absorbs a local persistence failure", async () => {
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     }),
   ).not.toThrow();
   await expect(
@@ -154,6 +158,7 @@ test("the production sink absorbs a local persistence failure", async () => {
       exitCode: 24,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     }),
   ).rejects.toMatchObject({ code: "safe_delivery_fs.conflict" });
   expect((await lstat(diagnosticPath)).isSymbolicLink()).toBe(true);
@@ -186,6 +191,7 @@ test("record rejects an existing diagnostic with another hard link", async () =>
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     }),
   ).rejects.toMatchObject({ code: "safe_delivery_fs.conflict" });
   expect(await readFile(outsidePath, "utf8")).toBe("ORIGINAL_DIAGNOSTIC");
@@ -212,6 +218,7 @@ test("record rejects a linked diagnostic directory without chmodding its target"
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     }),
   ).rejects.toMatchObject({
     code: "safe_delivery_fs.destination_invalid",
@@ -239,6 +246,7 @@ test("record never creates diagnostics through a linked runtime directory", asyn
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     }),
   ).rejects.toThrow();
   await expect(
@@ -325,6 +333,7 @@ test("an older Store instance cannot overwrite a newer same-millisecond diagnost
     exitCode: 24,
     signal: "none",
     protocolStage: "turn_failed",
+    failureClass: "unknown",
   });
   await older.record({
     schemaVersion: 1,
@@ -332,6 +341,7 @@ test("an older Store instance cannot overwrite a newer same-millisecond diagnost
     exitCode: 23,
     signal: "none",
     protocolStage: "turn_failed",
+    failureClass: "unknown",
   });
 
   const latest = JSON.parse(

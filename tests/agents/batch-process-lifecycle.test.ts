@@ -98,7 +98,7 @@ test("Kimi exit 75 is retryable while an ordinary non-zero exit is permanent", a
   );
 });
 
-test("a failed Codex turn reports only safe process and protocol metadata", async () => {
+test("a failed Codex turn reports only safe process, protocol, and failure-class metadata", async () => {
   const diagnostics: unknown[] = [];
   const context = await processContext(
     "codex-turn-failed-exit-23",
@@ -117,6 +117,7 @@ test("a failed Codex turn reports only safe process and protocol metadata", asyn
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "authentication",
     },
   ]);
   expect(JSON.stringify(diagnostics)).not.toMatch(
@@ -143,6 +144,7 @@ test("a nonzero Codex exit still reports its safe stage when the stream is inter
       exitCode: 23,
       signal: "none",
       protocolStage: "turn_failed",
+      failureClass: "unknown",
     },
   ]);
 });
@@ -166,6 +168,7 @@ test("a signalled Codex process reports a normalized signal", async () => {
       exitCode: null,
       signal: "SIGTERM",
       protocolStage: "before_protocol_output",
+      failureClass: "unknown",
     },
   ]);
 });

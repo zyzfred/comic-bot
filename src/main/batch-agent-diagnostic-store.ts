@@ -58,6 +58,7 @@ export class BatchAgentDiagnosticStore {
       exitCode: diagnostic.exitCode,
       signal: diagnostic.signal,
       protocolStage: diagnostic.protocolStage,
+      failureClass: diagnostic.failureClass,
     };
     const serialized = `${JSON.stringify(document)}\n`;
     if (Buffer.byteLength(serialized, "utf8") > maximumDiagnosticBytes) {

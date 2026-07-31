@@ -135,15 +135,94 @@ test("provider adapters own safe failure-stage observation", () => {
   expect(codex.failureDiagnosticStage).toBe("before_protocol_output");
   codex.acceptRecord({
     type: "turn.failed",
-    error: { message: "PRIVATE_PROVIDER_TEXT" },
+    error: { message: "authentication failed: PRIVATE_PROVIDER_TEXT" },
   });
   kimi.acceptRecord({ type: "turn.failed" });
 
   expect(codex.failureDiagnosticStage).toBe("turn_failed");
+  expect(codex.failureDiagnosticClass).toBe("authentication");
   expect(kimi.failureDiagnosticStage).toBeUndefined();
-  expect(JSON.stringify(codex.failureDiagnosticStage)).not.toContain(
+  expect(kimi.failureDiagnosticClass).toBeUndefined();
+  expect(JSON.stringify({
+    stage: codex.failureDiagnosticStage,
+    failureClass: codex.failureDiagnosticClass,
+  })).not.toContain(
     "PRIVATE_PROVIDER_TEXT",
   );
+});
+
+test("Codex classifies only error-shaped records with a fixed allowlist", () => {
+  const request = {
+    executableArguments: [],
+    model: { strategy: "provider_default" as const },
+    prompt: "fixture",
+    stagePath: "/tmp/static-comic-provider-stage",
+    schemaPath: "/tmp/static-comic-provider-schema.json",
+    resultPath: "/tmp/static-comic-provider-result.json",
+    skillDirectories: [],
+    filesystem: "stage_workspace_write" as const,
+  };
+  const codex = createBatchProviderAdapter({ ...request, protocol: "codex" });
+
+  codex.acceptRecord({
+    type: "item.completed",
+    item: {
+      type: "error",
+      error: { code: "rate_limit_exceeded" },
+    },
+  });
+
+  expect(codex.failureDiagnosticStage).toBe("turn_error_observed");
+  expect(codex.failureDiagnosticClass).toBe("authorization_or_quota");
+});
+
+test.each([
+  ["认证", "authentication required: PRIVATE_PROVIDER_TEXT", "authentication"],
+  ["权限或额度", "rate limit exceeded: PRIVATE_PROVIDER_TEXT", "authorization_or_quota"],
+  ["网络", "connection timed out: PRIVATE_PROVIDER_TEXT", "network"],
+  ["服务端", "service unavailable: PRIVATE_PROVIDER_TEXT", "service"],
+  ["配置", "invalid output schema: PRIVATE_PROVIDER_TEXT", "configuration"],
+  ["未知", "PRIVATE_PROVIDER_TEXT", "unknown"],
+] as const)("Codex reduces %s hints to a fixed failure class", (_label, hint, expected) => {
+  const codex = createBatchProviderAdapter({
+    executableArguments: [],
+    protocol: "codex",
+    model: { strategy: "provider_default" },
+    prompt: "fixture",
+    stagePath: "/tmp/static-comic-provider-stage",
+    schemaPath: "/tmp/static-comic-provider-schema.json",
+    resultPath: "/tmp/static-comic-provider-result.json",
+    skillDirectories: [],
+    filesystem: "stage_workspace_write",
+  });
+
+  codex.acceptRecord({ type: "error", message: hint });
+
+  expect(codex.failureDiagnosticClass).toBe(expected);
+  expect(JSON.stringify(codex.failureDiagnosticClass)).not.toContain(
+    "PRIVATE_PROVIDER_TEXT",
+  );
+});
+
+test("Codex does not classify an ordinary provider item", () => {
+  const codex = createBatchProviderAdapter({
+    executableArguments: [],
+    protocol: "codex",
+    model: { strategy: "provider_default" },
+    prompt: "fixture",
+    stagePath: "/tmp/static-comic-provider-stage",
+    schemaPath: "/tmp/static-comic-provider-schema.json",
+    resultPath: "/tmp/static-comic-provider-result.json",
+    skillDirectories: [],
+    filesystem: "stage_workspace_write",
+  });
+
+  codex.acceptRecord({
+    type: "item.completed",
+    item: { type: "assistant_message", message: "network PRIVATE_PROVIDER_TEXT" },
+  });
+
+  expect(codex.failureDiagnosticClass).toBe("unknown");
 });
 const productionPromptWriterSchemaPath = fileURLToPath(
   new URL(
