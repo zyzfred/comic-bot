@@ -34,7 +34,7 @@ provider response, credential, or raw stderr is persisted.
       and pass after the minimum PATH-policy change.
 - [x] Related CLI discovery, provider-adapter, Resolver tests, and type checking
       pass without Electron, browser automation, or a provider call.
-- [ ] A rebuilt DMG and ZIP contain the fix and pass their integrity checks.
+- [x] A rebuilt DMG and ZIP contain the fix and pass their integrity checks.
 - [ ] After fresh user approval, one real Script Analysis attempt succeeds or
       records the next redacted actionable boundary without automatic retry.
 - [ ] The desktop-safe full suite completes before this ticket is marked
@@ -66,5 +66,15 @@ provider response, credential, or raw stderr is persisted.
   tests/agents/batch-provider-results.test.ts --maxWorkers=1` passed 3 files
   and 53 tests.
 - The same PATH-pinned `pnpm typecheck` passed; `git diff --check` passed.
+- Release source `8f8b9a0` was built in an isolated copy without launching the
+  app. The 123,044,748-byte DMG has SHA-256
+  `8b2ebac3998c5f27fe2f89a1dd0800b31f29c57a50e51a6bd8eaf44e40830595`;
+  the 123,848,823-byte ZIP has SHA-256
+  `67593df636e7e850fd1d9284b459fdaac0f57e90136025196fc24da6fda53316`.
+  DMG verification/read-only mount and ZIP integrity pass. Both contain the
+  same 16,872,080-byte ASAR, SHA-256
+  `93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`;
+  static inspection finds the trusted `/opt/homebrew/bin`, `/usr/local/bin`,
+  `/usr/bin`, `/bin`, `/usr/sbin`, and `/sbin` environment policy.
 - No Electron, Chrome, Playwright, browser automation, Script Analysis provider
   request, MiniMax request, or JiMeng operation was started by this fix.

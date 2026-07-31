@@ -64,27 +64,28 @@ macOS disk-image flow for copying the application into `/Applications`.
   --maxWorkers=1` passed 1 file and 6 tests.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
-- With the application confirmed closed, the PATH-pinned full
-  `pnpm make:mac` completed from source `833a825` without opening Electron or
-  Chrome. It produced only the expected DMG and ZIP.
-- `out/make/静态漫工作台-0.1.0-arm64.dmg` is 123,035,158 bytes with SHA-256
-  `130f786e4f242d0b51e46d1a89238834c4db85436df0926d26c5a442c276fb5c`;
+- The PATH-pinned full `pnpm make:mac` completed from an isolated copy of source
+  `8f8b9a0` without opening Electron or Chrome or touching the user's running
+  older application. It produced only the expected DMG and ZIP.
+- `release/8f8b9a0/静态漫工作台-0.1.0-arm64.dmg` is 123,044,748 bytes with SHA-256
+  `8b2ebac3998c5f27fe2f89a1dd0800b31f29c57a50e51a6bd8eaf44e40830595`;
   `hdiutil verify` reported VALID. A read-only mount contained the arm64
   Release app and an `Applications -> /Applications` link.
-- `out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip` is
-  123,849,299 bytes with SHA-256
-  `5d1fe49ebf615288ece93daf18b87d578ccc2b5b61fdac90b0a57bf325c0b86b`;
+- `release/8f8b9a0/静态漫工作台-darwin-arm64-0.1.0.zip` is
+  123,848,823 bytes with SHA-256
+  `67593df636e7e850fd1d9284b459fdaac0f57e90136025196fc24da6fda53316`;
   `unzip -tq` reported no errors.
-- Both artifacts contain the same 16,867,609-byte `app.asar`, SHA-256
-  `de243b79d28f114a15933a149c46469f8bdacae3b1366c7c182dc9a51be08d3b`.
+- Both artifacts contain the same 16,872,080-byte `app.asar`, SHA-256
+  `93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`.
   Static ASAR inspection found no E2E fixture entry or fixture Bundle ID and
-  found the 13R sidebar affordances.
+  found the 13R sidebar affordances, 13T trusted Codex PATH, and 13U
+  `staticcomic-batch/v3` strict Schema compiler.
 - Strict bundle signature verification and Gatekeeper assessment fail as
   expected for this unsigned local build. DMG packaging is not Developer ID
   signing or Apple notarization.
-- The final combined no-window verification passed 7 files and 43 tests:
-  Schema, ticket, Chinese copy, 13Q test supervision, 13R sidebar interaction,
-  and 13S packaging policy. Type checking passed, the repository secret scan
-  passed across 605 files, and `git diff --check` passed.
+- The 13T no-window suite passed 3 files/53 tests; the 13U no-window suite passed
+  7 files/149 tests. Type checking passed, the repository secret scan passed
+  across 607 files, the combined application/ASAR scan passed across 1,067
+  files, and `git diff --check` passed.
 - No Electron, Chrome, Playwright, browser automation, or provider workflow was
   started by packaging or verification.

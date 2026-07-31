@@ -7,8 +7,9 @@
 **What to build:** Package an unsigned local macOS app and complete the release journey with configured MiniMax and CLI credentials plus one manually logged-in JiMeng Chrome profile.
 
 - [x] The last authorized full Electron journey passed, and current focused tests, type checking, schema validation, secret scans, and Chinese-copy audit pass.
-- [ ] The final `5cd4cfb` no-browser full suite passes with one worker on a stable idle host; the 2026-07-30 attempt was intentionally aborted after severe host-scheduling distortion, while the same four affected files later passed a focused single-worker rerun.
+- [ ] The post-13U no-browser full suite passes once with one worker on a stable idle host; the 2026-07-30 `5cd4cfb` attempt was intentionally aborted after severe host-scheduling distortion, while the same four affected files later passed a focused single-worker rerun.
 - [x] The packaged app creates and reopens a Project on a clean local profile.
+- [ ] The current `8f8b9a0` package is manually opened once to check 13R sidebar interaction without entering a provider or browser flow.
 - [ ] One supplied Source Script reaches locked MiniMax narration and schema-valid Timeline/SRT.
 - [ ] The real JiMeng journey starts unauthenticated in the app-owned Chrome Profile, blocks all paid submission until the user logs in and reaches `ready`, then reuses only that dedicated local session; an expired session returns to Chinese human takeover and resumes without another paid click.
 - [ ] One real JiMeng shot returns at least one downloaded Candidate Image, or the exact external human blocker is documented with captured redacted evidence.
@@ -20,58 +21,66 @@
 - [x] The regenerated final handoff references the spec, DAG, commits,
       verification commands, outputs, and every remaining external limitation.
 
-**Automated evidence:** current Release source commit `5cd4cfb` passed the
-cross-layer 13P suite at 12 files/213 tests and the final review-fix suite at
-7 files/119 tests. Type checking, Schema 26/26, Chinese copy 4/4, repository
-secret scan across 597 files, package secret scan across 796 files, and diff
-checks pass. On 2026-07-30, the final full run against `5cd4cfb` explicitly
-excluded the JiMeng browser adapter and used `maxWorkers=1`. Severe host
-scheduling distortion produced six timeout/timing failures: three BGM cases,
-one Agent Profile symlink case, one CLI hanging-probe case, and one Storyboard
-checkpoint case. The Storyboard case took about 939 seconds and its file about
-1,008 seconds. The full run was intentionally aborted to stop consuming the
-user's machine, so it is neither green nor complete. The same four affected
-files then passed a focused single-worker rerun at 4/4 files and 136/136 tests
-in 125.70 seconds. No Vitest or test-runner process remained. Type checking,
-Schema 26/26, Chinese copy 4/4, repository secret scan across 597 files, ticket
-tracker 1/1, and diff checks were rerun and pass. The full-suite gate remains
-unmet; schedule one run explicitly on a stable idle host rather than retrying
+**Automated evidence:** 13P source commit `5cd4cfb` passed the cross-layer suite
+at 12 files/213 tests and the final review-fix suite at 7 files/119 tests. The
+later 13T PATH suite passed 3 files/53 tests, and current Release source
+`8f8b9a0` passed the 13U suite at 7 files/149 tests. Type checking, repository
+secret scan across 607 files, and diff checks pass. Independent 13U Standards,
+Spec, and adversarial reviews each report zero remaining findings. On
+2026-07-30, the full run against `5cd4cfb` explicitly excluded the JiMeng
+browser adapter and used `maxWorkers=1`. Severe host scheduling distortion
+produced six timeout/timing failures: three BGM cases, one Agent Profile symlink
+case, one CLI hanging-probe case, and one Storyboard checkpoint case. The
+Storyboard case took about 939 seconds and its file about 1,008 seconds. The
+full run was intentionally aborted to stop consuming the user's machine, so it
+is neither green nor complete. The same four affected files then passed a
+focused single-worker rerun at 4/4 files and 136/136 tests in 125.70 seconds.
+No Vitest or test-runner process remained. The full-suite gate remains unmet;
+schedule one run explicitly on a stable idle host rather than retrying
 automatically or indefinitely.
 
 The last complete visible Electron E2E passed 21/21 at `e001d7c`; after the user
 required focus-stealing window cycles to stop, later changes were verified only
-with no-window tests, static review, ZIP integrity, and background packaging. The
-current unsigned macOS ZIP was rebuilt with Node.js 24.18.0 and pnpm 10.28.2. It
-is 123,849,411 bytes with SHA-256
-`ff9b8b80bc2f5d2007c4ee856ffbaf17482b0bcb68d08f122475f7b460b15e1e`.
-Its `app.asar` is 16,866,777 bytes with SHA-256
-`be7c8401edd7173ed9b1da3d31d6c10c03c99c21c4cdfd40cf7a49084fe8b38e`.
-ZIP integrity passes; critical Mach-O files are arm64; Windows-only,
-non-arm64 Darwin, fixture, and E2E payloads are absent. The ASAR contains the
-13P problem code, generation-bound confirmation field, and Chinese risk copy.
-The current package was not launched and has no current clean-Profile smoke
-claim.
+with no-window tests, static review, integrity checks, and background packaging.
+The current unsigned macOS candidate was built from `8f8b9a0` with Node.js
+24.18.0 and pnpm 10.28.2 in an isolated copy while the user's older app remained
+running and untouched. The DMG is 123,044,748 bytes with SHA-256
+`8b2ebac3998c5f27fe2f89a1dd0800b31f29c57a50e51a6bd8eaf44e40830595`;
+the ZIP is 123,848,823 bytes with SHA-256
+`67593df636e7e850fd1d9284b459fdaac0f57e90136025196fc24da6fda53316`.
+Both contain the same 16,872,080-byte `app.asar`, SHA-256
+`93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`.
+DMG verification/read-only mount and ZIP integrity pass; all 18 Mach-O files are
+arm64; Windows runtime, non-arm64 Darwin, fixture, and E2E payloads are absent.
+The ASAR contains 13R, the 13T trusted PATH, and the 13U
+`staticcomic-batch/v3` strict Schema compiler. Package plus extracted-ASAR
+secret scanning passed across 1,067 files. The current package was not launched
+and has no current clean-Profile or real-provider smoke claim.
 
-**Real-provider evidence (2026-07-30):** the user completed JiMeng login in the
+**Real-provider evidence (2026-07-30 through 2026-07-31):** the user completed JiMeng login in the
 app-owned Chrome Profile. The production adapter returned `ready` without a paid
 submission, and an independent adapter restart reused only that dedicated Profile
 and immediately returned `ready` again. No credentials, cookies, account identifiers,
 or paid artifacts were recorded. The user also configured MiniMax inside the
-earlier release acceptance package, not the never-launched current `5cd4cfb`
+earlier release acceptance package, not the never-launched current `8f8b9a0`
 package; only the non-sensitive `configured` status was inspected. `凡人1-out.txt` was
 copied into the real Project with source and Project-copy SHA-256
 `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`.
-At setup time the Script Analysis node was `ready` with zero attempts and Narration
-was `pending`. After explicit cost approval, exactly one Codex Script Analysis
-attempt ran for the full 600-second Profile timeout and failed with
-`agent.batch_timed_out`; no retry started, no analysis result was published, and
-the owned process group was cleaned. The current Script Analysis evidence therefore
-contains one failed attempt; MiniMax remains `pending` with zero attempts.
+Redacted durable metadata now records two Script Analysis attempts in each of two
+real Projects. The first Project recorded a 600-second `agent.batch_timed_out`
+followed by a roughly 65-second `agent.batch_process_failed`; the second recorded
+roughly 64-second and 2.1-second `agent.batch_process_failed` outcomes. No analysis
+result was published. Both Narration nodes remain `pending` with zero MiniMax
+attempts. 13T reproduced the latest interpreter boundary without a provider; 13U
+found the strict-Schema incompatibility through local loopback/no-provider evidence.
+Because the durable records intentionally omit raw stderr, they do not assign every
+earlier process failure to one diagnosis. No provider was called while implementing
+or verifying either fix.
 
 **Remaining gates:** one explicitly scheduled single-worker no-browser full run
-on a stable idle host; successful real Script Analysis and MiniMax narration
-lock; real expired-session takeover and recovery without an extra paid click;
-one explicitly authorized paid JiMeng generation; and redacted artifact
-evidence from the same real Project. Do not automatically or indefinitely
-repeat the full suite. Any new Electron, browser, or real-provider operation
-requires fresh explicit user approval.
+on a stable idle host; one bounded manual check of the current package; successful
+real Script Analysis and MiniMax narration lock; real expired-session takeover
+and recovery without an extra paid click; one explicitly authorized paid JiMeng
+generation; and redacted artifact evidence from the same real Project. Do not
+automatically or indefinitely repeat the full suite. Any new Electron, browser,
+or real-provider operation requires fresh explicit user approval.

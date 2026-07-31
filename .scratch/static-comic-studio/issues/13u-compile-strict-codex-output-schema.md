@@ -33,7 +33,7 @@ historical Project artifacts.
       contract and fails before the fix but passes after the Adapter projection.
 - [x] Related Agent Runner, Profile, Schema, and type checks pass without
       Electron, browser automation, or a real provider call.
-- [ ] A rebuilt DMG and ZIP contain both 13T and 13U and pass integrity checks.
+- [x] A rebuilt DMG and ZIP contain both 13T and 13U and pass integrity checks.
 - [ ] After fresh user approval, one real Script Analysis attempt succeeds or
       records the next redacted actionable boundary without automatic retry.
 - [ ] The desktop-safe full suite completes before this ticket is marked
@@ -88,6 +88,14 @@ historical Project artifacts.
   149 tests under the pinned Node 24.18.0 runtime.
 - The PATH-pinned `pnpm typecheck` passed; `git diff --check` passed; the secret
   scan passed across 607 files.
+- Release source `8f8b9a0` was built in an isolated copy without launching the
+  app. The DMG and ZIP integrity checks pass and both contain the same
+  16,872,080-byte ASAR, SHA-256
+  `93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`.
+  Static ASAR inspection finds `staticcomic-batch/v3`, the 13T trusted PATH,
+  and every 13U strict root/object/keyword/budget guard; fixture/E2E, Windows
+  runtime, and non-Darwin-arm64 payload counts are zero. The combined
+  application/ASAR secret scan passed across 1,067 files.
 - No Electron, Chrome, Playwright, browser automation, real Script Analysis,
   MiniMax, or JiMeng operation was started by this fix.
 
