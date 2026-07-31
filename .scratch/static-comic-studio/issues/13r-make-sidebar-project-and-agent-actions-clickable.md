@@ -43,6 +43,13 @@ or open the Agent console through the visible sidebar affordances.
   because no `Agent` button existed (`missing button Agent`).
 - Green 2: the focused command passed 2/2 after the entry toggled the existing
   controlled Agent console.
+- Review red: Standards review rejected the first hand-built element resolver
+  because it called function components and handlers without React DOM event
+  dispatch, leaving the production navigation connection too easy to miswire.
+- Review green: the regression now renders through React into a pure in-memory
+  DOM, dispatches real button clicks, observes workspace/console state, and the
+  production sidebar passes every destination through the single existing
+  draft-protected `onNavigate(view)` boundary.
 
 ## Verification
 
@@ -56,6 +63,8 @@ or open the Agent console through the visible sidebar affordances.
   src/renderer/app-final-workspace-stage.test.ts` passed 4 files and 27 tests.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
+- The reviewed in-memory DOM regression passed 1 file and 2 tests; the related
+  Renderer set passed 4 files and 27 tests without Electron or Chromium.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm vitest run tests/contracts/schema.test.ts
   tests/contracts/ticket-tracker.test.ts tests/contracts/copy.test.ts

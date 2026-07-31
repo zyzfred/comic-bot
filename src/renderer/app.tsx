@@ -3479,17 +3479,18 @@ function stageNavigationBlocked(input: {
     : input.rhythmOperationBusy;
 }
 
-type ProjectWorkspaceView = "stage" | "episodes" | "characters" | "settings";
+export type ProjectWorkspaceView =
+  | "stage"
+  | "episodes"
+  | "characters"
+  | "settings";
 
 interface ProjectNavigationProps {
   projectTitle: string;
   ratioLabel: string;
   workspaceView: ProjectWorkspaceView;
   consoleOpen: boolean;
-  onSelectCurrentProject(): void;
-  onSelectEpisodes(): void;
-  onSelectCharacters(): void;
-  onSelectSettings(): void;
+  onNavigate(view: ProjectWorkspaceView): void;
   onToggleAgentConsole(): void;
 }
 
@@ -3498,10 +3499,7 @@ export function ProjectNavigation({
   ratioLabel,
   workspaceView,
   consoleOpen,
-  onSelectCurrentProject,
-  onSelectEpisodes,
-  onSelectCharacters,
-  onSelectSettings,
+  onNavigate,
   onToggleAgentConsole,
 }: ProjectNavigationProps) {
   return (
@@ -3522,7 +3520,7 @@ export function ProjectNavigation({
           <button
             type="button"
             aria-current={workspaceView === "stage" ? "page" : undefined}
-            onClick={onSelectCurrentProject}
+            onClick={() => onNavigate("stage")}
           >
             {text("project.current")}
           </button>
@@ -3535,7 +3533,7 @@ export function ProjectNavigation({
           <button
             type="button"
             aria-current={workspaceView === "episodes" ? "page" : undefined}
-            onClick={onSelectEpisodes}
+            onClick={() => onNavigate("episodes")}
           >
             {text("project.episodes")}
           </button>
@@ -3548,7 +3546,7 @@ export function ProjectNavigation({
           <button
             type="button"
             aria-current={workspaceView === "characters" ? "page" : undefined}
-            onClick={onSelectCharacters}
+            onClick={() => onNavigate("characters")}
           >
             {text("project.assets")}
           </button>
@@ -3571,7 +3569,7 @@ export function ProjectNavigation({
           <button
             type="button"
             aria-current={workspaceView === "settings" ? "page" : undefined}
-            onClick={onSelectSettings}
+            onClick={() => onNavigate("settings")}
           >
             {text("project.settings")}
           </button>
@@ -3861,18 +3859,7 @@ function ProjectWorkspace({
           ratioLabel={ratioLabel}
           workspaceView={workspaceView}
           consoleOpen={consoleOpen}
-          onSelectCurrentProject={() =>
-            navigateWorkspaceWithDraftProtection("stage")
-          }
-          onSelectEpisodes={() =>
-            navigateWorkspaceWithDraftProtection("episodes")
-          }
-          onSelectCharacters={() =>
-            navigateWorkspaceWithDraftProtection("characters")
-          }
-          onSelectSettings={() =>
-            navigateWorkspaceWithDraftProtection("settings")
-          }
+          onNavigate={navigateWorkspaceWithDraftProtection}
           onToggleAgentConsole={() => setConsoleOpen((open) => !open)}
         />
         <section className="project-main">
