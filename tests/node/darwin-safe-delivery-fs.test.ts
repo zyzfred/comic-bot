@@ -1,24 +1,31 @@
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fileSystemConstants } from "node:fs";
 import {
+  chmod,
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readdir,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { afterEach, expect, test } from "vitest";
 
 import {
   safeAssertCommittedProjectMigrationEvidence,
   safeAssertNoProjectMigrationEvidence,
+  safeBeginBatchAgentDiagnosticSession,
   safeCreateDeliveryStage,
+  safeReplaceBatchAgentDiagnostic,
   safeReplaceProjectMigrationFile,
   safeVerifyProjectMigrationFile,
   safeWriteProjectMigrationFile,
@@ -68,6 +75,121 @@ test("a packaged runtime never falls back to the development helper", async () =
       );
     }
   }
+});
+
+test("serializes diagnostic publications across native helper processes", async () => {
+  const fixture = await createBatchDiagnosticFixture();
+  const generation = await safeBeginBatchAgentDiagnosticSession({
+    applicationSupportDirectory: fixture.path,
+  });
+  const pendingPath = join(
+    fixture.path,
+    "runtime/diagnostics/.latest-batch-agent-failure.pending-v1",
+  );
+  const destinationPath = join(
+    fixture.path,
+    "runtime/diagnostics/latest-batch-agent-failure.v1.json",
+  );
+  const firstBytes = Buffer.from('{"runId":"agent_run_first"}\n', "utf8");
+  const secondBytes = Buffer.from('{"runId":"agent_run_second"}\n', "utf8");
+  const first = spawnBatchDiagnosticReplace(
+    fixture.directory.fd,
+    firstBytes,
+    generation,
+    "1",
+  );
+  let second: SpawnedBatchDiagnosticHelper | undefined;
+  try {
+    await waitForPath(pendingPath);
+    second = spawnBatchDiagnosticReplace(
+      fixture.directory.fd,
+      secondBytes,
+      generation,
+      "2",
+    );
+    second.child.stdin!.end(secondBytes);
+    const exitedBeforeFirstCommit = await Promise.race([
+      second.exit.then(() => true),
+      delay(150).then(() => false),
+    ]);
+    expect(exitedBeforeFirstCommit).toBe(false);
+
+    first.child.stdin!.end(firstBytes);
+    await expect(first.exit).resolves.toMatchObject({ code: 0 });
+    await expect(second.exit).resolves.toMatchObject({ code: 0 });
+    await expect(readFile(destinationPath)).resolves.toEqual(secondBytes);
+  } finally {
+    first.child.stdin?.destroy();
+    first.child.kill("SIGKILL");
+    second?.child.stdin?.destroy();
+    second?.child.kill("SIGKILL");
+    await Promise.allSettled([first.exit, ...(second === undefined ? [] : [second.exit])]);
+  }
+});
+
+test("reserves monotonic diagnostic sessions in two fixed crash-safe slots", async () => {
+  const fixture = await createBatchDiagnosticFixture();
+  const generations: string[] = [];
+  for (let index = 0; index < 5; index += 1) {
+    generations.push(
+      await safeBeginBatchAgentDiagnosticSession({
+        applicationSupportDirectory: fixture.path,
+      }),
+    );
+  }
+  expect(generations).toEqual(["1", "2", "3", "4", "5"]);
+  const names = await readdir(join(fixture.path, "runtime/diagnostics"));
+  expect(
+    names
+      .filter((name) => name.startsWith(".batch-diagnostic-session-"))
+      .sort(),
+  ).toEqual([
+    ".batch-diagnostic-session-a.v1",
+    ".batch-diagnostic-session-b.v1",
+  ]);
+  expect(names).not.toContain(".batch-diagnostic-session.pending-v1");
+});
+
+test("reports stale-stage cleanup failure instead of claiming success", async () => {
+  const fixture = await createBatchDiagnosticFixture();
+  const generation = await safeBeginBatchAgentDiagnosticSession({
+    applicationSupportDirectory: fixture.path,
+  });
+  const newerBytes = Buffer.from('{"runId":"agent_run_newer"}\n', "utf8");
+  await safeReplaceBatchAgentDiagnostic({
+    applicationSupportDirectory: fixture.path,
+    contents: newerBytes,
+    sessionGeneration: generation,
+    sequence: "2",
+  });
+  const diagnosticDirectory = join(fixture.path, "runtime/diagnostics");
+  const pendingPath = join(
+    diagnosticDirectory,
+    ".latest-batch-agent-failure.pending-v1",
+  );
+  const staleBytes = Buffer.from('{"runId":"agent_run_stale"}\n', "utf8");
+  const stale = spawnBatchDiagnosticReplace(
+    fixture.directory.fd,
+    staleBytes,
+    generation,
+    "1",
+  );
+  try {
+    await waitForPath(pendingPath);
+    await chmod(diagnosticDirectory, 0o500);
+    stale.child.stdin!.end(staleBytes);
+    await expect(stale.exit).resolves.toMatchObject({ code: 8 });
+  } finally {
+    await chmod(diagnosticDirectory, 0o700);
+    stale.child.stdin?.destroy();
+    stale.child.kill("SIGKILL");
+    await Promise.allSettled([stale.exit]);
+  }
+  await expect(readFile(pendingPath, "utf8")).resolves.toBe("");
+  await safeBeginBatchAgentDiagnosticSession({
+    applicationSupportDirectory: fixture.path,
+  });
+  await expect(lstat(pendingPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("blocks retry when any reserved migration evidence remains", async () => {
@@ -458,6 +580,93 @@ async function createPackageFixture(): Promise<{
   );
   openDirectories.push(directory);
   return { path, directory };
+}
+
+async function createBatchDiagnosticFixture(): Promise<{
+  path: string;
+  directory: FileHandle;
+}> {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-fs-")),
+  );
+  temporaryRoots.push(root);
+  const path = join(root, "Application Support");
+  await mkdir(path, { mode: 0o700 });
+  const directory = await open(
+    path,
+    fileSystemConstants.O_RDONLY |
+      fileSystemConstants.O_DIRECTORY |
+      fileSystemConstants.O_NOFOLLOW,
+  );
+  openDirectories.push(directory);
+  return { path, directory };
+}
+
+interface SpawnedBatchDiagnosticHelper {
+  child: ReturnType<typeof spawn>;
+  exit: Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    stderr: string;
+  }>;
+}
+
+function spawnBatchDiagnosticReplace(
+  applicationSupportDescriptor: number,
+  contents: Uint8Array,
+  sessionGeneration: string,
+  sequence: string,
+): SpawnedBatchDiagnosticHelper {
+  const child = spawn(
+    resolve(".native-build/static-comic-safe-delivery-fs"),
+    [
+      "batch-diagnostic-replace",
+      String(contents.byteLength),
+      sha256(contents),
+      sessionGeneration,
+      sequence,
+    ],
+    {
+      stdio: ["pipe", "pipe", "pipe", applicationSupportDescriptor],
+    },
+  );
+  child.stdout?.resume();
+  let stderr = "";
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    if (stderr.length < 4_096) stderr += chunk;
+  });
+  const exit = new Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    stderr: string;
+  }>((resolveExit, rejectExit) => {
+    child.once("error", rejectExit);
+    child.once("close", (code, signal) => {
+      resolveExit({ code, signal, stderr });
+    });
+  });
+  return { child, exit };
+}
+
+async function waitForPath(path: string): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    try {
+      await lstat(path);
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        error.code !== "ENOENT"
+      ) {
+        throw error;
+      }
+    }
+    await delay(5);
+  }
+  throw new Error(`Timed out waiting for native helper path: ${path}`);
 }
 
 async function prepareMigration(fixture: {

@@ -187,6 +187,35 @@ test("a diagnostic sink failure never replaces the Codex business error", async 
   );
 });
 
+test("shutdown awaits a bounded diagnostic flush and absorbs its failure", async () => {
+  let releaseFlush: (() => void) | undefined;
+  let flushStarted = false;
+  const context = await processContext("success", 2_000, "codex", {
+    diagnosticFlush: () =>
+      new Promise<void>((resolve) => {
+        flushStarted = true;
+        releaseFlush = resolve;
+      }),
+  });
+  let shutdownSettled = false;
+  const shutdown = context.runner.shutdown().then(() => {
+    shutdownSettled = true;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(flushStarted).toBe(true);
+  expect(shutdownSettled).toBe(false);
+  releaseFlush?.();
+  await expect(shutdown).resolves.toBeUndefined();
+
+  const failing = await processContext("success", 2_000, "codex", {
+    diagnosticFlush: async () => {
+      throw new Error("local diagnostic flush unavailable");
+    },
+  });
+  await expect(failing.runner.shutdown()).resolves.toBeUndefined();
+});
+
 async function processContext(
   scenario: string,
   timeoutMs: number,

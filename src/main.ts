@@ -41,7 +41,10 @@ async function createProductionServices(
       installationStore: context.installationStore,
       synchronizeCliInstallations: context.synchronizeCliInstallations,
     }),
-    { diagnosticSink: batchAgentDiagnosticStore.createSink() },
+    {
+      diagnosticFlush: () => batchAgentDiagnosticStore.flush(),
+      diagnosticSink: batchAgentDiagnosticStore.createSink(),
+    },
   );
   const fileDecoder = new WorkerMiniMaxNarrationFileDecoder(
     join(__dirname, "minimax-narration-decoder-worker.js"),

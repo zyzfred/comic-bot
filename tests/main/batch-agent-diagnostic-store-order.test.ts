@@ -42,31 +42,9 @@ test("concurrent records leave the last public call as the persisted latest docu
     mkdir(resourcesPath, { mode: 0o700 }),
     mkdir(applicationSupportDirectory, { mode: 0o700 }),
   ]);
-  await execFileAsync("xcrun", [
-    "--sdk",
-    "macosx",
-    "clang",
-    "-std=c11",
-    "-O2",
-    "-Wall",
-    "-Wextra",
-    "-Werror",
-    helperSourcePath,
-    "-o",
-    helperPath,
-  ]);
-  await chmod(helperPath, 0o755);
+  await compileHelper(helperPath);
 
-  const mutableProcess = process as NodeJS.Process & { resourcesPath?: string };
-  const previousDescriptor = Object.getOwnPropertyDescriptor(
-    mutableProcess,
-    "resourcesPath",
-  );
-  Object.defineProperty(mutableProcess, "resourcesPath", {
-    configurable: true,
-    value: resourcesPath,
-  });
-  try {
+  await withHelperResourcesPath(resourcesPath, async () => {
     const store = new BatchAgentDiagnosticStore(applicationSupportDirectory, {
       now: () => new Date("2026-07-31T06:00:00.000Z"),
     });
@@ -97,6 +75,70 @@ test("concurrent records leave the last public call as the persisted latest docu
       ),
     ) as { runId: string };
     expect(latest.runId).toBe("agent_run_second");
+  });
+});
+
+test("flush rejects after its bounded timeout while startup recovery continues", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-timeout-")),
+  );
+  temporaryRoots.push(rootPath);
+  const resourcesPath = join(rootPath, "Resources");
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  const helperPath = join(resourcesPath, "static-comic-safe-delivery-fs");
+  await Promise.all([
+    mkdir(resourcesPath, { mode: 0o700 }),
+    mkdir(applicationSupportDirectory, { mode: 0o700 }),
+  ]);
+  await compileHelper(helperPath, [
+    "-DRECOVERY_DELAY_NANOSECONDS=200000000L",
+  ]);
+
+  await withHelperResourcesPath(resourcesPath, async () => {
+    const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+    await expect(store.flush(10)).rejects.toThrow(
+      "Batch Agent diagnostic flush timed out.",
+    );
+    await expect(store.flush(1_000)).resolves.toBeUndefined();
+  });
+});
+
+async function compileHelper(
+  helperPath: string,
+  compilerArguments: readonly string[] = [],
+): Promise<void> {
+  await execFileAsync("xcrun", [
+    "--sdk",
+    "macosx",
+    "clang",
+    "-std=c11",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    ...compilerArguments,
+    helperSourcePath,
+    "-o",
+    helperPath,
+  ]);
+  await chmod(helperPath, 0o755);
+}
+
+async function withHelperResourcesPath<T>(
+  resourcesPath: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const mutableProcess = process as NodeJS.Process & { resourcesPath?: string };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(
+    mutableProcess,
+    "resourcesPath",
+  );
+  Object.defineProperty(mutableProcess, "resourcesPath", {
+    configurable: true,
+    value: resourcesPath,
+  });
+  try {
+    return await operation();
   } finally {
     if (previousDescriptor === undefined) {
       Reflect.deleteProperty(mutableProcess, "resourcesPath");
@@ -108,4 +150,4 @@ test("concurrent records leave the last public call as the persisted latest docu
       );
     }
   }
-});
+}

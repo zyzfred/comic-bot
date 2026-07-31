@@ -226,3 +226,74 @@ test("record never creates diagnostics through a linked runtime directory", asyn
     lstat(join(outsideDirectory, "diagnostics")),
   ).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+test("startup recovery removes a linked pending name without truncating its external inode", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-")),
+  );
+  temporaryRoots.push(rootPath);
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  const diagnosticDirectory = join(
+    applicationSupportDirectory,
+    "runtime/diagnostics",
+  );
+  const pendingPath = join(
+    diagnosticDirectory,
+    ".latest-batch-agent-failure.pending-v1",
+  );
+  const outsidePath = join(rootPath, "interrupted-hard-link.json");
+  await mkdir(diagnosticDirectory, { recursive: true });
+  await writeFile(pendingPath, "PRIVATE_INTERRUPTED_DIAGNOSTIC", "utf8");
+  await link(pendingPath, outsidePath);
+
+  const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+  await store.flush();
+
+  await expect(lstat(pendingPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(outsidePath, "utf8")).toBe(
+    "PRIVATE_INTERRUPTED_DIAGNOSTIC",
+  );
+});
+
+test("an older Store instance cannot overwrite a newer same-millisecond diagnostic", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-")),
+  );
+  temporaryRoots.push(rootPath);
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  await mkdir(applicationSupportDirectory, { mode: 0o700 });
+  const older = new BatchAgentDiagnosticStore(applicationSupportDirectory, {
+    now: () => new Date("2026-07-31T06:00:00.000Z"),
+  });
+  await older.flush();
+  const newer = new BatchAgentDiagnosticStore(applicationSupportDirectory, {
+    now: () => new Date("2026-07-31T06:00:00.000Z"),
+  });
+  await newer.flush();
+
+  await newer.record({
+    schemaVersion: 1,
+    runId: "agent_run_newer",
+    exitCode: 24,
+    signal: "none",
+    protocolStage: "turn_failed",
+  });
+  await older.record({
+    schemaVersion: 1,
+    runId: "agent_run_older",
+    exitCode: 23,
+    signal: "none",
+    protocolStage: "turn_failed",
+  });
+
+  const latest = JSON.parse(
+    await readFile(
+      join(
+        applicationSupportDirectory,
+        "runtime/diagnostics/latest-batch-agent-failure.v1.json",
+      ),
+      "utf8",
+    ),
+  ) as { runId: string };
+  expect(latest.runId).toBe("agent_run_newer");
+});

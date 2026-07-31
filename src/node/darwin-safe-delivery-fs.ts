@@ -44,22 +44,75 @@ export interface SafeProjectMigrationFileIdentity {
 export async function safeReplaceBatchAgentDiagnostic(input: {
   applicationSupportDirectory: string;
   contents: Uint8Array;
+  sessionGeneration: string;
+  sequence: string;
 }): Promise<void> {
+  if (
+    !isPositiveUint64(input.sessionGeneration) ||
+    !isPositiveUint64(input.sequence)
+  ) {
+    throw new DarwinSafeDeliveryFileSystemProblem(
+      "safe_delivery_fs.request_invalid",
+    );
+  }
+  await runBatchDiagnosticHelper(input.applicationSupportDirectory, {
+    arguments: [
+      "batch-diagnostic-replace",
+      String(input.contents.byteLength),
+      createHash("sha256").update(input.contents).digest("hex"),
+      input.sessionGeneration,
+      input.sequence,
+    ],
+    input: input.contents,
+  });
+}
+
+export async function safeBeginBatchAgentDiagnosticSession(input: {
+  applicationSupportDirectory: string;
+}): Promise<string> {
+  const output = await runBatchDiagnosticHelper(
+    input.applicationSupportDirectory,
+    {
+      arguments: ["batch-diagnostic-begin-session"],
+    },
+  );
+  const match = /^([1-9][0-9]*)\n$/u.exec(output);
+  if (match?.[1] === undefined || !isPositiveUint64(match[1])) {
+    throw new DarwinSafeDeliveryFileSystemProblem(
+      "safe_delivery_fs.destination_invalid",
+    );
+  }
+  return match[1];
+}
+
+function isPositiveUint64(value: string): boolean {
+  if (!/^[1-9][0-9]{0,19}$/u.test(value)) return false;
+  try {
+    return BigInt(value) <= 18_446_744_073_709_551_615n;
+  } catch {
+    return false;
+  }
+}
+
+async function runBatchDiagnosticHelper(
+  applicationSupportDirectory: string,
+  request: Pick<HelperRunRequest, "arguments" | "input">,
+): Promise<string> {
   let directory: FileHandle | undefined;
   try {
     const [canonicalPath, pathMetadata] = await Promise.all([
-      realpath(input.applicationSupportDirectory),
-      lstat(input.applicationSupportDirectory, { bigint: true }),
+      realpath(applicationSupportDirectory),
+      lstat(applicationSupportDirectory, { bigint: true }),
     ]);
     if (
-      canonicalPath !== input.applicationSupportDirectory ||
+      canonicalPath !== applicationSupportDirectory ||
       pathMetadata.isSymbolicLink() ||
       !pathMetadata.isDirectory()
     ) {
       throw new Error("unsafe Application Support directory");
     }
     directory = await open(
-      input.applicationSupportDirectory,
+      applicationSupportDirectory,
       fileSystemConstants.O_RDONLY |
         fileSystemConstants.O_DIRECTORY |
         fileSystemConstants.O_NOFOLLOW,
@@ -72,15 +125,9 @@ export async function safeReplaceBatchAgentDiagnostic(input: {
     ) {
       throw new Error("Application Support directory changed");
     }
-    await runHelper({
-      arguments: [
-        "batch-diagnostic-replace",
-        `.latest-batch-agent-failure.tmp-${randomUUID()}`,
-        String(input.contents.byteLength),
-        createHash("sha256").update(input.contents).digest("hex"),
-      ],
+    return await runHelper({
+      ...request,
       descriptors: [directory.fd],
-      input: input.contents,
       nonInterruptible: true,
     });
   } catch (error) {

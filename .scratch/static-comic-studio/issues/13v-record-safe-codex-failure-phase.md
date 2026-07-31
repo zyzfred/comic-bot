@@ -90,6 +90,27 @@ stderr.
 - Review correction 6: Runner limit options and resolved limits are now derived
   from the single canonical default-limit shape, removing the repeated
   nine-field declaration clump.
+- Security red 7: there was no startup recovery/flush method, and a second
+  Store with an older `recordedAt` could overwrite a newer persisted
+  diagnostic. The focused test failed with `store.flush is not a function` and
+  `agent_run_older` as the final document.
+- Security review red 8: recovery truncated a pre-positioned external hard
+  link, mutable millisecond mtime could not totally order sessions, and the
+  stale branch reported success even when stage sanitization failed. The
+  timeout and cross-process locking promises also lacked direct regression
+  coverage.
+- Security green 8: the transaction now has one fixed, 2 KiB-bounded pending
+  name instead of unbounded random stages. Startup removes an unowned
+  multiply-linked pending name without truncating its external inode. Each
+  Store reserves a persistent session generation through two fixed crash-safe
+  slots; its records carry an in-session sequence in an atomic file xattr, so
+  wall time is display-only and an older session cannot overwrite a newer one
+  even in the same millisecond. Replacements and session reservation share the
+  native directory lock, and stale cleanup succeeds only after truncation,
+  conditional unlink, and directory fsync all succeed. Direct helper tests
+  prove the cross-process lock and cleanup failure path; an external delayed
+  helper proves the Store flush timeout. Desktop shutdown waits on that
+  one-second bounded flush while still absorbing local diagnostic errors.
 - The old lifecycle fixture's open object Schema was corrected to the 13U
   strict contract; production Schema compilation remains unchanged.
 
@@ -100,9 +121,9 @@ stderr.
   tests/main/project-batch-agent-runtime-resolver.test.ts
   tests/main/batch-agent-diagnostic-store.test.ts
   tests/main/batch-agent-diagnostic-store-order.test.ts
-  tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and 96
+  tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and 100
   tests under the pinned Node 24.18.0 runtime.
-- The native descriptor-relative helper suite passed 1 file and 14 tests.
+- The native descriptor-relative helper suite passed 1 file and 17 tests.
 - The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 612
   files; `git diff --check` passed.
 - No Electron, browser automation, real Codex request, MiniMax request, or
@@ -117,5 +138,7 @@ stderr.
 - The second Spec review passed with 0 implementation findings and three
   intentionally open delivery gates. Its Standards review found the internal
   test mock and the remaining limit-field clump; both were corrected as
-  recorded above. Final Standards/security confirmation is still required
-  before packaging.
+  recorded above. Its security review and the next pre-commit audit then found
+  the crash/restart and proof gaps recorded above; all have corresponding
+  red-green coverage. Final Standards/Spec/security confirmation is still
+  required before packaging.

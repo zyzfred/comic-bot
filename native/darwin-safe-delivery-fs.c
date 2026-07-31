@@ -9,8 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/stdio.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #ifndef O_DIRECTORY
@@ -55,9 +57,26 @@ struct project_migration_commit_record {
   char rollback_name[128];
 };
 
+struct batch_diagnostic_order {
+  uint64_t session_generation;
+  uint64_t sequence;
+};
+
 static const uint64_t maximum_project_migration_bytes =
     64ULL * 1024ULL * 1024ULL;
 static const uint64_t maximum_batch_diagnostic_bytes = 2048ULL;
+static const char batch_diagnostic_pending_name[] =
+    ".latest-batch-agent-failure.pending-v1";
+static const char batch_diagnostic_destination_name[] =
+    "latest-batch-agent-failure.v1.json";
+static const char batch_diagnostic_session_a_name[] =
+    ".batch-diagnostic-session-a.v1";
+static const char batch_diagnostic_session_b_name[] =
+    ".batch-diagnostic-session-b.v1";
+static const char batch_diagnostic_session_pending_name[] =
+    ".batch-diagnostic-session.pending-v1";
+static const char batch_diagnostic_order_attribute[] =
+    "com.staticcomic.batch-diagnostic-order-v1";
 
 static int fail(enum problem_kind problem) {
   const char *label = "destination";
@@ -190,13 +209,6 @@ static bool valid_uuid_v4(const char *value) {
     if (!is_hex_lower(value[index])) return false;
   }
   return true;
-}
-
-static bool valid_batch_diagnostic_stage_name(const char *value) {
-  static const char prefix[] = ".latest-batch-agent-failure.tmp-";
-  return value != NULL &&
-         strncmp(value, prefix, sizeof(prefix) - 1) == 0 &&
-         valid_uuid_v4(value + sizeof(prefix) - 1);
 }
 
 static bool valid_project_backup_name(const char *value) {
@@ -1534,12 +1546,375 @@ static int open_private_child_directory(int parent_fd, dev_t root_device,
   return 0;
 }
 
+static int open_batch_diagnostic_directory(int root_fd, dev_t root_device,
+                                           int *runtime_fd,
+                                           int *diagnostic_fd) {
+  int outcome = open_private_child_directory(
+      root_fd, root_device, "runtime", runtime_fd);
+  if (outcome == 0) {
+    outcome = open_private_child_directory(
+        *runtime_fd, root_device, "diagnostics", diagnostic_fd);
+  }
+  if (outcome == 0 && flock(*diagnostic_fd, LOCK_EX) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  return outcome;
+}
+
+static int sanitize_batch_diagnostic_pending_name(
+    int diagnostic_fd, dev_t root_device, const char *name) {
+  struct stat named;
+  if (fstatat(diagnostic_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0) {
+    return errno == ENOENT ? 0 : PROBLEM_DESTINATION;
+  }
+  if (S_ISLNK(named.st_mode) ||
+      (S_ISREG(named.st_mode) && named.st_dev == root_device &&
+       named.st_nlink != 1)) {
+    return unlinkat(diagnostic_fd, name, 0) == 0 &&
+                   fsync(diagnostic_fd) == 0
+               ? 0
+               : PROBLEM_RECOVERY;
+  }
+  if (!S_ISREG(named.st_mode) || named.st_dev != root_device) {
+    return PROBLEM_CONFLICT;
+  }
+  int descriptor = openat(diagnostic_fd, name,
+                          O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+  struct stat held;
+  int outcome = 0;
+  if (descriptor < 0 || fstat(descriptor, &held) != 0 ||
+      !S_ISREG(held.st_mode) || held.st_nlink != 1 ||
+      held.st_dev != named.st_dev || held.st_ino != named.st_ino ||
+      ftruncate(descriptor, 0) != 0 || fsync(descriptor) != 0) {
+    outcome = PROBLEM_RECOVERY;
+  }
+  struct stat current;
+  if (outcome == 0 &&
+      (fstatat(diagnostic_fd, name, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
+       !S_ISREG(current.st_mode) || current.st_dev != held.st_dev ||
+       current.st_ino != held.st_ino ||
+       unlinkat(diagnostic_fd, name, 0) != 0 || fsync(diagnostic_fd) != 0)) {
+    outcome = PROBLEM_RECOVERY;
+  }
+  if (descriptor >= 0) (void)close(descriptor);
+  return outcome;
+}
+
+static bool write_all_bytes(int descriptor, const char *contents,
+                            size_t length) {
+  size_t offset = 0;
+  while (offset < length) {
+    const ssize_t count = write(descriptor, contents + offset,
+                                length - offset);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return false;
+    offset += (size_t)count;
+  }
+  return true;
+}
+
+static int inspect_batch_diagnostic_session_slot(
+    int diagnostic_fd, dev_t root_device, const char *name, bool *exists,
+    uint64_t *generation) {
+  struct stat named;
+  if (fstatat(diagnostic_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0) {
+    if (errno == ENOENT) {
+      *exists = false;
+      *generation = 0;
+      return 0;
+    }
+    return PROBLEM_DESTINATION;
+  }
+  if (!S_ISREG(named.st_mode) || named.st_nlink != 1 ||
+      named.st_dev != root_device || named.st_size <= 0 ||
+      named.st_size > 20) {
+    return PROBLEM_CONFLICT;
+  }
+  int descriptor = openat(diagnostic_fd, name,
+                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  struct stat held;
+  char contents[21];
+  const ssize_t count =
+      descriptor < 0 ? -1 : read_retry(descriptor, contents, sizeof(contents) - 1);
+  unsigned char extra;
+  const ssize_t extra_count =
+      count < 0 ? -1 : read_retry(descriptor, &extra, 1);
+  struct stat after;
+  struct stat current;
+  int outcome = 0;
+  if (descriptor < 0 || fstat(descriptor, &held) != 0 ||
+      !S_ISREG(held.st_mode) || held.st_nlink != 1 ||
+      held.st_dev != named.st_dev || held.st_ino != named.st_ino ||
+      count != named.st_size || extra_count != 0 || fstat(descriptor, &after) != 0 ||
+      after.st_dev != held.st_dev || after.st_ino != held.st_ino ||
+      after.st_size != held.st_size || after.st_nlink != held.st_nlink ||
+      fstatat(diagnostic_fd, name, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
+      current.st_dev != held.st_dev || current.st_ino != held.st_ino) {
+    outcome = PROBLEM_CONFLICT;
+  } else {
+    contents[count] = '\0';
+    if (!parse_decimal_u64(contents, generation) || *generation == 0) {
+      outcome = PROBLEM_CONFLICT;
+    }
+  }
+  if (descriptor >= 0) (void)close(descriptor);
+  if (outcome == 0) *exists = true;
+  return outcome;
+}
+
+static int sanitize_failed_batch_diagnostic_stage(
+    int diagnostic_fd, int stage_fd, const struct stat *created,
+    const char *published_name) {
+  if (stage_fd < 0) return 0;
+  int outcome = 0;
+  if (ftruncate(stage_fd, 0) != 0 || fsync(stage_fd) != 0) {
+    outcome = PROBLEM_RECOVERY;
+  }
+  if (created->st_ino != 0) {
+    struct stat named;
+    const int named_result = fstatat(
+        diagnostic_fd, published_name, &named, AT_SYMLINK_NOFOLLOW);
+    if (named_result == 0 &&
+        (!S_ISREG(named.st_mode) || named.st_dev != created->st_dev ||
+         named.st_ino != created->st_ino ||
+         unlinkat(diagnostic_fd, published_name, 0) != 0)) {
+      outcome = PROBLEM_RECOVERY;
+    } else if (named_result != 0 && errno != ENOENT) {
+      outcome = PROBLEM_RECOVERY;
+    }
+  }
+  if (fsync(diagnostic_fd) != 0) outcome = PROBLEM_RECOVERY;
+  return outcome;
+}
+
+static int reserve_batch_diagnostic_session(
+    int diagnostic_fd, dev_t root_device, uint64_t *generation) {
+  bool a_exists = false;
+  bool b_exists = false;
+  uint64_t a_generation = 0;
+  uint64_t b_generation = 0;
+  int outcome = inspect_batch_diagnostic_session_slot(
+      diagnostic_fd, root_device, batch_diagnostic_session_a_name,
+      &a_exists, &a_generation);
+  if (outcome == 0) {
+    outcome = inspect_batch_diagnostic_session_slot(
+        diagnostic_fd, root_device, batch_diagnostic_session_b_name,
+        &b_exists, &b_generation);
+  }
+  const uint64_t maximum =
+      a_generation > b_generation ? a_generation : b_generation;
+  if (outcome == 0 && maximum == UINT64_MAX) outcome = PROBLEM_RESOURCE;
+  if (outcome != 0) return outcome;
+  const uint64_t next = maximum + 1;
+  const char *target = !a_exists
+                           ? batch_diagnostic_session_a_name
+                           : !b_exists
+                                 ? batch_diagnostic_session_b_name
+                                 : a_generation <= b_generation
+                                       ? batch_diagnostic_session_a_name
+                                       : batch_diagnostic_session_b_name;
+  outcome = sanitize_batch_diagnostic_pending_name(
+      diagnostic_fd, root_device, batch_diagnostic_session_pending_name);
+  int stage_fd = -1;
+  bool published = false;
+  struct stat created = {0};
+  if (outcome == 0) {
+    stage_fd = openat(diagnostic_fd, batch_diagnostic_session_pending_name,
+                      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                      0600);
+    if (stage_fd < 0 || fstat(stage_fd, &created) != 0 ||
+        !S_ISREG(created.st_mode) || created.st_nlink != 1 ||
+        created.st_dev != root_device) {
+      outcome = PROBLEM_CONFLICT;
+    }
+  }
+  char contents[21];
+  const int length = snprintf(contents, sizeof(contents), "%llu",
+                              (unsigned long long)next);
+  if (outcome == 0 &&
+      (length <= 0 || (size_t)length >= sizeof(contents) ||
+       !write_all_bytes(stage_fd, contents, (size_t)length) ||
+       fchmod(stage_fd, 0600) != 0 || fsync(stage_fd) != 0)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  struct stat completed;
+  if (outcome == 0 &&
+      (fstat(stage_fd, &completed) != 0 || !S_ISREG(completed.st_mode) ||
+       completed.st_nlink != 1 || completed.st_dev != created.st_dev ||
+       completed.st_ino != created.st_ino || completed.st_size != length)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0 &&
+      renameat(diagnostic_fd, batch_diagnostic_session_pending_name,
+               diagnostic_fd, target) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  } else if (outcome == 0) {
+    published = true;
+  }
+  bool verified_exists = false;
+  uint64_t verified_generation = 0;
+  if (outcome == 0 &&
+      (inspect_batch_diagnostic_session_slot(
+           diagnostic_fd, root_device, target, &verified_exists,
+           &verified_generation) != 0 ||
+       !verified_exists || verified_generation != next ||
+       fsync(diagnostic_fd) != 0)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome != 0) {
+    const int cleanup = sanitize_failed_batch_diagnostic_stage(
+        diagnostic_fd, stage_fd, &created,
+        published ? target : batch_diagnostic_session_pending_name);
+    if (cleanup != 0) outcome = cleanup;
+  }
+  if (stage_fd >= 0) (void)close(stage_fd);
+  if (outcome == 0) *generation = next;
+  return outcome;
+}
+
+static int current_batch_diagnostic_session_generation(
+    int diagnostic_fd, dev_t root_device, uint64_t *generation) {
+  bool a_exists = false;
+  bool b_exists = false;
+  uint64_t a_generation = 0;
+  uint64_t b_generation = 0;
+  int outcome = inspect_batch_diagnostic_session_slot(
+      diagnostic_fd, root_device, batch_diagnostic_session_a_name,
+      &a_exists, &a_generation);
+  if (outcome == 0) {
+    outcome = inspect_batch_diagnostic_session_slot(
+        diagnostic_fd, root_device, batch_diagnostic_session_b_name,
+        &b_exists, &b_generation);
+  }
+  if (outcome != 0) return outcome;
+  if (!a_exists && !b_exists) return PROBLEM_CONFLICT;
+  *generation = a_generation > b_generation ? a_generation : b_generation;
+  return 0;
+}
+
+static int compare_batch_diagnostic_order(
+    const struct batch_diagnostic_order *left,
+    const struct batch_diagnostic_order *right) {
+  if (left->session_generation < right->session_generation) return -1;
+  if (left->session_generation > right->session_generation) return 1;
+  if (left->sequence < right->sequence) return -1;
+  if (left->sequence > right->sequence) return 1;
+  return 0;
+}
+
+static bool set_batch_diagnostic_order(
+    int descriptor, const struct batch_diagnostic_order *order) {
+  char value[64];
+  const int length = snprintf(
+      value, sizeof(value), "%llu:%llu",
+      (unsigned long long)order->session_generation,
+      (unsigned long long)order->sequence);
+  return length > 0 && (size_t)length < sizeof(value) &&
+         fsetxattr(descriptor, batch_diagnostic_order_attribute, value,
+                   (size_t)length, 0, 0) == 0;
+}
+
+static bool read_batch_diagnostic_order(
+    int descriptor, struct batch_diagnostic_order *order) {
+  char value[64];
+  const ssize_t length = fgetxattr(
+      descriptor, batch_diagnostic_order_attribute, value,
+      sizeof(value) - 1, 0, 0);
+  if (length <= 0 || (size_t)length >= sizeof(value)) return false;
+  value[length] = '\0';
+  char *separator = strchr(value, ':');
+  if (separator == NULL || separator == value || separator[1] == '\0' ||
+      strchr(separator + 1, ':') != NULL) {
+    return false;
+  }
+  *separator = '\0';
+  return parse_decimal_u64(value, &order->session_generation) &&
+         order->session_generation > 0 &&
+         parse_decimal_u64(separator + 1, &order->sequence) &&
+         order->sequence > 0;
+}
+
+static int inspect_batch_diagnostic_destination(
+    int diagnostic_fd, dev_t root_device, bool *exists,
+    struct batch_diagnostic_order *order, struct stat *metadata) {
+  struct stat named;
+  if (fstatat(diagnostic_fd, batch_diagnostic_destination_name, &named,
+              AT_SYMLINK_NOFOLLOW) != 0) {
+    if (errno == ENOENT) {
+      *exists = false;
+      order->session_generation = 0;
+      order->sequence = 0;
+      return 0;
+    }
+    return PROBLEM_DESTINATION;
+  }
+  if (!S_ISREG(named.st_mode) || named.st_nlink != 1 ||
+      named.st_dev != root_device) {
+    return PROBLEM_CONFLICT;
+  }
+  int descriptor = openat(diagnostic_fd, batch_diagnostic_destination_name,
+                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  struct stat held;
+  struct stat current;
+  int outcome = 0;
+  if (descriptor < 0 || fstat(descriptor, &held) != 0 ||
+      !S_ISREG(held.st_mode) || held.st_nlink != 1 ||
+      held.st_dev != named.st_dev || held.st_ino != named.st_ino ||
+      !read_batch_diagnostic_order(descriptor, order) ||
+      fstatat(diagnostic_fd, batch_diagnostic_destination_name, &current,
+              AT_SYMLINK_NOFOLLOW) != 0 ||
+      current.st_dev != held.st_dev || current.st_ino != held.st_ino ||
+      current.st_size != held.st_size || current.st_nlink != held.st_nlink) {
+    outcome = PROBLEM_CONFLICT;
+  }
+  if (descriptor >= 0) (void)close(descriptor);
+  if (outcome == 0) {
+    *exists = true;
+    if (metadata != NULL) *metadata = held;
+  }
+  return outcome;
+}
+
+static int command_batch_diagnostic_begin_session(int argc, char **argv) {
+  (void)argv;
+  if (argc != 2) return fail(PROBLEM_REQUEST);
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device)) {
+    return fail(PROBLEM_DESTINATION);
+  }
+  int runtime_fd = -1;
+  int diagnostic_fd = -1;
+  uint64_t generation = 0;
+  int outcome = open_batch_diagnostic_directory(
+      3, root_device, &runtime_fd, &diagnostic_fd);
+  if (outcome == 0) {
+    outcome = sanitize_batch_diagnostic_pending_name(
+        diagnostic_fd, root_device, batch_diagnostic_pending_name);
+  }
+  if (outcome == 0) {
+    outcome = reserve_batch_diagnostic_session(
+        diagnostic_fd, root_device, &generation);
+  }
+  if (diagnostic_fd >= 0) (void)close(diagnostic_fd);
+  if (runtime_fd >= 0) (void)close(runtime_fd);
+  if (outcome != 0) return fail((enum problem_kind)outcome);
+  if (printf("%llu\n", (unsigned long long)generation) < 0 ||
+      fflush(stdout) != 0) {
+    return fail(PROBLEM_DESTINATION);
+  }
+  return 0;
+}
+
 static int command_batch_diagnostic_replace(int argc, char **argv) {
   uint64_t expected_bytes;
-  if (argc != 5 || !valid_batch_diagnostic_stage_name(argv[2]) ||
-      !parse_decimal_u64(argv[3], &expected_bytes) ||
+  struct batch_diagnostic_order requested_order;
+  if (argc != 6 || !parse_decimal_u64(argv[2], &expected_bytes) ||
       expected_bytes > maximum_batch_diagnostic_bytes ||
-      !valid_sha256(argv[4])) {
+      !valid_sha256(argv[3]) ||
+      !parse_decimal_u64(argv[4], &requested_order.session_generation) ||
+      requested_order.session_generation == 0 ||
+      !parse_decimal_u64(argv[5], &requested_order.sequence) ||
+      requested_order.sequence == 0) {
     return fail(PROBLEM_REQUEST);
   }
   dev_t root_device;
@@ -1550,70 +1925,97 @@ static int command_batch_diagnostic_replace(int argc, char **argv) {
   int runtime_fd = -1;
   int diagnostic_fd = -1;
   int stage_fd = -1;
-  int outcome = open_private_child_directory(
-      3, root_device, "runtime", &runtime_fd);
+  bool published = false;
+  struct stat created = {0};
+  int outcome = open_batch_diagnostic_directory(
+      3, root_device, &runtime_fd, &diagnostic_fd);
   if (outcome == 0) {
-    outcome = open_private_child_directory(
-        runtime_fd, root_device, "diagnostics", &diagnostic_fd);
+    outcome = sanitize_batch_diagnostic_pending_name(
+        diagnostic_fd, root_device, batch_diagnostic_pending_name);
   }
-
-  static const char destination_name[] =
-      "latest-batch-agent-failure.v1.json";
-  struct stat existing;
+  uint64_t current_generation = 0;
   if (outcome == 0) {
-    const int existing_result = fstatat(
-        diagnostic_fd, destination_name, &existing, AT_SYMLINK_NOFOLLOW);
-    if (existing_result == 0 &&
-        (!S_ISREG(existing.st_mode) || existing.st_nlink != 1 ||
-         existing.st_dev != root_device)) {
+    outcome = current_batch_diagnostic_session_generation(
+        diagnostic_fd, root_device, &current_generation);
+  }
+  if (outcome == 0 &&
+      requested_order.session_generation > current_generation) {
+    outcome = PROBLEM_CONFLICT;
+  }
+  bool existing = false;
+  struct batch_diagnostic_order existing_order = {0};
+  struct stat existing_metadata;
+  if (outcome == 0) {
+    outcome = inspect_batch_diagnostic_destination(
+        diagnostic_fd, root_device, &existing, &existing_order,
+        &existing_metadata);
+  }
+  if (outcome == 0) {
+    stage_fd = openat(diagnostic_fd, batch_diagnostic_pending_name,
+                      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                      0600);
+    if (stage_fd < 0 || fstat(stage_fd, &created) != 0 ||
+        !S_ISREG(created.st_mode) || created.st_nlink != 1 ||
+        created.st_dev != root_device) {
       outcome = PROBLEM_CONFLICT;
-    } else if (existing_result != 0 && errno != ENOENT) {
-      outcome = PROBLEM_DESTINATION;
     }
   }
-
   if (outcome == 0) {
-    stage_fd = openat(diagnostic_fd, argv[2],
-                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                      0600);
-    if (stage_fd < 0) outcome = PROBLEM_CONFLICT;
-  }
-  struct stat created;
-  if (outcome == 0 &&
-      (fstat(stage_fd, &created) != 0 || !S_ISREG(created.st_mode) ||
-       created.st_nlink != 1 || created.st_dev != root_device)) {
-    outcome = PROBLEM_DESTINATION;
-  }
-  if (outcome == 0) {
-    outcome = copy_stream(STDIN_FILENO, stage_fd, expected_bytes, argv[4]);
+    outcome = copy_stream(STDIN_FILENO, stage_fd, expected_bytes, argv[3]);
   }
   struct stat completed;
   if (outcome == 0 &&
-      (fchmod(stage_fd, 0600) != 0 || fsync(stage_fd) != 0 ||
-       fstat(stage_fd, &completed) != 0 || !S_ISREG(completed.st_mode) ||
-       completed.st_nlink != 1 || completed.st_dev != created.st_dev ||
+      (fchmod(stage_fd, 0600) != 0 ||
+       !set_batch_diagnostic_order(stage_fd, &requested_order) ||
+       fsync(stage_fd) != 0 || fstat(stage_fd, &completed) != 0 ||
+       !S_ISREG(completed.st_mode) || completed.st_nlink != 1 ||
+       completed.st_dev != created.st_dev ||
        completed.st_ino != created.st_ino || completed.st_size < 0 ||
        (uint64_t)completed.st_size != expected_bytes)) {
     outcome = PROBLEM_DESTINATION;
   }
-  if (outcome == 0 &&
-      renameat(diagnostic_fd, argv[2], diagnostic_fd, destination_name) != 0) {
-    outcome = PROBLEM_DESTINATION;
+  if (outcome == 0) {
+    outcome = inspect_batch_diagnostic_destination(
+        diagnostic_fd, root_device, &existing, &existing_order,
+        &existing_metadata);
   }
-  struct stat published;
+  if (outcome == 0 && existing &&
+      compare_batch_diagnostic_order(&existing_order, &requested_order) >= 0) {
+    const int cleanup = sanitize_failed_batch_diagnostic_stage(
+        diagnostic_fd, stage_fd, &created, batch_diagnostic_pending_name);
+    (void)close(stage_fd);
+    (void)close(diagnostic_fd);
+    (void)close(runtime_fd);
+    return cleanup == 0 ? 0 : fail((enum problem_kind)cleanup);
+  }
   if (outcome == 0 &&
-      (fstatat(diagnostic_fd, destination_name, &published,
-               AT_SYMLINK_NOFOLLOW) != 0 ||
-       !S_ISREG(published.st_mode) || published.st_nlink != 1 ||
-       published.st_dev != completed.st_dev ||
-       published.st_ino != completed.st_ino ||
-       published.st_size != completed.st_size || fsync(diagnostic_fd) != 0)) {
+      renameat(diagnostic_fd, batch_diagnostic_pending_name, diagnostic_fd,
+               batch_diagnostic_destination_name) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  } else if (outcome == 0) {
+    published = true;
+  }
+  bool final_exists = false;
+  struct batch_diagnostic_order final_order = {0};
+  struct stat final_metadata;
+  if (outcome == 0 &&
+      (inspect_batch_diagnostic_destination(
+           diagnostic_fd, root_device, &final_exists, &final_order,
+           &final_metadata) != 0 ||
+       !final_exists || final_metadata.st_dev != completed.st_dev ||
+       final_metadata.st_ino != completed.st_ino ||
+       final_metadata.st_size != completed.st_size ||
+       compare_batch_diagnostic_order(&final_order, &requested_order) != 0 ||
+       fsync(diagnostic_fd) != 0)) {
     outcome = PROBLEM_DESTINATION;
   }
 
   if (outcome != 0 && diagnostic_fd >= 0) {
-    (void)unlinkat(diagnostic_fd, argv[2], 0);
-    (void)fsync(diagnostic_fd);
+    const int cleanup = sanitize_failed_batch_diagnostic_stage(
+        diagnostic_fd, stage_fd, &created,
+        published ? batch_diagnostic_destination_name
+                  : batch_diagnostic_pending_name);
+    if (cleanup != 0) outcome = cleanup;
   }
   if (stage_fd >= 0) (void)close(stage_fd);
   if (diagnostic_fd >= 0) (void)close(diagnostic_fd);
@@ -1960,6 +2362,9 @@ int main(int argc, char **argv) {
   }
   if (strcmp(argv[1], "batch-diagnostic-replace") == 0) {
     return command_batch_diagnostic_replace(argc, argv);
+  }
+  if (strcmp(argv[1], "batch-diagnostic-begin-session") == 0) {
+    return command_batch_diagnostic_begin_session(argc, argv);
   }
   if (strcmp(argv[1], "create-stage") == 0) {
     return command_create_stage(argc, argv);

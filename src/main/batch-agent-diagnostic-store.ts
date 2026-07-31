@@ -1,7 +1,10 @@
 import { isAbsolute } from "node:path";
 
 import type { LocalBatchAgentFailureDiagnostic } from "../agents/local-batch-agent-runner";
-import { safeReplaceBatchAgentDiagnostic } from "../node/darwin-safe-delivery-fs";
+import {
+  safeBeginBatchAgentDiagnosticSession,
+  safeReplaceBatchAgentDiagnostic,
+} from "../node/darwin-safe-delivery-fs";
 
 const maximumDiagnosticBytes = 2_048;
 
@@ -12,7 +15,9 @@ export interface BatchAgentDiagnosticStoreOptions {
 export class BatchAgentDiagnosticStore {
   readonly #applicationSupportDirectory: string;
   readonly #now: () => Date;
-  #pendingWrite: Promise<void> = Promise.resolve();
+  readonly #sessionGeneration: Promise<string>;
+  #nextSequence = 0;
+  #pendingWrite: Promise<void>;
 
   constructor(
     applicationSupportDirectory: string,
@@ -23,6 +28,12 @@ export class BatchAgentDiagnosticStore {
     }
     this.#applicationSupportDirectory = applicationSupportDirectory;
     this.#now = options.now ?? (() => new Date());
+    this.#sessionGeneration = safeBeginBatchAgentDiagnosticSession({
+      applicationSupportDirectory,
+    });
+    this.#pendingWrite = this.#sessionGeneration
+      .then(() => undefined)
+      .catch(() => undefined);
   }
 
   createSink(): (diagnostic: LocalBatchAgentFailureDiagnostic) => void {
@@ -32,10 +43,18 @@ export class BatchAgentDiagnosticStore {
   }
 
   record(diagnostic: LocalBatchAgentFailureDiagnostic): Promise<void> {
+    const recordedAt = this.#now();
+    this.#nextSequence += 1;
+    if (!Number.isSafeInteger(this.#nextSequence)) {
+      return Promise.reject(
+        new RangeError("Batch Agent diagnostic sequence is exhausted."),
+      );
+    }
+    const sequence = String(this.#nextSequence);
     const document = {
       schemaVersion: 1 as const,
       runId: diagnostic.runId,
-      recordedAt: this.#now().toISOString(),
+      recordedAt: recordedAt.toISOString(),
       exitCode: diagnostic.exitCode,
       signal: diagnostic.signal,
       protocolStage: diagnostic.protocolStage,
@@ -47,13 +66,36 @@ export class BatchAgentDiagnosticStore {
       );
     }
     const contents = Buffer.from(serialized, "utf8");
-    const write = this.#pendingWrite.then(() =>
-      safeReplaceBatchAgentDiagnostic({
+    const write = this.#pendingWrite.then(async () => {
+      const sessionGeneration = await this.#sessionGeneration;
+      await safeReplaceBatchAgentDiagnostic({
         applicationSupportDirectory: this.#applicationSupportDirectory,
         contents,
-      }),
-    );
+        sessionGeneration,
+        sequence,
+      });
+    });
     this.#pendingWrite = write.catch(() => undefined);
     return write;
+  }
+
+  async flush(timeoutMs = 1_000): Promise<void> {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+      throw new TypeError("Diagnostic flush timeout must be positive.");
+    }
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.#pendingWrite,
+        new Promise<void>((_resolve, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error("Batch Agent diagnostic flush timed out.")),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+    }
   }
 }

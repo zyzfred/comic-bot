@@ -86,6 +86,7 @@ type ResolvedRunnerLimits = {
 };
 
 export type LocalBatchAgentRunnerOptions = Partial<ResolvedRunnerLimits> & {
+  diagnosticFlush?: () => Promise<void>;
   diagnosticSink?: (diagnostic: LocalBatchAgentFailureDiagnostic) => void;
 };
 
@@ -166,6 +167,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
   readonly #diagnosticSink:
     | ((diagnostic: LocalBatchAgentFailureDiagnostic) => void)
     | undefined;
+  readonly #diagnosticFlush: (() => Promise<void>) | undefined;
 
   constructor(
     private readonly runtimeResolver: LocalBatchAgentRuntimeResolver,
@@ -173,6 +175,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
   ) {
     this.#limits = resolveLimits(options);
     this.#diagnosticSink = options.diagnosticSink;
+    this.#diagnosticFlush = options.diagnosticFlush;
   }
 
   async resolve(
@@ -342,6 +345,11 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       activeRun.interrupt?.();
     }
     await Promise.all(activeRuns.map(({ settled }) => settled));
+    try {
+      await this.#diagnosticFlush?.();
+    } catch {
+      // Bounded diagnostic flushing is best-effort during desktop shutdown.
+    }
   }
 
   #reportFailureDiagnostic(
@@ -1287,7 +1295,8 @@ function processGroupExists(processGroupId: number): boolean {
 function resolveLimits(
   options: LocalBatchAgentRunnerOptions,
 ): ResolvedRunnerLimits {
-  const { diagnosticSink, ...limitOverrides } = options;
+  const { diagnosticFlush, diagnosticSink, ...limitOverrides } = options;
+  void diagnosticFlush;
   void diagnosticSink;
   const limits = { ...defaultLimits, ...limitOverrides };
   if (

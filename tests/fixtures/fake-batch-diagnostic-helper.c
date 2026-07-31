@@ -19,6 +19,10 @@
 #define O_CLOEXEC 0
 #endif
 
+#ifndef RECOVERY_DELAY_NANOSECONDS
+#define RECOVERY_DELAY_NANOSECONDS 0L
+#endif
+
 static int open_private_directory(int parent, const char *name) {
   if (mkdirat(parent, name, 0700) != 0 && errno != EEXIST) return -1;
   return openat(parent, name,
@@ -38,7 +42,19 @@ static bool write_all(int descriptor, const char *contents, size_t length) {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 5 || strcmp(argv[1], "batch-diagnostic-replace") != 0) {
+  if (argc == 2 &&
+      strcmp(argv[1], "batch-diagnostic-begin-session") == 0) {
+    const struct timespec delay = {
+        .tv_sec = 0,
+        .tv_nsec = RECOVERY_DELAY_NANOSECONDS,
+    };
+    struct timespec remaining = delay;
+    while ((remaining.tv_sec > 0 || remaining.tv_nsec > 0) &&
+           nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+    }
+    return write_all(STDOUT_FILENO, "1\n", 2) ? 0 : 2;
+  }
+  if (argc != 6 || strcmp(argv[1], "batch-diagnostic-replace") != 0) {
     return 2;
   }
   char contents[4096];
