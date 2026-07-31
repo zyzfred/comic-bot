@@ -34,7 +34,7 @@ historical Project artifacts.
 - [x] Related Agent Runner, Profile, Schema, and type checks pass without
       Electron, browser automation, or a real provider call.
 - [x] A rebuilt DMG and ZIP contain both 13T and 13U and pass integrity checks.
-- [x] After fresh user approval, one real Script Analysis attempt succeeds or
+- [ ] After fresh user approval, one real Script Analysis attempt succeeds or
       records the next redacted actionable boundary without automatic retry.
 - [ ] The desktop-safe full suite completes before this ticket is marked
       `complete`.
@@ -90,16 +90,28 @@ historical Project artifacts.
   tests/contracts/schema.test.ts tests/engine/source-script-analysis.test.ts
   tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and
   149 tests under the pinned Node 24.18.0 runtime.
-- The PATH-pinned `pnpm typecheck` passed; `git diff --check` passed; the secret
-  scan passed across 607 files.
-- Release source `8f8b9a0` was built in an isolated copy without launching the
-  app. The DMG and ZIP integrity checks pass and both contain the same
-  16,872,080-byte ASAR, SHA-256
-  `93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`.
+- The original 13U PATH-pinned `pnpm typecheck` passed; `git diff --check`
+  passed; its then-current repository secret scan passed across 607 files.
+- Release source `8700ba7` was built in an isolated copy without launching the
+  app. The 123,054,012-byte DMG has SHA-256
+  `5f14a0d709bf75c4103bce4ac92f6f16d8fb71c7973198e8e4a1c5abc4060f9a`;
+  the 123,853,279-byte ZIP has SHA-256
+  `ffc5a701e4311d17905322f81afef5a9b1cd691a1bf4a38b401c5bb444631f34`.
+  Their integrity checks pass and both contain the same 16,877,905-byte ASAR,
+  SHA-256
+  `7d562589a3ea756d2a87944e8819b122d75a59bcc820d76b8c7851b96a640358`,
+  and the same 54,960-byte arm64 native helper, SHA-256
+  `a9df84beb4681de6746cfe2e7efb542c6515a1e747782fbd620f0bfabfbda695`.
   Static ASAR inspection finds `staticcomic-batch/v3`, the 13T trusted PATH,
-  and every 13U strict root/object/keyword/budget guard; fixture/E2E, Windows
-  runtime, and non-Darwin-arm64 payload counts are zero. The combined
-  application/ASAR secret scan passed across 1,067 files.
+  every 13U strict root/object/keyword/budget guard, and the 13V safe diagnostic
+  boundary; fixture/E2E, Windows runtime, and non-Darwin-arm64 payload counts
+  are zero. The direct
+  `node scripts/secret-scan.mjs <built-app> <asar-extract>` invocation passed the
+  combined application/ASAR secret scan across 1,072 files; the repository scan
+  passed across 612 files. The 13V focused and native suites passed 7 files/103
+  tests and 1 file/17 tests. Current type
+  checking and diff checks pass; final 13V Spec, Standards, and Security
+  confirmation reviews each report zero findings.
 - On 2026-07-31, the user separately authorized exactly one real Script
   Analysis from the `release/8f8b9a0` DMG. Codex 0.146.0 ran from
   `2026-07-31T05:43:23.814Z` to `2026-07-31T05:43:53.491Z` with
@@ -111,7 +123,9 @@ historical Project artifacts.
 - The authorized run was not retried. Narration remained `pending` with 0
   attempts, and no MiniMax, JiMeng, or browser-automation operation was called.
   The implementation and packaging work itself started no Electron, Chrome,
-  Playwright, provider, MiniMax, or JiMeng operation.
+  Playwright, provider, MiniMax, or JiMeng operation. The current `8700ba7`
+  candidate was not launched and made no provider call; the sole real attempt
+  remains attributed only to the prior `8f8b9a0` package.
 
 ## Review
 

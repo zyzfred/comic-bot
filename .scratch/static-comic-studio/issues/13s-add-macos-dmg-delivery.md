@@ -65,27 +65,36 @@ macOS disk-image flow for copying the application into `/Applications`.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
 - The PATH-pinned full `pnpm make:mac` completed from an isolated copy of source
-  `8f8b9a0` without opening Electron or Chrome or touching the user's running
+  `8700ba7` without opening Electron or Chrome or touching the user's running
   older application. It produced only the expected DMG and ZIP.
-- `release/8f8b9a0/静态漫工作台-0.1.0-arm64.dmg` is 123,044,748 bytes with SHA-256
-  `8b2ebac3998c5f27fe2f89a1dd0800b31f29c57a50e51a6bd8eaf44e40830595`;
+- `release/8700ba7/静态漫工作台-0.1.0-arm64.dmg` is 123,054,012 bytes with SHA-256
+  `5f14a0d709bf75c4103bce4ac92f6f16d8fb71c7973198e8e4a1c5abc4060f9a`;
   `hdiutil verify` reported VALID. A read-only mount contained the arm64
   Release app and an `Applications -> /Applications` link.
-- `release/8f8b9a0/静态漫工作台-darwin-arm64-0.1.0.zip` is
-  123,848,823 bytes with SHA-256
-  `67593df636e7e850fd1d9284b459fdaac0f57e90136025196fc24da6fda53316`;
+- `release/8700ba7/静态漫工作台-darwin-arm64-0.1.0.zip` is
+  123,853,279 bytes with SHA-256
+  `ffc5a701e4311d17905322f81afef5a9b1cd691a1bf4a38b401c5bb444631f34`;
   `unzip -tq` reported no errors.
-- Both artifacts contain the same 16,872,080-byte `app.asar`, SHA-256
-  `93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`.
+- Both artifacts contain the same 16,877,905-byte `app.asar`, SHA-256
+  `7d562589a3ea756d2a87944e8819b122d75a59bcc820d76b8c7851b96a640358`,
+  and the same 54,960-byte arm64 native helper, SHA-256
+  `a9df84beb4681de6746cfe2e7efb542c6515a1e747782fbd620f0bfabfbda695`.
   Static ASAR inspection found no E2E fixture entry or fixture Bundle ID and
   found the 13R sidebar affordances, 13T trusted Codex PATH, and 13U
-  `staticcomic-batch/v3` strict Schema compiler.
+  `staticcomic-batch/v3` strict Schema compiler plus the 13V safe diagnostic
+  boundary.
 - Strict bundle signature verification and Gatekeeper assessment fail as
-  expected for this unsigned local build. DMG packaging is not Developer ID
-  signing or Apple notarization.
+  expected because this local build has no Developer ID signature or Apple
+  notarization. DMG packaging supplies neither.
 - The 13T no-window suite passed 3 files/53 tests; the 13U no-window suite passed
-  7 files/149 tests. Type checking passed, the repository secret scan passed
-  across 607 files, the combined application/ASAR scan passed across 1,067
-  files, and `git diff --check` passed.
+  7 files/149 tests; the 13V focused suite passed 7 files/103 tests and its
+  native helper suite passed 1 file/17 tests. Type checking passed, the
+  repository secret scan passed across 612 files; the direct
+  `node scripts/secret-scan.mjs <built-app> <asar-extract>` invocation passed the
+  combined application/ASAR scan across 1,072 files; and `git diff --check`
+  passed. Final 13V Spec, Standards, and Security confirmation reviews each
+  report zero findings.
 - No Electron, Chrome, Playwright, browser automation, or provider workflow was
-  started by packaging or verification.
+  started by packaging or verification. The current `8700ba7` candidate was not
+  launched; the sole authorized real Codex attempt remains the historical run
+  from `8f8b9a0` and was not retried.

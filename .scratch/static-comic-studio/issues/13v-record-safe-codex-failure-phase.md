@@ -35,7 +35,7 @@ stderr.
       production result.
 - [x] Focused Runner/Main tests, type checking, secret scanning, and diff checks
       pass without Electron, a browser, or a provider call.
-- [ ] A rebuilt DMG and ZIP contain the diagnostic boundary and pass integrity
+- [x] A rebuilt DMG and ZIP contain the diagnostic boundary and pass integrity
       checks.
 - [ ] After fresh user approval, exactly one real Script Analysis succeeds or
       yields the new safe diagnostic without retry.
@@ -144,8 +144,27 @@ stderr.
 - The native descriptor-relative helper suite passed 1 file and 17 tests.
 - The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 612
   files; `git diff --check` passed.
+- Release source `8700ba7` was built in an isolated copy without launching the
+  app. `release/8700ba7/静态漫工作台-0.1.0-arm64.dmg` is 123,054,012
+  bytes with SHA-256
+  `5f14a0d709bf75c4103bce4ac92f6f16d8fb71c7973198e8e4a1c5abc4060f9a`;
+  `release/8700ba7/静态漫工作台-darwin-arm64-0.1.0.zip` is 123,853,279
+  bytes with SHA-256
+  `ffc5a701e4311d17905322f81afef5a9b1cd691a1bf4a38b401c5bb444631f34`.
+  DMG verification/read-only mount and ZIP integrity pass. Both artifacts
+  contain the same 16,877,905-byte `app.asar`, SHA-256
+  `7d562589a3ea756d2a87944e8819b122d75a59bcc820d76b8c7851b96a640358`,
+  and the same 54,960-byte arm64 native helper, SHA-256
+  `a9df84beb4681de6746cfe2e7efb542c6515a1e747782fbd620f0bfabfbda695`.
+  Static inspection finds the 13V diagnostic boundary in the compiled main
+  process and native helper. The direct
+  `node scripts/secret-scan.mjs <built-app> <asar-extract>` invocation passed the
+  combined application/ASAR secret scan across 1,072 files.
 - No Electron, browser automation, real Codex request, MiniMax request, or
-  JiMeng operation was started by this implementation or verification.
+  JiMeng operation was started by this implementation, packaging, or
+  verification. The current `8700ba7` candidate was not launched and made no
+  provider call. The sole authorized real Codex attempt remains the historical
+  run from `8f8b9a0`; it was not retried.
 
 ## Review
 
@@ -160,5 +179,5 @@ stderr.
   the crash/restart and proof gaps recorded above; all have corresponding
   red-green coverage. The fixed-commit final review then passed Spec with zero
   findings but found the two security and two Standards issues corrected in
-  red-green cycles 9–10. One confirmation pass over those corrections is still
-  required before packaging.
+  red-green cycles 9–10. The final confirmation pass over Release source
+  `8700ba7` reports zero remaining Spec, Standards, and Security findings.
