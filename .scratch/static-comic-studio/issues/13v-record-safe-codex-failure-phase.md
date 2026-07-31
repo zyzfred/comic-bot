@@ -82,6 +82,14 @@ stderr.
   helper. Linked ancestors create nothing outside; linked and multiply linked
   targets are rejected; file and directory modes are enforced through held
   descriptors.
+- Review correction 5: the ordering regression no longer mocks an internal
+  module or asserts helper call order. It compiles a bounded external helper
+  fixture, invokes the public Store twice concurrently, and verifies that the
+  persisted latest document belongs to the second call even though the first
+  external write is deliberately slower.
+- Review correction 6: Runner limit options and resolved limits are now derived
+  from the single canonical default-limit shape, removing the repeated
+  nine-field declaration clump.
 - The old lifecycle fixture's open object Schema was corrected to the 13U
   strict contract; production Schema compilation remains unchanged.
 
@@ -95,7 +103,7 @@ stderr.
   tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and 96
   tests under the pinned Node 24.18.0 runtime.
 - The native descriptor-relative helper suite passed 1 file and 14 tests.
-- The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 611
+- The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 612
   files; `git diff --check` passed.
 - No Electron, browser automation, real Codex request, MiniMax request, or
   JiMeng operation was started by this implementation or verification.
@@ -106,6 +114,8 @@ stderr.
   judgement-call smell, three implementation gaps, and the three intentionally
   open delivery gates. The privacy/file-system review independently confirmed
   the directory race and unordered latest-write gap.
-- All implementation findings were addressed through the red-green cycles
-  above. A second fixed-point Standards/Spec/security review is required before
-  packaging.
+- The second Spec review passed with 0 implementation findings and three
+  intentionally open delivery gates. Its Standards review found the internal
+  test mock and the remaining limit-field clump; both were corrected as
+  recorded above. Final Standards/security confirmation is still required
+  before packaging.

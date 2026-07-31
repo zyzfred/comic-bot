@@ -81,18 +81,13 @@ export interface LocalBatchAgentRuntimeResolver {
   resolve(request: BatchAgentResolveRequest): Promise<LocalBatchAgentRuntime>;
 }
 
-export interface LocalBatchAgentRunnerOptions {
-  maximumStdoutBytes?: number;
-  maximumJsonlLineBytes?: number;
-  maximumJsonlRecords?: number;
-  maximumStderrBytes?: number;
-  maximumResultBytes?: number;
-  maximumSchemaBytes?: number;
-  maximumTaskBytes?: number;
-  processGroupSettleTimeoutMs?: number;
-  killGracePeriodMs?: number;
+type ResolvedRunnerLimits = {
+  -readonly [Name in keyof typeof defaultLimits]: number;
+};
+
+export type LocalBatchAgentRunnerOptions = Partial<ResolvedRunnerLimits> & {
   diagnosticSink?: (diagnostic: LocalBatchAgentFailureDiagnostic) => void;
-}
+};
 
 export type LocalBatchAgentProtocolStage =
   BatchProviderFailureDiagnosticStage;
@@ -141,18 +136,6 @@ interface ActiveRun {
   interrupt?: () => void;
   settled: Promise<void>;
   markSettled: () => void;
-}
-
-interface ResolvedRunnerLimits {
-  maximumStdoutBytes: number;
-  maximumJsonlLineBytes: number;
-  maximumJsonlRecords: number;
-  maximumStderrBytes: number;
-  maximumResultBytes: number;
-  maximumSchemaBytes: number;
-  maximumTaskBytes: number;
-  processGroupSettleTimeoutMs: number;
-  killGracePeriodMs: number;
 }
 
 interface BatchProcessOptions {
