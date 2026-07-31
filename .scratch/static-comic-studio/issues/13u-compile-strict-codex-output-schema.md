@@ -1,7 +1,7 @@
 # 13U — Compile strict Codex output schemas at the Provider boundary
 
 **Category:** bug
-**Status:** in-progress
+**Status:** complete
 **Blocked by:** 13P — Fail closed on an uncertain MiniMax paid submission
 
 **Found during:** diagnosis of the first packaged Script Analysis failure
@@ -126,6 +126,16 @@ historical Project artifacts.
   Playwright, provider, MiniMax, or JiMeng operation. The current `8700ba7`
   candidate was not launched and made no provider call; the sole real attempt
   remains attributed only to the prior `8f8b9a0` package.
+- On 2026-07-31, the user separately authorized exactly one real Script
+  Analysis from the `release/2bbe117` DMG. The exact packaged application
+  opened `测试项目3` and its current Source Script, then ran Codex CLI 0.146.0
+  with `staticcomic-batch/v3` once from `2026-07-31T11:04:20.884Z` to
+  `2026-07-31T11:04:31.101Z`. It crossed the earlier required-property
+  projection boundary and recorded the next actionable, redacted boundary:
+  `agent.batch_process_failed`, exit code 1, no signal, protocol stage
+  `turn_failed`, failure class `configuration`. No retry, MiniMax, JiMeng, or
+  browser automation followed. This satisfies the bounded real-run acceptance
+  while opening the separate 13W compatibility ticket.
 
 ## Review
 

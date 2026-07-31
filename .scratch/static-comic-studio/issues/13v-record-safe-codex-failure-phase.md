@@ -1,7 +1,7 @@
 # 13V — Record a safe Codex batch failure boundary
 
 **Category:** bug
-**Status:** in-progress
+**Status:** complete
 **Blocked by:** 13P — Fail closed on an uncertain MiniMax paid submission
 
 **Found during:** the sole authorized real Script Analysis from Release source
@@ -192,6 +192,13 @@ stderr.
   verification. The current `2bbe117` candidate was not launched and made no
   provider call. The sole authorized real Codex attempt remains the historical
   run from `8f8b9a0`; it was not retried.
+- On 2026-07-31, a separately authorized single real Script Analysis used the
+  exact `release/2bbe117` DMG. The latest 0600 local diagnostic recorded only
+  the allowlisted document fields: exit code 1, no signal, protocol stage
+  `turn_failed`, and failure class `configuration`. It stored no Source,
+  prompt, response, credential, raw stderr, or error text. The run was not
+  retried and did not start MiniMax, JiMeng, or browser automation. This closes
+  the ticket's real-run acceptance and supplies the next boundary to 13W.
 
 ## Review
 
