@@ -3,61 +3,57 @@
 ## 结论
 
 截至 2026-07-31（Asia/Shanghai），隔离 E2E fixture、完整生产 DAG、真实
-FFmpeg 渲染、重启恢复与 Delivery Bundle 均已有自动化证据。当前未使用
+FFmpeg 渲染、重启恢复与 Delivery Bundle 均有自动化证据。当前未使用
 Developer ID 签名、未经 Apple 公证的 macOS 候选交付由 Release 源码提交
-`2bbe117` 在隔离工作树中完整构建：DMG 为
-主交付，ZIP 为备用，两者的完整性、arm64 架构、包体隔离与哈希均已静态验收。
-用户在旧候选包中先发现“当前项目”和“Agent”侧栏项不可点击，随后又发现第一步
-剧本分析失效；当前候选已包含 13R 侧栏、13T Codex 解释器 PATH、13U 严格
-输出 Schema 与 13V 有界、本地、固定类别的失败诊断。2026-07-31，用户明确授权启动的是上一
-候选 `8f8b9a0`，并且只执行一次真实 Codex 剧本分析：`当前项目`与`Agent`侧栏
-均可点击，既有 Project 成功打开；分析最终失败且未重试。历史 `8700ba7` 候选
-与最新 `2bbe117` 候选均尚未启动，也没有第二次真实供应商调用。最新源码的
-单工作线程无浏览器全量在固定 Node 24.18.0 工具链下通过：181/182 个文件与
-1990/1991 项测试通过，唯一跳过项是明确排除的即梦浏览器适配器。
+`e4d407f` 构建：DMG 为主交付、ZIP 为备用，二者的完整性、arm64 架构、包体
+隔离、哈希和应用/ASAR 秘密扫描均已静态验收。
 
-用户已要求停止会抢占桌面焦点的可见 Electron 压力测试。最后一次完整可见
-Electron E2E 在 `e001d7c` 上 21/21 通过；其后的变更主要通过无窗口 TDD、
-静态审查、DMG/ZIP 完整性检查和后台打包验收。上一包的单次人工启动和真实
-Codex 分析由用户另行明确授权，不是自动化 E2E；该次分析没有调用 MiniMax、
-即梦或浏览器自动化。当前包的构建和验收均未启动 Electron 或供应商。
+用户先后在获得明确授权的前提下启动 `8f8b9a0` 与 `2bbe117` 候选，并各执行
+一轮真实 Codex 剧本分析；两次失败后均未重试，且未调用 MiniMax、即梦或浏览器
+自动化。后一轮已安全分类为“配置”。本轮的 13W 修复仅从临时 Codex
+`--output-schema` 投影中移除严格输出接口不接受的类型校验约束，项目内可移植
+Schema、哈希和本地后验校验保持不变，Kimi 继续接收原始 Schema 字节。
+
+当前 `e4d407f` 候选尚未启动，也没有发起新的供应商调用。固定 Node 24.18.0
+工具链下，默认全量和单工作线程无浏览器全量各通过 181/182 个文件与
+1,994/1,995 项测试；唯一跳过项是明确排除的即梦浏览器适配器。用户已要求停止
+会抢占桌面焦点的可见 Electron 压力测试；最后一次完整可见 Electron E2E 在
+`e001d7c` 上 21/21 通过。静态验收与历史可见测试不代表当前候选已经成功完成
+真实剧本分析。
 
 Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录与会话
-持久化已由用户在本机完成，MiniMax 也已由用户在应用内配置；成功的真实剧本
-分析与 MiniMax 旁白、登录过期恢复、一次明确授权的即梦生成，以及同一真实
-Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应商证据。
-
+持久化已由用户在本机完成，MiniMax 也已在早前包内配置；成功的真实剧本分析、
+MiniMax 旁白、登录过期恢复、一次明确授权的即梦生成，以及同一真实 Project 的
+最终产物哈希仍待验收。fixture 结果不替代真实供应商证据。
 ## 交付物
 
 | 交付物 | 路径 | 大小 | SHA-256 |
 | --- | --- | ---: | --- |
-| macOS DMG（主交付） | `release/2bbe117/静态漫工作台-0.1.0-arm64.dmg` | 123,054,164 bytes | `f6c41cd111ceb1dbcb839b3a87e8b008fb961049cc01301a7575757304539476` |
-| macOS ZIP（备用） | `release/2bbe117/静态漫工作台-darwin-arm64-0.1.0.zip` | 123,853,886 bytes | `16d9b3a4886762832c16c2313fabe3e6a94d031c0513d1cfed8081a99e8f5b89` |
-| DMG/ZIP 内 macOS 应用 | `静态漫工作台.app` | — | `app.asar`: `ed867281cc86b25c9a24bb73fe0af1d3cc47abf502dd362af3b0730931fcef2c` |
+| macOS DMG（主交付） | `release/e4d407f/静态漫工作台-0.1.0-arm64.dmg` | 123,054,092 bytes | `311706795b8af101916fb55fda35675a368045a4d4a939f14ed5c3b1922a8afd` |
+| macOS ZIP（备用） | `release/e4d407f/静态漫工作台-darwin-arm64-0.1.0.zip` | 123,853,098 bytes | `dfae8c32700d265dac23a54b49face1f6c60bb5770d60d7ce44d3ce6272db351` |
+| DMG/ZIP 内 macOS 应用 | `静态漫工作台.app` | — | `app.asar`: `6edc83a8df582a6a955e8575f5f85355b102cb32d37cc09c6e8516773399d71c` |
 
 - 应用名：`静态漫工作台`
 - Bundle ID：`com.staticcomic.studio`
-- `app.asar`：16,879,442 bytes
-- 安全交付文件助手 `static-comic-safe-delivery-fs`：54,952 bytes，arm64，
+- `app.asar`：16,879,540 bytes
+- 安全交付文件助手 `static-comic-safe-delivery-fs`：54,960 bytes，arm64，
   具有可执行权限；SHA-256
-  `717ca8722b4fd03120a0411b4059523f6e1834b58b7fd04333bbc20a1cccda15`
+  `1ff7f820b0c82f35267c80d7dc424a5dc506e70dfe0f53b85f7c369221f58c3b`
 - `Info.plist` 的系统权限说明均为简体中文，且
   `NSAllowsArbitraryLoads=false`。
 - `node-pty` 只保留 Darwin arm64 的 `pty.node` 与 `spawn-helper`；包内没有
   Windows winpty/conpty 树、Windows 预构建或非 arm64 Darwin 预构建。
 - 18 个包内 Mach-O 均验证为 arm64；ASAR 不包含 fixture 或 E2E 入口，包含
   13P 的不确定提交保护、13R 的`当前项目`与`Agent`可点击侧栏、13T 的受信
-  Codex 解释器 PATH、13U 的 `staticcomic-batch/v3` 严格 Schema 编译器，
-  以及 13V 只写入 Application Support 的有界本地失败诊断；新增字段只能是
-  认证、权限或额度、网络、服务端、配置或未知，绝不保留原始错误文本。
-- DMG 完整性：`hdiutil verify` 报告 VALID；只读挂载包含 arm64 Release app
-  与 `Applications -> /Applications` 拖拽入口。
-- ZIP 完整性：`unzip -tq` 通过；DMG 与 ZIP 内的 `app.asar` 哈希一致。
+  Codex 解释器 PATH、13U 的 `staticcomic-batch/v3` 严格 Schema 编译器、
+  13V 的有界本地失败诊断，以及 13W 的 Provider-only 类型约束投影。
+- DMG 完整性：`hdiutil verify` 报告 VALID；本候选尚未挂载或启动。
+- ZIP 完整性：`unzip -tq` 通过；两份发布文件的 SHA-256 与
+  `SHA256SUMS.txt` 一致。
 - 交付形式：DMG 只是主交付容器，绝不代表 Developer ID 签名或 Apple 公证；
   签名、公证、自动更新与 App Store 分发不属于第一版范围。
 - 应用级严格代码签名校验不会通过；本记录不把 linker ad-hoc 标记误报为
   Developer ID 签名或公证。
-
 ## Release 与 fixture 隔离
 
 - Release：`静态漫工作台` / `com.staticcomic.studio`
@@ -65,7 +61,7 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
 - Fixture `app.asar`：20,019,262 bytes，SHA-256
   `75b24e55c0f917829449d99f9cff7fbdc9ccb9f9280ee20efc7067a76965d2c3`
 - 当前 Release `app.asar` SHA-256 为
-  `ed867281cc86b25c9a24bb73fe0af1d3cc47abf502dd362af3b0730931fcef2c`；
+  `6edc83a8df582a6a955e8575f5f85355b102cb32d37cc09c6e8516773399d71c`；
   ASAR 静态清单不包含 fixture 或 E2E 入口。
 - 两者使用独立入口、应用名、Bundle ID 与输出目录。fixture 打包脚本具有
   打包前后保护 Release 哈希的机制；本轮没有重建或启动 fixture。
@@ -83,20 +79,20 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
 
 | 门槛 | 结果 |
 | --- | --- |
-| 无浏览器全量单元/集成测试 | 2026-07-31 在稳定空闲宿主、固定 Node 24.18.0 与 pnpm 10.28.2 下单次执行 `pnpm test:desktop-safe`，显式排除即梦浏览器适配器、`maxWorkers=1`：181/182 个文件、1990/1991 项通过，耗时 341.25 秒；唯一跳过项为该明确排除的浏览器适配器。历史 `5cd4cfb` 的宿主调度中止记录保留为历史，不再构成当前全量门槛 |
+| 无浏览器全量单元/集成测试 | 2026-07-31 在稳定空闲宿主、固定 Node 24.18.0 与 pnpm 10.28.2 下单次执行 `pnpm test:desktop-safe`，显式排除即梦浏览器适配器、`maxWorkers=1`：181/182 个文件、1994/1995 项通过，耗时 340.37 秒；唯一跳过项为该明确排除的浏览器适配器。历史 `5cd4cfb` 的宿主调度中止记录保留为历史，不再构成当前全量门槛 |
 | 13P 聚焦回归 | 跨层 12 个测试文件、213 项通过；审查修复 7 个测试文件、119 项通过 |
 | Electron E2E | `e001d7c`：21/21 通过；完整 packaged DOM 生产链 11.8 秒 |
 | 连续链稳定性 | 早期修复基线曾 20/20；后续共享桌面压力运行暴露关闭竞态并按用户要求停止；其后未再运行可见压力测试 |
-| 当前包静态验收 | 由 `2bbe117` 使用 Node.js 24.18.0、pnpm 10.28.2 在隔离工作树完整 Make；DMG VALID、只读挂载结构、ZIP 完整性、DMG/ZIP 的 ASAR 哈希一致、Info.plist 中文/ATS/ASAR integrity、18 个 Mach-O arm64、助手权限、Windows/non-arm64 排除、13R/13T/13U/13V（含固定失败类别）与 ASAR/fixture 隔离通过 |
-| 最终包启动冒烟 | `e001d7c` 的历史 Release 启动 2/2 通过。上一候选 `8f8b9a0` 于 2026-07-31 经用户明确要求从只读 DMG 人工启动，`当前项目`与`Agent`侧栏均可点击，既有 Project 成功打开；唯一一次真实 Codex 分析以 `agent.batch_process_failed` 结束。当前 `2bbe117` 候选尚未启动，因此不能报告当前包启动或真实分析冒烟通过 |
+| 当前包静态验收 | 由 `e4d407f` 使用 Node.js 24.18.0、pnpm 10.28.2 在隔离工作树完整 Make；DMG VALID、ZIP 完整性、SHA-256 核验、Info.plist 中文/ATS/ASAR integrity、18 个 Mach-O arm64、助手权限、Windows/non-arm64 排除、13R/13T/13U/13V/13W 与 ASAR/fixture 隔离通过；未挂载或启动候选包 |
+| 最终包启动冒烟 | `e001d7c` 的历史 Release 启动 2/2 通过。`8f8b9a0` 于 2026-07-31 经用户明确要求从只读 DMG 人工启动，`当前项目`与`Agent`侧栏均可点击；随后 `2bbe117` 经授权启动并完成一次真实 Codex 分析，安全分类为“配置”且未重试。当前 `e4d407f` 候选尚未启动，因此不能报告当前包启动或真实分析冒烟通过 |
 | TypeScript | 当前源码 `pnpm typecheck` 通过 |
-| 聚焦无窗口合同 | 当前失败分类边界通过 5 个文件/90 项；历史 13T 通过 3 个文件/53 项、13U 通过 7 个文件/149 项、13V 原生助手通过 1 个文件/17 项；均未启动 Electron、浏览器或供应商 |
+| 聚焦无窗口合同 | 当前 Codex Provider Schema 投影回归通过 1 个文件/71 项；历史 13T、13U、13V 的无窗口回归仍通过；均未启动 Electron、浏览器或供应商 |
 | Schema | 26/26 通过 |
 | 中文文案 | 4/4 通过 |
-| 秘密扫描 | 当前仓库 612 个文件通过；当前 `.app` 与 ASAR 解包联合扫描 1,072 个文件通过 |
+| 秘密扫描 | 当前仓库 613 个文件通过；当前 `.app` 与 ASAR 解包联合扫描 1,073 个文件通过 |
 | 工单契约 | 1/1 通过 |
 | 差异检查 | `git diff --check` 通过 |
-| 独立代码审查 | 13Q、13R 与 13S 的既有复审无剩余项；13U 各审查轴为 0；13V 最终 Spec、Standards 与安全/崩溃确认均为 0 项发现。真实供应商与当前包启动仍是验收门槛 |
+| 独立代码审查 | 13Q、13R 与 13S 的既有复审无剩余项；13U、13V 与 13W 的 Spec、Standards 审查均为 0 项发现。真实供应商与当前包启动仍是验收门槛 |
 
 完整 E2E 只通过界面触发生产动作：配置 MiniMax、导入并分析剧本、生成并
 确认角色、生成并锁定旁白、生成分集、导入 BGM、保存混音与生成粗剪、生成
@@ -156,9 +152,9 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   在 release Renderer 内完成真实站点的完整生产行程。首次人工接管后的输出为
   `验收通过：即梦页面已就绪，未提交任何生成。`；独立重启后的输出相同，且
   不再要求登录。该入口及即梦生产适配器从 `2a79c91` 到当前 Release 源码
-  `2bbe117` 无差异。
+  `e4d407f` 无差异。
 - 尚未获得一次真实付费生图授权，因此没有执行付费点击。
-- 2026-07-30，用户亲自在当时的 release 验收包（不是当前 `2bbe117` 包）的
+- 2026-07-30，用户亲自在当时的 release 验收包（不是当前 `e4d407f` 包）的
   `设置 → 服务与密钥 → MiniMax` 中完成配置；界面只显示`已配置`，验收过程
   未读取、导出或记录密钥值。
 - 验收剧本 `凡人1-out.txt` 已复制进真实 Project，Project 副本与源文件
@@ -175,15 +171,20 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   attempts 从 3 增至 4，终态为 `agent.batch_process_failed`，失败后没有重试。
   Narration 保持 `pending`、attempts 为 0；该次受限运行调用 MiniMax 0 次、
   即梦 0 次、浏览器自动化 0 次，且没有发布分析结果。
+- 随后用户授权启动 `2bbe117` 并仅执行一次当前剧本的 Codex 分析。Codex 0.146.0
+  已启动并达到 `turn_failed`，安全诊断固定分类为“配置”；失败后没有重试，且调用
+  MiniMax 0 次、即梦 0 次、浏览器自动化 0 次。无剧本的本地健康检查确认凭据、
+  配置和连通性均可用，因而将修复收敛到严格输出 Schema 兼容层。
 - 13T 通过无供应商公开 Runner 回归确定性复现了最新 Finder PATH 缺失 `node`
-  的边界；13U 通过本地 loopback 与无供应商回归发现 Codex 严格输出 Schema
-  不兼容。实现和验证两项修复时均未调用真实供应商，也未自动重试历史运行。
-- `8700ba7` 候选最初加入 13V 安全诊断；当前 `2bbe117` 在其上新增固定错误
-  类别。诊断只允许记录 Schema 版本、Run ID、时间、退出码、规范化信号、协议
-  阶段和认证/权限或额度/网络/服务端/配置/未知之一，写入 Application Support，
-  不进入 Project，也不保留 Source、Skill、prompt、response、原始错误或
-  stdout/stderr。最新候选已完成构建与静态验收，但没有启动；上一轮授权已经耗尽，
-  没有第二次 Codex 调用。
+  的边界；13U 建立临时严格 Schema 编译器；13W 再按官方严格输出兼容子集移除
+  仅 Provider 不接受的类型约束。实现和本地验证均未调用真实供应商，也未自动
+  重试历史运行。
+- `8700ba7` 候选最初加入 13V 安全诊断；`2bbe117` 在其上新增固定错误类别；
+  当前 `e4d407f` 再加入 13W Schema 投影。诊断只允许记录 Schema 版本、Run ID、
+  时间、退出码、规范化信号、协议阶段和认证/权限或额度/网络/服务端/配置/未知
+  之一，写入 Application Support，不进入 Project，也不保留 Source、Skill、
+  prompt、response、原始错误或 stdout/stderr。当前候选已完成构建与静态验收，
+  但没有启动；该轮真实授权已经耗尽，没有第二次 Codex 调用。
 - 当前失败后，以虚构输入执行的 localhost loopback 在不读取 Project、不连接
   外部供应商的条件下通过；它只证明受控本地链路可完成，不足以判断本次真实
   `agent.batch_process_failed` 的根因。持久化记录按设计不保留原始 stderr，
@@ -194,7 +195,7 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
 
 用户需完成：
 
-1. 获得新的桌面操作授权后，从 DMG 单次启动当前 `2bbe117` 候选，完成不调用
+1. 获得新的桌面操作授权后，从 DMG 单次启动当前 `e4d407f` 候选，完成不调用
    供应商的有界启动检查。
 2. 获得新的真实供应商操作授权后，在当前 release 应用内分析验收剧本；成功后
    再生成、试听和锁定真实 MiniMax 旁白。
@@ -309,18 +310,24 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   - 实现与审查修复提交：`0cdab48`、`32bcdda`、`ce6c1be`、`5f58a90`、
     `63d537a`、`8700ba7`、`2bbe117`。当前包静态验收与无浏览器全量通过；
     真实分析仍开放。
+- [13W — Project Codex Provider Schema type-constraint projection](../.scratch/static-comic-studio/issues/13w-project-codex-provider-schema-type-constraints.md)
+  - 真实单次分析的安全分类为“配置”后，将严格输出接口不接受的字符串、数值和
+    数组约束仅从临时 Codex Provider Schema 投影中移除；项目内可移植 Schema、
+    哈希和本地后验校验保持权威，Kimi 原样接收其 Schema。
+  - 修复提交：`e4d407f`。新 DMG/ZIP 已完成 DMG、ZIP、SHA-256、18 个 arm64
+    Mach-O 与应用/ASAR 秘密扫描静态验收；候选包未启动，成功真实分析仍开放。
 
 ## 可见测试边界
 
 2026-07-30，用户明确要求停止会循环打开、输入、点击和关闭窗口的 Electron
 压力测试，因为它会干扰同一桌面的正常工作。该测试已立即以退出码 130 停止，
 并确认没有残留 E2E、Playwright 或 fixture 进程。之后只在 2026-07-31 获得
-用户逐项明确授权时，启动上一候选 `8f8b9a0` 并执行了唯一一次真实 Codex 分析；
-失败后没有重试，也没有调用 MiniMax、即梦或浏览器自动化。当前 `2bbe117`
-候选在隔离构建与静态验收后保持未启动。任何新的可见 Electron、
+用户逐项明确授权时，启动候选 `8f8b9a0` 与后续 `2bbe117` 并分别执行一轮真实
+Codex 分析；每轮失败后均未重试，也没有调用 MiniMax、即梦或浏览器自动化。当前
+`e4d407f` 候选在隔离构建与静态验收后保持未启动。任何新的可见 Electron、
 浏览器或真实供应商操作仍必须先获得用户明确同意。
 
-历史无浏览器单工作线程全量曾因宿主调度严重失真而主动中止；当前 `2bbe117`
+历史无浏览器单工作线程全量曾因宿主调度严重失真而主动中止；当前 `e4d407f`
 源码已在稳定空闲宿主单次完成固定 Node 24.18.0 的同一门槛。后续不应重复运行
 全量，除非有新的源码变化或用户明确安排。
 
@@ -332,10 +339,10 @@ pnpm schema:check
 pnpm copy:check
 pnpm secret:scan
 pnpm make:mac
-hdiutil verify 'release/2bbe117/静态漫工作台-0.1.0-arm64.dmg'
-unzip -tq 'release/2bbe117/静态漫工作台-darwin-arm64-0.1.0.zip'
-shasum -a 256 'release/2bbe117/静态漫工作台-0.1.0-arm64.dmg' \
-  'release/2bbe117/静态漫工作台-darwin-arm64-0.1.0.zip'
+hdiutil verify 'release/e4d407f/静态漫工作台-0.1.0-arm64.dmg'
+unzip -tq 'release/e4d407f/静态漫工作台-darwin-arm64-0.1.0.zip'
+shasum -a 256 'release/e4d407f/静态漫工作台-0.1.0-arm64.dmg' \
+  'release/e4d407f/静态漫工作台-darwin-arm64-0.1.0.zip'
 # 将 ZIP 与 app.asar 分别解压到临时目录后：
 node scripts/secret-scan.mjs \
   '/绝对路径/静态漫工作台.app' \

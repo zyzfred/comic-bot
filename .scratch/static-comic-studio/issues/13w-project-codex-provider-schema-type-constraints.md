@@ -39,7 +39,7 @@ schema bytes.
       confirms that arbitrary non-Schema data nested in `const` remains intact.
 - [x] Focused tests, type checking, and secret scanning pass without Electron,
       browser automation, or a provider call.
-- [ ] A new DMG/ZIP candidate is built and statically verified without launch.
+- [x] A new DMG/ZIP candidate is built and statically verified without launch.
 - [ ] A later real Script Analysis is performed only after fresh user approval;
       it is exactly one attempt and is never automatically retried.
 
@@ -69,12 +69,17 @@ schema bytes.
 - `pnpm typecheck` and `pnpm secret:scan` pass using the pinned Node 24.18.0
   runtime. These checks do not launch Electron, browser automation, or a
   provider.
-- The default local suite (`pnpm test`) passes 181 test files and 1,994 tests;
-  one browser-adapter test remains intentionally excluded by that suite's
+- The default local suite (`pnpm test`) and the final single-worker
+  no-browser suite (`pnpm test:desktop-safe`) each pass 181 test files and
+  1,994 tests; one browser-adapter test remains intentionally excluded by the
   declared plan.
-- The remaining gates are a static candidate-package verification and, only
-  with fresh approval, one real Script Analysis attempt. This ticket remains
-  in progress until the latter succeeds or returns a newly classified failure.
+- Candidate `e4d407f` was built without launch. Its DMG and ZIP SHA-256 values
+  are recorded in `release/e4d407f/SHA256SUMS.txt`; DMG verification, ZIP
+  integrity, 18/18 arm64 Mach-O checks, and an application/ASAR secret scan
+  across 1,073 files pass.
+- The remaining gate is, only with fresh approval, one real Script Analysis
+  attempt. This ticket remains in progress until it succeeds or returns a newly
+  classified failure.
 
 ## Reference
 
