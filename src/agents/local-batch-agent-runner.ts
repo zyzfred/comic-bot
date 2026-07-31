@@ -35,6 +35,7 @@ import {
 } from "./batch-agent-task";
 import {
   BatchProviderAdapterProblem,
+  compileBatchProviderOutputSchema,
   createBatchProviderAdapter,
   type BatchProviderModel,
   type BatchProviderProtocol,
@@ -370,6 +371,20 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       if (!isRecord(schema)) {
         throw new Error("schema must be an object");
       }
+      if (
+        createHash("sha256").update(schemaBytes).digest("hex") !==
+        request.expectedOutputSchemaSha256
+      ) {
+        throw new Error("schema hash does not match the execution contract");
+      }
+      schemaBytes = compileBatchProviderOutputSchema(
+        runtime.protocol,
+        schema,
+        schemaBytes,
+      );
+      if (schemaBytes.byteLength > this.#limits.maximumSchemaBytes) {
+        throw new Error("provider schema exceeds its byte budget");
+      }
     } catch (error) {
       throw new LocalBatchAgentProblem(
         "agent.batch_configuration_invalid",
@@ -400,10 +415,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         { cause: error },
       );
     }
-    if (
-      createHash("sha256").update(stagedSchemaBytes).digest("hex") !==
-      request.expectedOutputSchemaSha256
-    ) {
+    if (!stagedSchemaBytes.equals(schemaBytes)) {
       throw new LocalBatchAgentProblem(
         "agent.batch_configuration_invalid",
         false,

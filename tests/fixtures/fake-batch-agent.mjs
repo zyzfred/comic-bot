@@ -41,6 +41,54 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   process.exitCode = 75;
 } else if (scenario === "exit-1") {
   process.exitCode = 1;
+} else if (scenario === "strict-output-schema") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  if (!isStrictOutputSchema(schema)) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
+} else if (scenario === "strict-schema-data") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  const propertyNames = Object.keys(schema.properties ?? {});
+  const literal = schema.properties?.literal?.const;
+  if (
+    !isStrictOutputSchema(schema) ||
+    !propertyNames.includes("properties") ||
+    !propertyNames.includes("constructor") ||
+    !propertyNames.includes("__proto__") ||
+    JSON.stringify(literal) !==
+      JSON.stringify({
+        type: "object",
+        properties: { untouched: true },
+        uniqueItems: true
+      })
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
+} else if (scenario === "strict-character-output-schema") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  if (
+    !isStrictOutputSchema(schema) ||
+    schema.$defs?.protagonistState?.anyOf !== undefined
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
+} else if (scenario === "original-output-schema") {
+  const expected = Buffer.from(
+    process.env.FAKE_BATCH_EXPECTED_SCHEMA_BASE64 ?? "",
+    "base64",
+  );
+  const actual = readFileSync(join(process.cwd(), "OUTPUT_SCHEMA.json"));
+  if (!actual.equals(expected)) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "skill-stage") {
   emitResult({
     skill: readFileSync(
@@ -128,6 +176,73 @@ function writeCodexResult(result) {
     JSON.stringify(result),
     "utf8"
   );
+}
+
+function readCodexOutputSchema() {
+  const schemaFlagIndex = process.argv.indexOf("--output-schema");
+  if (schemaFlagIndex < 0 || process.argv[schemaFlagIndex + 1] === undefined) {
+    throw new Error("missing Codex output-schema path");
+  }
+  return readFileSync(process.argv[schemaFlagIndex + 1], "utf8");
+}
+
+function isStrictOutputSchema(schema) {
+  if (typeof schema === "boolean") {
+    return true;
+  }
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
+    return false;
+  }
+  if (schema.uniqueItems !== undefined) {
+    return false;
+  }
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (types.includes("object") || schema.properties !== undefined) {
+    const properties = schema.properties;
+    if (
+      properties === null ||
+      typeof properties !== "object" ||
+      Array.isArray(properties) ||
+      schema.additionalProperties !== false ||
+      !Array.isArray(schema.required)
+    ) {
+      return false;
+    }
+    const propertyNames = Object.keys(properties);
+    if (
+      schema.required.length !== propertyNames.length ||
+      !propertyNames.every((name) => schema.required.includes(name)) ||
+      !Object.values(properties).every(isStrictOutputSchema)
+    ) {
+      return false;
+    }
+  }
+  for (const keyword of ["$defs", "definitions"]) {
+    const definitions = schema[keyword];
+    if (
+      definitions !== undefined &&
+      (definitions === null ||
+        typeof definitions !== "object" ||
+        Array.isArray(definitions) ||
+        !Object.values(definitions).every(isStrictOutputSchema))
+    ) {
+      return false;
+    }
+  }
+  if (
+    schema.items !== undefined &&
+    !isStrictOutputSchema(schema.items)
+  ) {
+    return false;
+  }
+  if (
+    schema.anyOf !== undefined &&
+    (!Array.isArray(schema.anyOf) ||
+      !schema.anyOf.every(isStrictOutputSchema))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function spawnDescendant() {

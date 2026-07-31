@@ -54,6 +54,17 @@ export function createBatchProviderAdapter(
     : new KimiBatchProviderAdapter(request);
 }
 
+export function compileBatchProviderOutputSchema(
+  protocol: BatchProviderProtocol,
+  schema: unknown,
+  portableSchemaBytes: Buffer,
+): Buffer {
+  if (protocol === "kimi") {
+    return Buffer.from(portableSchemaBytes);
+  }
+  return Buffer.from(JSON.stringify(compileCodexOutputSchema(schema)), "utf8");
+}
+
 abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
   abstract readonly args: readonly string[];
   protected usage: BatchAgentRunResult["usage"];
@@ -267,6 +278,341 @@ function assertStructuredJson(value: unknown): void {
   if (!isRecord(value) && !Array.isArray(value)) {
     throw new BatchProviderAdapterProblem("result_invalid");
   }
+}
+
+const maximumCodexSchemaDepth = 10;
+const maximumCodexSchemaNodes = 4_096;
+const maximumCodexSchemaStringCharacters = 120_000;
+const maximumCodexSchemaEnumValues = 1_000;
+const largeCodexStringEnumThreshold = 250;
+const maximumLargeCodexStringEnumCharacters = 15_000;
+const unsupportedCodexSchemaKeywords = [
+  "allOf",
+  "oneOf",
+  "not",
+  "dependentRequired",
+  "dependentSchemas",
+  "dependencies",
+  "if",
+  "then",
+  "else",
+  "prefixItems",
+  "contains",
+  "patternProperties",
+  "propertyNames",
+  "minProperties",
+  "maxProperties",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+] as const;
+const codexValidationKeywordsToOmit = ["uniqueItems"] as const;
+const supportedCodexSchemaTypes = new Set([
+  "string",
+  "number",
+  "boolean",
+  "integer",
+  "object",
+  "array",
+  "null",
+]);
+
+interface CodexSchemaCompilationState {
+  nodes: number;
+  stringCharacters: number;
+  enumValues: number;
+}
+
+function compileCodexOutputSchema(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || value.anyOf !== undefined) {
+    throw new Error("Codex output Schema root must be an object Schema");
+  }
+  if (value.type !== "object") {
+    throw new Error("Codex output Schema root must have object type");
+  }
+  const compiled = compileCodexSchemaNode(
+    value,
+    { nodes: 0, stringCharacters: 0, enumValues: 0 },
+    0,
+  );
+  if (!isRecord(compiled)) {
+    throw new Error("Codex output Schema root must be an object Schema");
+  }
+  return compiled;
+}
+
+function compileCodexSchemaNode(
+  value: unknown,
+  state: CodexSchemaCompilationState,
+  depth: number,
+): Record<string, unknown> {
+  if (depth > maximumCodexSchemaDepth) {
+    throw new Error("Codex output Schema exceeds its depth budget");
+  }
+  state.nodes += 1;
+  if (state.nodes > maximumCodexSchemaNodes) {
+    throw new Error("Codex output Schema exceeds its node budget");
+  }
+  if (typeof value === "boolean") {
+    throw new Error("Codex output Schema does not support boolean schemas");
+  }
+  if (!isRecord(value)) {
+    throw new Error("Codex output Schema contains an invalid child Schema");
+  }
+  for (const keyword of unsupportedCodexSchemaKeywords) {
+    if (value[keyword] !== undefined) {
+      throw new Error(`Codex output Schema does not support ${keyword}`);
+    }
+  }
+  assertSupportedCodexSchemaType(value.type);
+  accountCodexSchemaLiteralBudgets(value, state);
+
+  const compiled = Object.fromEntries(Object.entries(value));
+  for (const keyword of codexValidationKeywordsToOmit) {
+    delete compiled[keyword];
+  }
+  const properties = compileSchemaMap(
+    value.properties,
+    state,
+    depth,
+    "properties",
+  );
+  if (properties !== undefined) {
+    compiled.properties = properties;
+  }
+  for (const keyword of ["$defs", "definitions"] as const) {
+    const definitions = compileSchemaMap(
+      value[keyword],
+      state,
+      depth,
+      keyword,
+    );
+    if (definitions !== undefined) {
+      compiled[keyword] = definitions;
+    }
+  }
+  if (value.items !== undefined) {
+    compiled.items = compileCodexSchemaNode(value.items, state, depth + 1);
+  }
+  if (value.anyOf !== undefined) {
+    if (
+      !isRedundantPresenceAnyOf(
+        value.anyOf,
+        value.properties,
+        state,
+        depth,
+      )
+    ) {
+      if (!Array.isArray(value.anyOf) || value.anyOf.length === 0) {
+        throw new Error("Codex output Schema contains an invalid anyOf");
+      }
+      compiled.anyOf = value.anyOf.map((alternative) =>
+        compileCodexSchemaNode(alternative, state, depth + 1),
+      );
+    } else {
+      delete compiled.anyOf;
+    }
+  }
+
+  const types = schemaTypes(compiled.type);
+  const hasObjectKeywords =
+    properties !== undefined ||
+    value.required !== undefined ||
+    value.additionalProperties !== undefined;
+  if (types.includes("object") || hasObjectKeywords) {
+    const strictProperties = properties ?? {};
+    if (
+      compiled.type !== undefined &&
+      !schemaTypes(compiled.type).includes("object")
+    ) {
+      throw new Error("Codex output Schema contains conflicting object type");
+    }
+    if (value.additionalProperties !== false) {
+      throw new Error("Codex output Schema cannot project an open object");
+    }
+    if (value.const !== undefined || value.enum !== undefined) {
+      throw new Error("Codex output Schema cannot project object const or enum");
+    }
+    assertDeclaredRequiredProperties(value.required, strictProperties);
+    compiled.type ??= "object";
+    compiled.properties = strictProperties;
+    compiled.required = Object.keys(strictProperties);
+    compiled.additionalProperties = false;
+  }
+  return compiled;
+}
+
+function accountCodexSchemaLiteralBudgets(
+  schema: Readonly<Record<string, unknown>>,
+  state: CodexSchemaCompilationState,
+): void {
+  if (schema.enum !== undefined) {
+    if (!Array.isArray(schema.enum) || schema.enum.length === 0) {
+      throw new Error("Codex output Schema contains an invalid enum");
+    }
+    state.enumValues += schema.enum.length;
+    if (state.enumValues > maximumCodexSchemaEnumValues) {
+      throw new Error("Codex output Schema exceeds its enum value budget");
+    }
+    const enumStringCharacters = schema.enum.reduce(
+      (total, value) => total + schemaLiteralStringCharacters(value),
+      0,
+    );
+    if (
+      schema.enum.length > largeCodexStringEnumThreshold &&
+      enumStringCharacters > maximumLargeCodexStringEnumCharacters
+    ) {
+      throw new Error("Codex output Schema exceeds its large enum budget");
+    }
+    addCodexSchemaStringCharacters(state, enumStringCharacters);
+  }
+  if (schema.const !== undefined) {
+    addCodexSchemaStringCharacters(
+      state,
+      schemaLiteralStringCharacters(schema.const),
+    );
+  }
+}
+
+function schemaLiteralStringCharacters(value: unknown): number {
+  if (typeof value === "string") {
+    return value.length;
+  }
+  return JSON.stringify(value)?.length ?? 0;
+}
+
+function addCodexSchemaStringCharacters(
+  state: CodexSchemaCompilationState,
+  characters: number,
+): void {
+  state.stringCharacters += characters;
+  if (state.stringCharacters > maximumCodexSchemaStringCharacters) {
+    throw new Error("Codex output Schema exceeds its string character budget");
+  }
+}
+
+function assertSupportedCodexSchemaType(value: unknown): void {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value === "string") {
+    if (!supportedCodexSchemaTypes.has(value)) {
+      throw new Error("Codex output Schema contains an unsupported type");
+    }
+    return;
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    new Set(value).size !== 2 ||
+    !value.includes("null") ||
+    value.some(
+      (type) =>
+        typeof type !== "string" || !supportedCodexSchemaTypes.has(type),
+    )
+  ) {
+    throw new Error("Codex output Schema contains an unsupported type union");
+  }
+}
+
+function assertDeclaredRequiredProperties(
+  value: unknown,
+  properties: Readonly<Record<string, unknown>>,
+): void {
+  if (value === undefined) {
+    return;
+  }
+  if (
+    !Array.isArray(value) ||
+    value.some((name) => typeof name !== "string") ||
+    new Set(value).size !== value.length ||
+    value.some((name) => !Object.hasOwn(properties, name as string))
+  ) {
+    throw new Error("Codex output Schema contains undeclared required fields");
+  }
+}
+
+function compileSchemaMap(
+  value: unknown,
+  state: CodexSchemaCompilationState,
+  depth: number,
+  keyword: string,
+): Record<string, Record<string, unknown>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new Error(`Codex output Schema contains invalid ${keyword}`);
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([name, schema]) => {
+      addCodexSchemaStringCharacters(state, name.length);
+      return [name, compileCodexSchemaNode(schema, state, depth + 1)];
+    }),
+  );
+}
+
+function isRedundantPresenceAnyOf(
+  value: unknown,
+  declaredProperties: unknown,
+  state: CodexSchemaCompilationState,
+  depth: number,
+): boolean {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    !isRecord(declaredProperties)
+  ) {
+    return false;
+  }
+  let omittedSchemaNodes = 0;
+  for (const alternative of value) {
+    if (!isRecord(alternative)) {
+      return false;
+    }
+    const keys = Object.keys(alternative);
+    const alternativeProperties = alternative.properties;
+    const alternativeRequired = alternative.required;
+    if (
+      keys.some((key) => key !== "properties" && key !== "required") ||
+      !isRecord(alternativeProperties) ||
+      !Array.isArray(alternativeRequired)
+    ) {
+      return false;
+    }
+    const propertyNames = Object.keys(alternativeProperties);
+    if (
+      propertyNames.length === 0 ||
+      propertyNames.length !== alternativeRequired.length ||
+      alternativeRequired.some((name) => typeof name !== "string")
+    ) {
+      return false;
+    }
+    const requiredNames = new Set(alternativeRequired as string[]);
+    if (
+      requiredNames.size !== propertyNames.length ||
+      propertyNames.some(
+        (name) =>
+          alternativeProperties[name] !== true ||
+          !requiredNames.has(name) ||
+          !Object.hasOwn(declaredProperties, name),
+      )
+    ) {
+      return false;
+    }
+    if (depth + 2 > maximumCodexSchemaDepth) {
+      throw new Error("Codex output Schema exceeds its depth budget");
+    }
+    omittedSchemaNodes += 1 + propertyNames.length;
+    if (state.nodes + omittedSchemaNodes > maximumCodexSchemaNodes) {
+      throw new Error("Codex output Schema exceeds its node budget");
+    }
+  }
+  state.nodes += omittedSchemaNodes;
+  return true;
+}
+
+function schemaTypes(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : [value];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

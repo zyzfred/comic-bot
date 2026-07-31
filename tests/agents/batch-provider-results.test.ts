@@ -100,6 +100,27 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const fixturePath = fileURLToPath(
   new URL("../fixtures/fake-batch-agent.mjs", import.meta.url),
 );
+const productionScriptAnalysisSchemaPath = fileURLToPath(
+  new URL("../../docs/schemas/script-analysis.schema.json", import.meta.url),
+);
+const productionCharacterDesignerSchemaPath = fileURLToPath(
+  new URL(
+    "../../docs/schemas/character-designer-output.schema.json",
+    import.meta.url,
+  ),
+);
+const productionStoryboardDirectorSchemaPath = fileURLToPath(
+  new URL(
+    "../../docs/schemas/storyboard-director-output.schema.json",
+    import.meta.url,
+  ),
+);
+const productionPromptWriterSchemaPath = fileURLToPath(
+  new URL(
+    "../../docs/schemas/prompt-writer-output.schema.json",
+    import.meta.url,
+  ),
+);
 const temporaryRoots: string[] = [];
 
 afterEach(async () => {
@@ -152,6 +173,297 @@ test("Codex read-only roles receive only minimal platform and staged read access
     'permissions.staticcomic_stage.filesystem={ ":minimal" = "read", ":workspace_roots" = { "." = "read" } }',
   );
   expect(args).not.toContain("--sandbox");
+});
+
+test("Codex compiles the production Script Analysis contract into a strict Provider Schema", async () => {
+  const schemaContents = await readFile(
+    productionScriptAnalysisSchemaPath,
+    "utf8",
+  );
+  const context = await testContext(
+    "codex",
+    "strict-output-schema",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  await expect(
+    readFile(context.runtime.outputSchemaPath, "utf8"),
+  ).resolves.toBe(schemaContents);
+});
+
+test("Codex preserves non-Schema data and special property names while compiling", async () => {
+  const schemaContents = JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: Object.fromEntries([
+      ["properties", { type: "string" }],
+      ["constructor", { type: "string" }],
+      ["__proto__", { type: "string" }],
+      [
+        "literal",
+        {
+          const: {
+            type: "object",
+            properties: { untouched: true },
+            uniqueItems: true,
+          },
+        },
+      ],
+    ]),
+  });
+  const context = await testContext(
+    "codex",
+    "strict-schema-data",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+});
+
+test("Codex removes a redundant presence anyOf from the Character Designer Provider Schema", async () => {
+  const schemaContents = await readFile(
+    productionCharacterDesignerSchemaPath,
+    "utf8",
+  );
+  const context = await testContext(
+    "codex",
+    "strict-character-output-schema",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+});
+
+test.each([
+  ["Storyboard Director", productionStoryboardDirectorSchemaPath],
+  ["Prompt Writer", productionPromptWriterSchemaPath],
+] as const)(
+  "Codex compiles the production %s contract into a strict Provider Schema",
+  async (_role, schemaPath) => {
+    const schemaContents = await readFile(schemaPath, "utf8");
+    const context = await testContext(
+      "codex",
+      "strict-output-schema",
+      {},
+      undefined,
+      schemaContents,
+    );
+
+    await expect(context.runner.run(context.request)).resolves.toMatchObject({
+      structuredOutput: { authority: "codex-output-last-message" },
+    });
+  },
+);
+
+test.each([
+  ["depth", deeplyNestedSchema(11)],
+  ["node count", wideSchema(4_097)],
+  ["omitted anyOf node count", redundantPresenceSchema(2_100)],
+  ["enum value count", enumSchema(1_001, 1)],
+  ["schema string character count", longPropertyNameSchema(120_001)],
+  ["large string enum", enumSchema(251, 61)],
+] as const)(
+  "Codex rejects a Provider Schema beyond the %s budget before launch",
+  async (_boundary, schemaContents) => {
+    const context = await testContext(
+      "codex",
+      "success",
+      {},
+      undefined,
+      schemaContents,
+    );
+
+    await expect(context.runner.run(context.request)).rejects.toEqual(
+      new LocalBatchAgentProblem("agent.batch_configuration_invalid", false),
+    );
+    await expect(readFile(context.argvPath, "utf8")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
+
+test.each([
+  ["a non-object root", { type: "string" }],
+  [
+    "a conflicting root type",
+    { type: "string", properties: { value: { type: "string" } } },
+  ],
+  [
+    "a nullable root",
+    {
+      type: ["object", "null"],
+      additionalProperties: false,
+      properties: {},
+    },
+  ],
+  [
+    "a root anyOf",
+    {
+      type: "object",
+      properties: {},
+      anyOf: [{ type: "object", properties: {} }],
+    },
+  ],
+  [
+    "an unsupported composition",
+    {
+      type: "object",
+      properties: {
+        value: { allOf: [{ type: "string" }] },
+      },
+    },
+  ],
+  [
+    "an undeclared required property",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+      required: ["missing"],
+    },
+  ],
+  [
+    "an open object",
+    {
+      type: "object",
+      additionalProperties: true,
+      properties: { known: { type: "string" } },
+    },
+  ],
+  [
+    "an object cardinality constraint",
+    {
+      type: "object",
+      additionalProperties: false,
+      maxProperties: 1,
+      properties: {
+        first: { type: "string" },
+        second: { type: "string" },
+      },
+    },
+  ],
+  [
+    "an object const constraint",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: { value: { type: "string" } },
+      const: {},
+    },
+  ],
+  [
+    "a boolean child Schema",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: { value: true },
+    },
+  ],
+  [
+    "an unsupported child type",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: { value: { type: "mystery" } },
+    },
+  ],
+  [
+    "a non-null type union",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: { value: { type: ["string", "number"] } },
+    },
+  ],
+  [
+    "an implicit open object branch",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        payload: {
+          anyOf: [{ required: ["missing"] }, { type: "string" }],
+        },
+      },
+    },
+  ],
+] as const)(
+  "Codex rejects %s before provider launch",
+  async (_boundary, schema) => {
+    const context = await testContext(
+      "codex",
+      "success",
+      {},
+      undefined,
+      JSON.stringify(schema),
+    );
+
+    await expect(context.runner.run(context.request)).rejects.toEqual(
+      new LocalBatchAgentProblem("agent.batch_configuration_invalid", false),
+    );
+    await expect(readFile(context.argvPath, "utf8")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
+
+test("Codex rejects a derived Provider Schema beyond the byte budget before launch", async () => {
+  const schemaContents = JSON.stringify({
+    type: "object",
+    properties: {
+      alpha: { type: "string" },
+      beta: { type: "string" },
+    },
+  });
+  const context = await testContext(
+    "codex",
+    "success",
+    { maximumSchemaBytes: Buffer.byteLength(schemaContents) },
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_configuration_invalid", false),
+  );
+  await expect(readFile(context.argvPath, "utf8")).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("Kimi stages the original portable output Schema bytes unchanged", async () => {
+  const schemaContents = '{\n  "type": "object",\n  "properties": {}\n}\n';
+  const context = await testContext(
+    "kimi",
+    "original-output-schema",
+    {},
+    undefined,
+    schemaContents,
+  );
+  context.runtime.environment = {
+    ...context.runtime.environment,
+    FAKE_BATCH_EXPECTED_SCHEMA_BASE64: Buffer.from(
+      schemaContents,
+      "utf8",
+    ).toString("base64"),
+  };
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "kimi-last-ordinary-assistant" },
+  });
 });
 
 test("the local batch runtime does not start the provider when the staged output Schema differs from its expected hash", async () => {
@@ -674,16 +986,19 @@ async function testContext(
   scenario: string,
   limits: ConstructorParameters<typeof LocalBatchAgentRunner>[1] = {},
   secret?: string,
+  schemaContentsOverride?: string,
 ): Promise<TestContext> {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-batch-result-"));
   temporaryRoots.push(rootPath);
   const projectPath = join(rootPath, "project.staticcomic");
   const schemaPath = join(projectPath, "agents/schemas/result.schema.json");
   const argvPath = join(rootPath, "argv.json");
-  const schemaContents = JSON.stringify({
-    type: "object",
-    additionalProperties: true,
-  });
+  const schemaContents =
+    schemaContentsOverride ??
+    JSON.stringify({
+      type: "object",
+      additionalProperties: false,
+    });
   await mkdir(dirname(schemaPath), { recursive: true });
   await writeFile(schemaPath, schemaContents, "utf8");
   const environment: Record<string, string> = {
@@ -783,4 +1098,82 @@ function fixtureRequest(
       narrationText: "他走进了雨里。",
     },
   };
+}
+
+function deeplyNestedSchema(depth: number): string {
+  let schema: Record<string, unknown> = { type: "string" };
+  for (let index = 0; index < depth; index += 1) {
+    schema = {
+      type: "object",
+      additionalProperties: false,
+      properties: { next: schema },
+    };
+  }
+  return JSON.stringify(schema);
+}
+
+function wideSchema(propertyCount: number): string {
+  return JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: Object.fromEntries(
+      Array.from({ length: propertyCount }, (_value, index) => [
+        `field_${index}`,
+        { type: "string" },
+      ]),
+    ),
+  });
+}
+
+function redundantPresenceSchema(propertyCount: number): string {
+  const properties = Object.fromEntries(
+    Array.from({ length: propertyCount }, (_value, index) => [
+      `field_${index}`,
+      { type: "string" },
+    ]),
+  );
+  const propertyNames = Object.keys(properties);
+  return JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      nested: {
+        type: "object",
+        additionalProperties: false,
+        properties,
+        anyOf: [
+          {
+            properties: Object.fromEntries(
+              propertyNames.map((name) => [name, true]),
+            ),
+            required: propertyNames,
+          },
+        ],
+      },
+    },
+  });
+}
+
+function enumSchema(valueCount: number, valueLength: number): string {
+  return JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      choice: {
+        enum: Array.from({ length: valueCount }, (_value, index) =>
+          `${String(index).padStart(valueLength, "x")}`,
+        ),
+      },
+    },
+  });
+}
+
+function longPropertyNameSchema(length: number): string {
+  return JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ["x".repeat(length)]: { type: "string" },
+    },
+  });
 }
