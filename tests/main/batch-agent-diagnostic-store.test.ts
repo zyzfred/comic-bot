@@ -3,6 +3,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rm,
@@ -25,6 +26,24 @@ afterEach(async () => {
       .splice(0)
       .map((path) => rm(path, { recursive: true, force: true })),
   );
+});
+
+test("flush reports a failed diagnostic session initialization", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-")),
+  );
+  temporaryRoots.push(rootPath);
+  const missingApplicationSupportDirectory = join(
+    rootPath,
+    "Missing Application Support",
+  );
+  const store = new BatchAgentDiagnosticStore(
+    missingApplicationSupportDirectory,
+  );
+
+  await expect(store.flush()).rejects.toMatchObject({
+    code: "safe_delivery_fs.destination_invalid",
+  });
 });
 
 test("record writes one bounded local failure document outside the Project", async () => {
@@ -253,6 +272,35 @@ test("startup recovery removes a linked pending name without truncating its exte
   expect(await readFile(outsidePath, "utf8")).toBe(
     "PRIVATE_INTERRUPTED_DIAGNOSTIC",
   );
+});
+
+test("startup recovery unlinks its pending name without mutating a held inode", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-")),
+  );
+  temporaryRoots.push(rootPath);
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  const diagnosticDirectory = join(
+    applicationSupportDirectory,
+    "runtime/diagnostics",
+  );
+  const pendingPath = join(
+    diagnosticDirectory,
+    ".latest-batch-agent-failure.pending-v1",
+  );
+  const contents = "PRIVATE_INTERRUPTED_DIAGNOSTIC";
+  await mkdir(diagnosticDirectory, { recursive: true });
+  await writeFile(pendingPath, contents, "utf8");
+  const held = await open(pendingPath, "r");
+  try {
+    const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+    await store.flush();
+
+    await expect(lstat(pendingPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(held.readFile({ encoding: "utf8" })).resolves.toBe(contents);
+  } finally {
+    await held.close();
+  }
 });
 
 test("an older Store instance cannot overwrite a newer same-millisecond diagnostic", async () => {

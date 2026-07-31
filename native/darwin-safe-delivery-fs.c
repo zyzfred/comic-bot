@@ -1568,36 +1568,13 @@ static int sanitize_batch_diagnostic_pending_name(
     return errno == ENOENT ? 0 : PROBLEM_DESTINATION;
   }
   if (S_ISLNK(named.st_mode) ||
-      (S_ISREG(named.st_mode) && named.st_dev == root_device &&
-       named.st_nlink != 1)) {
+      (S_ISREG(named.st_mode) && named.st_dev == root_device)) {
     return unlinkat(diagnostic_fd, name, 0) == 0 &&
                    fsync(diagnostic_fd) == 0
                ? 0
                : PROBLEM_RECOVERY;
   }
-  if (!S_ISREG(named.st_mode) || named.st_dev != root_device) {
-    return PROBLEM_CONFLICT;
-  }
-  int descriptor = openat(diagnostic_fd, name,
-                          O_RDWR | O_NOFOLLOW | O_CLOEXEC);
-  struct stat held;
-  int outcome = 0;
-  if (descriptor < 0 || fstat(descriptor, &held) != 0 ||
-      !S_ISREG(held.st_mode) || held.st_nlink != 1 ||
-      held.st_dev != named.st_dev || held.st_ino != named.st_ino ||
-      ftruncate(descriptor, 0) != 0 || fsync(descriptor) != 0) {
-    outcome = PROBLEM_RECOVERY;
-  }
-  struct stat current;
-  if (outcome == 0 &&
-      (fstatat(diagnostic_fd, name, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
-       !S_ISREG(current.st_mode) || current.st_dev != held.st_dev ||
-       current.st_ino != held.st_ino ||
-       unlinkat(diagnostic_fd, name, 0) != 0 || fsync(diagnostic_fd) != 0)) {
-    outcome = PROBLEM_RECOVERY;
-  }
-  if (descriptor >= 0) (void)close(descriptor);
-  return outcome;
+  return PROBLEM_CONFLICT;
 }
 
 static bool write_all_bytes(int descriptor, const char *contents,
@@ -1613,43 +1590,111 @@ static bool write_all_bytes(int descriptor, const char *contents,
   return true;
 }
 
-static int inspect_batch_diagnostic_session_slot(
+static int verify_held_batch_diagnostic_regular_file(
+    int diagnostic_fd, dev_t root_device, const char *name, int descriptor,
+    const struct stat *expected, struct stat *verified) {
+  struct stat held;
+  struct stat named;
+  if (fstat(descriptor, &held) != 0 || !S_ISREG(held.st_mode) ||
+      held.st_nlink != 1 || held.st_dev != root_device ||
+      held.st_dev != expected->st_dev || held.st_ino != expected->st_ino ||
+      held.st_size != expected->st_size ||
+      fstatat(diagnostic_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+      !S_ISREG(named.st_mode) || named.st_nlink != 1 ||
+      named.st_dev != held.st_dev || named.st_ino != held.st_ino ||
+      named.st_size != held.st_size) {
+    return PROBLEM_CONFLICT;
+  }
+  if (verified != NULL) *verified = held;
+  return 0;
+}
+
+static int open_verified_batch_diagnostic_regular_file(
     int diagnostic_fd, dev_t root_device, const char *name, bool *exists,
-    uint64_t *generation) {
+    int *descriptor, struct stat *metadata) {
   struct stat named;
   if (fstatat(diagnostic_fd, name, &named, AT_SYMLINK_NOFOLLOW) != 0) {
     if (errno == ENOENT) {
       *exists = false;
-      *generation = 0;
       return 0;
     }
     return PROBLEM_DESTINATION;
   }
   if (!S_ISREG(named.st_mode) || named.st_nlink != 1 ||
-      named.st_dev != root_device || named.st_size <= 0 ||
-      named.st_size > 20) {
+      named.st_dev != root_device) {
     return PROBLEM_CONFLICT;
   }
-  int descriptor = openat(diagnostic_fd, name,
-                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  const int candidate = openat(
+      diagnostic_fd, name,
+      O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   struct stat held;
+  const int outcome =
+      candidate < 0
+          ? PROBLEM_CONFLICT
+          : verify_held_batch_diagnostic_regular_file(
+                diagnostic_fd, root_device, name, candidate, &named, &held);
+  if (outcome != 0) {
+    if (candidate >= 0) (void)close(candidate);
+    return outcome;
+  }
+  *exists = true;
+  *descriptor = candidate;
+  *metadata = held;
+  return 0;
+}
+
+static int create_batch_diagnostic_stage(
+    int diagnostic_fd, dev_t root_device, const char *name, int *descriptor,
+    struct stat *created) {
+  const int candidate = openat(
+      diagnostic_fd, name,
+      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (candidate < 0 || fstat(candidate, created) != 0 ||
+      !S_ISREG(created->st_mode) || created->st_nlink != 1 ||
+      created->st_dev != root_device) {
+    if (candidate >= 0) (void)close(candidate);
+    return PROBLEM_CONFLICT;
+  }
+  *descriptor = candidate;
+  return 0;
+}
+
+static int seal_batch_diagnostic_stage(
+    int descriptor, const struct stat *created, uint64_t expected_bytes,
+    struct stat *completed) {
+  if (fchmod(descriptor, 0600) != 0 || fsync(descriptor) != 0 ||
+      fstat(descriptor, completed) != 0 ||
+      !S_ISREG(completed->st_mode) || completed->st_nlink != 1 ||
+      completed->st_dev != created->st_dev ||
+      completed->st_ino != created->st_ino || completed->st_size < 0 ||
+      (uint64_t)completed->st_size != expected_bytes) {
+    return PROBLEM_DESTINATION;
+  }
+  return 0;
+}
+
+static int inspect_batch_diagnostic_session_slot(
+    int diagnostic_fd, dev_t root_device, const char *name, bool *exists,
+    uint64_t *generation) {
+  int descriptor = -1;
+  struct stat opened;
+  int outcome = open_verified_batch_diagnostic_regular_file(
+      diagnostic_fd, root_device, name, exists, &descriptor, &opened);
+  if (outcome != 0 || !*exists) {
+    *generation = 0;
+    return outcome;
+  }
+  if (opened.st_size <= 0 || opened.st_size > 20) {
+    (void)close(descriptor);
+    return PROBLEM_CONFLICT;
+  }
   char contents[21];
-  const ssize_t count =
-      descriptor < 0 ? -1 : read_retry(descriptor, contents, sizeof(contents) - 1);
+  const ssize_t count = read_retry(descriptor, contents, sizeof(contents) - 1);
   unsigned char extra;
-  const ssize_t extra_count =
-      count < 0 ? -1 : read_retry(descriptor, &extra, 1);
-  struct stat after;
-  struct stat current;
-  int outcome = 0;
-  if (descriptor < 0 || fstat(descriptor, &held) != 0 ||
-      !S_ISREG(held.st_mode) || held.st_nlink != 1 ||
-      held.st_dev != named.st_dev || held.st_ino != named.st_ino ||
-      count != named.st_size || extra_count != 0 || fstat(descriptor, &after) != 0 ||
-      after.st_dev != held.st_dev || after.st_ino != held.st_ino ||
-      after.st_size != held.st_size || after.st_nlink != held.st_nlink ||
-      fstatat(diagnostic_fd, name, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
-      current.st_dev != held.st_dev || current.st_ino != held.st_ino) {
+  const ssize_t extra_count = count < 0 ? -1 : read_retry(descriptor, &extra, 1);
+  if (count != opened.st_size || extra_count != 0 ||
+      verify_held_batch_diagnostic_regular_file(
+          diagnostic_fd, root_device, name, descriptor, &opened, NULL) != 0) {
     outcome = PROBLEM_CONFLICT;
   } else {
     contents[count] = '\0';
@@ -1658,7 +1703,6 @@ static int inspect_batch_diagnostic_session_slot(
     }
   }
   if (descriptor >= 0) (void)close(descriptor);
-  if (outcome == 0) *exists = true;
   return outcome;
 }
 
@@ -1666,22 +1710,23 @@ static int sanitize_failed_batch_diagnostic_stage(
     int diagnostic_fd, int stage_fd, const struct stat *created,
     const char *published_name) {
   if (stage_fd < 0) return 0;
-  int outcome = 0;
-  if (ftruncate(stage_fd, 0) != 0 || fsync(stage_fd) != 0) {
-    outcome = PROBLEM_RECOVERY;
+  struct stat held;
+  if (created->st_ino == 0 || fstat(stage_fd, &held) != 0 ||
+      !S_ISREG(held.st_mode) || held.st_dev != created->st_dev ||
+      held.st_ino != created->st_ino) {
+    return PROBLEM_RECOVERY;
   }
-  if (created->st_ino != 0) {
-    struct stat named;
-    const int named_result = fstatat(
-        diagnostic_fd, published_name, &named, AT_SYMLINK_NOFOLLOW);
-    if (named_result == 0 &&
-        (!S_ISREG(named.st_mode) || named.st_dev != created->st_dev ||
-         named.st_ino != created->st_ino ||
-         unlinkat(diagnostic_fd, published_name, 0) != 0)) {
-      outcome = PROBLEM_RECOVERY;
-    } else if (named_result != 0 && errno != ENOENT) {
-      outcome = PROBLEM_RECOVERY;
-    }
+  struct stat named;
+  const int named_result = fstatat(
+      diagnostic_fd, published_name, &named, AT_SYMLINK_NOFOLLOW);
+  int outcome = 0;
+  if (named_result == 0 &&
+      (!S_ISREG(named.st_mode) || named.st_dev != held.st_dev ||
+       named.st_ino != held.st_ino ||
+       unlinkat(diagnostic_fd, published_name, 0) != 0)) {
+    outcome = PROBLEM_RECOVERY;
+  } else if (named_result != 0 && errno != ENOENT) {
+    outcome = PROBLEM_RECOVERY;
   }
   if (fsync(diagnostic_fd) != 0) outcome = PROBLEM_RECOVERY;
   return outcome;
@@ -1719,30 +1764,22 @@ static int reserve_batch_diagnostic_session(
   bool published = false;
   struct stat created = {0};
   if (outcome == 0) {
-    stage_fd = openat(diagnostic_fd, batch_diagnostic_session_pending_name,
-                      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                      0600);
-    if (stage_fd < 0 || fstat(stage_fd, &created) != 0 ||
-        !S_ISREG(created.st_mode) || created.st_nlink != 1 ||
-        created.st_dev != root_device) {
-      outcome = PROBLEM_CONFLICT;
-    }
+    outcome = create_batch_diagnostic_stage(
+        diagnostic_fd, root_device, batch_diagnostic_session_pending_name,
+        &stage_fd, &created);
   }
   char contents[21];
   const int length = snprintf(contents, sizeof(contents), "%llu",
                               (unsigned long long)next);
   if (outcome == 0 &&
       (length <= 0 || (size_t)length >= sizeof(contents) ||
-       !write_all_bytes(stage_fd, contents, (size_t)length) ||
-       fchmod(stage_fd, 0600) != 0 || fsync(stage_fd) != 0)) {
+       !write_all_bytes(stage_fd, contents, (size_t)length))) {
     outcome = PROBLEM_DESTINATION;
   }
   struct stat completed;
-  if (outcome == 0 &&
-      (fstat(stage_fd, &completed) != 0 || !S_ISREG(completed.st_mode) ||
-       completed.st_nlink != 1 || completed.st_dev != created.st_dev ||
-       completed.st_ino != created.st_ino || completed.st_size != length)) {
-    outcome = PROBLEM_DESTINATION;
+  if (outcome == 0) {
+    outcome = seal_batch_diagnostic_stage(
+        stage_fd, &created, (uint64_t)length, &completed);
   }
   if (outcome == 0 &&
       renameat(diagnostic_fd, batch_diagnostic_session_pending_name,
@@ -1837,40 +1874,25 @@ static bool read_batch_diagnostic_order(
 static int inspect_batch_diagnostic_destination(
     int diagnostic_fd, dev_t root_device, bool *exists,
     struct batch_diagnostic_order *order, struct stat *metadata) {
-  struct stat named;
-  if (fstatat(diagnostic_fd, batch_diagnostic_destination_name, &named,
-              AT_SYMLINK_NOFOLLOW) != 0) {
-    if (errno == ENOENT) {
-      *exists = false;
-      order->session_generation = 0;
-      order->sequence = 0;
-      return 0;
-    }
-    return PROBLEM_DESTINATION;
+  int descriptor = -1;
+  struct stat opened;
+  int outcome = open_verified_batch_diagnostic_regular_file(
+      diagnostic_fd, root_device, batch_diagnostic_destination_name, exists,
+      &descriptor, &opened);
+  if (outcome != 0 || !*exists) {
+    order->session_generation = 0;
+    order->sequence = 0;
+    return outcome;
   }
-  if (!S_ISREG(named.st_mode) || named.st_nlink != 1 ||
-      named.st_dev != root_device) {
-    return PROBLEM_CONFLICT;
-  }
-  int descriptor = openat(diagnostic_fd, batch_diagnostic_destination_name,
-                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-  struct stat held;
-  struct stat current;
-  int outcome = 0;
-  if (descriptor < 0 || fstat(descriptor, &held) != 0 ||
-      !S_ISREG(held.st_mode) || held.st_nlink != 1 ||
-      held.st_dev != named.st_dev || held.st_ino != named.st_ino ||
-      !read_batch_diagnostic_order(descriptor, order) ||
-      fstatat(diagnostic_fd, batch_diagnostic_destination_name, &current,
-              AT_SYMLINK_NOFOLLOW) != 0 ||
-      current.st_dev != held.st_dev || current.st_ino != held.st_ino ||
-      current.st_size != held.st_size || current.st_nlink != held.st_nlink) {
+  if (!read_batch_diagnostic_order(descriptor, order) ||
+      verify_held_batch_diagnostic_regular_file(
+          diagnostic_fd, root_device, batch_diagnostic_destination_name,
+          descriptor, &opened, NULL) != 0) {
     outcome = PROBLEM_CONFLICT;
   }
-  if (descriptor >= 0) (void)close(descriptor);
+  (void)close(descriptor);
   if (outcome == 0) {
-    *exists = true;
-    if (metadata != NULL) *metadata = held;
+    if (metadata != NULL) *metadata = opened;
   }
   return outcome;
 }
@@ -1951,28 +1973,21 @@ static int command_batch_diagnostic_replace(int argc, char **argv) {
         &existing_metadata);
   }
   if (outcome == 0) {
-    stage_fd = openat(diagnostic_fd, batch_diagnostic_pending_name,
-                      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                      0600);
-    if (stage_fd < 0 || fstat(stage_fd, &created) != 0 ||
-        !S_ISREG(created.st_mode) || created.st_nlink != 1 ||
-        created.st_dev != root_device) {
-      outcome = PROBLEM_CONFLICT;
-    }
+    outcome = create_batch_diagnostic_stage(
+        diagnostic_fd, root_device, batch_diagnostic_pending_name, &stage_fd,
+        &created);
   }
   if (outcome == 0) {
     outcome = copy_stream(STDIN_FILENO, stage_fd, expected_bytes, argv[3]);
   }
   struct stat completed;
   if (outcome == 0 &&
-      (fchmod(stage_fd, 0600) != 0 ||
-       !set_batch_diagnostic_order(stage_fd, &requested_order) ||
-       fsync(stage_fd) != 0 || fstat(stage_fd, &completed) != 0 ||
-       !S_ISREG(completed.st_mode) || completed.st_nlink != 1 ||
-       completed.st_dev != created.st_dev ||
-       completed.st_ino != created.st_ino || completed.st_size < 0 ||
-       (uint64_t)completed.st_size != expected_bytes)) {
+      !set_batch_diagnostic_order(stage_fd, &requested_order)) {
     outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = seal_batch_diagnostic_stage(
+        stage_fd, &created, expected_bytes, &completed);
   }
   if (outcome == 0) {
     outcome = inspect_batch_diagnostic_destination(

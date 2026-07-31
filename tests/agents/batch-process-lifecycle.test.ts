@@ -9,6 +9,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   LocalBatchAgentProblem,
   LocalBatchAgentRunner,
+  type LocalBatchAgentDiagnostics,
   type LocalBatchAgentRuntime,
   type LocalBatchAgentRunnerOptions,
 } from "../../src/agents/local-batch-agent-runner";
@@ -103,9 +104,7 @@ test("a failed Codex turn reports only safe process and protocol metadata", asyn
     "codex-turn-failed-exit-23",
     2_000,
     "codex",
-    {
-      diagnosticSink: (diagnostic: unknown) => diagnostics.push(diagnostic),
-    } as LocalBatchAgentRunnerOptions,
+    diagnosticOptions((diagnostic: unknown) => diagnostics.push(diagnostic)),
   );
 
   await expect(context.runner.run(context.request)).rejects.toEqual(
@@ -131,9 +130,7 @@ test("a nonzero Codex exit still reports its safe stage when the stream is inter
     "codex-turn-failed-invalid-tail-exit-23",
     2_000,
     "codex",
-    {
-      diagnosticSink: (diagnostic) => diagnostics.push(diagnostic),
-    },
+    diagnosticOptions((diagnostic) => diagnostics.push(diagnostic)),
   );
 
   await expect(context.runner.run(context.request)).rejects.toEqual(
@@ -152,9 +149,12 @@ test("a nonzero Codex exit still reports its safe stage when the stream is inter
 
 test("a signalled Codex process reports a normalized signal", async () => {
   const diagnostics: unknown[] = [];
-  const context = await processContext("signal-term", 2_000, "codex", {
-    diagnosticSink: (diagnostic) => diagnostics.push(diagnostic),
-  });
+  const context = await processContext(
+    "signal-term",
+    2_000,
+    "codex",
+    diagnosticOptions((diagnostic) => diagnostics.push(diagnostic)),
+  );
 
   await expect(context.runner.run(context.request)).rejects.toEqual(
     new LocalBatchAgentProblem("agent.batch_process_failed", false),
@@ -175,11 +175,9 @@ test("a diagnostic sink failure never replaces the Codex business error", async 
     "exit-1",
     2_000,
     "codex",
-    {
-      diagnosticSink: () => {
-        throw new Error("local diagnostic unavailable");
-      },
-    },
+    diagnosticOptions(() => {
+      throw new Error("local diagnostic unavailable");
+    }),
   );
 
   await expect(context.runner.run(context.request)).rejects.toEqual(
@@ -190,13 +188,19 @@ test("a diagnostic sink failure never replaces the Codex business error", async 
 test("shutdown awaits a bounded diagnostic flush and absorbs its failure", async () => {
   let releaseFlush: (() => void) | undefined;
   let flushStarted = false;
-  const context = await processContext("success", 2_000, "codex", {
-    diagnosticFlush: () =>
-      new Promise<void>((resolve) => {
-        flushStarted = true;
-        releaseFlush = resolve;
-      }),
-  });
+  const context = await processContext(
+    "success",
+    2_000,
+    "codex",
+    diagnosticOptions(
+      () => undefined,
+      () =>
+        new Promise<void>((resolve) => {
+          flushStarted = true;
+          releaseFlush = resolve;
+        }),
+    ),
+  );
   let shutdownSettled = false;
   const shutdown = context.runner.shutdown().then(() => {
     shutdownSettled = true;
@@ -208,11 +212,14 @@ test("shutdown awaits a bounded diagnostic flush and absorbs its failure", async
   releaseFlush?.();
   await expect(shutdown).resolves.toBeUndefined();
 
-  const failing = await processContext("success", 2_000, "codex", {
-    diagnosticFlush: async () => {
+  const failing = await processContext(
+    "success",
+    2_000,
+    "codex",
+    diagnosticOptions(() => undefined, async () => {
       throw new Error("local diagnostic flush unavailable");
-    },
-  });
+    }),
+  );
   await expect(failing.runner.shutdown()).resolves.toBeUndefined();
 });
 
@@ -281,6 +288,13 @@ async function processContext(
       runnerOptions,
     ),
   };
+}
+
+function diagnosticOptions(
+  report: LocalBatchAgentDiagnostics["report"],
+  flush: LocalBatchAgentDiagnostics["flush"] = async () => undefined,
+): LocalBatchAgentRunnerOptions {
+  return { diagnostics: { flush, report } };
 }
 
 function fixtureRequest(

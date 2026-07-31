@@ -17,7 +17,8 @@ export class BatchAgentDiagnosticStore {
   readonly #now: () => Date;
   readonly #sessionGeneration: Promise<string>;
   #nextSequence = 0;
-  #pendingWrite: Promise<void>;
+  #latestWrite: Promise<void>;
+  #writeTail: Promise<void>;
 
   constructor(
     applicationSupportDirectory: string,
@@ -31,9 +32,8 @@ export class BatchAgentDiagnosticStore {
     this.#sessionGeneration = safeBeginBatchAgentDiagnosticSession({
       applicationSupportDirectory,
     });
-    this.#pendingWrite = this.#sessionGeneration
-      .then(() => undefined)
-      .catch(() => undefined);
+    this.#latestWrite = this.#sessionGeneration.then(() => undefined);
+    this.#writeTail = this.#latestWrite.catch(() => undefined);
   }
 
   createSink(): (diagnostic: LocalBatchAgentFailureDiagnostic) => void {
@@ -66,7 +66,7 @@ export class BatchAgentDiagnosticStore {
       );
     }
     const contents = Buffer.from(serialized, "utf8");
-    const write = this.#pendingWrite.then(async () => {
+    const write = this.#writeTail.then(async () => {
       const sessionGeneration = await this.#sessionGeneration;
       await safeReplaceBatchAgentDiagnostic({
         applicationSupportDirectory: this.#applicationSupportDirectory,
@@ -75,7 +75,8 @@ export class BatchAgentDiagnosticStore {
         sequence,
       });
     });
-    this.#pendingWrite = write.catch(() => undefined);
+    this.#latestWrite = write;
+    this.#writeTail = write.catch(() => undefined);
     return write;
   }
 
@@ -86,7 +87,7 @@ export class BatchAgentDiagnosticStore {
     let timeout: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        this.#pendingWrite,
+        this.#latestWrite,
         new Promise<void>((_resolve, reject) => {
           timeout = setTimeout(
             () => reject(new Error("Batch Agent diagnostic flush timed out.")),

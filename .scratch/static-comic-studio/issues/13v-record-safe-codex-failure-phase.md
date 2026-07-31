@@ -106,11 +106,29 @@ stderr.
   slots; its records carry an in-session sequence in an atomic file xattr, so
   wall time is display-only and an older session cannot overwrite a newer one
   even in the same millisecond. Replacements and session reservation share the
-  native directory lock, and stale cleanup succeeds only after truncation,
-  conditional unlink, and directory fsync all succeed. Direct helper tests
+  native directory lock, and the intermediate stale cleanup propagated every
+  inode cleanup and directory-fsync failure. Direct helper tests
   prove the cross-process lock and cleanup failure path; an external delayed
   helper proves the Store flush timeout. Desktop shutdown waits on that
   one-second bounded flush while still absorbing local diagnostic errors.
+- Final-review red 9: pending recovery still checked link count before a later
+  destructive truncate, so another local process could add a hard link in the
+  gap. Node also settled the native helper on `exit`, before stdout pipes were
+  guaranteed to close; a committed session generation could therefore parse
+  as empty while Store `flush()` hid the rejected initialization.
+- Final-review green 9: cleanup never truncates an inode. It conditionally
+  unlinks only the descriptor-relative name bound to the owned stage, reports
+  permission/fsync failure, and otherwise lets the held descriptor close.
+  Recovery likewise unlinks only its private pending name. A held-descriptor
+  regression proves the inode bytes are unchanged. Helper completion now waits
+  for `close`; a forked external helper proves delayed generation output is
+  fully drained. Store separately tracks its queue tail and latest raw result,
+  so `flush()` waits resiliently but reports a real initialization/write error.
+- Final Standards correction 10: the native file protocol now centralizes
+  verified single-link regular-file open/revalidation plus stage creation and
+  sealing. Runner configuration now expresses one diagnostics collaborator
+  with inseparable `report`/`flush` lifecycle methods, while limit overrides
+  live in their own nested object.
 - The old lifecycle fixture's open object Schema was corrected to the 13U
   strict contract; production Schema compilation remains unchanged.
 
@@ -121,7 +139,7 @@ stderr.
   tests/main/project-batch-agent-runtime-resolver.test.ts
   tests/main/batch-agent-diagnostic-store.test.ts
   tests/main/batch-agent-diagnostic-store-order.test.ts
-  tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and 100
+  tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and 103
   tests under the pinned Node 24.18.0 runtime.
 - The native descriptor-relative helper suite passed 1 file and 17 tests.
 - The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 612
@@ -140,5 +158,7 @@ stderr.
   test mock and the remaining limit-field clump; both were corrected as
   recorded above. Its security review and the next pre-commit audit then found
   the crash/restart and proof gaps recorded above; all have corresponding
-  red-green coverage. Final Standards/Spec/security confirmation is still
+  red-green coverage. The fixed-commit final review then passed Spec with zero
+  findings but found the two security and two Standards issues corrected in
+  red-green cycles 9–10. One confirmation pass over those corrections is still
   required before packaging.

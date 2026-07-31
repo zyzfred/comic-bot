@@ -42,8 +42,10 @@ async function createProductionServices(
       synchronizeCliInstallations: context.synchronizeCliInstallations,
     }),
     {
-      diagnosticFlush: () => batchAgentDiagnosticStore.flush(),
-      diagnosticSink: batchAgentDiagnosticStore.createSink(),
+      diagnostics: {
+        flush: () => batchAgentDiagnosticStore.flush(),
+        report: batchAgentDiagnosticStore.createSink(),
+      },
     },
   );
   const fileDecoder = new WorkerMiniMaxNarrationFileDecoder(

@@ -103,6 +103,37 @@ test("flush rejects after its bounded timeout while startup recovery continues",
   });
 });
 
+test("session initialization waits for complete helper output after parent exit", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-output-")),
+  );
+  temporaryRoots.push(rootPath);
+  const resourcesPath = join(rootPath, "Resources");
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  const helperPath = join(resourcesPath, "static-comic-safe-delivery-fs");
+  await Promise.all([
+    mkdir(resourcesPath, { mode: 0o700 }),
+    mkdir(applicationSupportDirectory, { mode: 0o700 }),
+  ]);
+  await compileHelper(helperPath, [
+    "-DSESSION_OUTPUT_CHILD_DELAY_NANOSECONDS=100000000L",
+  ]);
+
+  await withHelperResourcesPath(resourcesPath, async () => {
+    const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+    await expect(store.flush(1_000)).resolves.toBeUndefined();
+    await expect(
+      store.record({
+        schemaVersion: 1,
+        runId: "agent_run_complete_output",
+        exitCode: 23,
+        signal: "none",
+        protocolStage: "turn_failed",
+      }),
+    ).resolves.toBeUndefined();
+  });
+});
+
 async function compileHelper(
   helperPath: string,
   compilerArguments: readonly string[] = [],

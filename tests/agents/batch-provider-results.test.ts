@@ -16,6 +16,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   LocalBatchAgentProblem,
   LocalBatchAgentRunner,
+  type LocalBatchAgentRunnerOptions,
   type LocalBatchAgentRuntime,
   type LocalBatchAgentRuntimeResolver,
 } from "../../src/agents/local-batch-agent-runner";
@@ -1013,7 +1014,7 @@ interface TestContext {
 async function testContext(
   protocol: "codex" | "kimi",
   scenario: string,
-  limits: ConstructorParameters<typeof LocalBatchAgentRunner>[1] = {},
+  limits: NonNullable<LocalBatchAgentRunnerOptions["limits"]> = {},
   secret?: string,
   schemaContentsOverride?: string,
 ): Promise<TestContext> {
@@ -1070,7 +1071,7 @@ async function testContext(
       createHash("sha256").update(schemaContents).digest("hex"),
     ),
     resolver,
-    runner: new LocalBatchAgentRunner(resolver, limits),
+    runner: new LocalBatchAgentRunner(resolver, { limits }),
     runtime,
   };
 }

@@ -23,6 +23,10 @@
 #define RECOVERY_DELAY_NANOSECONDS 0L
 #endif
 
+#ifndef SESSION_OUTPUT_CHILD_DELAY_NANOSECONDS
+#define SESSION_OUTPUT_CHILD_DELAY_NANOSECONDS 0L
+#endif
+
 static int open_private_directory(int parent, const char *name) {
   if (mkdirat(parent, name, 0700) != 0 && errno != EEXIST) return -1;
   return openat(parent, name,
@@ -51,6 +55,19 @@ int main(int argc, char **argv) {
     struct timespec remaining = delay;
     while ((remaining.tv_sec > 0 || remaining.tv_nsec > 0) &&
            nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+    }
+    if (SESSION_OUTPUT_CHILD_DELAY_NANOSECONDS > 0) {
+      const pid_t output_child = fork();
+      if (output_child < 0) return 2;
+      if (output_child > 0) return 0;
+      const struct timespec output_delay = {
+          .tv_sec = 0,
+          .tv_nsec = SESSION_OUTPUT_CHILD_DELAY_NANOSECONDS,
+      };
+      remaining = output_delay;
+      while (nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+      }
+      _exit(write_all(STDOUT_FILENO, "1\n", 2) ? 0 : 2);
     }
     return write_all(STDOUT_FILENO, "1\n", 2) ? 0 : 2;
   }

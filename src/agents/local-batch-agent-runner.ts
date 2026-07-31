@@ -81,14 +81,19 @@ export interface LocalBatchAgentRuntimeResolver {
   resolve(request: BatchAgentResolveRequest): Promise<LocalBatchAgentRuntime>;
 }
 
-type ResolvedRunnerLimits = {
+export type LocalBatchAgentRunnerLimits = {
   -readonly [Name in keyof typeof defaultLimits]: number;
 };
 
-export type LocalBatchAgentRunnerOptions = Partial<ResolvedRunnerLimits> & {
-  diagnosticFlush?: () => Promise<void>;
-  diagnosticSink?: (diagnostic: LocalBatchAgentFailureDiagnostic) => void;
-};
+export interface LocalBatchAgentDiagnostics {
+  report(diagnostic: LocalBatchAgentFailureDiagnostic): void;
+  flush(): Promise<void>;
+}
+
+export interface LocalBatchAgentRunnerOptions {
+  diagnostics?: LocalBatchAgentDiagnostics;
+  limits?: Partial<LocalBatchAgentRunnerLimits>;
+}
 
 export type LocalBatchAgentProtocolStage =
   BatchProviderFailureDiagnosticStage;
@@ -146,7 +151,7 @@ interface BatchProcessOptions {
   environment: NodeJS.ProcessEnv;
   timeoutMs: number;
   secrets: readonly string[];
-  limits: ResolvedRunnerLimits;
+  limits: LocalBatchAgentRunnerLimits;
   acceptRecord: (record: unknown) => void;
 }
 
@@ -163,19 +168,15 @@ interface BatchProcessController {
 
 export class LocalBatchAgentRunner implements BatchAgentRunner {
   readonly #activeRuns = new Map<string, ActiveRun>();
-  readonly #limits: ResolvedRunnerLimits;
-  readonly #diagnosticSink:
-    | ((diagnostic: LocalBatchAgentFailureDiagnostic) => void)
-    | undefined;
-  readonly #diagnosticFlush: (() => Promise<void>) | undefined;
+  readonly #limits: LocalBatchAgentRunnerLimits;
+  readonly #diagnostics: LocalBatchAgentDiagnostics | undefined;
 
   constructor(
     private readonly runtimeResolver: LocalBatchAgentRuntimeResolver,
     options: LocalBatchAgentRunnerOptions = {},
   ) {
-    this.#limits = resolveLimits(options);
-    this.#diagnosticSink = options.diagnosticSink;
-    this.#diagnosticFlush = options.diagnosticFlush;
+    this.#limits = resolveLimits(options.limits ?? {});
+    this.#diagnostics = options.diagnostics;
   }
 
   async resolve(
@@ -346,7 +347,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
     }
     await Promise.all(activeRuns.map(({ settled }) => settled));
     try {
-      await this.#diagnosticFlush?.();
+      await this.#diagnostics?.flush();
     } catch {
       // Bounded diagnostic flushing is best-effort during desktop shutdown.
     }
@@ -356,7 +357,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
     diagnostic: LocalBatchAgentFailureDiagnostic,
   ): void {
     try {
-      this.#diagnosticSink?.(diagnostic);
+      this.#diagnostics?.report(diagnostic);
     } catch {
       // Local diagnostics are best-effort and never replace the production error.
     }
@@ -1293,11 +1294,8 @@ function processGroupExists(processGroupId: number): boolean {
 }
 
 function resolveLimits(
-  options: LocalBatchAgentRunnerOptions,
-): ResolvedRunnerLimits {
-  const { diagnosticFlush, diagnosticSink, ...limitOverrides } = options;
-  void diagnosticFlush;
-  void diagnosticSink;
+  limitOverrides: Partial<LocalBatchAgentRunnerLimits>,
+): LocalBatchAgentRunnerLimits {
   const limits = { ...defaultLimits, ...limitOverrides };
   if (
     !Object.values(limits).every(

@@ -185,7 +185,7 @@ test("reports stale-stage cleanup failure instead of claiming success", async ()
     stale.child.kill("SIGKILL");
     await Promise.allSettled([stale.exit]);
   }
-  await expect(readFile(pendingPath, "utf8")).resolves.toBe("");
+  await expect(readFile(pendingPath)).resolves.toEqual(staleBytes);
   await safeBeginBatchAgentDiagnosticSession({
     applicationSupportDirectory: fixture.path,
   });

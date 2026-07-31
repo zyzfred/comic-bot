@@ -487,7 +487,7 @@ async function runHelper(request: Readonly<HelperRunRequest>): Promise<string> {
         rejectRun(asSpawnProblem(error, helperSignal));
       });
     });
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       finish(() => {
         if (code === 0) {
           resolveRun(stdout.toString("utf8"));
