@@ -9,7 +9,7 @@
 - [x] The last authorized full Electron journey passed, and current focused tests, type checking, schema validation, secret scans, and Chinese-copy audit pass.
 - [ ] The post-13U no-browser full suite passes once with one worker on a stable idle host; the 2026-07-30 `5cd4cfb` attempt was intentionally aborted after severe host-scheduling distortion, while the same four affected files later passed a focused single-worker rerun.
 - [x] The packaged app creates and reopens a Project on a clean local profile.
-- [ ] The current `8f8b9a0` package is manually opened once to check 13R sidebar interaction without entering a provider or browser flow.
+- [x] The current `8f8b9a0` package was manually opened from its read-only DMG on 2026-07-31; `当前项目` and `Agent` were clickable and an existing Project opened successfully.
 - [ ] One supplied Source Script reaches locked MiniMax narration and schema-valid Timeline/SRT.
 - [ ] The real JiMeng journey starts unauthenticated in the app-owned Chrome Profile, blocks all paid submission until the user logs in and reaches `ready`, then reuses only that dedicated local session; an expired session returns to Chinese human takeover and resumes without another paid click.
 - [ ] One real JiMeng shot returns at least one downloaded Candidate Image, or the exact external human blocker is documented with captured redacted evidence.
@@ -54,33 +54,44 @@ DMG verification/read-only mount and ZIP integrity pass; all 18 Mach-O files are
 arm64; Windows runtime, non-arm64 Darwin, fixture, and E2E payloads are absent.
 The ASAR contains 13R, the 13T trusted PATH, and the 13U
 `staticcomic-batch/v3` strict Schema compiler. Package plus extracted-ASAR
-secret scanning passed across 1,067 files. The current package was not launched
-and has no current clean-Profile or real-provider smoke claim.
+secret scanning passed across 1,067 files. On 2026-07-31, the current package
+was launched from the read-only DMG, both 13R sidebar actions were clickable,
+and an existing Project opened successfully. This closes only the bounded
+manual package/13R check; it does not establish a successful real-provider
+analysis or a clean-Profile journey.
 
 **Real-provider evidence (2026-07-30 through 2026-07-31):** the user completed JiMeng login in the
 app-owned Chrome Profile. The production adapter returned `ready` without a paid
 submission, and an independent adapter restart reused only that dedicated Profile
 and immediately returned `ready` again. No credentials, cookies, account identifiers,
 or paid artifacts were recorded. The user also configured MiniMax inside the
-earlier release acceptance package, not the never-launched current `8f8b9a0`
-package; only the non-sensitive `configured` status was inspected. `凡人1-out.txt` was
+earlier release acceptance package, not the current `8f8b9a0` package; only the
+non-sensitive `configured` status was inspected. `凡人1-out.txt` was
 copied into the real Project with source and Project-copy SHA-256
 `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`.
-Redacted durable metadata now records two Script Analysis attempts in each of two
-real Projects. The first Project recorded a 600-second `agent.batch_timed_out`
-followed by a roughly 65-second `agent.batch_process_failed`; the second recorded
-roughly 64-second and 2.1-second `agent.batch_process_failed` outcomes. No analysis
-result was published. Both Narration nodes remain `pending` with zero MiniMax
-attempts. 13T reproduced the latest interpreter boundary without a provider; 13U
-found the strict-Schema incompatibility through local loopback/no-provider evidence.
-Because the durable records intentionally omit raw stderr, they do not assign every
-earlier process failure to one diagnosis. No provider was called while implementing
-or verifying either fix.
+Earlier redacted durable metadata recorded two Script Analysis attempts in each
+of two real Projects. The first Project recorded a 600-second
+`agent.batch_timed_out` followed by a roughly 65-second
+`agent.batch_process_failed`; the second recorded roughly 64-second and
+2.1-second `agent.batch_process_failed` outcomes. On 2026-07-31, the user then
+authorized exactly one real Codex Script Analysis from the mounted `8f8b9a0`
+package. Codex 0.146.0 with adapter `staticcomic-batch/v3` ran from
+`2026-07-31T05:43:23.814Z` through `2026-07-31T05:43:53.491Z`; the current DAG
+attempt count moved from 3 to 4 and ended as `agent.batch_process_failed`. The
+failure was not retried. Narration remained `pending` at zero attempts, and this
+bounded run made zero MiniMax, JiMeng, or browser-automation calls. No analysis
+result was published. A later fictional localhost loopback with no Project input
+and no external provider passed, proving the controlled local seam works without
+establishing the real failure's cause. 13T reproduced the latest interpreter
+boundary without a provider; 13U found the strict-Schema incompatibility through
+local loopback/no-provider evidence. Because the durable records intentionally
+omit raw stderr, they do not assign every process failure to one diagnosis. No
+provider was called while implementing or verifying either fix.
 
 **Remaining gates:** one explicitly scheduled single-worker no-browser full run
-on a stable idle host; one bounded manual check of the current package; successful
-real Script Analysis and MiniMax narration lock; real expired-session takeover
-and recovery without an extra paid click; one explicitly authorized paid JiMeng
-generation; and redacted artifact evidence from the same real Project. Do not
-automatically or indefinitely repeat the full suite. Any new Electron, browser,
-or real-provider operation requires fresh explicit user approval.
+on a stable idle host; successful real Script Analysis and MiniMax narration
+lock; real expired-session takeover and recovery without an extra paid click;
+one explicitly authorized paid JiMeng generation; and redacted artifact evidence
+from the same real Project. Do not automatically or indefinitely repeat the full
+suite. Any new Electron, browser, or real-provider operation requires fresh
+explicit user approval.

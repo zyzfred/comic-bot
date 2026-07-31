@@ -34,7 +34,7 @@ historical Project artifacts.
 - [x] Related Agent Runner, Profile, Schema, and type checks pass without
       Electron, browser automation, or a real provider call.
 - [x] A rebuilt DMG and ZIP contain both 13T and 13U and pass integrity checks.
-- [ ] After fresh user approval, one real Script Analysis attempt succeeds or
+- [x] After fresh user approval, one real Script Analysis attempt succeeds or
       records the next redacted actionable boundary without automatic retry.
 - [ ] The desktop-safe full suite completes before this ticket is marked
       `complete`.
@@ -43,8 +43,9 @@ historical Project artifacts.
 
 - No Project Source text, Skill body, prompt, provider response, credential, or
   raw CLI stderr is persisted for this diagnosis.
-- No Electron, Chrome, Playwright, real Codex request, MiniMax request, or
-  JiMeng operation is authorized by this ticket.
+- This ticket does not itself authorize Electron, Chrome, Playwright, a real
+  Codex request, MiniMax, or JiMeng. The sole real run recorded below was
+  separately and explicitly authorized by the user.
 
 ## TDD evidence
 
@@ -72,9 +73,12 @@ historical Project artifacts.
 - The production Adapter version advances from `staticcomic-batch/v2` to
   `staticcomic-batch/v3`, so prior runtime fingerprints cannot silently reuse
   the changed Provider contract.
-- A local loopback capture of Codex 0.146.0 proved it sends `--output-schema`
-  to the Responses wire format with strict JSON Schema enabled. It contacted no
-  external provider and consumed no Project input.
+- A fully local loopback with synthetic input used Codex 0.146.0, the production
+  permissions, and the compiled Provider Schema. It successfully posted to
+  `/v1/responses` with strict JSON Schema enabled (`strict: true`) and completed
+  both the JSONL stream and result file. The macOS sandbox limited outbound
+  connections to localhost; the run contacted no external provider and
+  consumed no Project input.
 - OpenAI's documented rule is that every Structured Outputs field must be
   required: <https://developers.openai.com/api/docs/guides/structured-outputs>.
 
@@ -96,8 +100,18 @@ historical Project artifacts.
   and every 13U strict root/object/keyword/budget guard; fixture/E2E, Windows
   runtime, and non-Darwin-arm64 payload counts are zero. The combined
   application/ASAR secret scan passed across 1,067 files.
-- No Electron, Chrome, Playwright, browser automation, real Script Analysis,
-  MiniMax, or JiMeng operation was started by this fix.
+- On 2026-07-31, the user separately authorized exactly one real Script
+  Analysis from the `release/8f8b9a0` DMG. Codex 0.146.0 ran from
+  `2026-07-31T05:43:23.814Z` to `2026-07-31T05:43:53.491Z` with
+  `adapterVersion: staticcomic-batch/v3`, run attempt 1, and advanced the DAG
+  attempt count from 3 to 4. It crossed the former unchanged-Schema boundary,
+  then recorded the next redacted boundary as `agent.batch_process_failed`
+  with `retryable: false`; this generic nonzero exit does not establish the
+  underlying failure cause.
+- The authorized run was not retried. Narration remained `pending` with 0
+  attempts, and no MiniMax, JiMeng, or browser-automation operation was called.
+  The implementation and packaging work itself started no Electron, Chrome,
+  Playwright, provider, MiniMax, or JiMeng operation.
 
 ## Review
 

@@ -24,7 +24,7 @@ or open the Agent console through the visible sidebar affordances.
       and reflects its state through `aria-expanded`.
 - [x] A no-window React interaction test fails against both prior static list
       entries and passes after the minimal UI change.
-- [ ] The repackaged application is manually checked once for both sidebar
+- [x] The repackaged application is manually checked once for both sidebar
       actions without running provider or browser automation.
 - [ ] The desktop-safe full suite completes before this ticket is marked
       `complete`.
@@ -73,3 +73,9 @@ or open the Agent console through the visible sidebar affordances.
   `pnpm secret:scan` passed across 605 files and `git diff --check` passed.
 - No Electron, Chrome, Playwright, browser automation, or provider workflow was
   started by these checks.
+- On 2026-07-31, the user-authorized launch of the `release/8f8b9a0` DMG
+  confirmed `当前项目` and `Agent` as working sidebar buttons and opened the
+  existing Project before the separately authorized single Codex analysis.
+  The sidebar check itself called no provider or browser automation. This
+  ticket remains `in-progress` only because the desktop-safe full-suite gate is
+  still open.

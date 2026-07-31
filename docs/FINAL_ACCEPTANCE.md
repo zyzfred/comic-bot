@@ -8,14 +8,17 @@ macOS 候选交付由 Release 源码提交 `8f8b9a0` 在隔离副本中完整构
 主交付，ZIP 为备用，两者的完整性、arm64 架构、包体隔离与哈希均已静态验收。
 用户在旧候选包中先发现“当前项目”和“Agent”侧栏项不可点击，随后又发现第一步
 剧本分析失效；当前候选已包含 13R 侧栏、13T Codex 解释器 PATH 与 13U 严格
-输出 Schema 修复，但尚未获得新的可见人工启动或真实分析授权。最终单工作线程
-的无浏览器全量回归曾因宿主调度严重失真而主动中止，既未通过也未完整结束；
-因此本记录不把当前源码的自动化门槛表述为全部通过。
+输出 Schema 修复。2026-07-31，用户明确授权从只读 DMG 启动当前包，并且只
+执行一次真实 Codex 剧本分析：`当前项目`与`Agent`侧栏均可点击，既有 Project
+成功打开；分析最终失败且未重试。最终单工作线程的无浏览器全量回归曾因宿主
+调度严重失真而主动中止，既未通过也未完整结束；因此本记录不把当前源码的
+自动化门槛表述为全部通过。
 
 用户已要求停止会抢占桌面焦点的可见 Electron 压力测试。最后一次完整可见
-Electron E2E 在 `e001d7c` 上 21/21 通过；其后的变更只通过无窗口 TDD、
-静态审查、DMG/ZIP 完整性检查和后台打包验收。上述一次旧包人工启动是用户
-单独授权的查看，不是自动化 E2E；本轮没有启动新包、浏览器或真实供应商流程。
+Electron E2E 在 `e001d7c` 上 21/21 通过；其后的变更主要通过无窗口 TDD、
+静态审查、DMG/ZIP 完整性检查和后台打包验收。当前包的单次人工启动和真实
+Codex 分析由用户另行明确授权，不是自动化 E2E；该次分析没有调用 MiniMax、
+即梦或浏览器自动化。
 
 Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录与会话
 持久化已由用户在本机完成，MiniMax 也已由用户在应用内配置；成功的真实剧本
@@ -81,7 +84,7 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
 | Electron E2E | `e001d7c`：21/21 通过；完整 packaged DOM 生产链 11.8 秒 |
 | 连续链稳定性 | 早期修复基线曾 20/20；后续共享桌面压力运行暴露关闭竞态并按用户要求停止；其后未再运行可见压力测试 |
 | 当前包静态验收 | 由 `8f8b9a0` 使用 Node.js 24.18.0、pnpm 10.28.2 在隔离副本完整 Make；DMG VALID、只读挂载结构、ZIP 完整性、三份 ASAR 哈希一致、Info.plist 中文/ATS/ASAR integrity、18 个 Mach-O arm64、助手权限、Windows/non-arm64 排除、13R/13T/13U 与 ASAR/fixture 隔离通过 |
-| 最终包启动冒烟 | `e001d7c` 的历史 Release 启动 2/2 通过；后续旧候选于 2026-07-31 经用户明确要求人工打开并依次暴露 13R 侧栏与第一步分析缺陷。新 `8f8b9a0` 候选尚未获得可见启动授权，不能报告最终启动或真实分析冒烟通过 |
+| 最终包启动冒烟 | `e001d7c` 的历史 Release 启动 2/2 通过；后续旧候选于 2026-07-31 经用户明确要求人工打开并依次暴露 13R 侧栏与第一步分析缺陷。当前 `8f8b9a0` 候选已从只读 DMG 人工启动，`当前项目`与`Agent`侧栏均可点击，既有 Project 成功打开。唯一一次真实 Codex 分析以 `agent.batch_process_failed` 结束，因此只能报告启动与 13R 人工检查通过，不能报告真实分析冒烟通过 |
 | TypeScript | 当前源码 `pnpm typecheck` 通过 |
 | 聚焦无窗口合同 | 13T 通过 3 个文件/53 项；13U 通过 7 个文件/149 项；均未启动 Electron、浏览器或供应商 |
 | Schema | 26/26 通过 |
@@ -151,23 +154,32 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   不再要求登录。该入口及即梦生产适配器从 `2a79c91` 到当前 Release 源码
   `8f8b9a0` 无差异。
 - 尚未获得一次真实付费生图授权，因此没有执行付费点击。
-- 2026-07-30，用户亲自在当时的 release 验收包（不是本轮从未启动的当前
-  `8f8b9a0` 包）的
+- 2026-07-30，用户亲自在当时的 release 验收包（不是当前 `8f8b9a0` 包）的
   `设置 → 服务与密钥 → MiniMax` 中完成配置；界面只显示`已配置`，验收过程
   未读取、导出或记录密钥值。
 - 验收剧本 `凡人1-out.txt` 已复制进真实 Project，Project 副本与源文件
   SHA-256 均为
   `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`。
-- 截至 2026-07-31，两个真实 Project 的脱敏持久化元数据各记录 2 次 Codex
-  剧本分析：第一个 Project 依次为约 600 秒的 `agent.batch_timed_out` 与约
-  65 秒的 `agent.batch_process_failed`；第二个 Project 依次为约 64 秒与约
-  2.1 秒的 `agent.batch_process_failed`。四次均未发布分析结果；持久化记录按
-  设计不保留原始 stderr，因此不能把每一次早期进程失败武断归因于同一根因。
+- 2026-07-31 当前包运行之前，两个真实 Project 的脱敏持久化元数据各记录
+  2 次 Codex 剧本分析：第一个 Project 依次为约 600 秒的
+  `agent.batch_timed_out` 与约 65 秒的 `agent.batch_process_failed`；第二个
+  Project 依次为约 64 秒与约 2.1 秒的 `agent.batch_process_failed`。这些运行
+  均未发布分析结果。
+- 2026-07-31，用户明确授权从只读 DMG 启动 `8f8b9a0`，并且只执行一次真实
+  Codex 剧本分析。Codex 0.146.0 与 `staticcomic-batch/v3` Adapter 从
+  `2026-07-31T05:43:23.814Z` 运行至 `2026-07-31T05:43:53.491Z`；当前 DAG 的
+  attempts 从 3 增至 4，终态为 `agent.batch_process_failed`，失败后没有重试。
+  Narration 保持 `pending`、attempts 为 0；该次受限运行调用 MiniMax 0 次、
+  即梦 0 次、浏览器自动化 0 次，且没有发布分析结果。
 - 13T 通过无供应商公开 Runner 回归确定性复现了最新 Finder PATH 缺失 `node`
   的边界；13U 通过本地 loopback 与无供应商回归发现 Codex 严格输出 Schema
   不兼容。实现和验证两项修复时均未调用真实供应商，也未自动重试历史运行。
-- 两个 Project 的 MiniMax 旁白节点均仍为 `pending`、尝试次数为 0，因此预览、
-  校准和正式旁白均未调用。应用未提供供应商账单数据，验收记录不推断四次
+- 当前失败后，以虚构输入执行的 localhost loopback 在不读取 Project、不连接
+  外部供应商的条件下通过；它只证明受控本地链路可完成，不足以判断本次真实
+  `agent.batch_process_failed` 的根因。持久化记录按设计不保留原始 stderr，
+  因此本记录不对真实失败作无证据归因。
+- 当前 Project 的 MiniMax 旁白节点仍为 `pending`、尝试次数为 0，因此预览、
+  校准和正式旁白均未调用。应用未提供供应商账单数据，验收记录不推断上述
   Codex 尝试是否产生实际费用。
 
 用户需完成：
@@ -263,7 +275,8 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   - 修复提交：`7a130ac`；最终监督修复：`f4c5ccc`。共享全量门槛仍开放。
 - [13R — Make sidebar Project and Agent actions clickable](../.scratch/static-comic-studio/issues/13r-make-sidebar-project-and-agent-actions-clickable.md)
   - `当前项目`通过既有草稿保护返回生产阶段；`Agent`切换现有底部控制台。
-  - 修复提交：`2871dea`、`1b5f343`；DOM 回归：`d5b75a1`。新包人工检查仍开放。
+  - 修复提交：`2871dea`、`1b5f343`；DOM 回归：`d5b75a1`。当前包人工检查已
+    于 2026-07-31 通过。
 - [13S — Add a macOS DMG delivery](../.scratch/static-comic-studio/issues/13s-add-macos-dmg-delivery.md)
   - DMG 为主交付、ZIP 为备用；两者来自同一完整 Make，DMG 原生打包助手已
     纳入 pnpm 构建白名单。DMG 不代表 Developer ID 签名或 Apple 公证。
@@ -271,19 +284,20 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
 - [13T — Keep the Codex interpreter on the GUI runtime PATH](../.scratch/static-comic-studio/issues/13t-keep-codex-interpreter-on-gui-runtime-path.md)
   - Finder/LaunchServices 进程 PATH 可能缺少 Homebrew，导致 canonical Codex
     JavaScript 入口的 `#!/usr/bin/env node` 在供应商启动前退出。
-  - 修复提交：`2c61c4e`。新包静态验收已通过；真实分析与共享全量仍开放。
+  - 修复提交：`2c61c4e`。新包静态验收已通过；成功真实分析与共享全量仍开放。
 - [13U — Compile strict Codex output schemas at the Provider boundary](../.scratch/static-comic-studio/issues/13u-compile-strict-codex-output-schema.md)
   - Codex Provider 需要严格 Structured Outputs 子集；临时 Provider Schema
     由 Adapter 编译，原 Project Schema 字节、哈希与后验校验权威保持不变。
-  - 修复提交：`8f8b9a0`。新包静态验收已通过；真实分析与共享全量仍开放。
+  - 修复提交：`8f8b9a0`。新包静态验收已通过；成功真实分析与共享全量仍开放。
 
 ## 可见测试边界
 
 2026-07-30，用户明确要求停止会循环打开、输入、点击和关闭窗口的 Electron
 压力测试，因为它会干扰同一桌面的正常工作。该测试已立即以退出码 130 停止，
-并确认没有残留 E2E、Playwright 或 fixture 进程。之后只运行无界面测试与
-后台打包；任何新的可见 Electron、浏览器或真实供应商操作都必须先获得用户
-明确同意。
+并确认没有残留 E2E、Playwright 或 fixture 进程。之后只在 2026-07-31 获得
+用户逐项明确授权时，启动当前包并执行了唯一一次真实 Codex 分析；失败后没有
+重试，也没有调用 MiniMax、即梦或浏览器自动化。任何新的可见 Electron、
+浏览器或真实供应商操作仍必须先获得用户明确同意。
 
 同日执行的无浏览器单工作线程全量也因宿主调度严重失真而主动中止，避免继续
 占用用户机器；中止后确认没有遗留 Vitest 或测试运行进程。4 个受影响文件的

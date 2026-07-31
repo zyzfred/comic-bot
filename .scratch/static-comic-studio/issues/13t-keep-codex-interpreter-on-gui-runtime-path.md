@@ -16,8 +16,8 @@ Finder/LaunchServices environment can omit `/opt/homebrew/bin`, so discovery
 reports Codex available while the first real batch run exits before Codex
 starts because `env` cannot find `node`.
 
-The user's latest durable Script Analysis run started with the expected Codex
-0.146.0 Profile and Skill, then failed after about 2.1 seconds with
+The user's pre-repair durable Script Analysis run started with the expected
+Codex 0.146.0 Profile and Skill, then failed after about 2.1 seconds with
 `agent.batch_process_failed` and `retryable: false`. No source text, prompt,
 provider response, credential, or raw stderr is persisted.
 
@@ -35,7 +35,7 @@ provider response, credential, or raw stderr is persisted.
 - [x] Related CLI discovery, provider-adapter, Resolver tests, and type checking
       pass without Electron, browser automation, or a provider call.
 - [x] A rebuilt DMG and ZIP contain the fix and pass their integrity checks.
-- [ ] After fresh user approval, one real Script Analysis attempt succeeds or
+- [x] After fresh user approval, one real Script Analysis attempt succeeds or
       records the next redacted actionable boundary without automatic retry.
 - [ ] The desktop-safe full suite completes before this ticket is marked
       `complete`.
@@ -76,5 +76,15 @@ provider response, credential, or raw stderr is persisted.
   `93147fbc65f9bb9b90e4c612cc7c4820a6095b8e30a2194d5dd7d614609dc6b9`;
   static inspection finds the trusted `/opt/homebrew/bin`, `/usr/local/bin`,
   `/usr/bin`, `/bin`, `/usr/sbin`, and `/sbin` environment policy.
-- No Electron, Chrome, Playwright, browser automation, Script Analysis provider
-  request, MiniMax request, or JiMeng operation was started by this fix.
+- On 2026-07-31, the user separately authorized exactly one real Script
+  Analysis from the `release/8f8b9a0` DMG. Codex 0.146.0 ran from
+  `2026-07-31T05:43:23.814Z` to `2026-07-31T05:43:53.491Z` with
+  `adapterVersion: staticcomic-batch/v3`, run attempt 1, and advanced the DAG
+  attempt count from 3 to 4. It crossed the former local PATH startup boundary,
+  then recorded the next redacted boundary as `agent.batch_process_failed`
+  with `retryable: false`; this generic nonzero exit does not establish the
+  underlying failure cause.
+- The authorized run was not retried. Narration remained `pending` with 0
+  attempts, and no MiniMax, JiMeng, or browser-automation operation was called.
+  The implementation and packaging work itself started no Electron, Chrome,
+  Playwright, provider, MiniMax, or JiMeng operation.
