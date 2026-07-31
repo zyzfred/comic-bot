@@ -37,6 +37,16 @@ describe("macOS package policy", () => {
     );
   });
 
+  test("allows the DMG helpers to build their required native modules", async () => {
+    const manifest = JSON.parse(
+      await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { pnpm: { onlyBuiltDependencies: string[] } };
+
+    expect(manifest.pnpm.onlyBuiltDependencies).toEqual(
+      expect.arrayContaining(["fs-xattr", "macos-alias"]),
+    );
+  });
+
   test("keeps system-facing permission copy in Simplified Chinese and disables arbitrary transport loads", () => {
     const config = createForgeConfig();
 

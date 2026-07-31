@@ -46,14 +46,24 @@ macOS disk-image flow for copying the application into `/Applications`.
   would have omitted version and architecture from the artifact filename.
 - Green 3: the focused contract passed 5/5 after retaining Forge's default
   versioned, architecture-qualified filename.
+- Build red 1: the first real Make packaged the current application but the
+  DMG maker failed because `macos-alias` had not been allowed to compile its
+  native `volume.node` binding.
+- Green 4: a manifest-policy regression failed without `macos-alias` and
+  passed after adding it to pnpm's native-build allowlist.
+- Build red 2: the next maker run reached `appdmg` and failed because
+  `fs-xattr` likewise lacked its native `xattr.node` binding.
+- Green 5: the policy now requires both DMG-native helpers in the build
+  allowlist; the contract passes 6/6 and both arm64 bindings load under the
+  release Node 24 runtime.
 
 ## Verification
 
-- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
-  pnpm vitest run tests/contracts/macos-package-policy.test.ts` passed 1 file
-  and 5 tests.
+- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  pnpm exec vitest run tests/contracts/macos-package-policy.test.ts
+  --maxWorkers=1` passed 1 file and 6 tests.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
-- Artifact build and integrity verification remain pending until the packaged
-  application is confirmed closed; a complete Make must not replace an app
-  bundle while that bundle is running.
+- The application was confirmed closed before packaging. A complete final
+  Make and artifact-integrity record remain pending after this build-policy
+  fix is committed.

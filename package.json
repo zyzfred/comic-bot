@@ -63,6 +63,8 @@
     "onlyBuiltDependencies": [
       "electron",
       "esbuild",
+      "fs-xattr",
+      "macos-alias",
       "node-pty"
     ]
   }
