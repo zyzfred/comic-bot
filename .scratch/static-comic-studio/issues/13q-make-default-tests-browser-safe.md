@@ -82,9 +82,9 @@ integration suite can therefore cross the user's explicit browser boundary.
   tests/contracts/desktop-safe-test-command.test.ts`.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
-- Combined 13Q/13R/13S focused verification passed 3 files and 12 tests;
-  `git diff --check` passed. Schema, Chinese copy, repository secret scan, and
-  ticket contract are rerun after the review documentation is aligned.
+- Final combined no-window verification passed 7 files and 43 tests, including
+  Schema, ticket, Chinese copy, 13Q, 13R, and 13S contracts. The repository
+  secret scan passed across 605 files, and `git diff --check` passed.
 - `pnpm test:browser` was intentionally not executed because it is now the
   explicit browser-authorization boundary.
 - No Electron, Chrome, Playwright, browser automation, or real provider was

@@ -2,17 +2,19 @@
 
 ## 结论
 
-截至 2026-07-30（Asia/Shanghai），隔离 E2E fixture、完整生产 DAG、真实
+截至 2026-07-31（Asia/Shanghai），隔离 E2E fixture、完整生产 DAG、真实
 FFmpeg 渲染、重启恢复与 Delivery Bundle 均已有自动化证据。当前未签名
-macOS 交付包由 Release 源码提交 `5cd4cfb` 在后台构建，ZIP 完整性与静态
-包体策略通过；本轮没有启动该包。最终单工作线程的无浏览器全量回归已经
-启动，但因宿主调度严重失真而主动中止，既未通过也未完整结束；因此本记录
-不把当前源码的自动化门槛表述为全部通过。
+macOS 候选交付由 Release 源码提交 `833a825` 完整构建：DMG 为主交付，ZIP
+为备用，两者的完整性、arm64 架构、包体隔离与哈希均已静态验收。旧候选包
+在用户明确要求后打开并到达真实 Project 工作区，同时暴露出“当前项目”和
+“Agent”侧栏项不可点击；新候选已包含 13R 修复，但尚未获得新的可见人工启动
+授权。最终单工作线程的无浏览器全量回归曾因宿主调度严重失真而主动中止，
+既未通过也未完整结束；因此本记录不把当前源码的自动化门槛表述为全部通过。
 
 用户已要求停止会抢占桌面焦点的可见 Electron 压力测试。最后一次完整可见
-Electron E2E 在 `e001d7c` 上 21/21 通过；其后的 13I–13P 变更只通过无窗口
-TDD、静态审查、ZIP 完整性检查和后台打包验收，没有再次启动可见应用、浏览器
-或真实供应商流程。
+Electron E2E 在 `e001d7c` 上 21/21 通过；其后的变更只通过无窗口 TDD、
+静态审查、DMG/ZIP 完整性检查和后台打包验收。上述一次旧包人工启动是用户
+单独授权的查看，不是自动化 E2E；本轮没有启动新包、浏览器或真实供应商流程。
 
 Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录与会话
 持久化已由用户在本机完成，MiniMax 也已由用户在应用内配置；成功的真实剧本
@@ -23,12 +25,13 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
 
 | 交付物 | 路径 | 大小 | SHA-256 |
 | --- | --- | ---: | --- |
-| macOS 应用 | `out/静态漫工作台-darwin-arm64/静态漫工作台.app` | — | `app.asar`: `be7c8401edd7173ed9b1da3d31d6c10c03c99c21c4cdfd40cf7a49084fe8b38e` |
-| macOS ZIP | `out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip` | 123,849,411 bytes | `ff9b8b80bc2f5d2007c4ee856ffbaf17482b0bcb68d08f122475f7b460b15e1e` |
+| macOS DMG（主交付） | `out/make/静态漫工作台-0.1.0-arm64.dmg` | 123,035,158 bytes | `130f786e4f242d0b51e46d1a89238834c4db85436df0926d26c5a442c276fb5c` |
+| macOS ZIP（备用） | `out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip` | 123,849,299 bytes | `5d1fe49ebf615288ece93daf18b87d578ccc2b5b61fdac90b0a57bf325c0b86b` |
+| macOS 应用 | `out/静态漫工作台-darwin-arm64/静态漫工作台.app` | — | `app.asar`: `de243b79d28f114a15933a149c46469f8bdacae3b1366c7c182dc9a51be08d3b` |
 
 - 应用名：`静态漫工作台`
 - Bundle ID：`com.staticcomic.studio`
-- `app.asar`：16,866,777 bytes
+- `app.asar`：16,867,609 bytes
 - 安全交付文件助手 `static-comic-safe-delivery-fs`：53,504 bytes，arm64，
   具有可执行权限；SHA-256
   `3c204fd395029bafc0eec6b121f1bd23b24474b2ff3049a6f3504d83910d287c`
@@ -36,11 +39,13 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
   `NSAllowsArbitraryLoads=false`。
 - `node-pty` 只保留 Darwin arm64 的 `pty.node` 与 `spawn-helper`；包内没有
   Windows winpty/conpty 树、Windows 预构建或非 arm64 Darwin 预构建。
-- 包内关键 Mach-O 均验证为 arm64；ASAR 不包含 fixture 或 E2E 入口，并包含
-  13P 的不确定提交问题码、代次绑定确认字段与中文风险文案。
-- ZIP 完整性：`unzip -tq` 通过
-- 交付形式：未使用 Developer ID 签名的本地 macOS 应用；签名、公证、
-  自动更新与 App Store 分发不属于第一版范围。
+- 包内关键 Mach-O 均验证为 arm64；ASAR 不包含 fixture 或 E2E 入口，包含
+  13P 的不确定提交保护，也包含 13R 的`当前项目`与`Agent`可点击侧栏实现。
+- DMG 完整性：`hdiutil verify` 报告 VALID；只读挂载包含 arm64 Release app
+  与 `Applications -> /Applications` 拖拽入口。
+- ZIP 完整性：`unzip -tq` 通过；DMG 与 ZIP 内的 `app.asar` 哈希一致。
+- 交付形式：DMG 只是主交付容器，绝不代表 Developer ID 签名或 Apple 公证；
+  签名、公证、自动更新与 App Store 分发不属于第一版范围。
 - 应用级严格代码签名校验不会通过；本记录不把 linker ad-hoc 标记误报为
   Developer ID 签名或公证。
 
@@ -51,7 +56,7 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
 - Fixture `app.asar`：20,019,262 bytes，SHA-256
   `75b24e55c0f917829449d99f9cff7fbdc9ccb9f9280ee20efc7067a76965d2c3`
 - 当前 Release `app.asar` SHA-256 为
-  `be7c8401edd7173ed9b1da3d31d6c10c03c99c21c4cdfd40cf7a49084fe8b38e`；
+  `de243b79d28f114a15933a149c46469f8bdacae3b1366c7c182dc9a51be08d3b`；
   ASAR 静态清单不包含 fixture 或 E2E 入口。
 - 两者使用独立入口、应用名、Bundle ID 与输出目录。fixture 打包脚本具有
   打包前后保护 Release 哈希的机制；本轮没有重建或启动 fixture。
@@ -73,15 +78,16 @@ Project 的最终产物哈希仍待验收。fixture 结果不替代真实供应�
 | 13P 聚焦回归 | 跨层 12 个测试文件、213 项通过；审查修复 7 个测试文件、119 项通过 |
 | Electron E2E | `e001d7c`：21/21 通过；完整 packaged DOM 生产链 11.8 秒 |
 | 连续链稳定性 | 早期修复基线曾 20/20；后续共享桌面压力运行暴露关闭竞态并按用户要求停止；其后未再运行可见压力测试 |
-| 当前包静态验收 | 由 `5cd4cfb` 使用 Node.js 24.18.0、pnpm 10.28.2 后台构建；ZIP 完整性、哈希、Info.plist 中文/ATS 策略、关键 Mach-O arm64、助手权限、Windows/non-arm64 排除、13P 代码/文案与 ASAR 隔离通过 |
-| 最终包启动冒烟 | `e001d7c` 的 Release 启动 2/2 通过；当前 `5cd4cfb` 包未启动，也未使用 clean Profile，不能把静态验收表述为新的启动冒烟 |
-| TypeScript | 中止全量后重新执行，`pnpm typecheck` 通过 |
-| Schema | 中止全量后重新执行，26/26 通过 |
-| 中文文案 | 中止全量后重新执行，4/4 通过 |
-| 秘密扫描 | 中止全量后重新执行，仓库 597 个文件通过；既有包内扫描 796 个文件通过 |
-| 工单契约 | 中止全量后重新执行，1/1 通过 |
-| 差异检查 | 中止全量后重新执行，`git diff --check` 通过 |
-| 独立代码审查 | 最终基线审查发现的 Windows-only 包体与 MiniMax 不确定付费提交缺口分别由 13O、13P 关闭；真实供应商与当前包启动仍是验收门槛 |
+| 当前包静态验收 | 由 `833a825` 使用 Node.js 24.18.0、pnpm 10.28.2 完整 Make；DMG VALID、只读挂载结构、ZIP 完整性、哈希、Info.plist 中文/ATS 策略、关键 Mach-O arm64、助手权限、Windows/non-arm64 排除、13R 侧栏修复与 ASAR/fixture 隔离通过 |
+| 最终包启动冒烟 | `e001d7c` 的 Release 启动 2/2 通过；旧 `5cd4cfb` 包于 2026-07-31 经用户明确要求人工打开并发现 13R 侧栏缺陷。新 `833a825` 候选尚未获得可见启动授权，不能报告最终启动冒烟通过 |
+| TypeScript | 当前源码 `pnpm typecheck` 通过 |
+| 聚焦无窗口合同 | Schema、工单、中文文案、13Q、13R、13S 合计 7 个文件、43/43 通过 |
+| Schema | 26/26 通过 |
+| 中文文案 | 4/4 通过 |
+| 秘密扫描 | 当前仓库 605 个文件通过；既有包内扫描 796 个文件通过 |
+| 工单契约 | 1/1 通过 |
+| 差异检查 | `git diff --check` 通过 |
+| 独立代码审查 | 13Q 测试边界与 13R 侧栏实现的 Standards/Spec 复审均为 0 项；13S 代码无实现缺陷，入口文档已按复审意见同步。真实供应商、当前包启动与共享全量仍是验收门槛 |
 
 完整 E2E 只通过界面触发生产动作：配置 MiniMax、导入并分析剧本、生成并
 确认角色、生成并锁定旁白、生成分集、导入 BGM、保存混音与生成粗剪、生成
@@ -141,10 +147,10 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   在 release Renderer 内完成真实站点的完整生产行程。首次人工接管后的输出为
   `验收通过：即梦页面已就绪，未提交任何生成。`；独立重启后的输出相同，且
   不再要求登录。该入口及即梦生产适配器从 `2a79c91` 到当前 Release 源码
-  `5cd4cfb` 无差异。
+  `833a825` 无差异。
 - 尚未获得一次真实付费生图授权，因此没有执行付费点击。
 - 2026-07-30，用户亲自在当时的 release 验收包（不是本轮从未启动的当前
-  `5cd4cfb` 包）的
+  `833a825` 包）的
   `设置 → 服务与密钥 → MiniMax` 中完成配置；界面只显示`已配置`，验收过程
   未读取、导出或记录密钥值。
 - 验收剧本 `凡人1-out.txt` 已复制进真实 Project，Project 副本与源文件
@@ -246,6 +252,17 @@ Cookie，也不把认证数据写入 Project、日志或 Delivery Bundle。
   - MiniMax 请求已发出但任务 ID 尚未持久化时保留不确定证据，禁止普通重试；
     只有用户针对原代次独立确认后才能重新提交，避免重复任务与费用。
   - 修复提交：`debbffc`；审查修复：`5cd4cfb`。
+- [13Q — Make ordinary test commands browser-safe by default](../.scratch/static-comic-studio/issues/13q-make-default-tests-browser-safe.md)
+  - 普通测试与 watch 默认排除即梦 Browser Adapter；桌面安全全量从前置编译
+    开始执行 30 分钟总时限，并在返回前清理其拥有的完整进程组。
+  - 修复提交：`7a130ac`；最终监督修复：`f4c5ccc`。共享全量门槛仍开放。
+- [13R — Make sidebar Project and Agent actions clickable](../.scratch/static-comic-studio/issues/13r-make-sidebar-project-and-agent-actions-clickable.md)
+  - `当前项目`通过既有草稿保护返回生产阶段；`Agent`切换现有底部控制台。
+  - 修复提交：`2871dea`、`1b5f343`；DOM 回归：`d5b75a1`。新包人工检查仍开放。
+- [13S — Add a macOS DMG delivery](../.scratch/static-comic-studio/issues/13s-add-macos-dmg-delivery.md)
+  - DMG 为主交付、ZIP 为备用；两者来自同一完整 Make，DMG 原生打包助手已
+    纳入 pnpm 构建白名单。DMG 不代表 Developer ID 签名或 Apple 公证。
+  - 初始实现：`a36921d`；原生构建修复：`833a825`。共享全量门槛仍开放。
 
 ## 可见测试边界
 
@@ -268,8 +285,10 @@ pnpm schema:check
 pnpm copy:check
 pnpm secret:scan
 pnpm make:mac
+hdiutil verify 'out/make/静态漫工作台-0.1.0-arm64.dmg'
 unzip -tq 'out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip'
-shasum -a 256 'out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip'
+shasum -a 256 'out/make/静态漫工作台-0.1.0-arm64.dmg' \
+  'out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip'
 git diff --check
 ```
 
@@ -283,5 +302,5 @@ pnpm test:desktop-safe
 项目固定 Node 24.18.0 与 pnpm 10.28.2；系统默认 Node 不应替代该版本运行
 发布命令。普通 `pnpm test` 与 `pnpm test:watch` 已默认排除即梦浏览器适配器；
 该合同只由明确的 `pnpm test:browser` 启动。`pnpm test:e2e`、
-`pnpm test:browser`、可见 Chrome、Electron
+`pnpm smoke:electron`、`pnpm test:browser`、可见 Chrome、Electron
 以及任何真实供应商流程均需用户新一轮明确同意，因此不列入默认重复命令。

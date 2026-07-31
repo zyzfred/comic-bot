@@ -69,7 +69,7 @@ or open the Agent console through the visible sidebar affordances.
   pnpm vitest run tests/contracts/schema.test.ts
   tests/contracts/ticket-tracker.test.ts tests/contracts/copy.test.ts
   tests/contracts/renderer-copy-literals.test.ts` passed 4 files and 31 tests.
-- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
-  pnpm secret:scan` passed across 602 files; `git diff --check` passed.
+- The final combined no-window release check passed 7 files and 43 tests;
+  `pnpm secret:scan` passed across 605 files and `git diff --check` passed.
 - No Electron, Chrome, Playwright, browser automation, or provider workflow was
   started by these checks.

@@ -19,13 +19,13 @@ macOS disk-image flow for copying the application into `/Applications`.
       delivery and retains the ZIP as a fallback artifact.
 - [x] The DMG maker is pinned to the same Electron Forge version as the other
       Forge packages.
-- [ ] `pnpm make:mac` produces both arm64 artifacts from the same source and
+- [x] `pnpm make:mac` produces both arm64 artifacts from the same source and
       neither artifact contains the E2E fixture application.
-- [ ] The DMG passes `hdiutil verify`; the ZIP passes `unzip -tq`; both hashes
+- [x] The DMG passes `hdiutil verify`; the ZIP passes `unzip -tq`; both hashes
       and sizes are recorded.
-- [ ] README and final acceptance clearly state that DMG packaging does not
+- [x] README and final acceptance clearly state that DMG packaging does not
       imply Developer ID signing or Apple notarization.
-- [ ] Focused packaging contracts, type checking, copy, Schema, ticket, secret,
+- [x] Focused packaging contracts, type checking, copy, Schema, ticket, secret,
       and diff gates pass without opening Electron, Chrome, or a provider.
 - [ ] The desktop-safe full suite completes before this ticket is marked
       `complete`.
@@ -64,6 +64,27 @@ macOS disk-image flow for copying the application into `/Applications`.
   --maxWorkers=1` passed 1 file and 6 tests.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
-- The application was confirmed closed before packaging. A complete final
-  Make and artifact-integrity record remain pending after this build-policy
-  fix is committed.
+- With the application confirmed closed, the PATH-pinned full
+  `pnpm make:mac` completed from source `833a825` without opening Electron or
+  Chrome. It produced only the expected DMG and ZIP.
+- `out/make/静态漫工作台-0.1.0-arm64.dmg` is 123,035,158 bytes with SHA-256
+  `130f786e4f242d0b51e46d1a89238834c4db85436df0926d26c5a442c276fb5c`;
+  `hdiutil verify` reported VALID. A read-only mount contained the arm64
+  Release app and an `Applications -> /Applications` link.
+- `out/make/zip/darwin/arm64/静态漫工作台-darwin-arm64-0.1.0.zip` is
+  123,849,299 bytes with SHA-256
+  `5d1fe49ebf615288ece93daf18b87d578ccc2b5b61fdac90b0a57bf325c0b86b`;
+  `unzip -tq` reported no errors.
+- Both artifacts contain the same 16,867,609-byte `app.asar`, SHA-256
+  `de243b79d28f114a15933a149c46469f8bdacae3b1366c7c182dc9a51be08d3b`.
+  Static ASAR inspection found no E2E fixture entry or fixture Bundle ID and
+  found the 13R sidebar affordances.
+- Strict bundle signature verification and Gatekeeper assessment fail as
+  expected for this unsigned local build. DMG packaging is not Developer ID
+  signing or Apple notarization.
+- The final combined no-window verification passed 7 files and 43 tests:
+  Schema, ticket, Chinese copy, 13Q test supervision, 13R sidebar interaction,
+  and 13S packaging policy. Type checking passed, the repository secret scan
+  passed across 605 files, and `git diff --check` passed.
+- No Electron, Chrome, Playwright, browser automation, or provider workflow was
+  started by packaging or verification.
