@@ -6,6 +6,18 @@ import { join } from "node:path";
 
 const protocol = process.env.FAKE_BATCH_PROTOCOL;
 const scenario = process.env.FAKE_BATCH_SCENARIO ?? "success";
+const unsupportedCodexStrictValidationKeywords = new Set([
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minimum",
+  "maximum",
+  "multipleOf",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+]);
 
 if (process.env.FAKE_BATCH_ARGV_PATH !== undefined) {
   writeFileSync(
@@ -65,6 +77,13 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
 } else if (scenario === "strict-output-schema") {
   const schema = JSON.parse(readCodexOutputSchema());
   if (!isStrictOutputSchema(schema)) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
+} else if (scenario === "strict-type-constrained-output-schema") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  if (!isCodexCompatibleStrictOutputSchema(schema)) {
     process.exitCode = 1;
   } else {
     emitSuccess();
@@ -264,6 +283,49 @@ function isStrictOutputSchema(schema) {
     return false;
   }
   return true;
+}
+
+function isCodexCompatibleStrictOutputSchema(schema) {
+  if (!isStrictOutputSchema(schema)) {
+    return false;
+  }
+  return containsNoUnsupportedCodexStrictValidationKeyword(schema);
+}
+
+function containsNoUnsupportedCodexStrictValidationKeyword(schema) {
+  if (typeof schema === "boolean") {
+    return true;
+  }
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
+    return false;
+  }
+  if (
+    [...unsupportedCodexStrictValidationKeywords].some(
+      (keyword) => schema[keyword] !== undefined,
+    )
+  ) {
+    return false;
+  }
+  for (const keyword of ["properties", "$defs", "definitions"]) {
+    const children = schema[keyword];
+    if (
+      children !== undefined &&
+      !Object.values(children).every(containsNoUnsupportedCodexStrictValidationKeyword)
+    ) {
+      return false;
+    }
+  }
+  if (
+    schema.items !== undefined &&
+    !containsNoUnsupportedCodexStrictValidationKeyword(schema.items)
+  ) {
+    return false;
+  }
+  return (
+    schema.anyOf === undefined ||
+    (Array.isArray(schema.anyOf) &&
+      schema.anyOf.every(containsNoUnsupportedCodexStrictValidationKeyword))
+  );
 }
 
 function spawnDescendant() {

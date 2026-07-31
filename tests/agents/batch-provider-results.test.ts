@@ -305,6 +305,32 @@ test("Codex compiles the production Script Analysis contract into a strict Provi
   ).resolves.toBe(schemaContents);
 });
 
+test.each([
+  ["Script Analysis", productionScriptAnalysisSchemaPath],
+  ["Character Designer", productionCharacterDesignerSchemaPath],
+  ["Storyboard Director", productionStoryboardDirectorSchemaPath],
+  ["Prompt Writer", productionPromptWriterSchemaPath],
+] as const)(
+  "Codex projects unsupported type validation constraints out of the production %s Provider Schema",
+  async (_role, schemaPath) => {
+    const schemaContents = await readFile(schemaPath, "utf8");
+    const context = await testContext(
+      "codex",
+      "strict-type-constrained-output-schema",
+      {},
+      undefined,
+      schemaContents,
+    );
+
+    await expect(context.runner.run(context.request)).resolves.toMatchObject({
+      structuredOutput: { authority: "codex-output-last-message" },
+    });
+    await expect(
+      readFile(context.runtime.outputSchemaPath, "utf8"),
+    ).resolves.toBe(schemaContents);
+  },
+);
+
 test("Codex preserves non-Schema data and special property names while compiling", async () => {
   const schemaContents = JSON.stringify({
     type: "object",

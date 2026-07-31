@@ -25,19 +25,19 @@ schema bytes.
 
 ## Acceptance
 
-- [ ] Codex Provider Schema omits the documented type-specific unsupported
+- [x] Codex Provider Schema omits the documented type-specific unsupported
       validation keywords: string `minLength`, `maxLength`, `pattern`,
       `format`; numeric `minimum`, `maximum`, `multipleOf`; array `minItems`,
       `maxItems`; and existing `uniqueItems`.
-- [ ] The portable output Schema bytes, SHA-256, and Project-side validation
+- [x] The portable output Schema bytes, SHA-256, and Project-side validation
       remain unchanged.
-- [ ] Kimi receives the original portable Schema bytes unchanged.
-- [ ] A local no-provider Runner regression feeds the production Script
+- [x] Kimi receives the original portable Schema bytes unchanged.
+- [x] A local no-provider Runner regression feeds the production Script
       Analysis contract through a fake strict-Codex verifier that rejects every
       omitted keyword. It is red before the projection change and green after.
-- [ ] The regression also covers all other production Codex schemas and
+- [x] The regression also covers all other production Codex schemas and
       confirms that arbitrary non-Schema data nested in `const` remains intact.
-- [ ] Focused tests, type checking, and secret scanning pass without Electron,
+- [x] Focused tests, type checking, and secret scanning pass without Electron,
       browser automation, or a provider call.
 - [ ] A new DMG/ZIP candidate is built and statically verified without launch.
 - [ ] A later real Script Analysis is performed only after fresh user approval;
@@ -59,6 +59,22 @@ schema bytes.
   any allowlisted incompatible validation keyword survives.
 - Green: the same Runner succeeds, while the portable Schema at the Project
   boundary remains byte-identical and Kimi remains unmodified.
+
+## Local verification — 2026-07-31
+
+- The new test was red before the Provider projection, then passed after it;
+  `tests/agents/batch-provider-results.test.ts` now passes 71 tests, including
+  all four production Codex contracts and the existing non-Schema `const`
+  preservation case.
+- `pnpm typecheck` and `pnpm secret:scan` pass using the pinned Node 24.18.0
+  runtime. These checks do not launch Electron, browser automation, or a
+  provider.
+- The default local suite (`pnpm test`) passes 181 test files and 1,994 tests;
+  one browser-adapter test remains intentionally excluded by that suite's
+  declared plan.
+- The remaining gates are a static candidate-package verification and, only
+  with fresh approval, one real Script Analysis attempt. This ticket remains
+  in progress until the latter succeeds or returns a newly classified failure.
 
 ## Reference
 

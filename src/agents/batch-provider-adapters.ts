@@ -534,7 +534,23 @@ const unsupportedCodexSchemaKeywords = [
   "unevaluatedProperties",
   "unevaluatedItems",
 ] as const;
-const codexValidationKeywordsToOmit = ["uniqueItems"] as const;
+// The portable Project Schema remains the validation authority. Codex uses
+// strict Structured Outputs, whose fine-tuned paths reject these validation
+// keywords even though they are valid JSON Schema. Project the constraints out
+// only at this Provider boundary, then validate the returned result locally
+// against the unchanged portable contract.
+const codexValidationKeywordsToOmit = [
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minimum",
+  "maximum",
+  "multipleOf",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+] as const;
 const supportedCodexSchemaTypes = new Set([
   "string",
   "number",
