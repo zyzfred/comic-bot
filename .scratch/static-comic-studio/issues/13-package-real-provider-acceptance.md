@@ -7,10 +7,10 @@
 **What to build:** Package a local macOS app without Developer ID signing or notarization and complete the release journey with configured MiniMax and CLI credentials plus one manually logged-in JiMeng Chrome profile.
 
 - [x] The last authorized full Electron journey passed, and current focused tests, type checking, schema validation, secret scans, and Chinese-copy audit pass.
-- [ ] The post-13V no-browser full suite passes once with one worker on a stable idle host; the 2026-07-30 `5cd4cfb` attempt was intentionally aborted after severe host-scheduling distortion, while the same four affected files later passed a focused single-worker rerun.
+- [x] The post-13V no-browser full suite passes once with one worker on a stable idle host: fixed Node 24.18.0 ran 181/182 files and 1990/1991 tests successfully, with only the explicitly excluded JiMeng browser adapter skipped.
 - [x] The packaged app creates and reopens a Project on a clean local profile.
 - [x] The prior `8f8b9a0` package was manually opened from its read-only DMG on 2026-07-31; `当前项目` and `Agent` were clickable and an existing Project opened successfully.
-- [ ] After fresh user approval, the current `8700ba7` candidate opens once from its DMG without a provider call; it has not been launched.
+- [ ] After fresh user approval, the current `2bbe117` candidate opens once from its DMG without a provider call; it has not been launched.
 - [ ] One supplied Source Script reaches locked MiniMax narration and schema-valid Timeline/SRT.
 - [ ] The real JiMeng journey starts unauthenticated in the app-owned Chrome Profile, blocks all paid submission until the user logs in and reaches `ready`, then reuses only that dedicated local session; an expired session returns to Chinese human takeover and resumes without another paid click.
 - [ ] One real JiMeng shot returns at least one downloaded Candidate Image, or the exact external human blocker is documented with captured redacted evidence.
@@ -25,11 +25,11 @@
 **Automated evidence:** 13P source commit `5cd4cfb` passed the cross-layer suite
 at 12 files/213 tests and the final review-fix suite at 7 files/119 tests. The
 later 13T PATH suite passed 3 files/53 tests, and 13U passed 7 files/149 tests.
-Current Release source `8700ba7` passed the 13V focused suite at 7 files/103
-tests and its native descriptor-relative helper suite at 1 file/17 tests. Type
-checking, repository secret scan across 612 files, and diff checks pass. Final
-13V Spec, Standards, and Security confirmation reviews each report zero
-remaining findings. On
+Current Release source `2bbe117` passed the classified 13V focused suite at 5
+files/90 tests and its native descriptor-relative helper suite at 1 file/17
+tests. Type checking, repository secret scan across 612 files, and diff checks
+pass. Final 13V Spec, Standards, and Security confirmation reviews each report
+zero remaining findings. On
 2026-07-30, the full run against `5cd4cfb` explicitly excluded the JiMeng
 browser adapter and used `maxWorkers=1`. Severe host scheduling distortion
 produced six timeout/timing failures: three BGM cases, one Agent Profile symlink
@@ -38,30 +38,31 @@ Storyboard case took about 939 seconds and its file about 1,008 seconds. The
 full run was intentionally aborted to stop consuming the user's machine, so it
 is neither green nor complete. The same four affected files then passed a
 focused single-worker rerun at 4/4 files and 136/136 tests in 125.70 seconds.
-No Vitest or test-runner process remained. The full-suite gate remains unmet;
-schedule one run explicitly on a stable idle host rather than retrying
-automatically or indefinitely.
+No Vitest or test-runner process remained. The current `2bbe117` source then
+completed one stable-host `pnpm test:desktop-safe` run using Node 24.18.0 and
+pnpm 10.28.2: 181/182 files and 1990/1991 tests passed in 341.25 seconds, with
+only the explicitly excluded JiMeng browser adapter skipped.
 
 The last complete visible Electron E2E passed 21/21 at `e001d7c`; after the user
 required focus-stealing window cycles to stop, later changes were verified only
 with no-window tests, static review, integrity checks, and background packaging.
 The current macOS candidate without Developer ID signing or notarization was
-built from `8700ba7` with Node.js
-24.18.0 and pnpm 10.28.2 in an isolated copy while the user's older app remained
-running and untouched. The DMG is 123,054,012 bytes with SHA-256
-`5f14a0d709bf75c4103bce4ac92f6f16d8fb71c7973198e8e4a1c5abc4060f9a`;
-the ZIP is 123,853,279 bytes with SHA-256
-`ffc5a701e4311d17905322f81afef5a9b1cd691a1bf4a38b401c5bb444631f34`.
-Both contain the same 16,877,905-byte `app.asar`, SHA-256
-`7d562589a3ea756d2a87944e8819b122d75a59bcc820d76b8c7851b96a640358`,
-and the same 54,960-byte arm64 native helper, SHA-256
-`a9df84beb4681de6746cfe2e7efb542c6515a1e747782fbd620f0bfabfbda695`.
+built from `2bbe117` with Node.js 24.18.0 and pnpm 10.28.2 in an isolated
+worktree while the user's older app remained running and untouched. The DMG is
+123,054,164 bytes with SHA-256
+`f6c41cd111ceb1dbcb839b3a87e8b008fb961049cc01301a7575757304539476`;
+the ZIP is 123,853,886 bytes with SHA-256
+`16d9b3a4886762832c16c2313fabe3e6a94d031c0513d1cfed8081a99e8f5b89`.
+Both contain the same 16,879,442-byte `app.asar`, SHA-256
+`ed867281cc86b25c9a24bb73fe0af1d3cc47abf502dd362af3b0730931fcef2c`,
+and the same 54,952-byte arm64 native helper, SHA-256
+`717ca8722b4fd03120a0411b4059523f6e1834b58b7fd04333bbc20a1cccda15`.
 DMG verification/read-only mount and ZIP integrity pass; all 18 Mach-O files are
 arm64; Windows runtime, non-arm64 Darwin, fixture, and E2E payloads are absent.
 The ASAR contains 13R, the 13T trusted PATH, and the 13U
-`staticcomic-batch/v3` strict Schema compiler, and 13V safe diagnostic boundary.
+`staticcomic-batch/v3` strict Schema compiler, and 13V safe classified diagnostic boundary.
 Package plus extracted-ASAR secret scanning passed across 1,072 files. The
-current `8700ba7` candidate was statically verified but was not launched and
+current `2bbe117` candidate was statically verified but was not launched and
 made no provider call. On 2026-07-31, only the prior `8f8b9a0` package was
 launched from its read-only DMG; both 13R sidebar actions were clickable and an
 existing Project opened successfully. This closes only the bounded historical
@@ -74,7 +75,7 @@ submission, and an independent adapter restart reused only that dedicated Profil
 and immediately returned `ready` again. No credentials, cookies, account identifiers,
 or paid artifacts were recorded. The user also configured MiniMax inside the
 earlier release acceptance package, not either the prior `8f8b9a0` package or
-the current unlaunched `8700ba7` package; only the non-sensitive `configured`
+the current unlaunched `2bbe117` package; only the non-sensitive `configured`
 status was inspected. `凡人1-out.txt` was
 copied into the real Project with source and Project-copy SHA-256
 `1371318400cf6d6c2d30c268329e96ac33c31c9168fa22397d8bda24c85a88c5`.
@@ -96,14 +97,14 @@ boundary without a provider; 13U found the strict-Schema incompatibility through
 local loopback/no-provider evidence. Because the durable records intentionally
 omit raw stderr, they do not assign every process failure to one diagnosis. No
 provider was called while implementing or verifying 13T, 13U, or 13V. The
-current `8700ba7` candidate has not been launched; no second real Codex attempt
+current `2bbe117` candidate has not been launched; no second real Codex attempt
 was made from it.
 
-**Remaining gates:** one explicitly scheduled single-worker no-browser full run
-on a stable idle host; one freshly authorized bounded launch of the current
+**Remaining gates:** one freshly authorized bounded launch of the current
 candidate; successful real Script Analysis and MiniMax narration lock; real
 expired-session takeover and recovery without an extra paid click; one explicitly
 authorized paid JiMeng generation; and redacted artifact evidence from the same
-real Project. Do not automatically or indefinitely repeat the full suite. Any
+real Project. Do not repeat the full suite without new source changes or explicit
+user scheduling. Any
 new Electron, browser, or real-provider operation requires fresh explicit user
 approval.

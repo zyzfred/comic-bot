@@ -40,7 +40,7 @@ stderr.
       production result.
 - [x] Focused Runner/Main tests, type checking, secret scanning, and diff checks
       pass without Electron, a browser, or a provider call.
-- [ ] A rebuilt DMG and ZIP contain the classified diagnostic boundary and pass
+- [x] A rebuilt DMG and ZIP contain the classified diagnostic boundary and pass
       integrity checks.
 - [ ] After fresh user approval, exactly one real Script Analysis succeeds or
       yields the new safe diagnostic without retry.
@@ -159,6 +159,18 @@ stderr.
   `pnpm test:desktop-safe` passed 181 files and 1,990 tests, with one explicitly
   skipped browser-adapter file/test. It ran once with one worker for 341.25
   seconds and made no Electron, browser, or provider call.
+- Release source `2bbe117` was built in an isolated worktree without launching
+  the app. `release/2bbe117/静态漫工作台-0.1.0-arm64.dmg` is 123,054,164
+  bytes with SHA-256
+  `f6c41cd111ceb1dbcb839b3a87e8b008fb961049cc01301a7575757304539476`;
+  the 123,853,886-byte ZIP has SHA-256
+  `16d9b3a4886762832c16c2313fabe3e6a94d031c0513d1cfed8081a99e8f5b89`.
+  DMG verification/read-only mount and ZIP integrity pass. Both contain the
+  same 16,879,442-byte `app.asar`, SHA-256
+  `ed867281cc86b25c9a24bb73fe0af1d3cc47abf502dd362af3b0730931fcef2c`,
+  and all 18 Mach-O files are arm64, including both Darwin arm64 `node-pty`
+  prebuilds. The compiled main bundle contains the fixed failure-class boundary;
+  the combined application/ASAR secret scan passed across 1,072 files.
 - Release source `8700ba7` was built in an isolated copy without launching the
   app. `release/8700ba7/静态漫工作台-0.1.0-arm64.dmg` is 123,054,012
   bytes with SHA-256
@@ -177,7 +189,7 @@ stderr.
   combined application/ASAR secret scan across 1,072 files.
 - No Electron, browser automation, real Codex request, MiniMax request, or
   JiMeng operation was started by this implementation, packaging, or
-  verification. The current `8700ba7` candidate was not launched and made no
+  verification. The current `2bbe117` candidate was not launched and made no
   provider call. The sole authorized real Codex attempt remains the historical
   run from `8f8b9a0`; it was not retried.
 
