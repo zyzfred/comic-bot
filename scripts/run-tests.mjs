@@ -1,8 +1,6 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 
-import { buildSafeDeliveryFileSystem } from "./build-safe-delivery-fs.mjs";
-
 const browserContract = "tests/images/jimeng-browser-adapter.test.ts";
 const desktopSafeTimeoutMs = 30 * 60 * 1_000;
 const planPrefix = "STATIC_COMIC_TEST_PLAN=";
@@ -25,12 +23,18 @@ const internalRunnerEntry = readInternalArgument(
   rawArguments,
   "--internal-runner-entry=",
 );
+const internalPreparationEntry = readInternalArgument(
+  rawArguments,
+  "--internal-preparation-entry=",
+);
 const internalTimeout = readInternalArgument(
   rawArguments,
   "--internal-timeout-ms=",
 );
 if (
-  (internalRunnerEntry !== undefined || internalTimeout !== undefined) &&
+  (internalRunnerEntry !== undefined ||
+    internalPreparationEntry !== undefined ||
+    internalTimeout !== undefined) &&
   process.env.NODE_ENV !== "test"
 ) {
   throw new Error("Internal test-runner overrides require NODE_ENV=test");
@@ -39,6 +43,7 @@ const requestedTests = rawArguments.filter(
   (argument) =>
     !argument.startsWith("--mode=") &&
     !argument.startsWith("--internal-runner-entry=") &&
+    !argument.startsWith("--internal-preparation-entry=") &&
     !argument.startsWith("--internal-timeout-ms=") &&
     argument !== "--print-plan",
 );
@@ -47,17 +52,16 @@ const plan = createTestPlan(mode, requestedTests);
 if (printPlan) {
   console.log(`${planPrefix}${JSON.stringify(plan)}`);
 } else {
-  await buildSafeDeliveryFileSystem();
-
   const runnerEntry =
     internalRunnerEntry ?? resolve("node_modules/vitest/vitest.mjs");
+  const workerEntry = resolve("scripts/run-tests-worker.mjs");
   const timeoutMs =
     internalTimeout === undefined
       ? plan.timeoutMs
       : parsePositiveInteger(internalTimeout, "internal timeout");
-  const exitCode = await runOwnedTestProcess(
-    runnerEntry,
-    plan.vitestArgs,
+  const exitCode = await runOwnedProcess(
+    workerEntry,
+    [runnerEntry, internalPreparationEntry ?? "", ...plan.vitestArgs],
     timeoutMs,
   );
   if (exitCode === 124) {
@@ -139,12 +143,14 @@ function parsePositiveInteger(value, label) {
   return parsed;
 }
 
-function runOwnedTestProcess(runnerEntry, vitestArgs, timeoutMs) {
+function runOwnedProcess(entry, args, timeoutMs) {
   return new Promise((resolveExitCode) => {
     const ownsProcessGroup = process.platform !== "win32";
+    const timeoutDeadline =
+      timeoutMs === null ? null : Date.now() + timeoutMs;
     let child;
     try {
-      child = spawn(process.execPath, [runnerEntry, ...vitestArgs], {
+      child = spawn(process.execPath, [entry, ...args], {
         cwd: process.cwd(),
         detached: ownsProcessGroup,
         env: process.env,
@@ -184,7 +190,12 @@ function runOwnedTestProcess(runnerEntry, vitestArgs, timeoutMs) {
       process.removeListener("SIGTERM", onTerminate);
       if (ownsProcessGroup && child.pid !== undefined) {
         terminateOwnedProcess(child, true);
-        await waitForProcessGroupExit(child.pid);
+        const processGroupStopped = await waitForProcessGroupExit(child.pid);
+        if (!processGroupStopped) {
+          console.error("Unable to confirm that the owned test process group stopped.");
+          resolveExitCode(1);
+          return;
+        }
       }
       resolveExitCode(requestedExitCode ?? exitCode ?? 1);
     };
@@ -200,8 +211,11 @@ function runOwnedTestProcess(runnerEntry, vitestArgs, timeoutMs) {
     child.once("close", (exitCode) => {
       void settle(exitCode);
     });
-    if (timeoutMs !== null) {
-      timeout = setTimeout(() => requestStop(124), timeoutMs);
+    if (timeoutDeadline !== null) {
+      timeout = setTimeout(
+        () => requestStop(124),
+        Math.max(0, timeoutDeadline - Date.now()),
+      );
     }
   });
 }
@@ -223,6 +237,7 @@ async function waitForProcessGroupExit(processGroupId) {
   while (Date.now() < deadline && processGroupExists(processGroupId)) {
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
   }
+  return !processGroupExists(processGroupId);
 }
 
 function processGroupExists(processGroupId) {

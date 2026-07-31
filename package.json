@@ -15,7 +15,7 @@
     "postinstall": "node scripts/prepare-node-pty.mjs",
     "schema:types": "json2ts --input docs/schemas/project.schema.json --output src/shared/generated/project-manifest.ts --cwd docs/schemas --no-enableConstEnums",
     "typecheck": "pnpm schema:types && tsc -b --pretty false",
-    "test": "node scripts/run-tests.mjs",
+    "test": "node scripts/run-tests.mjs --mode=default",
     "test:watch": "node scripts/run-tests.mjs --mode=watch",
     "test:desktop-safe": "node scripts/run-tests.mjs --mode=desktop-safe",
     "test:browser": "node scripts/run-tests.mjs --mode=browser",

@@ -53,21 +53,38 @@ integration suite can therefore cross the user's explicit browser boundary.
 - Review green 2: the focused contract passed 2/2 after the desktop-safe mode
   gained a 30-minute total deadline, signal handling, exit code 124 on timeout,
   and owned process-group termination.
+- Spec re-review red 1: the public escape regression failed because
+  `pnpm test -- --mode=browser --print-plan` still exited 0 and selected the
+  browser plan.
+- Spec re-review green 1: `pnpm test` now owns `--mode=default`; appending a
+  second mode is rejected before browser preparation or Vitest can start.
+- Spec re-review red 2: the prerequisite-hang regression exited 0 instead of
+  124 because native-helper preparation still ran before the bounded child.
+- Spec re-review green 2: one detached worker now performs native-helper
+  preparation and then Vitest. The parent starts the total deadline before
+  spawning that worker, so preparation, `xcrun`, Vitest, and all descendants
+  share the same supervised process group.
+- Standards review green: normal cleanup still preserves 124/130/143, while a
+  process group that remains after the bounded reap check is now reported and
+  exits 1 instead of silently claiming cleanup. Runner and preparation timeout
+  tests reuse one hanging-process-tree fixture.
 
 ## Verification
 
-- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
-  pnpm vitest run tests/contracts/desktop-safe-test-command.test.ts` passed
-  1 file and 2 tests; the timeout case verified both leader and descendant
-  processes were gone.
-- The same PATH-pinned focused contract passed 2/2 through ordinary
+- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  pnpm exec vitest run tests/contracts/desktop-safe-test-command.test.ts
+  --maxWorkers=1` passed 1 file and 4 tests. The two timeout cases verified
+  both leader and descendant processes were gone; the prerequisite case also
+  proved that Vitest never started.
+- The PATH-pinned focused contract passed 4/4 through bounded
   `pnpm test -- tests/contracts/desktop-safe-test-command.test.ts` and bounded
   `pnpm test:desktop-safe --
   tests/contracts/desktop-safe-test-command.test.ts`.
 - `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin
   pnpm typecheck` passed.
-- Schema, Chinese copy, repository secret scan, ticket contract, and
-  `git diff --check` are rerun after the review documentation is aligned.
+- Combined 13Q/13R/13S focused verification passed 3 files and 12 tests;
+  `git diff --check` passed. Schema, Chinese copy, repository secret scan, and
+  ticket contract are rerun after the review documentation is aligned.
 - `pnpm test:browser` was intentionally not executed because it is now the
   explicit browser-authorization boundary.
 - No Electron, Chrome, Playwright, browser automation, or real provider was
