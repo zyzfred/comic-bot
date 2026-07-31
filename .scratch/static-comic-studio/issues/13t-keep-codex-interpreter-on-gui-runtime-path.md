@@ -1,0 +1,70 @@
+# 13T — Keep the Codex interpreter on the GUI runtime PATH
+
+**Category:** bug
+**Status:** in-progress
+**Blocked by:** 13P — Fail closed on an uncertain MiniMax paid submission
+
+**Found during:** user QA of Script Analysis in the rebuilt macOS package
+
+## Problem
+
+CLI discovery can find `/opt/homebrew/bin/codex` from the trusted macOS search
+directories and stores its canonical npm entry path. That entry is a JavaScript
+file with `#!/usr/bin/env node`. The production runtime previously built PATH
+from only the canonical file's directory plus the GUI process PATH. A
+Finder/LaunchServices environment can omit `/opt/homebrew/bin`, so discovery
+reports Codex available while the first real batch run exits before Codex
+starts because `env` cannot find `node`.
+
+The user's latest durable Script Analysis run started with the expected Codex
+0.146.0 Profile and Skill, then failed after about 2.1 seconds with
+`agent.batch_process_failed` and `retryable: false`. No source text, prompt,
+provider response, credential, or raw stderr is persisted.
+
+## Acceptance
+
+- [x] The Project batch runtime retains the same trusted executable directories
+      used by CLI discovery, even when the GUI process PATH contains only
+      system directories.
+- [x] The runtime still uses an explicit allowlist and does not inherit the
+      arbitrary parent environment.
+- [x] A no-provider probe reproduces exit 127 before the fix and starts the same
+      Codex entry successfully after the fix.
+- [x] The public Resolver and Runner regressions fail before implementation
+      and pass after the minimum PATH-policy change.
+- [x] Related CLI discovery, provider-adapter, Resolver tests, and type checking
+      pass without Electron, browser automation, or a provider call.
+- [ ] A rebuilt DMG and ZIP contain the fix and pass their integrity checks.
+- [ ] After fresh user approval, one real Script Analysis attempt succeeds or
+      records the next redacted actionable boundary without automatic retry.
+- [ ] The desktop-safe full suite completes before this ticket is marked
+      `complete`.
+
+## TDD evidence
+
+- Public seams: `ProjectBatchAgentRuntimeResolver.resolve()` and
+  `LocalBatchAgentRunner.run()` with the exact child-process environment.
+- Deterministic external red: invoking the registered Codex entry under the
+  pre-fix allowlisted PATH exited 127 with `env: node: No such file or
+  directory`; it did not read a Project or call a provider.
+- Test red: `tests/main/project-batch-agent-runtime-resolver.test.ts` failed
+  1/11 because PATH ended at `/usr/bin:/bin` instead of retaining the trusted
+  Homebrew and system executable directories.
+- Runner red: a local fake Codex using `#!/usr/bin/env node` failed through
+  `LocalBatchAgentRunner.run()` with `agent.batch_process_failed` under the
+  pre-fix GUI system PATH. No provider or network was available to the fake.
+- Green: discovery and the production Resolver now share one explicit
+  executable-environment directory policy. The focused Resolver/Runner test
+  passed 12/12, and the same no-provider Codex version probe exited 0 with
+  `codex-cli 0.146.0`.
+
+## Verification
+
+- `env PATH=/private/tmp/node-v24.18.0-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  pnpm exec vitest run tests/main/project-batch-agent-runtime-resolver.test.ts
+  tests/agents/cli-discovery.test.ts
+  tests/agents/batch-provider-results.test.ts --maxWorkers=1` passed 3 files
+  and 53 tests.
+- The same PATH-pinned `pnpm typecheck` passed; `git diff --check` passed.
+- No Electron, Chrome, Playwright, browser automation, Script Analysis provider
+  request, MiniMax request, or JiMeng operation was started by this fix.

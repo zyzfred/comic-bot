@@ -9,10 +9,13 @@ import {
 } from "node:fs/promises";
 import { constants } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 
 import type { CliKind } from "../shared/settings-contract";
-import { executableSearchDirectories } from "../node/executable-search-paths";
+import {
+  executableEnvironmentDirectories,
+  executableSearchDirectories,
+} from "../node/executable-search-paths";
 import { runBoundedProcessProbe } from "./bounded-process-probe";
 
 const versionTimeoutMs = 5_000;
@@ -257,17 +260,14 @@ function discoveryEnvironment(
   options: CliDiscoveryOptions,
   probeHomePath: string
 ): NodeJS.ProcessEnv {
-  const safeDirectories = [
-    dirname(executable),
-    ...executableSearchDirectories(options.pathValue),
-    "/usr/sbin",
-    "/sbin"
-  ];
   return {
     HOME: probeHomePath,
     LANG: "en_US.UTF-8",
     LC_ALL: "en_US.UTF-8",
-    PATH: [...new Set(safeDirectories)].join(delimiter)
+    PATH: executableEnvironmentDirectories(
+      executable,
+      options.pathValue
+    ).join(delimiter)
   };
 }
 

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, realpath, stat } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 import type {
   LocalBatchAgentRuntime,
@@ -20,6 +20,7 @@ import type {
   AgentRole,
 } from "../shared/agent-profile-contract";
 import type { BatchAgentResolveRequest } from "../agents/batch-agent-runner";
+import { executableEnvironmentDirectories } from "../node/executable-search-paths";
 import {
   evaluateProductionAgentAdmission,
   productionAgentUnavailableProblemCode,
@@ -371,17 +372,15 @@ function runtimeEnvironment(input: {
   if (!isAbsolute(input.homePath)) {
     throw configurationProblem();
   }
-  const pathDirectories = input.pathValue
-    .split(delimiter)
-    .filter((path) => path.length > 0 && isAbsolute(path));
   return {
     HOME: input.homePath,
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
     NO_COLOR: "1",
-    PATH: [
-      ...new Set([dirname(input.executablePath), ...pathDirectories]),
-    ].join(delimiter),
+    PATH: executableEnvironmentDirectories(
+      input.executablePath,
+      input.pathValue,
+    ).join(delimiter),
   };
 }
 

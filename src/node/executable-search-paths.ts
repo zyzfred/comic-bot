@@ -1,4 +1,4 @@
-import { delimiter, isAbsolute } from "node:path";
+import { delimiter, dirname, isAbsolute } from "node:path";
 
 const trustedMacOsExecutableDirectories = [
   "/opt/homebrew/bin",
@@ -19,4 +19,18 @@ export function executableSearchDirectories(
     ...additionalDirectories.filter(isAbsolute),
     ...trustedMacOsExecutableDirectories,
   ])];
+}
+
+export function executableEnvironmentDirectories(
+  executablePath: string,
+  pathValue: string,
+): string[] {
+  return [
+    ...new Set([
+      dirname(executablePath),
+      ...executableSearchDirectories(pathValue),
+      "/usr/sbin",
+      "/sbin",
+    ]),
+  ];
 }

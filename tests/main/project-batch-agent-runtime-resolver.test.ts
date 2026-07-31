@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmod,
   lstat,
@@ -9,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
 import { afterEach, expect, test } from "vitest";
 
@@ -113,7 +114,15 @@ test("the Project batch resolver produces an allowlisted local runtime without p
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
     NO_COLOR: "1",
-    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: [
+      dirname(process.execPath),
+      "/usr/bin",
+      "/bin",
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      "/usr/sbin",
+      "/sbin",
+    ].join(delimiter),
   });
   expect(JSON.stringify(runtime)).not.toContain("secret_slot");
 
@@ -150,6 +159,85 @@ test("the Project batch resolver produces an allowlisted local runtime without p
     runtime.identity.executionFingerprint,
   );
   expect(synchronized).toBe(3);
+
+  await projectStore.close();
+});
+
+test("the production batch runner starts an env-node Codex entry with a GUI system PATH", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-gui-codex-path-"),
+  );
+  temporaryRoots.push(rootPath);
+  const executablePath = join(rootPath, "fake-codex");
+  await writeFile(
+    executablePath,
+    [
+      "#!/usr/bin/env node",
+      'const { writeFileSync } = require("node:fs");',
+      'const outputIndex = process.argv.indexOf("--output-last-message");',
+      "if (outputIndex < 0 || process.argv[outputIndex + 1] === undefined) process.exit(2);",
+      'process.stdout.write(`${JSON.stringify({ type: "turn.completed" })}\\n`);',
+      "writeFileSync(process.argv[outputIndex + 1], JSON.stringify({}), \"utf8\");",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await chmod(executablePath, 0o700);
+
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "gui-path.staticcomic"),
+    title: "图形启动环境",
+    primaryAspectRatio: "9:16",
+  });
+  const projectPath = openProject.packagePath;
+  const expectedProjectIdentity = await readProjectIdentity(projectPath);
+  const runner = new LocalBatchAgentRunner(
+    productionResolver(rootPath, executablePath),
+  );
+  const expectedRuntimeIdentity = await runner.resolve({
+    profileId: "agent_profile_script_editor",
+    projectPath,
+    expectedProjectIdentity,
+  });
+  const outputSchemaBytes = await readFile(
+    join(projectPath, "agents/schemas/script-analysis.schema.json"),
+  );
+
+  await expect(
+    runner.run({
+      runId: "agent_run_gui_path_fixture",
+      expectedOutputSchemaSha256: createHash("sha256")
+        .update(outputSchemaBytes)
+        .digest("hex"),
+      expectedRuntimeIdentity,
+      profileId: "agent_profile_script_editor",
+      projectPath,
+      expectedProjectIdentity,
+      source: {
+        id: "source_gui_path_fixture",
+        relativePath: "sources/source_gui_path_fixture.txt",
+        originalFilename: "source.txt",
+        sha256: "a".repeat(64),
+        importedAt: "2026-07-31T00:00:00.000Z",
+        analysisStatus: "ready",
+      },
+      sourceText: "他走进了雨里。",
+      structure: {
+        sections: [
+          {
+            id: "section_1",
+            kind: "body",
+            heading: "",
+            headingNarrated: false,
+            content: "他走进了雨里。",
+            sourceSpan: { startCharacter: 0, endCharacter: 7 },
+          },
+        ],
+        narrationText: "他走进了雨里。",
+      },
+    }),
+  ).resolves.toEqual({ structuredOutput: {} });
 
   await projectStore.close();
 });
