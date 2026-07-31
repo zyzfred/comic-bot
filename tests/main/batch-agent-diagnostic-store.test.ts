@@ -1,4 +1,5 @@
 import {
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -32,6 +33,7 @@ test("record writes one bounded local failure document outside the Project", asy
   );
   temporaryRoots.push(rootPath);
   const applicationSupportDirectory = join(rootPath, "Application Support");
+  await mkdir(applicationSupportDirectory, { mode: 0o700 });
   const store = new BatchAgentDiagnosticStore(applicationSupportDirectory, {
     now: () => new Date("2026-07-31T06:00:00.000Z"),
   });
@@ -57,6 +59,11 @@ test("record writes one bounded local failure document outside the Project", asy
     protocolStage: "turn_failed",
   });
   expect((await stat(diagnosticPath)).mode & 0o777).toBe(0o600);
+  const diagnosticDirectory = join(
+    applicationSupportDirectory,
+    "runtime/diagnostics",
+  );
+  expect((await stat(diagnosticDirectory)).mode & 0o777).toBe(0o700);
   expect(diagnosticPath.startsWith(applicationSupportDirectory)).toBe(true);
 });
 
@@ -88,7 +95,7 @@ test("record rejects a diagnostic path that is already a symbolic link", async (
       signal: "none",
       protocolStage: "turn_failed",
     }),
-  ).rejects.toThrow("unsafe");
+  ).rejects.toMatchObject({ code: "safe_delivery_fs.conflict" });
   expect(await readFile(outsidePath, "utf8")).toBe("PRIVATE_OUTSIDE_CONTENT");
   expect((await lstat(diagnosticPath)).isSymbolicLink()).toBe(true);
 });
@@ -109,9 +116,8 @@ test("the production sink absorbs a local persistence failure", async () => {
   );
   await mkdir(diagnosticDirectory, { recursive: true });
   await symlink(join(rootPath, "outside.json"), diagnosticPath);
-  const sink = new BatchAgentDiagnosticStore(
-    applicationSupportDirectory,
-  ).createSink();
+  const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+  const sink = store.createSink();
 
   expect(() =>
     sink({
@@ -122,8 +128,48 @@ test("the production sink absorbs a local persistence failure", async () => {
       protocolStage: "turn_failed",
     }),
   ).not.toThrow();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await expect(
+    store.record({
+      schemaVersion: 1,
+      runId: "agent_run_after_sink",
+      exitCode: 24,
+      signal: "none",
+      protocolStage: "turn_failed",
+    }),
+  ).rejects.toMatchObject({ code: "safe_delivery_fs.conflict" });
   expect((await lstat(diagnosticPath)).isSymbolicLink()).toBe(true);
+});
+
+test("record rejects an existing diagnostic with another hard link", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-")),
+  );
+  temporaryRoots.push(rootPath);
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  const diagnosticDirectory = join(
+    applicationSupportDirectory,
+    "runtime/diagnostics",
+  );
+  const diagnosticPath = join(
+    diagnosticDirectory,
+    "latest-batch-agent-failure.v1.json",
+  );
+  const outsidePath = join(rootPath, "outside-hard-link.json");
+  await mkdir(diagnosticDirectory, { recursive: true });
+  await writeFile(diagnosticPath, "ORIGINAL_DIAGNOSTIC", "utf8");
+  await link(diagnosticPath, outsidePath);
+  const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+
+  await expect(
+    store.record({
+      schemaVersion: 1,
+      runId: "agent_run_fixture",
+      exitCode: 23,
+      signal: "none",
+      protocolStage: "turn_failed",
+    }),
+  ).rejects.toMatchObject({ code: "safe_delivery_fs.conflict" });
+  expect(await readFile(outsidePath, "utf8")).toBe("ORIGINAL_DIAGNOSTIC");
 });
 
 test("record rejects a linked diagnostic directory without chmodding its target", async () => {
@@ -148,6 +194,35 @@ test("record rejects a linked diagnostic directory without chmodding its target"
       signal: "none",
       protocolStage: "turn_failed",
     }),
-  ).rejects.toThrow("unsafe");
+  ).rejects.toMatchObject({
+    code: "safe_delivery_fs.destination_invalid",
+  });
   expect((await stat(outsideDirectory)).mode & 0o777).toBe(0o755);
+});
+
+test("record never creates diagnostics through a linked runtime directory", async () => {
+  const rootPath = await realpath(
+    await mkdtemp(join(tmpdir(), "static-comic-batch-diagnostic-")),
+  );
+  temporaryRoots.push(rootPath);
+  const applicationSupportDirectory = join(rootPath, "Application Support");
+  const runtimeDirectory = join(applicationSupportDirectory, "runtime");
+  const outsideDirectory = join(rootPath, "outside");
+  await mkdir(applicationSupportDirectory, { recursive: true });
+  await mkdir(outsideDirectory);
+  await symlink(outsideDirectory, runtimeDirectory, "dir");
+  const store = new BatchAgentDiagnosticStore(applicationSupportDirectory);
+
+  await expect(
+    store.record({
+      schemaVersion: 1,
+      runId: "agent_run_fixture",
+      exitCode: 23,
+      signal: "none",
+      protocolStage: "turn_failed",
+    }),
+  ).rejects.toThrow();
+  await expect(
+    lstat(join(outsideDirectory, "diagnostics")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
 });

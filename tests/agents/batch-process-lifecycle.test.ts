@@ -125,6 +125,31 @@ test("a failed Codex turn reports only safe process and protocol metadata", asyn
   );
 });
 
+test("a nonzero Codex exit still reports its safe stage when the stream is interrupted", async () => {
+  const diagnostics: unknown[] = [];
+  const context = await processContext(
+    "codex-turn-failed-invalid-tail-exit-23",
+    2_000,
+    "codex",
+    {
+      diagnosticSink: (diagnostic) => diagnostics.push(diagnostic),
+    },
+  );
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_stream_invalid", false),
+  );
+  expect(diagnostics).toEqual([
+    {
+      schemaVersion: 1,
+      runId: "agent_run_codex-turn-failed-invalid-tail-exit-23",
+      exitCode: 23,
+      signal: "none",
+      protocolStage: "turn_failed",
+    },
+  ]);
+});
+
 test("a signalled Codex process reports a normalized signal", async () => {
   const diagnostics: unknown[] = [];
   const context = await processContext("signal-term", 2_000, "codex", {

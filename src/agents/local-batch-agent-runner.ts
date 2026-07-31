@@ -37,6 +37,7 @@ import {
   BatchProviderAdapterProblem,
   compileBatchProviderOutputSchema,
   createBatchProviderAdapter,
+  type BatchProviderFailureDiagnosticStage,
   type BatchProviderModel,
   type BatchProviderProtocol,
 } from "./batch-provider-adapters";
@@ -94,12 +95,7 @@ export interface LocalBatchAgentRunnerOptions {
 }
 
 export type LocalBatchAgentProtocolStage =
-  | "before_protocol_output"
-  | "thread_started"
-  | "turn_started"
-  | "turn_error_observed"
-  | "turn_failed"
-  | "turn_completed";
+  BatchProviderFailureDiagnosticStage;
 
 export type LocalBatchAgentExitSignal =
   | "none"
@@ -267,8 +263,6 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         skillDirectories: stagedSkillDirectories,
         filesystem: stagedRuntime.filesystem ?? "stage_workspace_write",
       });
-      let protocolStage: LocalBatchAgentProtocolStage =
-        "before_protocol_output";
       const processController = startBatchProcess({
         executable: stagedRuntime.executablePath,
         args: provider.args,
@@ -279,9 +273,6 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         limits: this.#limits,
         acceptRecord: (record) => {
           assertNoSecret(record, stagedRuntime.secretValues);
-          if (stagedRuntime.protocol === "codex") {
-            protocolStage = observeCodexProtocolStage(protocolStage, record);
-          }
           provider.acceptRecord(record);
         },
       });
@@ -295,19 +286,22 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       }
 
       const outcome = await processController.completion;
+      if (
+        hasFailedProcessExit(outcome) &&
+        provider.failureDiagnosticStage !== undefined
+      ) {
+        this.#reportFailureDiagnostic({
+          schemaVersion: 1,
+          runId: request.runId,
+          exitCode: outcome.exitCode,
+          signal: normalizeExitSignal(outcome.exitSignal),
+          protocolStage: provider.failureDiagnosticStage,
+        });
+      }
       if (outcome.interruption !== null) {
         throw outcome.interruption;
       }
       if (outcome.exitCode !== 0) {
-        if (stagedRuntime.protocol === "codex") {
-          this.#reportFailureDiagnostic({
-            schemaVersion: 1,
-            runId: request.runId,
-            exitCode: outcome.exitCode,
-            signal: normalizeExitSignal(outcome.exitSignal),
-            protocolStage,
-          });
-        }
         throw new LocalBatchAgentProblem(
           "agent.batch_process_failed",
           stagedRuntime.protocol === "kimi" && outcome.exitCode === 75,
@@ -1310,27 +1304,9 @@ function processGroupExists(processGroupId: number): boolean {
 function resolveLimits(
   options: LocalBatchAgentRunnerOptions,
 ): ResolvedRunnerLimits {
-  const limits = {
-    maximumStdoutBytes:
-      options.maximumStdoutBytes ?? defaultLimits.maximumStdoutBytes,
-    maximumJsonlLineBytes:
-      options.maximumJsonlLineBytes ?? defaultLimits.maximumJsonlLineBytes,
-    maximumJsonlRecords:
-      options.maximumJsonlRecords ?? defaultLimits.maximumJsonlRecords,
-    maximumStderrBytes:
-      options.maximumStderrBytes ?? defaultLimits.maximumStderrBytes,
-    maximumResultBytes:
-      options.maximumResultBytes ?? defaultLimits.maximumResultBytes,
-    maximumSchemaBytes:
-      options.maximumSchemaBytes ?? defaultLimits.maximumSchemaBytes,
-    maximumTaskBytes:
-      options.maximumTaskBytes ?? defaultLimits.maximumTaskBytes,
-    processGroupSettleTimeoutMs:
-      options.processGroupSettleTimeoutMs ??
-      defaultLimits.processGroupSettleTimeoutMs,
-    killGracePeriodMs:
-      options.killGracePeriodMs ?? defaultLimits.killGracePeriodMs,
-  };
+  const { diagnosticSink, ...limitOverrides } = options;
+  void diagnosticSink;
+  const limits = { ...defaultLimits, ...limitOverrides };
   if (
     !Object.values(limits).every(
       (value) => Number.isSafeInteger(value) && value > 0,
@@ -1339,33 +1315,6 @@ function resolveLimits(
     throw new RangeError("Batch Agent limits must be positive safe integers.");
   }
   return limits;
-}
-
-function observeCodexProtocolStage(
-  current: LocalBatchAgentProtocolStage,
-  record: unknown,
-): LocalBatchAgentProtocolStage {
-  if (!isRecord(record) || typeof record.type !== "string") {
-    return current;
-  }
-  switch (record.type) {
-    case "thread.started":
-      return "thread_started";
-    case "turn.started":
-      return "turn_started";
-    case "error":
-      return "turn_error_observed";
-    case "turn.failed":
-      return "turn_failed";
-    case "turn.completed":
-      return "turn_completed";
-    case "item.completed":
-      return isRecord(record.item) && record.item.type === "error"
-        ? "turn_error_observed"
-        : current;
-    default:
-      return current;
-  }
 }
 
 function normalizeExitSignal(
@@ -1381,6 +1330,13 @@ function normalizeExitSignal(
     default:
       return "other";
   }
+}
+
+function hasFailedProcessExit(outcome: BatchProcessOutcome): boolean {
+  return (
+    (outcome.exitCode !== null && outcome.exitCode !== 0) ||
+    outcome.exitSignal !== null
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

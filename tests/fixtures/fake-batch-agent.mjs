@@ -54,6 +54,12 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   );
   process.stderr.write("PRIVATE_STDERR_TEXT\n");
   process.exitCode = 23;
+} else if (scenario === "codex-turn-failed-invalid-tail-exit-23") {
+  process.stdout.write(
+    `${JSON.stringify({ type: "turn.failed", error: { message: "PRIVATE_DIAGNOSTIC_TEXT" } })}\n`,
+  );
+  process.stdout.write('{"type":');
+  process.exitCode = 23;
 } else if (scenario === "signal-term") {
   process.kill(process.pid, "SIGTERM");
 } else if (scenario === "strict-output-schema") {

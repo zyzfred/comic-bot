@@ -21,6 +21,14 @@ export type BatchProviderReasoningEffort =
   | "max"
   | "provider_default";
 
+export type BatchProviderFailureDiagnosticStage =
+  | "before_protocol_output"
+  | "thread_started"
+  | "turn_started"
+  | "turn_error_observed"
+  | "turn_failed"
+  | "turn_completed";
+
 export interface BatchProviderAdapterRequest {
   protocol: BatchProviderProtocol;
   executableArguments: readonly string[];
@@ -35,6 +43,9 @@ export interface BatchProviderAdapterRequest {
 
 export interface BatchProviderAdapter {
   readonly args: readonly string[];
+  readonly failureDiagnosticStage:
+    | BatchProviderFailureDiagnosticStage
+    | undefined;
   acceptRecord(record: unknown): void;
   finish(authoritativeFileText?: string): BatchAgentRunResult;
 }
@@ -69,6 +80,12 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
   abstract readonly args: readonly string[];
   protected usage: BatchAgentRunResult["usage"];
 
+  get failureDiagnosticStage():
+    | BatchProviderFailureDiagnosticStage
+    | undefined {
+    return undefined;
+  }
+
   acceptRecord(record: unknown): void {
     const usage = findUsage(record);
     if (usage !== undefined) {
@@ -91,6 +108,8 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
 
 class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
   readonly args: readonly string[];
+  #failureDiagnosticStage: BatchProviderFailureDiagnosticStage =
+    "before_protocol_output";
 
   constructor(request: BatchProviderAdapterRequest) {
     super();
@@ -123,11 +142,49 @@ class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
     this.args = args;
   }
 
+  override get failureDiagnosticStage(): BatchProviderFailureDiagnosticStage {
+    return this.#failureDiagnosticStage;
+  }
+
+  protected override acceptProviderRecord(record: unknown): void {
+    this.#failureDiagnosticStage = observeCodexFailureDiagnosticStage(
+      this.#failureDiagnosticStage,
+      record,
+    );
+  }
+
   finish(authoritativeFileText?: string): BatchAgentRunResult {
     if (authoritativeFileText === undefined) {
       throw new BatchProviderAdapterProblem("result_invalid");
     }
     return this.result(parseStructuredJson(authoritativeFileText));
+  }
+}
+
+function observeCodexFailureDiagnosticStage(
+  current: BatchProviderFailureDiagnosticStage,
+  record: unknown,
+): BatchProviderFailureDiagnosticStage {
+  if (!isRecord(record) || typeof record.type !== "string") {
+    return current;
+  }
+  switch (record.type) {
+    case "thread.started":
+      return "thread_started";
+    case "turn.started":
+      return "turn_started";
+    case "error":
+      return "turn_error_observed";
+    case "turn.failed":
+      return "turn_failed";
+    case "turn.completed":
+      return "turn_completed";
+    case "item.completed":
+      return isRecord(record.item) && record.item.type === "error"
+        ? "turn_error_observed"
+        : current;
+    default:
+      return current;
   }
 }
 

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants as fileSystemConstants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { lstat } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const maximumHelperOutputBytes = 64 * 1024;
@@ -39,6 +39,61 @@ export interface SafeProjectMigrationFileIdentity {
   inode: bigint;
   byteLength: number;
   sha256: string;
+}
+
+export async function safeReplaceBatchAgentDiagnostic(input: {
+  applicationSupportDirectory: string;
+  contents: Uint8Array;
+}): Promise<void> {
+  let directory: FileHandle | undefined;
+  try {
+    const [canonicalPath, pathMetadata] = await Promise.all([
+      realpath(input.applicationSupportDirectory),
+      lstat(input.applicationSupportDirectory, { bigint: true }),
+    ]);
+    if (
+      canonicalPath !== input.applicationSupportDirectory ||
+      pathMetadata.isSymbolicLink() ||
+      !pathMetadata.isDirectory()
+    ) {
+      throw new Error("unsafe Application Support directory");
+    }
+    directory = await open(
+      input.applicationSupportDirectory,
+      fileSystemConstants.O_RDONLY |
+        fileSystemConstants.O_DIRECTORY |
+        fileSystemConstants.O_NOFOLLOW,
+    );
+    const heldMetadata = await directory.stat({ bigint: true });
+    if (
+      !heldMetadata.isDirectory() ||
+      heldMetadata.dev !== pathMetadata.dev ||
+      heldMetadata.ino !== pathMetadata.ino
+    ) {
+      throw new Error("Application Support directory changed");
+    }
+    await runHelper({
+      arguments: [
+        "batch-diagnostic-replace",
+        `.latest-batch-agent-failure.tmp-${randomUUID()}`,
+        String(input.contents.byteLength),
+        createHash("sha256").update(input.contents).digest("hex"),
+      ],
+      descriptors: [directory.fd],
+      input: input.contents,
+      nonInterruptible: true,
+    });
+  } catch (error) {
+    if (error instanceof DarwinSafeDeliveryFileSystemProblem) {
+      throw error;
+    }
+    throw new DarwinSafeDeliveryFileSystemProblem(
+      "safe_delivery_fs.destination_invalid",
+      { cause: error },
+    );
+  } finally {
+    await directory?.close().catch(() => undefined);
+  }
 }
 
 export async function safeAssertNoProjectMigrationEvidence(input: {

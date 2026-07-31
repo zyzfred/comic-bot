@@ -64,6 +64,24 @@ stderr.
 - Store red-green cycles cover the exact local document, mode 0600, a linked
   destination file, a linked diagnostics directory that must not be chmodded,
   and a non-blocking production sink whose failures are absorbed.
+- Review red 1: the Runner itself recognized Codex JSONL types. A Provider
+  Adapter contract test first failed with no safe stage; the Codex Adapter now
+  owns allowlisted event recognition while Kimi exposes no diagnostic stage.
+- Review red 2: a Codex process that exited 23 with an invalid trailing JSONL
+  record returned `agent.batch_stream_invalid` without a diagnostic. It now
+  reports the observed `turn_failed` stage before preserving that business
+  error.
+- Review red 3: concurrent `record()` calls entered persistence independently.
+  A delayed first helper write now proves the second cannot start until the
+  first settles, so the last call remains the latest document even after a
+  prior failure.
+- Review red 4: recursive path creation followed a linked `runtime` directory
+  and created `diagnostics` outside Application Support before rejecting it.
+  Persistence now anchors an Application Support directory descriptor and uses
+  `mkdirat`/`openat`/`renameat` with no-follow checks in the packaged macOS
+  helper. Linked ancestors create nothing outside; linked and multiply linked
+  targets are rejected; file and directory modes are enforced through held
+  descriptors.
 - The old lifecycle fixture's open object Schema was corrected to the 13U
   strict contract; production Schema compilation remains unchanged.
 
@@ -73,9 +91,21 @@ stderr.
   tests/agents/batch-provider-results.test.ts tests/agents/cli-discovery.test.ts
   tests/main/project-batch-agent-runtime-resolver.test.ts
   tests/main/batch-agent-diagnostic-store.test.ts
-  tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 6 files and 91
+  tests/main/batch-agent-diagnostic-store-order.test.ts
+  tests/contracts/ticket-tracker.test.ts --maxWorkers=1` passed 7 files and 96
   tests under the pinned Node 24.18.0 runtime.
-- The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 610
+- The native descriptor-relative helper suite passed 1 file and 14 tests.
+- The PATH-pinned `pnpm typecheck` passed; `pnpm secret:scan` passed across 611
   files; `git diff --check` passed.
 - No Electron, browser automation, real Codex request, MiniMax request, or
   JiMeng operation was started by this implementation or verification.
+
+## Review
+
+- The first two-axis review reported one hard Standards violation, one
+  judgement-call smell, three implementation gaps, and the three intentionally
+  open delivery gates. The privacy/file-system review independently confirmed
+  the directory race and unordered latest-write gap.
+- All implementation findings were addressed through the red-green cycles
+  above. A second fixed-point Standards/Spec/security review is required before
+  packaging.

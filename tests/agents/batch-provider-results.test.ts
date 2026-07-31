@@ -20,6 +20,7 @@ import {
   type LocalBatchAgentRuntimeResolver,
 } from "../../src/agents/local-batch-agent-runner";
 import type { BatchAgentRunRequest } from "../../src/agents/batch-agent-runner";
+import { createBatchProviderAdapter } from "../../src/agents/batch-provider-adapters";
 import { hashProjectSkillPackage } from "../../src/project-store/project-skill-package";
 import type { AgentSkillBinding } from "../../src/shared/agent-profile-contract";
 
@@ -115,6 +116,34 @@ const productionStoryboardDirectorSchemaPath = fileURLToPath(
     import.meta.url,
   ),
 );
+
+test("provider adapters own safe failure-stage observation", () => {
+  const request = {
+    executableArguments: [],
+    model: { strategy: "provider_default" as const },
+    prompt: "fixture",
+    stagePath: "/tmp/static-comic-provider-stage",
+    schemaPath: "/tmp/static-comic-provider-schema.json",
+    resultPath: "/tmp/static-comic-provider-result.json",
+    skillDirectories: [],
+    filesystem: "stage_workspace_write" as const,
+  };
+  const codex = createBatchProviderAdapter({ ...request, protocol: "codex" });
+  const kimi = createBatchProviderAdapter({ ...request, protocol: "kimi" });
+
+  expect(codex.failureDiagnosticStage).toBe("before_protocol_output");
+  codex.acceptRecord({
+    type: "turn.failed",
+    error: { message: "PRIVATE_PROVIDER_TEXT" },
+  });
+  kimi.acceptRecord({ type: "turn.failed" });
+
+  expect(codex.failureDiagnosticStage).toBe("turn_failed");
+  expect(kimi.failureDiagnosticStage).toBeUndefined();
+  expect(JSON.stringify(codex.failureDiagnosticStage)).not.toContain(
+    "PRIVATE_PROVIDER_TEXT",
+  );
+});
 const productionPromptWriterSchemaPath = fileURLToPath(
   new URL(
     "../../docs/schemas/prompt-writer-output.schema.json",

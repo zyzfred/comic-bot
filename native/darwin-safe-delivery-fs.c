@@ -57,6 +57,7 @@ struct project_migration_commit_record {
 
 static const uint64_t maximum_project_migration_bytes =
     64ULL * 1024ULL * 1024ULL;
+static const uint64_t maximum_batch_diagnostic_bytes = 2048ULL;
 
 static int fail(enum problem_kind problem) {
   const char *label = "destination";
@@ -189,6 +190,13 @@ static bool valid_uuid_v4(const char *value) {
     if (!is_hex_lower(value[index])) return false;
   }
   return true;
+}
+
+static bool valid_batch_diagnostic_stage_name(const char *value) {
+  static const char prefix[] = ".latest-batch-agent-failure.tmp-";
+  return value != NULL &&
+         strncmp(value, prefix, sizeof(prefix) - 1) == 0 &&
+         valid_uuid_v4(value + sizeof(prefix) - 1);
 }
 
 static bool valid_project_backup_name(const char *value) {
@@ -1504,6 +1512,115 @@ static int command_project_migration_replace(int argc, char **argv) {
   return 0;
 }
 
+static int open_private_child_directory(int parent_fd, dev_t root_device,
+                                        const char *name, int *child_fd) {
+  bool created = false;
+  if (mkdirat(parent_fd, name, 0700) == 0) {
+    created = true;
+  } else if (errno != EEXIST) {
+    return PROBLEM_DESTINATION;
+  }
+  int descriptor = openat(parent_fd, name,
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  struct stat metadata;
+  if (descriptor < 0 || fstat(descriptor, &metadata) != 0 ||
+      !S_ISDIR(metadata.st_mode) || metadata.st_dev != root_device ||
+      fchmod(descriptor, 0700) != 0 || fsync(descriptor) != 0 ||
+      (created && fsync(parent_fd) != 0)) {
+    if (descriptor >= 0) (void)close(descriptor);
+    return PROBLEM_DESTINATION;
+  }
+  *child_fd = descriptor;
+  return 0;
+}
+
+static int command_batch_diagnostic_replace(int argc, char **argv) {
+  uint64_t expected_bytes;
+  if (argc != 5 || !valid_batch_diagnostic_stage_name(argv[2]) ||
+      !parse_decimal_u64(argv[3], &expected_bytes) ||
+      expected_bytes > maximum_batch_diagnostic_bytes ||
+      !valid_sha256(argv[4])) {
+    return fail(PROBLEM_REQUEST);
+  }
+  dev_t root_device;
+  if (!directory_fd_is_valid(3, &root_device)) {
+    return fail(PROBLEM_DESTINATION);
+  }
+
+  int runtime_fd = -1;
+  int diagnostic_fd = -1;
+  int stage_fd = -1;
+  int outcome = open_private_child_directory(
+      3, root_device, "runtime", &runtime_fd);
+  if (outcome == 0) {
+    outcome = open_private_child_directory(
+        runtime_fd, root_device, "diagnostics", &diagnostic_fd);
+  }
+
+  static const char destination_name[] =
+      "latest-batch-agent-failure.v1.json";
+  struct stat existing;
+  if (outcome == 0) {
+    const int existing_result = fstatat(
+        diagnostic_fd, destination_name, &existing, AT_SYMLINK_NOFOLLOW);
+    if (existing_result == 0 &&
+        (!S_ISREG(existing.st_mode) || existing.st_nlink != 1 ||
+         existing.st_dev != root_device)) {
+      outcome = PROBLEM_CONFLICT;
+    } else if (existing_result != 0 && errno != ENOENT) {
+      outcome = PROBLEM_DESTINATION;
+    }
+  }
+
+  if (outcome == 0) {
+    stage_fd = openat(diagnostic_fd, argv[2],
+                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                      0600);
+    if (stage_fd < 0) outcome = PROBLEM_CONFLICT;
+  }
+  struct stat created;
+  if (outcome == 0 &&
+      (fstat(stage_fd, &created) != 0 || !S_ISREG(created.st_mode) ||
+       created.st_nlink != 1 || created.st_dev != root_device)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0) {
+    outcome = copy_stream(STDIN_FILENO, stage_fd, expected_bytes, argv[4]);
+  }
+  struct stat completed;
+  if (outcome == 0 &&
+      (fchmod(stage_fd, 0600) != 0 || fsync(stage_fd) != 0 ||
+       fstat(stage_fd, &completed) != 0 || !S_ISREG(completed.st_mode) ||
+       completed.st_nlink != 1 || completed.st_dev != created.st_dev ||
+       completed.st_ino != created.st_ino || completed.st_size < 0 ||
+       (uint64_t)completed.st_size != expected_bytes)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  if (outcome == 0 &&
+      renameat(diagnostic_fd, argv[2], diagnostic_fd, destination_name) != 0) {
+    outcome = PROBLEM_DESTINATION;
+  }
+  struct stat published;
+  if (outcome == 0 &&
+      (fstatat(diagnostic_fd, destination_name, &published,
+               AT_SYMLINK_NOFOLLOW) != 0 ||
+       !S_ISREG(published.st_mode) || published.st_nlink != 1 ||
+       published.st_dev != completed.st_dev ||
+       published.st_ino != completed.st_ino ||
+       published.st_size != completed.st_size || fsync(diagnostic_fd) != 0)) {
+    outcome = PROBLEM_DESTINATION;
+  }
+
+  if (outcome != 0 && diagnostic_fd >= 0) {
+    (void)unlinkat(diagnostic_fd, argv[2], 0);
+    (void)fsync(diagnostic_fd);
+  }
+  if (stage_fd >= 0) (void)close(stage_fd);
+  if (diagnostic_fd >= 0) (void)close(diagnostic_fd);
+  if (runtime_fd >= 0) (void)close(runtime_fd);
+  return outcome == 0 ? 0 : fail((enum problem_kind)outcome);
+}
+
 static int command_create_stage(int argc, char **argv) {
   if (argc != 3 || !valid_stage_name(argv[2])) return fail(PROBLEM_REQUEST);
   dev_t delivery_device;
@@ -1840,6 +1957,9 @@ int main(int argc, char **argv) {
   }
   if (strcmp(argv[1], "project-migration-replace") == 0) {
     return command_project_migration_replace(argc, argv);
+  }
+  if (strcmp(argv[1], "batch-diagnostic-replace") == 0) {
+    return command_batch_diagnostic_replace(argc, argv);
   }
   if (strcmp(argv[1], "create-stage") == 0) {
     return command_create_stage(argc, argv);
