@@ -369,13 +369,58 @@ test.each([
   },
 );
 
+test("Codex omits deterministic Script Analysis fields from its temporary Provider Schema", async () => {
+  const schemaContents = await readFile(
+    productionScriptAnalysisSchemaPath,
+    "utf8",
+  );
+  const context = await testContext(
+    "codex",
+    "strict-script-analysis-canonical-projection",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  await expect(
+    readFile(context.runtime.outputSchemaPath, "utf8"),
+  ).resolves.toBe(schemaContents);
+});
+
+test("Codex limits Script Analysis canonical projection to the exact shipped contract", async () => {
+  const sourceSchema = JSON.parse(
+    await readFile(productionScriptAnalysisSchemaPath, "utf8"),
+  ) as Record<string, unknown>;
+  const schemaContents = JSON.stringify({
+    ...sourceSchema,
+    title: "Different Script Analysis Contract",
+  });
+  const context = await testContext(
+    "codex",
+    "strict-script-analysis-same-id-not-projected",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  await expect(
+    readFile(context.runtime.outputSchemaPath, "utf8"),
+  ).resolves.toBe(schemaContents);
+});
+
 test.each([
   ["Script Analysis", productionScriptAnalysisSchemaPath],
   ["Character Designer", productionCharacterDesignerSchemaPath],
   ["Storyboard Director", productionStoryboardDirectorSchemaPath],
   ["Prompt Writer", productionPromptWriterSchemaPath],
 ] as const)(
-  "Codex projects every production %s const constraint into a single-value enum",
+  "Codex projects every retained production %s const constraint into a single-value enum",
   async (_role, schemaPath) => {
     const schemaContents = await readFile(schemaPath, "utf8");
     const sourceSchema = JSON.parse(schemaContents) as unknown;
@@ -410,6 +455,15 @@ test.each([
     );
     expect(projections).not.toHaveLength(0);
     for (const projection of projections) {
+      if (
+        schemaPath === productionScriptAnalysisSchemaPath &&
+        (projection.path === "/properties/schemaVersion" ||
+          projection.path.startsWith("/properties/sections/"))
+      ) {
+        expect(projection.providerConst).toBeUndefined();
+        expect(projection.providerEnum).toBeUndefined();
+        continue;
+      }
       expect(projection.providerConst).toBeUndefined();
       expect(projection.providerEnum).toEqual([projection.sourceConst]);
     }
@@ -1474,23 +1528,27 @@ function collectCodexConstProjections(
   sourceSchema: unknown,
   providerSchema: unknown,
 ): Array<{
+  path: string;
   sourceConst: unknown;
   providerConst: unknown;
   providerEnum: unknown;
 }> {
   const projections: Array<{
+    path: string;
     sourceConst: unknown;
     providerConst: unknown;
     providerEnum: unknown;
   }> = [];
-  visitSchemaPair(sourceSchema, providerSchema, projections);
+  visitSchemaPair(sourceSchema, providerSchema, "", projections);
   return projections;
 }
 
 function visitSchemaPair(
   sourceSchema: unknown,
   providerSchema: unknown,
+  path: string,
   projections: Array<{
+    path: string;
     sourceConst: unknown;
     providerConst: unknown;
     providerEnum: unknown;
@@ -1502,6 +1560,7 @@ function visitSchemaPair(
   const providerNode = isSchemaRecord(providerSchema) ? providerSchema : {};
   if (sourceSchema.const !== undefined) {
     projections.push({
+      path,
       sourceConst: sourceSchema.const,
       providerConst: providerNode.const,
       providerEnum: providerNode.enum,
@@ -1517,12 +1576,18 @@ function visitSchemaPair(
       visitSchemaPair(
         sourceChild,
         isSchemaRecord(providerChildren) ? providerChildren[name] : undefined,
+        `${path}/${keyword}/${name}`,
         projections,
       );
     }
   }
   if (sourceSchema.items !== undefined) {
-    visitSchemaPair(sourceSchema.items, providerNode.items, projections);
+    visitSchemaPair(
+      sourceSchema.items,
+      providerNode.items,
+      `${path}/items`,
+      projections,
+    );
   }
   const providerAnyOf = providerNode.anyOf;
   if (Array.isArray(sourceSchema.anyOf)) {
@@ -1530,6 +1595,7 @@ function visitSchemaPair(
       visitSchemaPair(
         sourceChild,
         Array.isArray(providerAnyOf) ? providerAnyOf[index] : undefined,
+        `${path}/anyOf/${index}`,
         projections,
       );
     });

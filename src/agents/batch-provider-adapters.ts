@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
+import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
+
 import type { BatchAgentRunResult } from "./batch-agent-runner";
 
 export type BatchProviderProtocol = "codex" | "kimi";
@@ -504,6 +506,14 @@ const maximumCodexSchemaStringCharacters = 120_000;
 const maximumCodexSchemaEnumValues = 1_000;
 const largeCodexStringEnumThreshold = 250;
 const maximumLargeCodexStringEnumCharacters = 15_000;
+const codexScriptAnalysisCanonicalFields = new Set([
+  "schemaVersion",
+  "sourceId",
+  "sourceSha256",
+  "agentRunId",
+  "sections",
+  "narrationText",
+]);
 const unsupportedCodexSchemaKeywords = [
   "allOf",
   "oneOf",
@@ -557,14 +567,15 @@ interface CodexSchemaCompilationState {
 }
 
 function compileCodexOutputSchema(value: unknown): Record<string, unknown> {
-  if (!isRecord(value) || value.anyOf !== undefined) {
+  const providerSchema = projectCodexScriptAnalysisCanonicalFields(value);
+  if (!isRecord(providerSchema) || providerSchema.anyOf !== undefined) {
     throw new Error("Codex output Schema root must be an object Schema");
   }
-  if (value.type !== "object") {
+  if (providerSchema.type !== "object") {
     throw new Error("Codex output Schema root must have object type");
   }
   const compiled = compileCodexSchemaNode(
-    value,
+    providerSchema,
     { nodes: 0, stringCharacters: 0, enumValues: 0 },
     0,
   );
@@ -572,6 +583,30 @@ function compileCodexOutputSchema(value: unknown): Record<string, unknown> {
     throw new Error("Codex output Schema root must be an object Schema");
   }
   return compiled;
+}
+
+function projectCodexScriptAnalysisCanonicalFields(value: unknown): unknown {
+  if (
+    !isDeepStrictEqual(value, scriptAnalysisSchema) ||
+    !isRecord(value) ||
+    !isRecord(value.properties)
+  ) {
+    return value;
+  }
+  const projected = Object.fromEntries(Object.entries(value));
+  projected.properties = Object.fromEntries(
+    Object.entries(value.properties).filter(
+      ([field]) => !codexScriptAnalysisCanonicalFields.has(field),
+    ),
+  );
+  if (Array.isArray(value.required)) {
+    projected.required = value.required.filter(
+      (field) =>
+        typeof field !== "string" ||
+        !codexScriptAnalysisCanonicalFields.has(field),
+    );
+  }
+  return projected;
 }
 
 function compileCodexSchemaNode(

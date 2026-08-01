@@ -1574,10 +1574,7 @@ class AuditFixtureRunner implements BatchAgentRunner {
     }));
     const structuredOutput = {
         schemaVersion: 2,
-        sourceId:
-          this.mode === "semantic_invalid"
-            ? "source_unrelated"
-            : request.source.id,
+        sourceId: request.source.id,
         sourceSha256: request.source.sha256,
         agentRunId: request.runId,
         sections: request.structure.sections,
@@ -1596,7 +1593,10 @@ class AuditFixtureRunner implements BatchAgentRunner {
         boundaryCandidates: [
           {
             id: "boundary_1",
-            afterNarrationUnitId: narrationUnits.at(-1)!.id,
+            afterNarrationUnitId:
+              this.mode === "semantic_invalid"
+                ? "narration_unit_missing"
+                : narrationUnits.at(-1)!.id,
             storyCompleteness: 1,
             reason: "正文形成完整结束",
           },

@@ -33,6 +33,16 @@ The same fixed derived Schema then completed again. The controlled result
 identifies unsupported `const` as the remaining configuration boundary without
 retaining a prompt, Source, response, or provider error text.
 
+The freshly built `v4` candidate then completed a real Codex process for the
+current Source but rejected its parseable JSON as
+`script_analysis.schema_invalid`; the Source and existing analysis remained
+unchanged. The portable Script Analysis contract makes six root values
+deterministic local authority, yet the old Provider Schema required Codex to
+echo all six. That duplication adds output volume and identity/structure
+failure surface without adding analysis value. Codex must receive a narrowed
+temporary Schema for only the fields it actually infers; the Engine must
+rehydrate the six canonical values before the unchanged portable validation.
+
 ## Acceptance
 
 - [x] Codex Provider Schema omits the documented type-specific unsupported
@@ -47,9 +57,9 @@ retaining a prompt, Source, response, or provider error text.
       omitted keyword. It is red before the projection change and green after.
 - [x] The regression also covers all other production Codex schemas and
       confirms that arbitrary non-Schema data nested in `const` remains intact.
-- [x] Every production Codex output contract proves each portable `const` is
-      represented by an equal single-value Provider `enum`, while the portable
-      Schema file remains byte-identical.
+- [x] Every retained production Codex output contract proves each portable
+      `const` is represented by an equal single-value Provider `enum`, while
+      the portable Schema file remains byte-identical.
 - [x] Provider Schema resource limits count the emitted singleton enum for
       every `const`; a compatible `const` plus oversized source `enum` is
       budgeted as one, including the large-string enum limit, while more than
@@ -58,8 +68,12 @@ retaining a prompt, Source, response, or provider error text.
       documents: the portable Schema remains authoritative and is never
       rewritten.
 - [x] The changed temporary Provider contract advances the runtime Adapter
-      version from `staticcomic-batch/v3` to `staticcomic-batch/v4`, so an
-      older execution fingerprint cannot reuse its result or continuation.
+      version to `staticcomic-batch/v5`, so an older execution fingerprint
+      cannot reuse its result or continuation.
+- [x] Only a Script Analysis Schema structurally identical to the shipped
+      contract omits the six root fields that the active Source/run and
+      deterministic parser already authoritatively own; the Engine rehydrates
+      them before the unchanged portable Schema and semantic validation run.
 - [x] Focused tests, type checking, and secret scanning pass without Electron,
       browser automation, or a provider call.
 - [x] A new DMG/ZIP candidate is built and statically verified without launch.
@@ -105,6 +119,21 @@ retaining a prompt, Source, response, or provider error text.
   typecheck` passes. They ran with the host's bundled Node 24.14, below the
   declared 24.18 minimum, so the evidence is not a release-toolchain
   substitute.
+
+## Canonical-output verification — 2026-08-01
+
+- Red: a public Script Analysis production flow failed when the fake Agent
+  returned only analysis fields; the old Engine required it to echo six local
+  canonical values. The fake strict Codex verifier also rejected the unchanged
+  temporary Schema because those six fields remained present.
+- Green: the Provider Schema omits only the deterministic root fields, and the
+  Production Engine rehydrates exact Source/run/structure values before the
+  original Schema validates. The resulting persisted analysis contains those
+  canonical values while the Agent never supplied them.
+- The strict fake-Codex verifier proves the five inferred root fields and their
+  required set remain intact. A structurally changed Schema with the same
+  Script Analysis ID retains all fields, so it cannot receive the special
+  projection accidentally.
 
 ## Local verification — 2026-07-31
 

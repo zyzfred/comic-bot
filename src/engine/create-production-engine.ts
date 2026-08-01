@@ -33,6 +33,7 @@ import type {
 import {
   assertValidScriptAnalysis,
   extractScriptStructure,
+  hydrateScriptAnalysisCanonicalFields,
   ScriptAnalysisContractProblem,
 } from "../shared/script-analysis-contract";
 import type {
@@ -1285,12 +1286,21 @@ class LocalProductionEngine implements ProductionEngine {
       const result = await agentExecution;
       runUsage = sanitizeAgentRunUsage(result.usage);
       this.emit("script.analysis.progress", loaded.source.id, "validating");
-      const analysis = assertValidScriptAnalysis(result.structuredOutput, {
+      const expectations = {
         sourceId: loaded.source.id,
         sourceSha256: loaded.source.sha256,
         agentRunId: runId,
         sourceText: loaded.sourceText,
-      });
+      };
+      const analysis = assertValidScriptAnalysis(
+        hydrateScriptAnalysisCanonicalFields(result.structuredOutput, {
+          sourceId: expectations.sourceId,
+          sourceSha256: expectations.sourceSha256,
+          agentRunId: expectations.agentRunId,
+          structure,
+        }),
+        expectations,
+      );
       this.emit("script.analysis.progress", loaded.source.id, "saving");
       const output = await this.projectStore.stageSourceAnalysis(
         loaded.source.id,

@@ -34,6 +34,7 @@ test("one imported Source Script excludes structural headings while preserving n
   );
   const sourceBytes = await readFile(sourcePath);
   const runner = new FixtureScriptAnalysisRunner();
+  runner.omitCanonicalClaims = true;
   const engine = createProductionEngine({ agentRunner: runner });
 
   await engine.execute({
@@ -117,6 +118,11 @@ test("one imported Source Script excludes structural headings while preserving n
   expect(result.status).toBe("complete");
   expect(result.agentRunAction).toBeNull();
   expect(result.analysis).not.toBeNull();
+  expect(result.analysis).toMatchObject({
+    schemaVersion: 2,
+    sourceId: source.id,
+    sourceSha256: source.sha256,
+  });
   const narrationText = result.analysis!.narrationText;
   expect(narrationText).not.toContain("【爆款 Hook】：");
   expect(narrationText).not.toContain("【改写后小说内容】：");
@@ -646,6 +652,7 @@ test("an oversized Source line fails before Agent execution without corrupting r
 class FixtureScriptAnalysisRunner implements BatchAgentRunner {
   runCount = 0;
   returnInvalidResult = false;
+  omitCanonicalClaims = false;
   model = "fixture-script-model";
   executionFingerprint = "a".repeat(64);
 
@@ -677,45 +684,50 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
         : ("sentence" as const),
       sourceSpan: section.sourceSpan,
     }));
+    const analysisFields = {
+      narrationUnits: units,
+      storyBeats: request.structure.sections.map((section, index) => ({
+        id: `story_beat_${index + 1}`,
+        summary: section.content.slice(0, 24),
+        kind:
+          section.kind === "ending_hook"
+            ? ("ending_hook" as const)
+            : section.kind === "hook"
+              ? ("hook" as const)
+              : ("setup" as const),
+        sourceSpan: section.sourceSpan,
+        importance: 0.8,
+      })),
+      boundaryCandidates: [
+        {
+          id: "boundary_1",
+          afterNarrationUnitId: units.at(-1)!.id,
+          storyCompleteness: 0.7,
+          reason: "样例结尾形成完整钩子",
+          endsWithHook: true,
+        },
+      ],
+      protagonistCandidates: [
+        {
+          name: "我",
+          aliases: [],
+          evidence: [request.structure.sections[1]!.sourceSpan],
+          confidence: 0.9,
+        },
+      ],
+    };
     return {
-      structuredOutput: {
-        schemaVersion: 2,
-        sourceId: request.source.id,
-        sourceSha256: request.source.sha256,
-        agentRunId: request.runId,
-        sections: request.structure.sections,
-        narrationText: request.structure.narrationText,
-        narrationUnits: units,
-        storyBeats: request.structure.sections.map((section, index) => ({
-          id: `story_beat_${index + 1}`,
-          summary: section.content.slice(0, 24),
-          kind:
-            section.kind === "ending_hook"
-              ? ("ending_hook" as const)
-              : section.kind === "hook"
-                ? ("hook" as const)
-                : ("setup" as const),
-          sourceSpan: section.sourceSpan,
-          importance: 0.8,
-        })),
-        boundaryCandidates: [
-          {
-            id: "boundary_1",
-            afterNarrationUnitId: units.at(-1)!.id,
-            storyCompleteness: 0.7,
-            reason: "样例结尾形成完整钩子",
-            endsWithHook: true,
+      structuredOutput: this.omitCanonicalClaims
+        ? analysisFields
+        : {
+            schemaVersion: 2,
+            sourceId: request.source.id,
+            sourceSha256: request.source.sha256,
+            agentRunId: request.runId,
+            sections: request.structure.sections,
+            narrationText: request.structure.narrationText,
+            ...analysisFields,
           },
-        ],
-        protagonistCandidates: [
-          {
-            name: "我",
-            aliases: [],
-            evidence: [request.structure.sections[1]!.sourceSpan],
-            confidence: 0.9,
-          },
-        ],
-      },
       usage: {
         inputTokens: 100,
         outputTokens: 200,

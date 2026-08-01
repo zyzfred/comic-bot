@@ -112,6 +112,67 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
+} else if (scenario === "strict-script-analysis-canonical-projection") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  const canonicalFields = [
+    "schemaVersion",
+    "sourceId",
+    "sourceSha256",
+    "agentRunId",
+    "sections",
+    "narrationText",
+  ];
+  const retainedFields = [
+    "narrationUnits",
+    "storyBeats",
+    "boundaryCandidates",
+    "protagonistCandidates",
+    "warnings",
+  ];
+  const requiredFields = retainedFields;
+  if (
+    !isCodexCompatibleStrictOutputSchema(schema) ||
+    canonicalFields.some(
+      (field) =>
+        schema.properties?.[field] !== undefined ||
+        schema.required?.includes(field),
+    ) ||
+    !hasExactFieldSet(Object.keys(schema.properties ?? {}), retainedFields) ||
+    !hasExactFieldSet(schema.required, requiredFields)
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
+} else if (scenario === "strict-script-analysis-same-id-not-projected") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  const canonicalFields = [
+    "schemaVersion",
+    "sourceId",
+    "sourceSha256",
+    "agentRunId",
+    "sections",
+    "narrationText",
+  ];
+  const retainedFields = [
+    "narrationUnits",
+    "storyBeats",
+    "boundaryCandidates",
+    "protagonistCandidates",
+    "warnings",
+  ];
+  const allFields = [...canonicalFields, ...retainedFields];
+  const requiredFields = allFields;
+  if (
+    !isCodexCompatibleStrictOutputSchema(schema) ||
+    schema.title !== "Different Script Analysis Contract" ||
+    !hasExactFieldSet(Object.keys(schema.properties ?? {}), allFields) ||
+    !hasExactFieldSet(schema.required, requiredFields)
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "strict-schema-data") {
   const schema = JSON.parse(readCodexOutputSchema());
   const propertyNames = Object.keys(schema.properties ?? {});
@@ -382,6 +443,14 @@ function containsNoCodexConst(schema) {
   return (
     schema.anyOf === undefined ||
     (Array.isArray(schema.anyOf) && schema.anyOf.every(containsNoCodexConst))
+  );
+}
+
+function hasExactFieldSet(actual, expected) {
+  return (
+    Array.isArray(actual) &&
+    actual.length === expected.length &&
+    actual.every((field) => typeof field === "string" && expected.includes(field))
   );
 }
 

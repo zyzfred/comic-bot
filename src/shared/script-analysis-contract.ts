@@ -133,6 +133,27 @@ export interface ScriptAnalysisExpectations {
   sourceText: string;
 }
 
+export function hydrateScriptAnalysisCanonicalFields(
+  value: unknown,
+  canonical: Pick<
+    ScriptAnalysisExpectations,
+    "sourceId" | "sourceSha256" | "agentRunId"
+  > & { structure: ScriptStructure },
+): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    schemaVersion: 2,
+    sourceId: canonical.sourceId,
+    sourceSha256: canonical.sourceSha256,
+    agentRunId: canonical.agentRunId,
+    sections: canonical.structure.sections,
+    narrationText: canonical.structure.narrationText,
+  };
+}
+
 export class ScriptAnalysisContractProblem extends Error {
   constructor(
     readonly code:

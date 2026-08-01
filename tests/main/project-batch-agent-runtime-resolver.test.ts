@@ -87,7 +87,7 @@ test("the Project batch resolver produces an allowlisted local runtime without p
       installationId: "cli_installation_codex_default",
       version: "1.2.3",
       model: "provider_default",
-      adapterVersion: "staticcomic-batch/v4",
+      adapterVersion: "staticcomic-batch/v5",
     },
     filesystem: "stage_workspace_write",
     secretValues: [],
