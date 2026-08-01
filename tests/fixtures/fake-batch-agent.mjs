@@ -23,7 +23,7 @@ if (process.env.FAKE_BATCH_ARGV_PATH !== undefined) {
   writeFileSync(
     process.env.FAKE_BATCH_ARGV_PATH,
     JSON.stringify(process.argv.slice(2)),
-    "utf8"
+    "utf8",
   );
 }
 
@@ -88,6 +88,16 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
+} else if (scenario === "strict-provider-metadata-schema") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  if (
+    !isCodexCompatibleStrictOutputSchema(schema) ||
+    !containsNoCodexProviderMetadata(schema)
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "strict-schema-data") {
   const schema = JSON.parse(readCodexOutputSchema());
   const propertyNames = Object.keys(schema.properties ?? {});
@@ -101,7 +111,7 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
       JSON.stringify({
         type: "object",
         properties: { untouched: true },
-        uniqueItems: true
+        uniqueItems: true,
       })
   ) {
     process.exitCode = 1;
@@ -133,18 +143,15 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   emitResult({
     skill: readFileSync(
       join(process.cwd(), ".agents/skills/fixture-skill/SKILL.md"),
-      "utf8"
-    )
+      "utf8",
+    ),
   });
 } else if (scenario === "skill-stage-payload") {
   emitResult({
     skillPayload: readFileSync(
-      join(
-        process.cwd(),
-        ".agents/skills/fixture-skill/assets/payload.txt"
-      ),
-      "utf8"
-    )
+      join(process.cwd(), ".agents/skills/fixture-skill/assets/payload.txt"),
+      "utf8",
+    ),
   });
 } else {
   emitSuccess();
@@ -157,39 +164,39 @@ function emitSuccess() {
         type: "item.completed",
         item: {
           type: "agent_message",
-          text: JSON.stringify({ authority: "codex-jsonl-must-not-win" })
-        }
-      })}\n`
+          text: JSON.stringify({ authority: "codex-jsonl-must-not-win" }),
+        },
+      })}\n`,
     );
     process.stdout.write(
       `${JSON.stringify({
         type: "turn.completed",
-        usage: { input_tokens: 11, cached_input_tokens: 3, output_tokens: 7 }
-      })}\n`
+        usage: { input_tokens: 11, cached_input_tokens: 3, output_tokens: 7 },
+      })}\n`,
     );
     writeCodexResult({ authority: "codex-output-last-message" });
     return;
   }
 
   process.stdout.write(
-    `${JSON.stringify({ role: "assistant", content: JSON.stringify({ authority: "old" }) })}\n`
+    `${JSON.stringify({ role: "assistant", content: JSON.stringify({ authority: "old" }) })}\n`,
   );
   process.stdout.write(
     `${JSON.stringify({
       role: "assistant",
       content: JSON.stringify({ authority: "tool-call-must-not-win" }),
-      tool_calls: [{ id: "tool_1", type: "function" }]
-    })}\n`
+      tool_calls: [{ id: "tool_1", type: "function" }],
+    })}\n`,
   );
   process.stdout.write(
-    `${JSON.stringify({ role: "tool", content: "tool response" })}\n`
+    `${JSON.stringify({ role: "tool", content: "tool response" })}\n`,
   );
   process.stdout.write(
     `${JSON.stringify({
       role: "assistant",
       content: JSON.stringify({ authority: "kimi-last-ordinary-assistant" }),
-      usage: { input_tokens: 13, output_tokens: 5 }
-    })}\n`
+      usage: { input_tokens: 13, output_tokens: 5 },
+    })}\n`,
   );
 }
 
@@ -200,13 +207,13 @@ function emitResult(result) {
     return;
   }
   process.stdout.write(
-    `${JSON.stringify({ role: "assistant", content: JSON.stringify(result) })}\n`
+    `${JSON.stringify({ role: "assistant", content: JSON.stringify(result) })}\n`,
   );
 }
 
 function writeCodexResult(result) {
   const outputFlagIndex = process.argv.findIndex(
-    (argument) => argument === "--output-last-message" || argument === "-o"
+    (argument) => argument === "--output-last-message" || argument === "-o",
   );
   if (outputFlagIndex < 0 || process.argv[outputFlagIndex + 1] === undefined) {
     throw new Error("missing Codex output-last-message path");
@@ -214,7 +221,7 @@ function writeCodexResult(result) {
   writeFileSync(
     process.argv[outputFlagIndex + 1],
     JSON.stringify(result),
-    "utf8"
+    "utf8",
   );
 }
 
@@ -269,16 +276,12 @@ function isStrictOutputSchema(schema) {
       return false;
     }
   }
-  if (
-    schema.items !== undefined &&
-    !isStrictOutputSchema(schema.items)
-  ) {
+  if (schema.items !== undefined && !isStrictOutputSchema(schema.items)) {
     return false;
   }
   if (
     schema.anyOf !== undefined &&
-    (!Array.isArray(schema.anyOf) ||
-      !schema.anyOf.every(isStrictOutputSchema))
+    (!Array.isArray(schema.anyOf) || !schema.anyOf.every(isStrictOutputSchema))
   ) {
     return false;
   }
@@ -310,7 +313,9 @@ function containsNoUnsupportedCodexStrictValidationKeyword(schema) {
     const children = schema[keyword];
     if (
       children !== undefined &&
-      !Object.values(children).every(containsNoUnsupportedCodexStrictValidationKeyword)
+      !Object.values(children).every(
+        containsNoUnsupportedCodexStrictValidationKeyword,
+      )
     ) {
       return false;
     }
@@ -328,18 +333,52 @@ function containsNoUnsupportedCodexStrictValidationKeyword(schema) {
   );
 }
 
+function containsNoCodexProviderMetadata(schema) {
+  if (typeof schema === "boolean") {
+    return true;
+  }
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
+    return false;
+  }
+  if (
+    ["$schema", "$id", "title"].some((keyword) => schema[keyword] !== undefined)
+  ) {
+    return false;
+  }
+  for (const keyword of ["properties", "$defs", "definitions"]) {
+    const children = schema[keyword];
+    if (
+      children !== undefined &&
+      !Object.values(children).every(containsNoCodexProviderMetadata)
+    ) {
+      return false;
+    }
+  }
+  if (
+    schema.items !== undefined &&
+    !containsNoCodexProviderMetadata(schema.items)
+  ) {
+    return false;
+  }
+  return (
+    schema.anyOf === undefined ||
+    (Array.isArray(schema.anyOf) &&
+      schema.anyOf.every(containsNoCodexProviderMetadata))
+  );
+}
+
 function spawnDescendant() {
   const descendant = spawn(
     process.execPath,
     ["-e", "setInterval(() => {}, 1000)"],
-    { stdio: "ignore" }
+    { stdio: "ignore" },
   );
   descendant.unref();
   if (process.env.FAKE_BATCH_DESCENDANT_PID_PATH !== undefined) {
     writeFileSync(
       process.env.FAKE_BATCH_DESCENDANT_PID_PATH,
       String(descendant.pid),
-      "utf8"
+      "utf8",
     );
   }
 }

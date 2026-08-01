@@ -14,12 +14,7 @@ export type BatchProviderModel =
     };
 
 export type BatchProviderReasoningEffort =
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max"
-  | "provider_default";
+  "low" | "medium" | "high" | "xhigh" | "max" | "provider_default";
 
 export type BatchProviderFailureDiagnosticStage =
   | "before_protocol_output"
@@ -52,8 +47,7 @@ export interface BatchProviderAdapterRequest {
 export interface BatchProviderAdapter {
   readonly args: readonly string[];
   readonly failureDiagnosticStage:
-    | BatchProviderFailureDiagnosticStage
-    | undefined;
+    BatchProviderFailureDiagnosticStage | undefined;
   readonly failureDiagnosticClass: BatchProviderFailureClass | undefined;
   acceptRecord(record: unknown): void;
   finish(authoritativeFileText?: string): BatchAgentRunResult;
@@ -67,7 +61,7 @@ export class BatchProviderAdapterProblem extends Error {
 }
 
 export function createBatchProviderAdapter(
-  request: BatchProviderAdapterRequest
+  request: BatchProviderAdapterRequest,
 ): BatchProviderAdapter {
   return request.protocol === "codex"
     ? new CodexBatchProviderAdapter(request)
@@ -90,8 +84,7 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
   protected usage: BatchAgentRunResult["usage"];
 
   get failureDiagnosticStage():
-    | BatchProviderFailureDiagnosticStage
-    | undefined {
+    BatchProviderFailureDiagnosticStage | undefined {
     return undefined;
   }
 
@@ -122,14 +115,14 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
 class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
   readonly args: readonly string[];
   #failureDiagnostic = {
-    protocolStage: "before_protocol_output" as BatchProviderFailureDiagnosticStage,
+    protocolStage:
+      "before_protocol_output" as BatchProviderFailureDiagnosticStage,
     failureClass: "unknown" as BatchProviderFailureClass,
   };
 
   constructor(request: BatchProviderAdapterRequest) {
     super();
-    const stageAccess =
-      request.filesystem === "read_only" ? "read" : "write";
+    const stageAccess = request.filesystem === "read_only" ? "read" : "write";
     const args = [
       ...request.executableArguments,
       "exec",
@@ -150,7 +143,7 @@ class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
       "--ignore-rules",
       "--skip-git-repo-check",
       "-C",
-      request.stagePath
+      request.stagePath,
     ];
     appendCodexModel(args, request.model);
     args.push(request.prompt);
@@ -200,8 +193,7 @@ function observeCodexFailureDiagnostic(
   const classified = classifyCodexFailure(record);
   return {
     protocolStage,
-    failureClass:
-      classified === "unknown" ? current.failureClass : classified,
+    failureClass: classified === "unknown" ? current.failureClass : classified,
   };
 }
 
@@ -280,9 +272,7 @@ function classifyCodexFailurePayload(
   return "unknown";
 }
 
-function classifyCodexFailureHint(
-  hint: string,
-): BatchProviderFailureClass {
+function classifyCodexFailureHint(hint: string): BatchProviderFailureClass {
   const normalized = hint
     .toLowerCase()
     .replace(/[_-]+/gu, " ")
@@ -371,7 +361,7 @@ class KimiBatchProviderAdapter extends BaseBatchProviderAdapter {
       "--prompt",
       request.prompt,
       "--output-format",
-      "stream-json"
+      "stream-json",
     ];
     if (request.model.strategy === "pinned") {
       args.push("--model", request.model.model);
@@ -407,7 +397,7 @@ function appendCodexModel(args: string[], model: BatchProviderModel): void {
   ) {
     args.push(
       "--config",
-      `model_reasoning_effort=${JSON.stringify(model.reasoningEffort)}`
+      `model_reasoning_effort=${JSON.stringify(model.reasoningEffort)}`,
     );
   }
 }
@@ -421,10 +411,7 @@ function ordinaryAssistant(record: unknown): string | undefined {
     (record.type === "assistant" || record.type === "message")
       ? record.message
       : record;
-  if (
-    candidate.role !== "assistant" &&
-    candidate.type !== "assistant"
-  ) {
+  if (candidate.role !== "assistant" && candidate.type !== "assistant") {
     return undefined;
   }
   if (
@@ -455,17 +442,17 @@ function findUsage(record: unknown): BatchAgentRunResult["usage"] {
   assignNonNegativeInteger(
     normalized,
     "inputTokens",
-    usage.input_tokens ?? usage.inputTokens
+    usage.input_tokens ?? usage.inputTokens,
   );
   assignNonNegativeInteger(
     normalized,
     "cachedInputTokens",
-    usage.cached_input_tokens ?? usage.cachedInputTokens
+    usage.cached_input_tokens ?? usage.cachedInputTokens,
   );
   assignNonNegativeInteger(
     normalized,
     "outputTokens",
-    usage.output_tokens ?? usage.outputTokens
+    usage.output_tokens ?? usage.outputTokens,
   );
   const providerCost = usage.provider_cost ?? usage.providerCost;
   if (
@@ -488,7 +475,7 @@ function findUsage(record: unknown): BatchAgentRunResult["usage"] {
 function assignNonNegativeInteger(
   target: NonNullable<BatchAgentRunResult["usage"]>,
   key: "inputTokens" | "cachedInputTokens" | "outputTokens",
-  value: unknown
+  value: unknown,
 ): void {
   if (Number.isSafeInteger(value) && (value as number) >= 0) {
     target[key] = value as number;
@@ -550,6 +537,14 @@ const codexValidationKeywordsToOmit = [
   "minItems",
   "maxItems",
   "uniqueItems",
+] as const;
+// These describe a portable JSON Schema document, not the model-visible
+// response shape. Codex receives the Schema as an embedded Structured Outputs
+// value, where the document identifier and title add no validation value.
+const codexDocumentMetadataKeywordsToOmit = [
+  "$schema",
+  "$id",
+  "title",
 ] as const;
 const supportedCodexSchemaTypes = new Set([
   "string",
@@ -615,6 +610,9 @@ function compileCodexSchemaNode(
   for (const keyword of codexValidationKeywordsToOmit) {
     delete compiled[keyword];
   }
+  for (const keyword of codexDocumentMetadataKeywordsToOmit) {
+    delete compiled[keyword];
+  }
   const properties = compileSchemaMap(
     value.properties,
     state,
@@ -625,12 +623,7 @@ function compileCodexSchemaNode(
     compiled.properties = properties;
   }
   for (const keyword of ["$defs", "definitions"] as const) {
-    const definitions = compileSchemaMap(
-      value[keyword],
-      state,
-      depth,
-      keyword,
-    );
+    const definitions = compileSchemaMap(value[keyword], state, depth, keyword);
     if (definitions !== undefined) {
       compiled[keyword] = definitions;
     }
@@ -640,12 +633,7 @@ function compileCodexSchemaNode(
   }
   if (value.anyOf !== undefined) {
     if (
-      !isRedundantPresenceAnyOf(
-        value.anyOf,
-        value.properties,
-        state,
-        depth,
-      )
+      !isRedundantPresenceAnyOf(value.anyOf, value.properties, state, depth)
     ) {
       if (!Array.isArray(value.anyOf) || value.anyOf.length === 0) {
         throw new Error("Codex output Schema contains an invalid anyOf");
@@ -675,7 +663,9 @@ function compileCodexSchemaNode(
       throw new Error("Codex output Schema cannot project an open object");
     }
     if (value.const !== undefined || value.enum !== undefined) {
-      throw new Error("Codex output Schema cannot project object const or enum");
+      throw new Error(
+        "Codex output Schema cannot project object const or enum",
+      );
     }
     assertDeclaredRequiredProperties(value.required, strictProperties);
     compiled.type ??= "object";
