@@ -1,6 +1,34 @@
 # 最终交付验收记录
 
-## 结论
+## 2026-08-01 v7 真实分析更新（当前结论）
+
+当前可交付候选为源码提交 `217c955` 构建的 `v7` 包。它从只读 DMG 启动后，已对
+当前真实 Source Script 完成 **一次** 获授权的 Codex 剧本分析：脱敏持久化记录为
+`succeeded`、第 `1` 次尝试、无重试关联，运行器为 Codex `0.146.0` /
+`staticcomic-batch/v7`，输出通过 `script-analysis/v2` 校验，界面中的 Source Script
+状态为“已完成”。MiniMax、即梦和浏览器自动化调用均为 `0`。
+
+根因不是缺少 Codex Key。无剧本健康检查先前已确认凭据、配置和可达性；旧版失败在
+于要求模型同时生成大量可本地推导的精确 ID、文本与 UTF-16 定位数据，造成严格结果
+合同在本地校验阶段失配。`v7` 仅向 Codex 提供以 canonical section ID 为引用的紧凑
+推理合同，由本地引擎确定性补齐结构字段，再按原始可移植合同校验。
+
+本候选的 DMG/ZIP 完整性、18 个 arm64 Mach-O、应用/ASAR 秘密扫描均通过；
+`pnpm typecheck`、秘密扫描及 desktop-safe 全量均通过（181 个通过文件、1 个跳过；
+2,004 项通过测试、1 项跳过）。测试主机为 Node 24.14，低于项目声明的 Node 24.18
+最低版本，因此该差异仍是发布工具链门槛，不影响已发生的真实分析成功事实。
+
+| 交付物 | 路径 | 大小 | SHA-256 |
+| --- | --- | ---: | --- |
+| macOS DMG（主交付） | `release/217c955/静态漫工作台-0.1.0-arm64.dmg` | 123,055,077 bytes | `613a02693a990849c09e47f8315dec09cc75b0f37fc58d53c48527f02c70a273` |
+| macOS ZIP（备用） | `release/217c955/静态漫工作台-darwin-arm64-0.1.0.zip` | 123,857,807 bytes | `bfbabb4d2d82e9ef997654ccd1e5014dc4f3a08f4fd3677cbd7ae5b8fba37b3b` |
+| DMG/ZIP 内应用 | `静态漫工作台.app` | `app.asar` 16,885,849 bytes | `72ecbbd73bbfc1bb8d5d0d1161f657279799a4a95eff608e450362bf17c93c33` |
+
+Ticket 13 的其他真实供应商与最终交付门槛仍开放：MiniMax 旁白、即梦过期恢复与一次
+明确授权的生成、最终 MP4/Delivery Bundle、Developer ID 签名与 Apple 公证均未因本次
+成功而完成。以下 `e4d407f` 及更早记录仅保留为历史，不再代表当前 13W 状态。
+
+## 历史结论（已被 v7 更新替代）
 
 截至 2026-08-01（Asia/Shanghai），隔离 E2E fixture、完整生产 DAG、真实
 FFmpeg 渲染、重启恢复与 Delivery Bundle 均有自动化证据。当前未使用
@@ -27,7 +55,7 @@ Ticket 13 仍保持 `in-progress`：应用专属 Chrome 中的真实即梦登录
 持久化已由用户在本机完成，MiniMax 也已在早前包内配置；成功的真实剧本分析、
 MiniMax 旁白、登录过期恢复、一次明确授权的即梦生成，以及同一真实 Project 的
 最终产物哈希仍待验收。fixture 结果不替代真实供应商证据。
-## 交付物
+## 历史交付物（e4d407f）
 
 | 交付物 | 路径 | 大小 | SHA-256 |
 | --- | --- | ---: | --- |

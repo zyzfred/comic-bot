@@ -1,7 +1,7 @@
 # 13W — Project Codex Provider Schema type-constraint projection
 
 **Category:** bug
-**Status:** in-progress
+**Status:** complete
 **Blocked by:** 13U — Compile strict Codex output schemas at the Provider boundary; 13V — Record a safe Codex batch failure boundary
 
 **Found during:** the separately authorized `2bbe117` real Script Analysis on 2026-07-31
@@ -88,8 +88,25 @@ spans, then validates the unchanged portable contract.
       same redacted `turn_failed` / `configuration` boundary.
 - [x] A root-cause diagnosis supplies a narrower safe discriminant before any
       further separately authorized real Script Analysis.
-- [ ] A freshly built candidate completes one current real Script Analysis
+- [x] A freshly built candidate completes one current real Script Analysis
       after explicit user authorization.
+
+## v7 real acceptance — 2026-08-01
+
+- Read-only DMG candidate `217c955` completed exactly one authorized Codex
+  analysis of the current Source Script. The durable, redacted run record is
+  `succeeded`, attempt `1`, has no retry link, uses Codex adapter
+  `staticcomic-batch/v7`, and records a valid `script-analysis/v2` result.
+- The visible Source Script status became complete. No Source text, prompt,
+  response, credential, raw provider output, or error body was read or
+  retained for this acceptance record.
+- The run did not start MiniMax, JiMeng, or browser automation. The candidate
+  passed focused tests, type checking, secret scanning, and the desktop-safe
+  full suite (181 passed files / 1 skipped; 2,004 passed tests / 1 skipped).
+- The packaged DMG and ZIP passed their static integrity, arm64, and
+  application/ASAR secret-scan checks. The host used Node 24.14 while the
+  project declares Node 24.18 minimum; that tooling variance remains recorded
+  and does not alter the successful real-analysis evidence.
 
 ## Safety boundary
 
