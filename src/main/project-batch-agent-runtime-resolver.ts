@@ -29,7 +29,7 @@ import {
 const maximumProfilesBytes = 1024 * 1024;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
 const maximumOutputSchemaBytes = 8 * 1024 * 1024;
-const adapterVersion = "staticcomic-batch/v4";
+const adapterVersion = "staticcomic-batch/v3";
 const supportedProductionBatchRoles: ReadonlySet<AgentRole> = new Set<AgentRole>([
   "script_editor",
   "character_designer",

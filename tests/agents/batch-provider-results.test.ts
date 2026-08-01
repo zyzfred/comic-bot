@@ -341,32 +341,6 @@ test.each([
   },
 );
 
-test.each([
-  ["Script Analysis", productionScriptAnalysisSchemaPath],
-  ["Character Designer", productionCharacterDesignerSchemaPath],
-  ["Storyboard Director", productionStoryboardDirectorSchemaPath],
-  ["Prompt Writer", productionPromptWriterSchemaPath],
-] as const)(
-  "Codex omits non-model document metadata from the production %s Provider Schema",
-  async (_role, schemaPath) => {
-    const schemaContents = await readFile(schemaPath, "utf8");
-    const context = await testContext(
-      "codex",
-      "strict-provider-metadata-schema",
-      {},
-      undefined,
-      schemaContents,
-    );
-
-    await expect(context.runner.run(context.request)).resolves.toMatchObject({
-      structuredOutput: { authority: "codex-output-last-message" },
-    });
-    await expect(
-      readFile(context.runtime.outputSchemaPath, "utf8"),
-    ).resolves.toBe(schemaContents);
-  },
-);
-
 test("Codex preserves non-Schema data and special property names while compiling", async () => {
   const schemaContents = JSON.stringify({
     type: "object",

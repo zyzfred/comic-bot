@@ -538,14 +538,6 @@ const codexValidationKeywordsToOmit = [
   "maxItems",
   "uniqueItems",
 ] as const;
-// These describe a portable JSON Schema document, not the model-visible
-// response shape. Codex receives the Schema as an embedded Structured Outputs
-// value, where the document identifier and title add no validation value.
-const codexDocumentMetadataKeywordsToOmit = [
-  "$schema",
-  "$id",
-  "title",
-] as const;
 const supportedCodexSchemaTypes = new Set([
   "string",
   "number",
@@ -608,9 +600,6 @@ function compileCodexSchemaNode(
 
   const compiled = Object.fromEntries(Object.entries(value));
   for (const keyword of codexValidationKeywordsToOmit) {
-    delete compiled[keyword];
-  }
-  for (const keyword of codexDocumentMetadataKeywordsToOmit) {
     delete compiled[keyword];
   }
   const properties = compileSchemaMap(

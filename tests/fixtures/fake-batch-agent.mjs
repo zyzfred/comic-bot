@@ -88,16 +88,6 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
-} else if (scenario === "strict-provider-metadata-schema") {
-  const schema = JSON.parse(readCodexOutputSchema());
-  if (
-    !isCodexCompatibleStrictOutputSchema(schema) ||
-    !containsNoCodexProviderMetadata(schema)
-  ) {
-    process.exitCode = 1;
-  } else {
-    emitSuccess();
-  }
 } else if (scenario === "strict-schema-data") {
   const schema = JSON.parse(readCodexOutputSchema());
   const propertyNames = Object.keys(schema.properties ?? {});
@@ -330,40 +320,6 @@ function containsNoUnsupportedCodexStrictValidationKeyword(schema) {
     schema.anyOf === undefined ||
     (Array.isArray(schema.anyOf) &&
       schema.anyOf.every(containsNoUnsupportedCodexStrictValidationKeyword))
-  );
-}
-
-function containsNoCodexProviderMetadata(schema) {
-  if (typeof schema === "boolean") {
-    return true;
-  }
-  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
-    return false;
-  }
-  if (
-    ["$schema", "$id", "title"].some((keyword) => schema[keyword] !== undefined)
-  ) {
-    return false;
-  }
-  for (const keyword of ["properties", "$defs", "definitions"]) {
-    const children = schema[keyword];
-    if (
-      children !== undefined &&
-      !Object.values(children).every(containsNoCodexProviderMetadata)
-    ) {
-      return false;
-    }
-  }
-  if (
-    schema.items !== undefined &&
-    !containsNoCodexProviderMetadata(schema.items)
-  ) {
-    return false;
-  }
-  return (
-    schema.anyOf === undefined ||
-    (Array.isArray(schema.anyOf) &&
-      schema.anyOf.every(containsNoCodexProviderMetadata))
   );
 }
 
