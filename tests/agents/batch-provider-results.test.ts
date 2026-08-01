@@ -369,7 +369,28 @@ test.each([
   },
 );
 
-test("Codex preserves non-Schema data and special property names while compiling", async () => {
+test("Codex projects production const constraints into single-value enums", async () => {
+  const schemaContents = await readFile(
+    productionScriptAnalysisSchemaPath,
+    "utf8",
+  );
+  const context = await testContext(
+    "codex",
+    "strict-const-as-enum-output-schema",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  await expect(
+    readFile(context.runtime.outputSchemaPath, "utf8"),
+  ).resolves.toBe(schemaContents);
+});
+
+test("Codex preserves non-Schema literal data and special property names while projecting const", async () => {
   const schemaContents = JSON.stringify({
     type: "object",
     additionalProperties: false,

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type { BatchAgentRunResult } from "./batch-agent-runner";
 
 export type BatchProviderProtocol = "codex" | "kimi";
@@ -599,6 +601,7 @@ function compileCodexSchemaNode(
   accountCodexSchemaLiteralBudgets(value, state);
 
   const compiled = Object.fromEntries(Object.entries(value));
+  projectCodexConst(value, compiled);
   for (const keyword of codexValidationKeywordsToOmit) {
     delete compiled[keyword];
   }
@@ -663,6 +666,24 @@ function compileCodexSchemaNode(
     compiled.additionalProperties = false;
   }
   return compiled;
+}
+
+function projectCodexConst(
+  schema: Readonly<Record<string, unknown>>,
+  compiled: Record<string, unknown>,
+): void {
+  if (schema.const === undefined) {
+    return;
+  }
+  if (
+    schema.enum !== undefined &&
+    (!Array.isArray(schema.enum) ||
+      !schema.enum.some((value) => isDeepStrictEqual(value, schema.const)))
+  ) {
+    throw new Error("Codex output Schema has conflicting const and enum");
+  }
+  compiled.enum = [schema.const];
+  delete compiled.const;
 }
 
 function accountCodexSchemaLiteralBudgets(

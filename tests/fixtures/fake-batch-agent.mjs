@@ -101,10 +101,26 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
+} else if (scenario === "strict-const-as-enum-output-schema") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  const schemaVersion = schema.properties?.schemaVersion;
+  const headingNarrated = schema.properties?.sections?.items?.properties
+    ?.headingNarrated;
+  if (
+    !isCodexCompatibleStrictOutputSchema(schema) ||
+    schemaVersion?.const !== undefined ||
+    JSON.stringify(schemaVersion?.enum) !== JSON.stringify([2]) ||
+    headingNarrated?.const !== undefined ||
+    JSON.stringify(headingNarrated?.enum) !== JSON.stringify([false])
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "strict-schema-data") {
   const schema = JSON.parse(readCodexOutputSchema());
   const propertyNames = Object.keys(schema.properties ?? {});
-  const literal = schema.properties?.literal?.const;
+  const literal = schema.properties?.literal?.enum?.[0];
   if (
     !isStrictOutputSchema(schema) ||
     !propertyNames.includes("properties") ||
