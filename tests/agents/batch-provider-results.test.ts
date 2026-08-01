@@ -369,26 +369,52 @@ test.each([
   },
 );
 
-test("Codex projects production const constraints into single-value enums", async () => {
-  const schemaContents = await readFile(
-    productionScriptAnalysisSchemaPath,
-    "utf8",
-  );
-  const context = await testContext(
-    "codex",
-    "strict-const-as-enum-output-schema",
-    {},
-    undefined,
-    schemaContents,
-  );
+test.each([
+  ["Script Analysis", productionScriptAnalysisSchemaPath],
+  ["Character Designer", productionCharacterDesignerSchemaPath],
+  ["Storyboard Director", productionStoryboardDirectorSchemaPath],
+  ["Prompt Writer", productionPromptWriterSchemaPath],
+] as const)(
+  "Codex projects every production %s const constraint into a single-value enum",
+  async (_role, schemaPath) => {
+    const schemaContents = await readFile(schemaPath, "utf8");
+    const sourceSchema = JSON.parse(schemaContents) as unknown;
+    const context = await testContext(
+      "codex",
+      "strict-const-as-enum-output-schema",
+      {},
+      undefined,
+      schemaContents,
+    );
+    const derivedSchemaPath = join(
+      dirname(context.argvPath),
+      "derived-provider-schema.json",
+    );
+    context.runtime.environment = {
+      ...context.runtime.environment,
+      FAKE_BATCH_DERIVED_SCHEMA_PATH: derivedSchemaPath,
+    };
 
-  await expect(context.runner.run(context.request)).resolves.toMatchObject({
-    structuredOutput: { authority: "codex-output-last-message" },
-  });
-  await expect(
-    readFile(context.runtime.outputSchemaPath, "utf8"),
-  ).resolves.toBe(schemaContents);
-});
+    await expect(context.runner.run(context.request)).resolves.toMatchObject({
+      structuredOutput: { authority: "codex-output-last-message" },
+    });
+    await expect(
+      readFile(context.runtime.outputSchemaPath, "utf8"),
+    ).resolves.toBe(schemaContents);
+    const providerSchema = JSON.parse(
+      await readFile(derivedSchemaPath, "utf8"),
+    ) as unknown;
+    const projections = collectCodexConstProjections(
+      sourceSchema,
+      providerSchema,
+    );
+    expect(projections).not.toHaveLength(0);
+    for (const projection of projections) {
+      expect(projection.providerConst).toBeUndefined();
+      expect(projection.providerEnum).toEqual([projection.sourceConst]);
+    }
+  },
+);
 
 test("Codex preserves non-Schema literal data and special property names while projecting const", async () => {
   const schemaContents = JSON.stringify({
@@ -488,6 +514,51 @@ test.each([
     });
   },
 );
+
+test("Codex rejects more than one thousand const constraints after projecting them into enums", async () => {
+  const context = await testContext(
+    "codex",
+    "success",
+    {},
+    undefined,
+    constSchema(1_001),
+  );
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_configuration_invalid", false),
+  );
+  await expect(readFile(context.argvPath, "utf8")).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("Codex budgets a const-plus-enum constraint as its projected one-value enum", async () => {
+  const context = await testContext(
+    "codex",
+    "success",
+    {},
+    undefined,
+    constWithLargeEnumSchema(1_001),
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+});
+
+test("Codex applies its large-string enum budget to the projected const singleton", async () => {
+  const context = await testContext(
+    "codex",
+    "success",
+    {},
+    undefined,
+    constWithLargeEnumSchema(251, 61),
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+});
 
 test.each([
   ["a non-object root", { type: "string" }],
@@ -1361,6 +1432,112 @@ function enumSchema(valueCount: number, valueLength: number): string {
       },
     },
   });
+}
+
+function constSchema(valueCount: number): string {
+  return JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: Object.fromEntries(
+      Array.from({ length: valueCount }, (_value, index) => [
+        `field_${index}`,
+        { const: index },
+      ]),
+    ),
+  });
+}
+
+function constWithLargeEnumSchema(
+  valueCount: number,
+  alternativeLength = 0,
+): string {
+  return JSON.stringify({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      choice: {
+        const: "pinned",
+        enum: [
+          "pinned",
+          ...Array.from(
+            { length: valueCount - 1 },
+            (_value, index) =>
+              `alternative_${String(index).padStart(alternativeLength, "x")}`,
+          ),
+        ],
+      },
+    },
+  });
+}
+
+function collectCodexConstProjections(
+  sourceSchema: unknown,
+  providerSchema: unknown,
+): Array<{
+  sourceConst: unknown;
+  providerConst: unknown;
+  providerEnum: unknown;
+}> {
+  const projections: Array<{
+    sourceConst: unknown;
+    providerConst: unknown;
+    providerEnum: unknown;
+  }> = [];
+  visitSchemaPair(sourceSchema, providerSchema, projections);
+  return projections;
+}
+
+function visitSchemaPair(
+  sourceSchema: unknown,
+  providerSchema: unknown,
+  projections: Array<{
+    sourceConst: unknown;
+    providerConst: unknown;
+    providerEnum: unknown;
+  }>,
+): void {
+  if (!isSchemaRecord(sourceSchema)) {
+    return;
+  }
+  const providerNode = isSchemaRecord(providerSchema) ? providerSchema : {};
+  if (sourceSchema.const !== undefined) {
+    projections.push({
+      sourceConst: sourceSchema.const,
+      providerConst: providerNode.const,
+      providerEnum: providerNode.enum,
+    });
+  }
+  for (const keyword of ["properties", "$defs", "definitions"] as const) {
+    const sourceChildren = sourceSchema[keyword];
+    if (!isSchemaRecord(sourceChildren)) {
+      continue;
+    }
+    const providerChildren = providerNode[keyword];
+    for (const [name, sourceChild] of Object.entries(sourceChildren)) {
+      visitSchemaPair(
+        sourceChild,
+        isSchemaRecord(providerChildren) ? providerChildren[name] : undefined,
+        projections,
+      );
+    }
+  }
+  if (sourceSchema.items !== undefined) {
+    visitSchemaPair(sourceSchema.items, providerNode.items, projections);
+  }
+  const providerAnyOf = providerNode.anyOf;
+  if (Array.isArray(sourceSchema.anyOf)) {
+    sourceSchema.anyOf.forEach((sourceChild, index) => {
+      visitSchemaPair(
+        sourceChild,
+        Array.isArray(providerAnyOf) ? providerAnyOf[index] : undefined,
+        projections,
+      );
+    });
+  }
+}
+
+function isSchemaRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function longPropertyNameSchema(length: number): string {

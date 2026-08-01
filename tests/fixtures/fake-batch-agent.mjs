@@ -103,15 +103,10 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   }
 } else if (scenario === "strict-const-as-enum-output-schema") {
   const schema = JSON.parse(readCodexOutputSchema());
-  const schemaVersion = schema.properties?.schemaVersion;
-  const headingNarrated = schema.properties?.sections?.items?.properties
-    ?.headingNarrated;
+  writeDerivedCodexOutputSchema(schema);
   if (
     !isCodexCompatibleStrictOutputSchema(schema) ||
-    schemaVersion?.const !== undefined ||
-    JSON.stringify(schemaVersion?.enum) !== JSON.stringify([2]) ||
-    headingNarrated?.const !== undefined ||
-    JSON.stringify(headingNarrated?.enum) !== JSON.stringify([false])
+    !containsNoCodexConst(schema)
   ) {
     process.exitCode = 1;
   } else {
@@ -252,6 +247,16 @@ function readCodexOutputSchema() {
   return readFileSync(process.argv[schemaFlagIndex + 1], "utf8");
 }
 
+function writeDerivedCodexOutputSchema(schema) {
+  if (process.env.FAKE_BATCH_DERIVED_SCHEMA_PATH !== undefined) {
+    writeFileSync(
+      process.env.FAKE_BATCH_DERIVED_SCHEMA_PATH,
+      JSON.stringify(schema),
+      "utf8",
+    );
+  }
+}
+
 function isStrictOutputSchema(schema) {
   if (typeof schema === "boolean") {
     return true;
@@ -349,6 +354,34 @@ function containsNoUnsupportedCodexStrictValidationKeyword(schema) {
     schema.anyOf === undefined ||
     (Array.isArray(schema.anyOf) &&
       schema.anyOf.every(containsNoUnsupportedCodexStrictValidationKeyword))
+  );
+}
+
+function containsNoCodexConst(schema) {
+  if (typeof schema === "boolean") {
+    return true;
+  }
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
+    return false;
+  }
+  if (schema.const !== undefined) {
+    return false;
+  }
+  for (const keyword of ["properties", "$defs", "definitions"]) {
+    const children = schema[keyword];
+    if (
+      children !== undefined &&
+      !Object.values(children).every(containsNoCodexConst)
+    ) {
+      return false;
+    }
+  }
+  if (schema.items !== undefined && !containsNoCodexConst(schema.items)) {
+    return false;
+  }
+  return (
+    schema.anyOf === undefined ||
+    (Array.isArray(schema.anyOf) && schema.anyOf.every(containsNoCodexConst))
   );
 }
 

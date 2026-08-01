@@ -25,9 +25,13 @@ the portable schema bytes.
 
 On 2026-08-01, the separately authorized `e4d407f` real Script Analysis still
 reached `turn_failed` with the same fixed `configuration` class after this
-projection. It was not retried. Therefore the type-constraint projection is
-compatible but not a proven sufficient root-cause fix; this ticket must not be
-used to claim successful Script Analysis.
+projection. It was not retried. A later bounded differential used the exact
+staged Script Analysis Provider Schema but no Project Source: the current
+Codex strict-output path failed with the portable `const` nodes and completed
+when—and only when—those two nodes were represented as single-value `enum`s.
+The same fixed derived Schema then completed again. The controlled result
+identifies unsupported `const` as the remaining configuration boundary without
+retaining a prompt, Source, response, or provider error text.
 
 ## Acceptance
 
@@ -43,14 +47,29 @@ used to claim successful Script Analysis.
       omitted keyword. It is red before the projection change and green after.
 - [x] The regression also covers all other production Codex schemas and
       confirms that arbitrary non-Schema data nested in `const` remains intact.
+- [x] Every production Codex output contract proves each portable `const` is
+      represented by an equal single-value Provider `enum`, while the portable
+      Schema file remains byte-identical.
+- [x] Provider Schema resource limits count the emitted singleton enum for
+      every `const`; a compatible `const` plus oversized source `enum` is
+      budgeted as one, including the large-string enum limit, while more than
+      1,000 projected constants fail before provider launch.
+- [x] The compatibility rule is recorded in the architecture and data-contract
+      documents: the portable Schema remains authoritative and is never
+      rewritten.
+- [x] The changed temporary Provider contract advances the runtime Adapter
+      version from `staticcomic-batch/v3` to `staticcomic-batch/v4`, so an
+      older execution fingerprint cannot reuse its result or continuation.
 - [x] Focused tests, type checking, and secret scanning pass without Electron,
       browser automation, or a provider call.
 - [x] A new DMG/ZIP candidate is built and statically verified without launch.
 - [x] A later real Script Analysis was performed after fresh user approval from
       `e4d407f`; it was exactly one attempt, did not retry, and produced the
       same redacted `turn_failed` / `configuration` boundary.
-- [ ] A root-cause diagnosis supplies a narrower safe discriminant before any
+- [x] A root-cause diagnosis supplies a narrower safe discriminant before any
       further separately authorized real Script Analysis.
+- [ ] A freshly built candidate completes one current real Script Analysis
+      after explicit user authorization.
 
 ## Safety boundary
 
@@ -68,6 +87,24 @@ used to claim successful Script Analysis.
   any allowlisted incompatible validation keyword survives.
 - Green: the same Runner succeeds, while the portable Schema at the Project
   boundary remains byte-identical and Kimi remains unmodified.
+
+## Const-compatibility verification — 2026-08-01
+
+- Red: a public `LocalBatchAgentRunner.run()` regression let 1,001 portable
+  `const` nodes pass the pre-launch enum budget because the old accounting
+  counted only source `enum` values.
+- Green: the Adapter accounts for the temporary Provider projection itself.
+  The 1,001 projected constants fail before launch; a portable `const` plus a
+  compatible 1,001-value or over-15,000-character source `enum` succeeds
+  because Codex receives only the meaningful singleton. The same fixture
+  validates all four production Codex output Schemas and their portable files
+  remain unmodified.
+- `tests/agents/batch-provider-results.test.ts` passes 78 tests and
+  `tests/main/project-batch-agent-runtime-resolver.test.ts` passes 12 tests,
+  including the new `staticcomic-batch/v4` fingerprint identity. `pnpm
+  typecheck` passes. They ran with the host's bundled Node 24.14, below the
+  declared 24.18 minimum, so the evidence is not a release-toolchain
+  substitute.
 
 ## Local verification — 2026-07-31
 

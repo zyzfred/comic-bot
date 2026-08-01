@@ -675,14 +675,7 @@ function projectCodexConst(
   if (schema.const === undefined) {
     return;
   }
-  if (
-    schema.enum !== undefined &&
-    (!Array.isArray(schema.enum) ||
-      !schema.enum.some((value) => isDeepStrictEqual(value, schema.const)))
-  ) {
-    throw new Error("Codex output Schema has conflicting const and enum");
-  }
-  compiled.enum = [schema.const];
+  compiled.enum = codexProjectedEnumValues(schema);
   delete compiled.const;
 }
 
@@ -690,32 +683,47 @@ function accountCodexSchemaLiteralBudgets(
   schema: Readonly<Record<string, unknown>>,
   state: CodexSchemaCompilationState,
 ): void {
-  if (schema.enum !== undefined) {
-    if (!Array.isArray(schema.enum) || schema.enum.length === 0) {
-      throw new Error("Codex output Schema contains an invalid enum");
-    }
-    state.enumValues += schema.enum.length;
-    if (state.enumValues > maximumCodexSchemaEnumValues) {
-      throw new Error("Codex output Schema exceeds its enum value budget");
-    }
-    const enumStringCharacters = schema.enum.reduce(
-      (total, value) => total + schemaLiteralStringCharacters(value),
-      0,
-    );
-    if (
-      schema.enum.length > largeCodexStringEnumThreshold &&
-      enumStringCharacters > maximumLargeCodexStringEnumCharacters
-    ) {
-      throw new Error("Codex output Schema exceeds its large enum budget");
-    }
-    addCodexSchemaStringCharacters(state, enumStringCharacters);
+  const enumValues = codexProjectedEnumValues(schema);
+  if (enumValues === undefined) {
+    return;
   }
+  state.enumValues += enumValues.length;
+  if (state.enumValues > maximumCodexSchemaEnumValues) {
+    throw new Error("Codex output Schema exceeds its enum value budget");
+  }
+  const enumStringCharacters = enumValues.reduce<number>(
+    (total, value) => total + schemaLiteralStringCharacters(value),
+    0,
+  );
+  if (
+    enumValues.length > largeCodexStringEnumThreshold &&
+    enumStringCharacters > maximumLargeCodexStringEnumCharacters
+  ) {
+    throw new Error("Codex output Schema exceeds its large enum budget");
+  }
+  addCodexSchemaStringCharacters(state, enumStringCharacters);
+}
+
+function codexProjectedEnumValues(
+  schema: Readonly<Record<string, unknown>>,
+): readonly unknown[] | undefined {
   if (schema.const !== undefined) {
-    addCodexSchemaStringCharacters(
-      state,
-      schemaLiteralStringCharacters(schema.const),
-    );
+    if (
+      schema.enum !== undefined &&
+      (!Array.isArray(schema.enum) ||
+        !schema.enum.some((value) => isDeepStrictEqual(value, schema.const)))
+    ) {
+      throw new Error("Codex output Schema has conflicting const and enum");
+    }
+    return [schema.const];
   }
+  if (schema.enum === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(schema.enum) || schema.enum.length === 0) {
+    throw new Error("Codex output Schema contains an invalid enum");
+  }
+  return schema.enum;
 }
 
 function schemaLiteralStringCharacters(value: unknown): number {
