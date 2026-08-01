@@ -8,8 +8,8 @@
 
 ## Problem
 
-The current provider projection closes objects and requires every declared
-property, but it still carries portable validation constraints such as
+The provider projection closes objects and requires every declared property,
+but it originally still carried portable validation constraints such as
 `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `minItems`, and
 `maxItems` into Codex `--output-schema`. The real run reached `turn_failed`
 with the fixed `configuration` class after Codex started. Authentication,
@@ -20,8 +20,14 @@ OpenAI documents that strict Structured Outputs accepts only a subset of JSON
 Schema, and some Codex/fine-tuned paths do not accept these type-specific
 constraints. The portable Project contract must remain authoritative for local
 post-run validation. The Provider Schema must therefore project away only
-provider-incompatible validation keywords, never Project data or the portable
-schema bytes.
+documented provider-incompatible validation keywords, never Project data or
+the portable schema bytes.
+
+On 2026-08-01, the separately authorized `e4d407f` real Script Analysis still
+reached `turn_failed` with the same fixed `configuration` class after this
+projection. It was not retried. Therefore the type-constraint projection is
+compatible but not a proven sufficient root-cause fix; this ticket must not be
+used to claim successful Script Analysis.
 
 ## Acceptance
 
@@ -40,8 +46,11 @@ schema bytes.
 - [x] Focused tests, type checking, and secret scanning pass without Electron,
       browser automation, or a provider call.
 - [x] A new DMG/ZIP candidate is built and statically verified without launch.
-- [ ] A later real Script Analysis is performed only after fresh user approval;
-      it is exactly one attempt and is never automatically retried.
+- [x] A later real Script Analysis was performed after fresh user approval from
+      `e4d407f`; it was exactly one attempt, did not retry, and produced the
+      same redacted `turn_failed` / `configuration` boundary.
+- [ ] A root-cause diagnosis supplies a narrower safe discriminant before any
+      further separately authorized real Script Analysis.
 
 ## Safety boundary
 
@@ -77,9 +86,24 @@ schema bytes.
   are recorded in `release/e4d407f/SHA256SUMS.txt`; DMG verification, ZIP
   integrity, 18/18 arm64 Mach-O checks, and an application/ASAR secret scan
   across 1,073 files pass.
-- The remaining gate is, only with fresh approval, one real Script Analysis
-  attempt. This ticket remains in progress until it succeeds or returns a newly
-  classified failure.
+- The `e4d407f` real attempt completed on 2026-08-01 with exit code 1, no
+  signal, `turn_failed`, and `configuration`; it did not retry or start
+  MiniMax, JiMeng, or browser automation. The same broad category is not a
+  root cause.
+- A briefly explored metadata projection was rejected in code review because
+  removing `$id` or `$schema` can change relative-reference semantics. It was
+  reverted before release and must not be revived without provider-specific
+  evidence and reference-preservation coverage.
+- Follow-up on 2026-08-01: `fdc82cd` adds a focused Runner regression that
+  reads the temporary Codex `--output-schema` and preserves `$schema`, `$id`,
+  `title`, and a relative `$ref`; it passes 72 focused tests. The current
+  single-worker no-browser suite passes 181/182 files and 1,995/1,996 tests.
+  These checks ran under Node 24.14 on this host, below the declared 24.18
+  minimum, so they are regression evidence rather than a release-toolchain
+  substitute.
+- The remaining gate is a narrower safe diagnosis and, only with fresh user
+  approval, one real Script Analysis. This ticket remains in progress until it
+  succeeds or returns a newly classified failure.
 
 ## Reference
 
