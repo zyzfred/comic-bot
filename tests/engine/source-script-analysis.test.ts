@@ -34,7 +34,7 @@ test("one imported Source Script excludes structural headings while preserving n
   );
   const sourceBytes = await readFile(sourcePath);
   const runner = new FixtureScriptAnalysisRunner();
-  runner.omitCanonicalClaims = true;
+  runner.returnInferenceResult = true;
   const engine = createProductionEngine({ agentRunner: runner });
 
   await engine.execute({
@@ -140,6 +140,14 @@ test("one imported Source Script excludes structural headings while preserving n
   expect(
     result.analysis!.sections.every(({ headingNarrated }) => !headingNarrated),
   ).toBe(true);
+  expect(result.analysis!.narrationUnits).toEqual(
+    result.analysis!.sections.map((section, index) => ({
+      id: `narration_unit_${index + 1}`,
+      text: section.content,
+      kind: section.content.includes("“") ? "dialogue" : "sentence",
+      sourceSpan: section.sourceSpan,
+    })),
+  );
   expect(runner.runCount).toBe(1);
   await expect(
     engine.inspect({ type: "project.sources" }),
@@ -607,7 +615,8 @@ test("an oversized Source line fails before Agent execution without corrupting r
     commandId: "command_import_oversized_line_source",
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
 
   await expect(
     engine.execute({
@@ -653,6 +662,7 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
   runCount = 0;
   returnInvalidResult = false;
   omitCanonicalClaims = false;
+  returnInferenceResult = false;
   model = "fixture-script-model";
   executionFingerprint = "a".repeat(64);
 
@@ -676,6 +686,40 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
     if (this.returnInvalidResult) {
       return { structuredOutput: { schemaVersion: 2 } };
     }
+    if (this.returnInferenceResult) {
+      return {
+        structuredOutput: {
+          storyBeats: request.structure.sections.map((section) => ({
+            summary: section.content.slice(0, 24),
+            kind:
+              section.kind === "ending_hook"
+                ? "ending_hook"
+                : section.kind === "hook"
+                  ? "hook"
+                  : "setup",
+            sectionId: section.id,
+            importance: 0.8,
+          })),
+          boundaryCandidates: [
+            {
+              afterSectionId: request.structure.sections.at(-1)!.id,
+              storyCompleteness: 0.7,
+              reason: "样例结尾形成完整钩子",
+              endsWithHook: true,
+            },
+          ],
+          protagonistCandidates: [
+            {
+              name: "我",
+              aliases: [],
+              evidenceSectionIds: [request.structure.sections[0]!.id],
+              confidence: 0.9,
+            },
+          ],
+          warnings: [],
+        },
+      };
+    }
     const units = request.structure.sections.map((section, index) => ({
       id: `narration_unit_${index + 1}`,
       text: section.content,
@@ -684,8 +728,7 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
         : ("sentence" as const),
       sourceSpan: section.sourceSpan,
     }));
-    const analysisFields = {
-      narrationUnits: units,
+    const inferredAnalysisFields = {
       storyBeats: request.structure.sections.map((section, index) => ({
         id: `story_beat_${index + 1}`,
         summary: section.content.slice(0, 24),
@@ -718,7 +761,7 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
     };
     return {
       structuredOutput: this.omitCanonicalClaims
-        ? analysisFields
+        ? inferredAnalysisFields
         : {
             schemaVersion: 2,
             sourceId: request.source.id,
@@ -726,7 +769,8 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
             agentRunId: request.runId,
             sections: request.structure.sections,
             narrationText: request.structure.narrationText,
-            ...analysisFields,
+            narrationUnits: units,
+            ...inferredAnalysisFields,
           },
       usage: {
         inputTokens: 100,

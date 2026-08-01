@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
 
+import type { ScriptStructure } from "../shared/script-analysis-contract";
 import type { BatchAgentRunResult } from "./batch-agent-runner";
 
 export type BatchProviderProtocol = "codex" | "kimi";
@@ -57,6 +58,10 @@ export interface BatchProviderAdapter {
   finish(authoritativeFileText?: string): BatchAgentRunResult;
 }
 
+export interface BatchProviderOutputSchemaContext {
+  scriptStructure?: ScriptStructure;
+}
+
 export class BatchProviderAdapterProblem extends Error {
   constructor(readonly reason: "result_invalid") {
     super(reason);
@@ -76,11 +81,15 @@ export function compileBatchProviderOutputSchema(
   protocol: BatchProviderProtocol,
   schema: unknown,
   portableSchemaBytes: Buffer,
+  context: BatchProviderOutputSchemaContext = {},
 ): Buffer {
   if (protocol === "kimi") {
     return Buffer.from(portableSchemaBytes);
   }
-  return Buffer.from(JSON.stringify(compileCodexOutputSchema(schema)), "utf8");
+  return Buffer.from(
+    JSON.stringify(compileCodexOutputSchema(schema, context)),
+    "utf8",
+  );
 }
 
 abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
@@ -506,14 +515,6 @@ const maximumCodexSchemaStringCharacters = 120_000;
 const maximumCodexSchemaEnumValues = 1_000;
 const largeCodexStringEnumThreshold = 250;
 const maximumLargeCodexStringEnumCharacters = 15_000;
-const codexScriptAnalysisCanonicalFields = new Set([
-  "schemaVersion",
-  "sourceId",
-  "sourceSha256",
-  "agentRunId",
-  "sections",
-  "narrationText",
-]);
 const unsupportedCodexSchemaKeywords = [
   "allOf",
   "oneOf",
@@ -566,8 +567,13 @@ interface CodexSchemaCompilationState {
   enumValues: number;
 }
 
-function compileCodexOutputSchema(value: unknown): Record<string, unknown> {
-  const providerSchema = projectCodexScriptAnalysisCanonicalFields(value);
+function compileCodexOutputSchema(
+  value: unknown,
+  context: BatchProviderOutputSchemaContext,
+): Record<string, unknown> {
+  const providerSchema =
+    compileCodexScriptAnalysisInferenceSchema(value, context.scriptStructure) ??
+    value;
   if (!isRecord(providerSchema) || providerSchema.anyOf !== undefined) {
     throw new Error("Codex output Schema root must be an object Schema");
   }
@@ -585,28 +591,97 @@ function compileCodexOutputSchema(value: unknown): Record<string, unknown> {
   return compiled;
 }
 
-function projectCodexScriptAnalysisCanonicalFields(value: unknown): unknown {
+function compileCodexScriptAnalysisInferenceSchema(
+  value: unknown,
+  structure: ScriptStructure | undefined,
+): Record<string, unknown> | null {
   if (
     !isDeepStrictEqual(value, scriptAnalysisSchema) ||
-    !isRecord(value) ||
-    !isRecord(value.properties)
+    structure === undefined ||
+    structure.sections.length === 0
   ) {
-    return value;
+    return null;
   }
-  const projected = Object.fromEntries(Object.entries(value));
-  projected.properties = Object.fromEntries(
-    Object.entries(value.properties).filter(
-      ([field]) => !codexScriptAnalysisCanonicalFields.has(field),
-    ),
-  );
-  if (Array.isArray(value.required)) {
-    projected.required = value.required.filter(
-      (field) =>
-        typeof field !== "string" ||
-        !codexScriptAnalysisCanonicalFields.has(field),
-    );
-  }
-  return projected;
+  const sectionIds = structure.sections.map(({ id }) => id);
+  const sectionIdSchema = () => ({ type: "string", enum: sectionIds });
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    $id: "https://staticcomic.local/schemas/script-analysis-inference.schema.json",
+    title: "Script Analysis Inference",
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "storyBeats",
+      "boundaryCandidates",
+      "protagonistCandidates",
+      "warnings",
+    ],
+    properties: {
+      storyBeats: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["summary", "kind", "sectionId", "importance"],
+          properties: {
+            summary: { type: "string" },
+            kind: {
+              type: "string",
+              enum: [
+                "hook",
+                "setup",
+                "escalation",
+                "turn",
+                "climax",
+                "resolution",
+                "ending_hook",
+                "transition",
+              ],
+            },
+            sectionId: sectionIdSchema(),
+            importance: { type: "number" },
+          },
+        },
+      },
+      boundaryCandidates: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: [
+            "afterSectionId",
+            "storyCompleteness",
+            "reason",
+            "endsWithHook",
+          ],
+          properties: {
+            afterSectionId: sectionIdSchema(),
+            storyCompleteness: { type: "number" },
+            reason: { type: "string" },
+            endsWithHook: { type: "boolean" },
+          },
+        },
+      },
+      protagonistCandidates: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "aliases", "evidenceSectionIds", "confidence"],
+          properties: {
+            name: { type: "string" },
+            aliases: { type: "array", items: { type: "string" } },
+            evidenceSectionIds: {
+              type: "array",
+              items: sectionIdSchema(),
+            },
+            confidence: { type: "number" },
+          },
+        },
+      },
+      warnings: { type: "array", items: { type: "string" } },
+    },
+  };
 }
 
 function compileCodexSchemaNode(

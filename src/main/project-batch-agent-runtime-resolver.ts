@@ -15,10 +15,7 @@ import type {
 import { readBoundedRegularFileBytes } from "../node/bounded-regular-file";
 import { hashProjectSkillPackage } from "../project-store/project-skill-package";
 import { isAgentProfilesDocument } from "../shared/agent-profile-contract";
-import type {
-  AgentProfile,
-  AgentRole,
-} from "../shared/agent-profile-contract";
+import type { AgentProfile, AgentRole } from "../shared/agent-profile-contract";
 import type { BatchAgentResolveRequest } from "../agents/batch-agent-runner";
 import { executableEnvironmentDirectories } from "../node/executable-search-paths";
 import {
@@ -29,13 +26,14 @@ import {
 const maximumProfilesBytes = 1024 * 1024;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
 const maximumOutputSchemaBytes = 8 * 1024 * 1024;
-const adapterVersion = "staticcomic-batch/v5";
-const supportedProductionBatchRoles: ReadonlySet<AgentRole> = new Set<AgentRole>([
-  "script_editor",
-  "character_designer",
-  "storyboard_director",
-  "prompt_writer",
-]);
+const adapterVersion = "staticcomic-batch/v7";
+const supportedProductionBatchRoles: ReadonlySet<AgentRole> =
+  new Set<AgentRole>([
+    "script_editor",
+    "character_designer",
+    "storyboard_director",
+    "prompt_writer",
+  ]);
 
 export interface ProjectBatchAgentRuntimeResolverOptions {
   homePath: string;
@@ -261,10 +259,7 @@ function findInstallation(
   const installation = installations.find(
     ({ installationId }) => installationId === profile.runner.installationId,
   );
-  if (
-    installation === undefined ||
-    installation.kind !== profile.runner.kind
-  ) {
+  if (installation === undefined || installation.kind !== profile.runner.kind) {
     throw new LocalBatchAgentProblem(
       productionAgentUnavailableProblemCode,
       false,

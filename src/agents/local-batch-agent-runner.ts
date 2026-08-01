@@ -96,15 +96,10 @@ export interface LocalBatchAgentRunnerOptions {
   limits?: Partial<LocalBatchAgentRunnerLimits>;
 }
 
-export type LocalBatchAgentProtocolStage =
-  BatchProviderFailureDiagnosticStage;
+export type LocalBatchAgentProtocolStage = BatchProviderFailureDiagnosticStage;
 
 export type LocalBatchAgentExitSignal =
-  | "none"
-  | "SIGINT"
-  | "SIGTERM"
-  | "SIGKILL"
-  | "other";
+  "none" | "SIGINT" | "SIGTERM" | "SIGKILL" | "other";
 
 export interface LocalBatchAgentFailureDiagnostic {
   schemaVersion: 1;
@@ -357,9 +352,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
     }
   }
 
-  #reportFailureDiagnostic(
-    diagnostic: LocalBatchAgentFailureDiagnostic,
-  ): void {
+  #reportFailureDiagnostic(diagnostic: LocalBatchAgentFailureDiagnostic): void {
     try {
       this.#diagnostics?.report(diagnostic);
     } catch {
@@ -424,6 +417,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         runtime.protocol,
         schema,
         schemaBytes,
+        { scriptStructure: request.structure },
       );
       if (schemaBytes.byteLength > this.#limits.maximumSchemaBytes) {
         throw new Error("provider schema exceeds its byte budget");

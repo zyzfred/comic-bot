@@ -87,7 +87,7 @@ test("the Project batch resolver produces an allowlisted local runtime without p
       installationId: "cli_installation_codex_default",
       version: "1.2.3",
       model: "provider_default",
-      adapterVersion: "staticcomic-batch/v5",
+      adapterVersion: "staticcomic-batch/v7",
     },
     filesystem: "stage_workspace_write",
     secretValues: [],
@@ -178,7 +178,7 @@ test("the production batch runner starts an env-node Codex entry with a GUI syst
       'const outputIndex = process.argv.indexOf("--output-last-message");',
       "if (outputIndex < 0 || process.argv[outputIndex + 1] === undefined) process.exit(2);",
       'process.stdout.write(`${JSON.stringify({ type: "turn.completed" })}\\n`);',
-      "writeFileSync(process.argv[outputIndex + 1], JSON.stringify({}), \"utf8\");",
+      'writeFileSync(process.argv[outputIndex + 1], JSON.stringify({}), "utf8");',
       "",
     ].join("\n"),
     "utf8",
@@ -349,7 +349,9 @@ test("the production batch runner rejects an interactive Character Designer Prof
     runner.resolve({
       profileId: "agent_profile_character_designer",
       projectPath: openProject.packagePath,
-      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+      expectedProjectIdentity: await readProjectIdentity(
+        openProject.packagePath,
+      ),
     }),
   ).rejects.toMatchObject({
     code: "agent.batch_configuration_invalid",
@@ -425,7 +427,9 @@ test("a console-only Kimi installation fails with the production-admission probl
 });
 
 test("an imported legacy custom Profile fails with the production-admission problem before batch configuration", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-custom-profile-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-custom-profile-"),
+  );
   temporaryRoots.push(rootPath);
   const projectStore = new ProjectStore();
   const openProject = await projectStore.create({
@@ -474,7 +478,9 @@ test("an imported legacy custom Profile fails with the production-admission prob
     resolver.resolve({
       profileId: "agent_profile_script_editor",
       projectPath: openProject.packagePath,
-      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+      expectedProjectIdentity: await readProjectIdentity(
+        openProject.packagePath,
+      ),
     }),
   ).rejects.toMatchObject({
     code: "agent.cli_production_unavailable",
@@ -485,7 +491,9 @@ test("an imported legacy custom Profile fails with the production-admission prob
 });
 
 test("production admission is refreshed before every batch resolve", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-admission-refresh-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-admission-refresh-"),
+  );
   temporaryRoots.push(rootPath);
   const projectStore = new ProjectStore();
   const openProject = await projectStore.create({
@@ -570,7 +578,9 @@ test("a portable Profile whose local installation is missing fails with the prod
     identityCheckingResolver(rootPath).resolve({
       profileId: "agent_profile_script_editor",
       projectPath: openProject.packagePath,
-      expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+      expectedProjectIdentity: await readProjectIdentity(
+        openProject.packagePath,
+      ),
     }),
   ).rejects.toMatchObject({
     code: "agent.cli_production_unavailable",

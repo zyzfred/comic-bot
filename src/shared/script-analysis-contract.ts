@@ -140,11 +140,7 @@ export function hydrateScriptAnalysisCanonicalFields(
     "sourceId" | "sourceSha256" | "agentRunId"
   > & { structure: ScriptStructure },
 ): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return value;
-  }
-  return {
-    ...value,
+  const deterministic = {
     schemaVersion: 2,
     sourceId: canonical.sourceId,
     sourceSha256: canonical.sourceSha256,
@@ -152,6 +148,248 @@ export function hydrateScriptAnalysisCanonicalFields(
     sections: canonical.structure.sections,
     narrationText: canonical.structure.narrationText,
   };
+  const inference = readScriptAnalysisInference(value, canonical.structure);
+  if (inference !== null) {
+    return {
+      ...deterministic,
+      narrationUnits: extractDeterministicNarrationUnits(canonical.structure),
+      storyBeats: inference.storyBeats.map((beat, index) => ({
+        id: `story_beat_${index + 1}`,
+        summary: beat.summary.slice(0, 8_192),
+        kind: beat.kind,
+        sourceSpan: inference.sectionsById.get(beat.sectionId)!.sourceSpan,
+        importance: clampScriptAnalysisScore(beat.importance),
+      })),
+      boundaryCandidates: inference.boundaryCandidates.map(
+        (candidate, index) => ({
+          id: `boundary_${index + 1}`,
+          afterNarrationUnitId: `narration_unit_${
+            inference.sectionPositions.get(candidate.afterSectionId)! + 1
+          }`,
+          storyCompleteness: clampScriptAnalysisScore(
+            candidate.storyCompleteness,
+          ),
+          reason: candidate.reason.slice(0, 8_192),
+          endsWithHook: candidate.endsWithHook,
+        }),
+      ),
+      protagonistCandidates: inference.protagonistCandidates
+        .slice(0, 3)
+        .map((candidate) => ({
+          name: candidate.name.slice(0, 256),
+          aliases: [
+            ...new Set(
+              candidate.aliases
+                .filter((alias) => alias !== "")
+                .slice(0, 64)
+                .map((alias) => alias.slice(0, 256)),
+            ),
+          ],
+          evidence: candidate.evidenceSectionIds
+            .slice(0, 128)
+            .map(
+              (sectionId) => inference.sectionsById.get(sectionId)!.sourceSpan,
+            ),
+          confidence: clampScriptAnalysisScore(candidate.confidence),
+        })),
+      warnings: inference.warnings
+        .slice(0, SCRIPT_ANALYSIS_LIMITS.warnings)
+        .map((warning) => warning.slice(0, 4_096)),
+    };
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    ...deterministic,
+  };
+}
+
+export function extractDeterministicNarrationUnits(
+  structure: ScriptStructure,
+): NarrationUnit[] {
+  return structure.sections.map((section, index) => ({
+    id: `narration_unit_${index + 1}`,
+    text: section.content,
+    kind: section.content.includes("“") ? "dialogue" : "sentence",
+    sourceSpan: section.sourceSpan,
+  }));
+}
+
+interface ScriptAnalysisInference {
+  storyBeats: Array<{
+    summary: string;
+    kind: StoryBeat["kind"];
+    sectionId: string;
+    importance: number;
+  }>;
+  boundaryCandidates: Array<{
+    afterSectionId: string;
+    storyCompleteness: number;
+    reason: string;
+    endsWithHook: boolean;
+  }>;
+  protagonistCandidates: Array<{
+    name: string;
+    aliases: string[];
+    evidenceSectionIds: string[];
+    confidence: number;
+  }>;
+  warnings: string[];
+  sectionsById: Map<string, ScriptSection>;
+  sectionPositions: Map<string, number>;
+}
+
+const scriptAnalysisStoryBeatKinds = new Set<StoryBeat["kind"]>([
+  "hook",
+  "setup",
+  "escalation",
+  "turn",
+  "climax",
+  "resolution",
+  "ending_hook",
+  "transition",
+]);
+
+function readScriptAnalysisInference(
+  value: unknown,
+  structure: ScriptStructure,
+): ScriptAnalysisInference | null {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.storyBeats) ||
+    !Array.isArray(value.boundaryCandidates) ||
+    !Array.isArray(value.protagonistCandidates) ||
+    !Array.isArray(value.warnings)
+  ) {
+    return null;
+  }
+  const sectionsById = new Map(
+    structure.sections.map((section) => [section.id, section]),
+  );
+  const sectionPositions = new Map(
+    structure.sections.map((section, index) => [section.id, index]),
+  );
+  const storyBeats = value.storyBeats
+    .slice(0, SCRIPT_ANALYSIS_LIMITS.storyBeats)
+    .map(readInferenceStoryBeat);
+  const boundaryCandidates = value.boundaryCandidates
+    .slice(0, SCRIPT_ANALYSIS_LIMITS.boundaryCandidates)
+    .map(readInferenceBoundaryCandidate);
+  const protagonistCandidates = value.protagonistCandidates
+    .slice(0, 3)
+    .map(readInferenceProtagonistCandidate);
+  if (
+    storyBeats.some((entry) => entry === null) ||
+    boundaryCandidates.some((entry) => entry === null) ||
+    protagonistCandidates.some((entry) => entry === null) ||
+    !value.warnings
+      .slice(0, SCRIPT_ANALYSIS_LIMITS.warnings)
+      .every((warning) => typeof warning === "string")
+  ) {
+    return null;
+  }
+  const safeStoryBeats = storyBeats as ScriptAnalysisInference["storyBeats"];
+  const safeBoundaries =
+    boundaryCandidates as ScriptAnalysisInference["boundaryCandidates"];
+  const safeProtagonists =
+    protagonistCandidates as ScriptAnalysisInference["protagonistCandidates"];
+  if (
+    safeStoryBeats.some(({ sectionId }) => !sectionsById.has(sectionId)) ||
+    safeBoundaries.some(
+      ({ afterSectionId }) => !sectionPositions.has(afterSectionId),
+    ) ||
+    safeProtagonists.some(({ evidenceSectionIds }) =>
+      evidenceSectionIds.some((sectionId) => !sectionsById.has(sectionId)),
+    )
+  ) {
+    return null;
+  }
+  return {
+    storyBeats: safeStoryBeats,
+    boundaryCandidates: safeBoundaries,
+    protagonistCandidates: safeProtagonists,
+    warnings: value.warnings.slice(0, SCRIPT_ANALYSIS_LIMITS.warnings),
+    sectionsById,
+    sectionPositions,
+  };
+}
+
+function readInferenceStoryBeat(
+  value: unknown,
+): ScriptAnalysisInference["storyBeats"][number] | null {
+  if (
+    !isRecord(value) ||
+    typeof value.summary !== "string" ||
+    typeof value.sectionId !== "string" ||
+    typeof value.importance !== "number" ||
+    !Number.isFinite(value.importance) ||
+    typeof value.kind !== "string" ||
+    !scriptAnalysisStoryBeatKinds.has(value.kind as StoryBeat["kind"])
+  ) {
+    return null;
+  }
+  return {
+    summary: value.summary,
+    kind: value.kind as StoryBeat["kind"],
+    sectionId: value.sectionId,
+    importance: value.importance,
+  };
+}
+
+function readInferenceBoundaryCandidate(
+  value: unknown,
+): ScriptAnalysisInference["boundaryCandidates"][number] | null {
+  if (
+    !isRecord(value) ||
+    typeof value.afterSectionId !== "string" ||
+    typeof value.storyCompleteness !== "number" ||
+    !Number.isFinite(value.storyCompleteness) ||
+    typeof value.reason !== "string" ||
+    typeof value.endsWithHook !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    afterSectionId: value.afterSectionId,
+    storyCompleteness: value.storyCompleteness,
+    reason: value.reason,
+    endsWithHook: value.endsWithHook,
+  };
+}
+
+function readInferenceProtagonistCandidate(
+  value: unknown,
+): ScriptAnalysisInference["protagonistCandidates"][number] | null {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== "string" ||
+    !Array.isArray(value.aliases) ||
+    !value.aliases.every((alias) => typeof alias === "string") ||
+    !Array.isArray(value.evidenceSectionIds) ||
+    !value.evidenceSectionIds.every(
+      (sectionId) => typeof sectionId === "string",
+    ) ||
+    typeof value.confidence !== "number" ||
+    !Number.isFinite(value.confidence)
+  ) {
+    return null;
+  }
+  return {
+    name: value.name,
+    aliases: value.aliases,
+    evidenceSectionIds: value.evidenceSectionIds,
+    confidence: value.confidence,
+  };
+}
+
+function clampScriptAnalysisScore(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export class ScriptAnalysisContractProblem extends Error {

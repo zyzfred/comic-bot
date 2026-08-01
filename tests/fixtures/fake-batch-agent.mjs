@@ -86,7 +86,8 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   if (
     !isStrictOutputSchema(schema) ||
     schema.$schema !== "https://json-schema.org/draft/2020-12/schema" ||
-    schema.$id !== "https://staticcomic.local/schemas/relative-root.schema.json" ||
+    schema.$id !==
+      "https://staticcomic.local/schemas/relative-root.schema.json" ||
     schema.title !== "Relative Reference Root" ||
     schema.properties?.span?.$ref !== "definitions/source-span.schema.json"
   ) {
@@ -121,24 +122,52 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
     "agentRunId",
     "sections",
     "narrationText",
+    "narrationUnits",
   ];
   const retainedFields = [
-    "narrationUnits",
     "storyBeats",
     "boundaryCandidates",
     "protagonistCandidates",
     "warnings",
   ];
   const requiredFields = retainedFields;
+  const storyBeatProperties = schema.properties?.storyBeats?.items?.properties;
+  const boundaryProperties =
+    schema.properties?.boundaryCandidates?.items?.properties;
+  const protagonistProperties =
+    schema.properties?.protagonistCandidates?.items?.properties;
   if (
     !isCodexCompatibleStrictOutputSchema(schema) ||
+    schema.$id !==
+      "https://staticcomic.local/schemas/script-analysis-inference.schema.json" ||
+    schema.title !== "Script Analysis Inference" ||
     canonicalFields.some(
       (field) =>
         schema.properties?.[field] !== undefined ||
         schema.required?.includes(field),
     ) ||
     !hasExactFieldSet(Object.keys(schema.properties ?? {}), retainedFields) ||
-    !hasExactFieldSet(schema.required, requiredFields)
+    !hasExactFieldSet(schema.required, requiredFields) ||
+    !hasExactFieldSet(Object.keys(storyBeatProperties ?? {}), [
+      "summary",
+      "kind",
+      "sectionId",
+      "importance",
+    ]) ||
+    !hasExactFieldSet(Object.keys(boundaryProperties ?? {}), [
+      "afterSectionId",
+      "storyCompleteness",
+      "reason",
+      "endsWithHook",
+    ]) ||
+    !hasExactFieldSet(Object.keys(protagonistProperties ?? {}), [
+      "name",
+      "aliases",
+      "evidenceSectionIds",
+      "confidence",
+    ]) ||
+    JSON.stringify(storyBeatProperties?.sectionId?.enum) !==
+      JSON.stringify(["section_1"])
   ) {
     process.exitCode = 1;
   } else {
@@ -153,9 +182,9 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
     "agentRunId",
     "sections",
     "narrationText",
+    "narrationUnits",
   ];
   const retainedFields = [
-    "narrationUnits",
     "storyBeats",
     "boundaryCandidates",
     "protagonistCandidates",
@@ -450,7 +479,9 @@ function hasExactFieldSet(actual, expected) {
   return (
     Array.isArray(actual) &&
     actual.length === expected.length &&
-    actual.every((field) => typeof field === "string" && expected.includes(field))
+    actual.every(
+      (field) => typeof field === "string" && expected.includes(field),
+    )
   );
 }
 

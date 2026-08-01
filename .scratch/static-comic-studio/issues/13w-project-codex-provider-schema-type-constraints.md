@@ -36,12 +36,14 @@ retaining a prompt, Source, response, or provider error text.
 The freshly built `v4` candidate then completed a real Codex process for the
 current Source but rejected its parseable JSON as
 `script_analysis.schema_invalid`; the Source and existing analysis remained
-unchanged. The portable Script Analysis contract makes six root values
-deterministic local authority, yet the old Provider Schema required Codex to
-echo all six. That duplication adds output volume and identity/structure
-failure surface without adding analysis value. Codex must receive a narrowed
-temporary Schema for only the fields it actually infers; the Engine must
-rehydrate the six canonical values before the unchanged portable validation.
+unchanged. `v5` also completed one real process and reached the same local
+validation class after excluding the first six deterministic root values. The
+remaining unstable output—narration-unit IDs, exact text, and UTF-16 spans—is
+also locally derivable and adds volume without adding inference value. For the
+exact shipped Script Analysis contract, Codex must instead receive a compact
+inference Schema that refers only to canonical section IDs. The Engine derives
+seven local values, maps the model's selected sections back to portable IDs and
+spans, then validates the unchanged portable contract.
 
 ## Acceptance
 
@@ -68,12 +70,16 @@ rehydrate the six canonical values before the unchanged portable validation.
       documents: the portable Schema remains authoritative and is never
       rewritten.
 - [x] The changed temporary Provider contract advances the runtime Adapter
-      version to `staticcomic-batch/v5`, so an older execution fingerprint
+      version to `staticcomic-batch/v7`, so an older execution fingerprint
       cannot reuse its result or continuation.
 - [x] Only a Script Analysis Schema structurally identical to the shipped
-      contract omits the six root fields that the active Source/run and
-      deterministic parser already authoritatively own; the Engine rehydrates
-      them before the unchanged portable Schema and semantic validation run.
+      contract receives the compact inference Schema. The Engine derives seven
+      local structural fields and maps model section references before the
+      unchanged portable Schema and semantic validation run.
+- [x] The fake strict-Codex regression proves the inference Schema retains
+      only narrative judgment fields and constrains every section reference to
+      the current canonical section-ID set; a same-ID modified Schema remains
+      on the ordinary portable projection path.
 - [x] Focused tests, type checking, and secret scanning pass without Electron,
       browser automation, or a provider call.
 - [x] A new DMG/ZIP candidate is built and statically verified without launch.
@@ -116,7 +122,7 @@ rehydrate the six canonical values before the unchanged portable validation.
 - `tests/agents/batch-provider-results.test.ts` passes 78 tests and
   `tests/main/project-batch-agent-runtime-resolver.test.ts` passes 12 tests,
   including the new `staticcomic-batch/v4` fingerprint identity. `pnpm
-  typecheck` passes. They ran with the host's bundled Node 24.14, below the
+typecheck` passes. They ran with the host's bundled Node 24.14, below the
   declared 24.18 minimum, so the evidence is not a release-toolchain
   substitute.
 
@@ -126,14 +132,16 @@ rehydrate the six canonical values before the unchanged portable validation.
   returned only analysis fields; the old Engine required it to echo six local
   canonical values. The fake strict Codex verifier also rejected the unchanged
   temporary Schema because those six fields remained present.
-- Green: the Provider Schema omits only the deterministic root fields, and the
-  Production Engine rehydrates exact Source/run/structure values before the
-  original Schema validates. The resulting persisted analysis contains those
-  canonical values while the Agent never supplied them.
-- The strict fake-Codex verifier proves the five inferred root fields and their
-  required set remain intact. A structurally changed Schema with the same
-  Script Analysis ID retains all fields, so it cannot receive the special
-  projection accidentally.
+- Green: the Provider Schema first omitted deterministic root fields and the
+  Production Engine rehydrated exact Source/run/structure values before the
+  original Schema validated.
+- Follow-up: `v5` still reached the redacted local Schema-validation class, so
+  `v7` replaces the exact shipped contract's Provider shape with a compact
+  inference Schema. It derives narration units as one canonical unit per
+  section, constrains model references to current section IDs, and maps those
+  references back to portable IDs and spans. A structurally changed Schema
+  with the same ID retains all portable fields and cannot receive this special
+  contract.
 
 ## Local verification — 2026-07-31
 
