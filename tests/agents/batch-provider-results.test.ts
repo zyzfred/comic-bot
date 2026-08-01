@@ -315,6 +315,34 @@ test("Codex compiles the production Script Analysis contract into a strict Provi
   ).resolves.toBe(schemaContents);
 });
 
+test("Codex retains portable Schema identity needed by relative references", async () => {
+  const schemaContents = JSON.stringify({
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    $id: "https://staticcomic.local/schemas/relative-root.schema.json",
+    title: "Relative Reference Root",
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      span: { $ref: "definitions/source-span.schema.json" },
+    },
+    required: ["span"],
+  });
+  const context = await testContext(
+    "codex",
+    "strict-schema-identity",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  await expect(
+    readFile(context.runtime.outputSchemaPath, "utf8"),
+  ).resolves.toBe(schemaContents);
+});
+
 test.each([
   ["Script Analysis", productionScriptAnalysisSchemaPath],
   ["Character Designer", productionCharacterDesignerSchemaPath],

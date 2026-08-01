@@ -81,6 +81,19 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
+} else if (scenario === "strict-schema-identity") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  if (
+    !isStrictOutputSchema(schema) ||
+    schema.$schema !== "https://json-schema.org/draft/2020-12/schema" ||
+    schema.$id !== "https://staticcomic.local/schemas/relative-root.schema.json" ||
+    schema.title !== "Relative Reference Root" ||
+    schema.properties?.span?.$ref !== "definitions/source-span.schema.json"
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "strict-type-constrained-output-schema") {
   const schema = JSON.parse(readCodexOutputSchema());
   if (!isCodexCompatibleStrictOutputSchema(schema)) {
