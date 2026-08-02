@@ -798,7 +798,7 @@ test("the uncertain submission dialog defaults to keeping the previous task", ()
   expect(markup).not.toContain("narration_generation_uncertain_dialog");
 });
 
-test("stable credential and output problems use specific Chinese recovery copy", () => {
+test("remote credential, local settings, and output problems use distinct Chinese recovery copy", () => {
   const credentialMarkup = renderWorkspace({
     snapshot: snapshot({
       status: "failed",
@@ -806,9 +806,9 @@ test("stable credential and output problems use specific Chinese recovery copy",
     }),
     onOpenSettings: vi.fn(),
   });
-  expect(credentialMarkup).toContain("无法使用 MiniMax");
+  expect(credentialMarkup).toContain("无法使用语音服务");
   expect(credentialMarkup).toContain(
-    "MiniMax 未接受当前 API Key 或服务区域。请在设置中确认 API Key 来源与服务区域一致，然后再试一次。"
+    "语音服务未接受当前 API 密钥或服务区域。请在设置中确认 API 密钥来源与服务区域一致，然后再试一次。"
   );
   expect(credentialMarkup).toContain(">打开设置<");
   expect(credentialMarkup).not.toContain(">再试一次<");
@@ -824,13 +824,32 @@ test("stable credential and output problems use specific Chinese recovery copy",
     }),
     onOpenSettings: vi.fn(),
   });
-  expect(configurationMarkup).toContain("无法使用 MiniMax");
+  expect(configurationMarkup).toContain("无法读取旁白服务设置");
   expect(configurationMarkup).toContain(
-    "MiniMax 未接受当前 API Key 或服务区域。请在设置中确认 API Key 来源与服务区域一致，然后再试一次。",
+    "服务区域未加载。请重新载入设置后再试一次。",
   );
   expect(configurationMarkup).toContain(">打开设置<");
   expect(configurationMarkup).not.toContain(
     "narration.configuration_unavailable",
+  );
+
+  const unavailableCredentialMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: {
+        code: "narration.credentials_unavailable",
+        retryable: false,
+      },
+    }),
+    onOpenSettings: vi.fn(),
+  });
+  expect(unavailableCredentialMarkup).toContain("无法读取语音服务密钥");
+  expect(unavailableCredentialMarkup).toContain(
+    "本机无法读取已保存的 API 密钥。请打开设置并重新保存后再试一次。",
+  );
+  expect(unavailableCredentialMarkup).toContain(">打开设置<");
+  expect(unavailableCredentialMarkup).not.toContain(
+    "narration.credentials_unavailable",
   );
 
   const outputMarkup = renderWorkspace({

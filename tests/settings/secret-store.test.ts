@@ -57,7 +57,7 @@ test("a configured secret stays outside the portable Project and every public sn
   const status = await store.status();
   expect(status).toEqual({
     available: true,
-    minimaxApiRegion: "international",
+    narrationServiceRegion: "international",
     slots: [{ id: "secret_slot_minimax_api_key", configured: true }]
   });
   expect(JSON.stringify(status)).not.toContain(sentinel);
@@ -77,7 +77,7 @@ test("a configured secret stays outside the portable Project and every public sn
   });
 });
 
-test("MiniMax service region is a fixed local setting and legacy settings keep the international endpoint", async () => {
+test("narration service region is a fixed local setting and legacy settings keep the international endpoint", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-minimax-region-"));
   temporaryRoots.push(rootPath);
   const settingsPath = join(rootPath, "settings");
@@ -87,15 +87,46 @@ test("MiniMax service region is a fixed local setting and legacy settings keep t
   const protection = new ReversibleTestProtection();
   const store = new SecretStore({ filePath, protection });
 
-  await expect(store.getMiniMaxApiRegion()).resolves.toBe("international");
-  await store.setMiniMaxApiRegion("china");
+  await expect(store.getNarrationServiceRegion()).resolves.toBe("international");
+  await store.setNarrationServiceRegion("china");
 
   const reopenedStore = new SecretStore({ filePath, protection });
-  await expect(reopenedStore.getMiniMaxApiRegion()).resolves.toBe("china");
+  await expect(reopenedStore.getNarrationServiceRegion()).resolves.toBe("china");
   expect(await reopenedStore.status()).toEqual({
     available: true,
-    minimaxApiRegion: "china",
+    narrationServiceRegion: "china",
     slots: []
+  });
+});
+
+test("the prior provider-named local region remains readable and migrates on the next change", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-region-migration-"),
+  );
+  temporaryRoots.push(rootPath);
+  const settingsPath = join(rootPath, "settings");
+  const filePath = join(settingsPath, "secrets.v1.json");
+  await mkdir(settingsPath);
+  await writeFile(
+    filePath,
+    JSON.stringify({
+      schemaVersion: 1,
+      minimaxApiRegion: "china",
+      slots: {},
+    }),
+  );
+  const store = new SecretStore({
+    filePath,
+    protection: new ReversibleTestProtection(),
+  });
+
+  await expect(store.getNarrationServiceRegion()).resolves.toBe("china");
+  await store.setNarrationServiceRegion("international");
+
+  expect(JSON.parse(await readFile(filePath, "utf8"))).toEqual({
+    schemaVersion: 1,
+    narrationServiceRegion: "international",
+    slots: {},
   });
 });
 
@@ -122,7 +153,7 @@ test("replace and remove preserve the last durable secret when encryption fails"
   await reopenedStore.delete("secret_slot_codex_api_key");
   expect(await reopenedStore.status()).toEqual({
     available: true,
-    minimaxApiRegion: "international",
+    narrationServiceRegion: "international",
     slots: []
   });
 });
@@ -218,7 +249,7 @@ test("temporary protection unavailability preserves status and recovers in place
   protection.available = false;
   expect(await store.status()).toEqual({
     available: false,
-    minimaxApiRegion: "international",
+    narrationServiceRegion: "international",
     slots: []
   });
   await expect(
@@ -230,7 +261,7 @@ test("temporary protection unavailability preserves status and recovers in place
   protection.available = false;
   expect(await store.status()).toEqual({
     available: false,
-    minimaxApiRegion: "international",
+    narrationServiceRegion: "international",
     slots: [{ id: "secret_slot_minimax_api_key", configured: true }]
   });
   await expect(

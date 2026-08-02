@@ -1248,14 +1248,24 @@ function narrationProblemPresentation(
       action: retryable ? "reload" : null,
     };
   }
-  if (
-    code === "narration.credentials_unavailable" ||
-    code === "narration.credentials_rejected" ||
-    code === "narration.configuration_unavailable"
-  ) {
+  if (code === "narration.credentials_rejected") {
     return {
       title: "voice.problem.credentials.title",
       body: "voice.problem.credentials.body",
+      action: "open_settings",
+    };
+  }
+  if (code === "narration.credentials_unavailable") {
+    return {
+      title: "voice.problem.credentialsUnavailable.title",
+      body: "voice.problem.credentialsUnavailable.body",
+      action: "open_settings",
+    };
+  }
+  if (code === "narration.configuration_unavailable") {
+    return {
+      title: "voice.problem.serviceConfiguration.title",
+      body: "voice.problem.serviceConfiguration.body",
       action: "open_settings",
     };
   }

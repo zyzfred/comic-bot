@@ -115,7 +115,7 @@ Configuration:
 
 Shipped global-region defaults use `speech-2.8-hd`, male `Chinese (Mandarin)_Gentleman`, female `Chinese (Mandarin)_Mature_Woman`, MP3/32 kHz/mono, and the encrypted `secret_slot_minimax_api_key`. Voice IDs are provider configuration, while UI and domain contracts retain only opaque IDs plus male/female presentation metadata.
 
-The settings screen accepts exactly two MiniMax service regions, never an arbitrary base URL:
+The narration-service setting accepts exactly two fixed regions, never an arbitrary base URL. The MiniMax Adapter maps the selected region internally:
 
 - 中国大陆 uses `https://api.minimaxi.com` and a key created through the China MiniMax Developer Platform.
 - 国际 uses `https://api.minimax.io` and a key created through the international MiniMax Platform.

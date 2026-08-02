@@ -14,6 +14,10 @@ import {
   type NarrationTaskStatus,
   type NarrationTaskSubmission
 } from "./narration-adapter";
+import {
+  isNarrationServiceRegion,
+  type NarrationServiceRegion,
+} from "../shared/settings-contract";
 
 const defaultBaseUrl = "https://api.minimax.io";
 const maximumJsonResponseBytes = 1024 * 1024;
@@ -21,6 +25,12 @@ const maximumPreviewResponseBytes = 16 * 1024 * 1024;
 const maximumApiKeyLength = 32_768;
 export const maximumMiniMaxNarrationDownloadBytes = 64 * 1024 * 1024;
 const defaultMaximumDownloadBytes = maximumMiniMaxNarrationDownloadBytes;
+
+function miniMaxBaseUrlForRegion(region: NarrationServiceRegion): string {
+  return region === "china"
+    ? "https://api.minimaxi.com"
+    : "https://api.minimax.io";
+}
 
 export interface MiniMaxSpeedCalibrationRequest {
   model: string;
@@ -53,7 +63,7 @@ export interface MiniMaxAsyncNarrationAdapterOptions {
   releaseStagedOutput?(token: string): void | Promise<void>;
   fetch?: typeof globalThis.fetch;
   baseUrl?: string;
-  resolveBaseUrl?(): Promise<string>;
+  resolveRegion?(): Promise<NarrationServiceRegion>;
   maximumDownloadBytes?: number;
 }
 
@@ -65,7 +75,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
   constructor(
     private readonly options: MiniMaxAsyncNarrationAdapterOptions
   ) {
-    if (options.baseUrl !== undefined && options.resolveBaseUrl !== undefined) {
+    if (options.baseUrl !== undefined && options.resolveRegion !== undefined) {
       throw new NarrationAdapterProblem(
         "narration.request_invalid",
         false
@@ -73,7 +83,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     }
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.baseUrl =
-      options.resolveBaseUrl === undefined
+      options.resolveRegion === undefined
         ? normalizeBaseUrl(options.baseUrl ?? defaultBaseUrl)
         : null;
     this.maximumDownloadBytes =
@@ -536,16 +546,16 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     if (this.baseUrl !== null) {
       return this.baseUrl;
     }
-    const resolver = this.options.resolveBaseUrl;
+    const resolver = this.options.resolveRegion;
     if (resolver === undefined) {
       throw new NarrationAdapterProblem(
         "narration.configuration_unavailable",
         false
       );
     }
-    let baseUrl: string;
+    let region: NarrationServiceRegion;
     try {
-      baseUrl = await resolver();
+      region = await resolver();
     } catch {
       throw new NarrationAdapterProblem(
         "narration.configuration_unavailable",
@@ -553,14 +563,13 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
       );
     }
     throwIfNarrationCancelled(signal);
-    try {
-      return normalizeBaseUrl(baseUrl);
-    } catch {
+    if (!isNarrationServiceRegion(region)) {
       throw new NarrationAdapterProblem(
         "narration.configuration_unavailable",
         false
       );
     }
+    return miniMaxBaseUrlForRegion(region);
   }
 
   private async requestJson(

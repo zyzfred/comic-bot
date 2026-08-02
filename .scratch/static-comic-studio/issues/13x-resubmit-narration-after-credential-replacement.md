@@ -34,11 +34,11 @@ while the product copy misleadingly attributes the failure only to the Key.
       explains the prerequisite, disables preview and formal submission, and
       offers a user-initiated route back to Script. A failed desktop command
       retains its safe problem classification after its snapshot refresh.
-- [x] The local Settings surface accepts only the fixed 中国大陆 / 国际 MiniMax
+- [x] The local Settings surface accepts only the fixed 中国大陆 / 国际 narration-service
       regions, preserves the historic international route for an older local
       settings document, and never accepts an arbitrary credential destination.
-- [x] Main resolves the selected fixed regional endpoint immediately before a
-      MiniMax request; product copy describes a safe Key-or-region mismatch
+- [x] The MiniMax Adapter resolves the selected fixed regional endpoint immediately
+      before a provider request; product copy describes a safe Key-or-region mismatch
       without retaining provider text, source content, or credential bytes.
 - [ ] The current real Source Script completes one user-authorized MiniMax
       Narration Master generation without starting Codex, JiMeng, or browser
@@ -83,6 +83,11 @@ while the product copy misleadingly attributes the failure only to the Key.
   international route. IPC and Preload expose one exact region request; the
   renderer keeps the user-confirmed resubmission boundary and no raw failure
   text reaches product copy.
+- Correction: the renderer now separates a remote credential-or-region
+  rejection from a locally unreadable credential and a locally unreadable
+  service setting. The shared/renderer contract is provider-neutral; only the
+  MiniMax Adapter owns endpoint mapping. The interim provider-named local
+  region field remains readable and migrates when the setting next changes.
 
 ## Verification
 
@@ -90,7 +95,8 @@ while the product copy misleadingly attributes the failure only to the Key.
   tests/settings/secret-store.test.ts tests/main/settings-ipc.test.ts
   tests/main/preload-settings.test.ts src/renderer/secret-settings.test.ts
   src/renderer/narration-workspace.test.ts --maxWorkers=1` passed 6 files and
-  70 tests without an Electron launch or provider request.
-- `pnpm typecheck`, `pnpm copy:check`, and `git diff --check` passed. The full
+  71 tests without an Electron launch or provider request.
+- `pnpm typecheck`, `pnpm copy:check`, `pnpm secret:scan`, and `git diff --check`
+  passed. The full
   desktop-safe suite and a separately authorized real MiniMax Narration Master
   acceptance remain open.

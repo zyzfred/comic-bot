@@ -21,17 +21,17 @@ vi.mock("electron", () => ({
 
 await import("../../src/preload");
 
-test("the preload exposes MiniMax region updates through one narrow IPC channel", async () => {
+test("the preload exposes narration-service region updates through one narrow IPC channel", async () => {
   const api = electronBoundary.exposeInMainWorld.mock.calls[0]?.[1] as
     | StaticComicDesktopApi
     | undefined;
   expect(api).toBeDefined();
   const request = { region: "china" as const };
 
-  await api!.updateMiniMaxApiRegion(request);
+  await api!.updateNarrationServiceRegion(request);
 
   expect(electronBoundary.invoke).toHaveBeenCalledWith(
-    desktopChannels.updateMiniMaxApiRegion,
+    desktopChannels.updateNarrationServiceRegion,
     request,
   );
 });

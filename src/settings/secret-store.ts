@@ -10,11 +10,11 @@ import type { FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
-  defaultMiniMaxApiRegion,
+  defaultNarrationServiceRegion,
   isBuiltInSecretSlotId,
-  isMiniMaxApiRegion,
+  isNarrationServiceRegion,
   type BuiltInSecretSlotId,
-  type MiniMaxApiRegion,
+  type NarrationServiceRegion,
   type SecretStoreStatus
 } from "../shared/settings-contract";
 import {
@@ -43,7 +43,7 @@ export interface SecretStoreOptions {
 
 interface EncryptedSecretDocument {
   schemaVersion: 1;
-  minimaxApiRegion: MiniMaxApiRegion;
+  narrationServiceRegion: NarrationServiceRegion;
   slots: Record<string, { ciphertextBase64: string }>;
 }
 
@@ -51,7 +51,8 @@ export class SecretStore {
   // Only ciphertext is retained between calls. Plaintext exists solely while a
   // caller submits or resolves a point-in-time snapshot for an invocation.
   private readonly slots = new Map<BuiltInSecretSlotId, string>();
-  private minimaxApiRegion: MiniMaxApiRegion = defaultMiniMaxApiRegion;
+  private narrationServiceRegion: NarrationServiceRegion =
+    defaultNarrationServiceRegion;
   private loaded = false;
   private operationQueue: Promise<void> = Promise.resolve();
 
@@ -69,7 +70,7 @@ export class SecretStore {
       }
       return {
         available,
-        minimaxApiRegion: this.minimaxApiRegion,
+        narrationServiceRegion: this.narrationServiceRegion,
         slots: [...this.slots.keys()]
           .sort()
           .map((id) => ({ id, configured: true as const }))
@@ -144,31 +145,31 @@ export class SecretStore {
     });
   }
 
-  getMiniMaxApiRegion(): Promise<MiniMaxApiRegion> {
+  getNarrationServiceRegion(): Promise<NarrationServiceRegion> {
     return this.exclusive(async () => {
       await this.load();
-      return this.minimaxApiRegion;
+      return this.narrationServiceRegion;
     });
   }
 
-  setMiniMaxApiRegion(region: MiniMaxApiRegion): Promise<void> {
-    if (!isMiniMaxApiRegion(region)) {
+  setNarrationServiceRegion(region: NarrationServiceRegion): Promise<void> {
+    if (!isNarrationServiceRegion(region)) {
       throw new SecretProblem(
-        "secret.minimax_region_invalid",
-        "The MiniMax API region is invalid."
+        "secret.narration_service_region_invalid",
+        "The narration service region is invalid."
       );
     }
     return this.exclusive(async () => {
       await this.load();
-      if (this.minimaxApiRegion === region) {
+      if (this.narrationServiceRegion === region) {
         return;
       }
-      const previousRegion = this.minimaxApiRegion;
-      this.minimaxApiRegion = region;
+      const previousRegion = this.narrationServiceRegion;
+      this.narrationServiceRegion = region;
       try {
         await this.persist();
       } catch (error) {
-        this.minimaxApiRegion = previousRegion;
+        this.narrationServiceRegion = previousRegion;
         throw error;
       }
     });
@@ -272,7 +273,7 @@ export class SecretStore {
     try {
       const document = parseEncryptedDocument(serialized);
       this.slots.clear();
-      this.minimaxApiRegion = document.minimaxApiRegion;
+      this.narrationServiceRegion = document.narrationServiceRegion;
       for (const [slotId, value] of Object.entries(document.slots)) {
         assertSecretSlotId(slotId);
         this.slots.set(slotId, value.ciphertextBase64);
@@ -286,7 +287,7 @@ export class SecretStore {
   private async persist(): Promise<void> {
     const document: EncryptedSecretDocument = {
       schemaVersion: 1,
-      minimaxApiRegion: this.minimaxApiRegion,
+      narrationServiceRegion: this.narrationServiceRegion,
       slots: Object.fromEntries(
         [...this.slots.entries()]
           .sort(([left], [right]) => left.localeCompare(right))
@@ -383,14 +384,16 @@ function parseEncryptedDocument(serialized: string): EncryptedSecretDocument {
       "The encrypted secret document is invalid."
     );
   }
-  const minimaxApiRegion =
-    "minimaxApiRegion" in value
-      ? value.minimaxApiRegion
-      : defaultMiniMaxApiRegion;
-  if (!isMiniMaxApiRegion(minimaxApiRegion)) {
+  const narrationServiceRegion =
+    "narrationServiceRegion" in value
+      ? value.narrationServiceRegion
+      : "minimaxApiRegion" in value
+        ? value.minimaxApiRegion
+        : defaultNarrationServiceRegion;
+  if (!isNarrationServiceRegion(narrationServiceRegion)) {
     throw new SecretProblem(
       "secret.store_invalid",
-      "The encrypted secret document contains an invalid MiniMax region."
+      "The encrypted secret document contains an invalid narration service region."
     );
   }
   for (const [slotId, slot] of Object.entries(value.slots)) {
@@ -412,7 +415,7 @@ function parseEncryptedDocument(serialized: string): EncryptedSecretDocument {
   }
   return {
     schemaVersion: 1,
-    minimaxApiRegion,
+    narrationServiceRegion,
     slots: value.slots as Record<string, { ciphertextBase64: string }>
   };
 }
@@ -421,7 +424,8 @@ function hasSupportedDocumentKeys(value: object): boolean {
   const keys = Object.keys(value).sort().join(",");
   return (
     keys === "schemaVersion,slots" ||
-    keys === "minimaxApiRegion,schemaVersion,slots"
+    keys === "minimaxApiRegion,schemaVersion,slots" ||
+    keys === "narrationServiceRegion,schemaVersion,slots"
   );
 }
 

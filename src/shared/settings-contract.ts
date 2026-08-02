@@ -7,23 +7,20 @@ export const builtInSecretSlots = [
 
 export type BuiltInSecretSlotId = (typeof builtInSecretSlots)[number];
 
-export const minimaxApiRegions = ["china", "international"] as const;
+export const narrationServiceRegions = ["china", "international"] as const;
 
-export type MiniMaxApiRegion = (typeof minimaxApiRegions)[number];
+export type NarrationServiceRegion = (typeof narrationServiceRegions)[number];
 
-export const defaultMiniMaxApiRegion: MiniMaxApiRegion = "international";
+export const defaultNarrationServiceRegion: NarrationServiceRegion =
+  "international";
 
-export function isMiniMaxApiRegion(value: unknown): value is MiniMaxApiRegion {
+export function isNarrationServiceRegion(
+  value: unknown
+): value is NarrationServiceRegion {
   return (
     typeof value === "string" &&
-    minimaxApiRegions.includes(value as MiniMaxApiRegion)
+    narrationServiceRegions.includes(value as NarrationServiceRegion)
   );
-}
-
-export function minimaxBaseUrlForRegion(region: MiniMaxApiRegion): string {
-  return region === "china"
-    ? "https://api.minimaxi.com"
-    : "https://api.minimax.io";
 }
 
 export function isBuiltInSecretSlotId(
@@ -37,7 +34,7 @@ export function isBuiltInSecretSlotId(
 
 export interface SecretStoreStatus {
   available: boolean;
-  minimaxApiRegion: MiniMaxApiRegion;
+  narrationServiceRegion: NarrationServiceRegion;
   slots: Array<{
     id: BuiltInSecretSlotId;
     configured: true;
@@ -53,8 +50,8 @@ export interface RemoveSecretRequest {
   slotId: BuiltInSecretSlotId;
 }
 
-export interface UpdateMiniMaxApiRegionRequest {
-  region: MiniMaxApiRegion;
+export interface UpdateNarrationServiceRegionRequest {
+  region: NarrationServiceRegion;
 }
 
 export type CliKind = "codex" | "kimi";

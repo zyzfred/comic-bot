@@ -1143,32 +1143,32 @@ button.stage[aria-current="step"] .stage-node {
   font-size: 12px;
 }
 
-.minimax-region-settings {
+.narration-service-region-settings {
   max-width: 720px;
   margin-top: 34px;
   border-top: 1px solid var(--line);
   padding-top: 28px;
 }
 
-.minimax-region-heading h3 {
+.narration-service-region-heading h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
 }
 
-.minimax-region-heading p {
+.narration-service-region-heading p {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.55;
 }
 
-.minimax-region-settings > .operation-status,
-.minimax-region-settings > .problem-alert {
+.narration-service-region-settings > .operation-status,
+.narration-service-region-settings > .problem-alert {
   margin-top: 16px;
 }
 
-.minimax-region-options {
+.narration-service-region-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -1177,7 +1177,7 @@ button.stage[aria-current="step"] .stage-node {
   border: 0;
 }
 
-.minimax-region-options label {
+.narration-service-region-options label {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -1189,34 +1189,34 @@ button.stage[aria-current="step"] .stage-node {
   cursor: pointer;
 }
 
-.minimax-region-options label[data-selected="true"] {
+.narration-service-region-options label[data-selected="true"] {
   border-color: color-mix(in srgb, var(--active) 60%, var(--line));
   background: color-mix(in srgb, var(--active) 8%, var(--surface));
 }
 
-.minimax-region-options input {
+.narration-service-region-options input {
   flex: 0 0 auto;
   margin: 3px 0 0;
 }
 
-.minimax-region-options span {
+.narration-service-region-options span {
   display: grid;
   gap: 3px;
   min-width: 0;
 }
 
-.minimax-region-options strong {
+.narration-service-region-options strong {
   font-size: 13px;
   font-weight: 570;
 }
 
-.minimax-region-options small {
+.narration-service-region-options small {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.45;
 }
 
-.minimax-region-options:disabled label {
+.narration-service-region-options:disabled label {
   cursor: default;
   opacity: 0.62;
 }

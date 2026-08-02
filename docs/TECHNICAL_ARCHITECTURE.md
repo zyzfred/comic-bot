@@ -324,7 +324,7 @@ After lock, a confirmed voice, rate, pause, or pronunciation change first execut
 
 Configuration fields:
 
-- fixed MiniMax API region (中国大陆 or 国际), never an arbitrary base URL;
+- fixed narration-service region (中国大陆 or 国际), never an arbitrary base URL;
 - encrypted API key slot;
 - model;
 - male and female voice IDs;

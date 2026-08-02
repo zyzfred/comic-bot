@@ -12,11 +12,11 @@ import type {
   PutSecretRequest,
   RemoveSecretRequest,
   SecretStoreStatus,
-  UpdateMiniMaxApiRegionRequest
+  UpdateNarrationServiceRegionRequest
 } from "../shared/settings-contract";
 import {
   isBuiltInSecretSlotId,
-  isMiniMaxApiRegion
+  isNarrationServiceRegion
 } from "../shared/settings-contract";
 import { isTrustedMainFrame } from "./trusted-ipc";
 
@@ -80,16 +80,19 @@ export function registerSettingsIpc({
   );
 
   ipcMain.handle(
-    desktopChannels.updateMiniMaxApiRegion,
+    desktopChannels.updateNarrationServiceRegion,
     async (
       event,
-      request: UpdateMiniMaxApiRegionRequest
+      request: UpdateNarrationServiceRegionRequest
     ): Promise<DesktopResult<SecretStoreStatus>> => {
-      if (!isTrustedMainFrame(event) || !isUpdateMiniMaxApiRegionRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isUpdateNarrationServiceRegionRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
-        await secretStore.setMiniMaxApiRegion(request.region);
+        await secretStore.setNarrationServiceRegion(request.region);
         return { ok: true, value: await secretStore.status() };
       } catch (error) {
         return problemResult(error);
@@ -162,15 +165,15 @@ function isRemoveSecretRequest(value: unknown): value is RemoveSecretRequest {
   );
 }
 
-function isUpdateMiniMaxApiRegionRequest(
+function isUpdateNarrationServiceRegionRequest(
   value: unknown
-): value is UpdateMiniMaxApiRegionRequest {
+): value is UpdateNarrationServiceRegionRequest {
   return (
     typeof value === "object" &&
     value !== null &&
     Object.keys(value).join(",") === "region" &&
     "region" in value &&
-    isMiniMaxApiRegion(value.region)
+    isNarrationServiceRegion(value.region)
   );
 }
 

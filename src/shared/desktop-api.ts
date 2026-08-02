@@ -35,7 +35,7 @@ import type {
   PutSecretRequest,
   RemoveSecretRequest,
   SecretStoreStatus,
-  UpdateMiniMaxApiRegionRequest
+  UpdateNarrationServiceRegionRequest
 } from "./settings-contract";
 import type {
   EpisodeTimelineReviewSnapshot,
@@ -140,7 +140,7 @@ export const desktopChannels = {
   secretStatus: "settings.secret-status",
   putSecret: "settings.secret-put",
   removeSecret: "settings.secret-remove",
-  updateMiniMaxApiRegion: "settings.minimax-region-update",
+  updateNarrationServiceRegion: "settings.narration-service-region-update",
   discoverCliCapabilities: "settings.cli-discover",
   agentTerminalStart: "agent.terminal-start",
   agentTerminalInput: "agent.terminal-input",
@@ -704,8 +704,8 @@ export interface StaticComicDesktopApi {
   removeSecret(
     request: RemoveSecretRequest
   ): Promise<DesktopResult<SecretStoreStatus>>;
-  updateMiniMaxApiRegion(
-    request: UpdateMiniMaxApiRegionRequest
+  updateNarrationServiceRegion(
+    request: UpdateNarrationServiceRegionRequest
   ): Promise<DesktopResult<SecretStoreStatus>>;
   discoverCliCapabilities(): Promise<DesktopResult<CliCapability[]>>;
   startAgentTerminal(

@@ -1,11 +1,21 @@
-import { expect, test, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, test, vi } from "vitest";
 
 import { registerSettingsIpc } from "../../src/main/settings-ipc";
+import {
+  SecretStore,
+  type SecretProtection,
+} from "../../src/settings/secret-store";
 import { desktopChannels } from "../../src/shared/desktop-api";
 
 const electronBoundary = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => unknown>(),
 }));
+
+const temporaryRoots: string[] = [];
 
 vi.mock("electron", () => ({
   ipcMain: {
@@ -19,32 +29,43 @@ vi.mock("../../src/main/trusted-ipc", () => ({
   isTrustedMainFrame: () => true,
 }));
 
-test("the MiniMax region IPC accepts only a fixed region and returns no secret value", async () => {
-  const status = {
-    available: true,
-    minimaxApiRegion: "china" as const,
-    slots: [{ id: "secret_slot_minimax_api_key" as const, configured: true as const }],
-  };
-  const setMiniMaxApiRegion = vi.fn().mockResolvedValue(undefined);
+afterEach(async () => {
+  electronBoundary.handlers.clear();
+  await Promise.all(
+    temporaryRoots.splice(0).map((path) =>
+      rm(path, { recursive: true, force: true }),
+    ),
+  );
+});
+
+test("the narration-service region IPC accepts only a fixed region and returns no secret value", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-settings-ipc-"));
+  temporaryRoots.push(rootPath);
+  const store = new SecretStore({
+    filePath: join(rootPath, "settings", "secrets.v1.json"),
+    protection: new ReversibleTestProtection(),
+  });
+  const sentinel = "api-key-secret";
+  await store.put("secret_slot_minimax_api_key", sentinel);
   registerSettingsIpc({
-    secretStore: {
-      status: vi.fn().mockResolvedValue(status),
-      setMiniMaxApiRegion,
-    } as never,
+    secretStore: store,
     discoverCliCapabilities: vi.fn().mockResolvedValue([]),
   });
   const handler = electronBoundary.handlers.get(
-    desktopChannels.updateMiniMaxApiRegion,
+    desktopChannels.updateNarrationServiceRegion,
   );
 
   await expect(handler!({ sender: {} }, { region: "china" })).resolves.toEqual({
     ok: true,
-    value: status,
+    value: {
+      available: true,
+      narrationServiceRegion: "china",
+      slots: [{ id: "secret_slot_minimax_api_key", configured: true }],
+    },
   });
-  expect(setMiniMaxApiRegion).toHaveBeenCalledWith("china");
   expect(
     JSON.stringify(await handler!({ sender: {} }, { region: "china" })),
-  ).not.toContain("api-key-secret");
+  ).not.toContain(sentinel);
 
   await expect(
     handler!({ sender: {} }, { region: "https://example.invalid" }),
@@ -52,5 +73,21 @@ test("the MiniMax region IPC accepts only a fixed region and returns no secret v
     ok: false,
     problem: { code: "secret.request_rejected" },
   });
-  expect(setMiniMaxApiRegion).toHaveBeenCalledTimes(2);
+  await expect(store.getNarrationServiceRegion()).resolves.toBe("china");
 });
+
+class ReversibleTestProtection implements SecretProtection {
+  async isAvailable(): Promise<boolean> {
+    return true;
+  }
+
+  async encryptString(value: string): Promise<Buffer> {
+    return Buffer.from(value, "utf8");
+  }
+
+  async decryptString(
+    value: Buffer,
+  ): Promise<{ value: string; shouldReEncrypt: boolean }> {
+    return { value: value.toString("utf8"), shouldReEncrypt: false };
+  }
+}

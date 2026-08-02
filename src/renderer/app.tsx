@@ -44,7 +44,7 @@ import type {
 } from "../shared/desktop-api";
 import type {
   CliCapability,
-  MiniMaxApiRegion,
+  NarrationServiceRegion,
   SecretStoreStatus,
 } from "../shared/settings-contract";
 import { evaluateProductionAgentAdmission } from "../shared/production-agent-admission";
@@ -133,20 +133,20 @@ const secretSlots = [
   },
 ] as const;
 
-const minimaxRegionOptions: ReadonlyArray<{
-  region: MiniMaxApiRegion;
+const narrationServiceRegionOptions: ReadonlyArray<{
+  region: NarrationServiceRegion;
   label: CopyKey;
   hint: CopyKey;
 }> = [
   {
     region: "china",
-    label: "settings.minimax.region.china",
-    hint: "settings.minimax.region.china.hint",
+    label: "settings.narrationService.region.china",
+    hint: "settings.narrationService.region.china.hint",
   },
   {
     region: "international",
-    label: "settings.minimax.region.international",
-    hint: "settings.minimax.region.international.hint",
+    label: "settings.narrationService.region.international",
+    hint: "settings.narrationService.region.international.hint",
   },
 ];
 
@@ -5166,8 +5166,10 @@ function SecretSettings({
   const [removingSlotId, setRemovingSlotId] = useState<string | null>(null);
   const [editor, setEditor] = useState<SecretEditorState | null>(null);
   const [problem, setProblem] = useState<SecretProblemState | null>(null);
-  const [minimaxRegionSaving, setMinimaxRegionSaving] = useState(false);
-  const [minimaxRegionProblem, setMinimaxRegionProblem] = useState(false);
+  const [narrationServiceRegionSaving, setNarrationServiceRegionSaving] =
+    useState(false);
+  const [narrationServiceRegionProblem, setNarrationServiceRegionProblem] =
+    useState(false);
   const [cliCapabilities, setCliCapabilities] = useState<
     CliCapability[] | null
   >(null);
@@ -5179,7 +5181,7 @@ function SecretSettings({
   const loadSecretStatus = async () => {
     setLoading(true);
     setProblem(null);
-    setMinimaxRegionProblem(false);
+    setNarrationServiceRegionProblem(false);
     try {
       const result = await window.staticComic.getSecretStatus();
       if (!result.ok) {
@@ -5284,27 +5286,31 @@ function SecretSettings({
     }
   };
 
-  const saveMiniMaxApiRegion = async (region: MiniMaxApiRegion) => {
+  const saveNarrationServiceRegion = async (
+    region: NarrationServiceRegion,
+  ) => {
     if (
       status === null ||
-      minimaxRegionSaving ||
-      status.minimaxApiRegion === region
+      narrationServiceRegionSaving ||
+      status.narrationServiceRegion === region
     ) {
       return;
     }
-    setMinimaxRegionSaving(true);
-    setMinimaxRegionProblem(false);
+    setNarrationServiceRegionSaving(true);
+    setNarrationServiceRegionProblem(false);
     try {
-      const result = await window.staticComic.updateMiniMaxApiRegion({ region });
+      const result = await window.staticComic.updateNarrationServiceRegion({
+        region,
+      });
       if (!result.ok) {
-        setMinimaxRegionProblem(true);
+        setNarrationServiceRegionProblem(true);
         return;
       }
       setStatus(result.value);
     } catch {
-      setMinimaxRegionProblem(true);
+      setNarrationServiceRegionProblem(true);
     } finally {
-      setMinimaxRegionSaving(false);
+      setNarrationServiceRegionSaving(false);
     }
   };
 
@@ -5432,28 +5438,30 @@ function SecretSettings({
       </div>
 
       <section
-        className="minimax-region-settings"
-        aria-labelledby="minimax-region-title"
-        aria-busy={minimaxRegionSaving}
+        className="narration-service-region-settings"
+        aria-labelledby="narration-service-region-title"
+        aria-busy={narrationServiceRegionSaving}
       >
-        <header className="minimax-region-heading">
-          <h3 id="minimax-region-title">{text("settings.minimax.region")}</h3>
-          <p>{text("settings.minimax.region.hint")}</p>
+        <header className="narration-service-region-heading">
+          <h3 id="narration-service-region-title">
+            {text("settings.narrationService.region")}
+          </h3>
+          <p>{text("settings.narrationService.region.hint")}</p>
         </header>
 
-        {minimaxRegionSaving ? (
+        {narrationServiceRegionSaving ? (
           <p className="operation-status" role="status">
-            {text("settings.minimax.region.saving")}
+            {text("settings.narrationService.region.saving")}
           </p>
         ) : null}
-        {minimaxRegionProblem ? (
+        {narrationServiceRegionProblem ? (
           <div className="problem-alert" role="alert">
-            <h2>{text("settings.minimax.region.error.title")}</h2>
-            <span>{text("settings.minimax.region.error.body")}</span>
+            <h2>{text("settings.narrationService.region.error.title")}</h2>
+            <span>{text("settings.narrationService.region.error.body")}</span>
             <button
               className="button button-secondary problem-action"
               type="button"
-              disabled={loading || minimaxRegionSaving}
+              disabled={loading || narrationServiceRegionSaving}
               onClick={() => void loadSecretStatus()}
             >
               {text("action.tryAgain")}
@@ -5462,20 +5470,24 @@ function SecretSettings({
         ) : null}
 
         <fieldset
-          className="minimax-region-options"
-          aria-label={text("settings.minimax.region")}
-          disabled={loading || status === null || minimaxRegionSaving}
+          className="narration-service-region-options"
+          aria-label={text("settings.narrationService.region")}
+          disabled={
+            loading || status === null || narrationServiceRegionSaving
+          }
         >
-          {minimaxRegionOptions.map((option) => {
-            const selected = status?.minimaxApiRegion === option.region;
+          {narrationServiceRegionOptions.map((option) => {
+            const selected = status?.narrationServiceRegion === option.region;
             return (
               <label key={option.region} data-selected={selected}>
                 <input
-                  name="minimax-api-region"
+                  name="narration-service-region"
                   type="radio"
                   value={option.region}
                   checked={selected}
-                  onChange={() => void saveMiniMaxApiRegion(option.region)}
+                  onChange={() =>
+                    void saveNarrationServiceRegion(option.region)
+                  }
                 />
                 <span>
                   <strong>{text(option.label)}</strong>

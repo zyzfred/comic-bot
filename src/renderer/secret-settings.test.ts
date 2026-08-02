@@ -30,7 +30,7 @@ describe("Secret settings presentation", () => {
   test("configured status is projected by slot without exposing a value", () => {
     const status: SecretStoreStatus = {
       available: true,
-      minimaxApiRegion: "international",
+      narrationServiceRegion: "international",
       slots: [{ id: "secret_slot_minimax_api_key", configured: true }]
     };
 
@@ -46,7 +46,7 @@ describe("Secret settings presentation", () => {
   test("unavailable protection overrides stale configured status", () => {
     const status: SecretStoreStatus = {
       available: false,
-      minimaxApiRegion: "international",
+      narrationServiceRegion: "international",
       slots: [{ id: "secret_slot_minimax_api_key", configured: true }]
     };
 
