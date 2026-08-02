@@ -882,7 +882,16 @@ export function NarrationWorkspace({
                 </button>
               )
             ) : status === "failed" || status === "cancelled" ? (
-              activeProblem?.retryable === false ? null : (
+              activeProblem?.code === "narration.credentials_rejected" ? (
+                <button
+                  className="button button-primary"
+                  type="button"
+                  disabled={interactionDisabled}
+                  onClick={requestRetry}
+                >
+                  {text("voice.credentials.confirmRetry")}
+                </button>
+              ) : activeProblem?.retryable === false ? null : (
                 <button
                   className="button button-primary"
                   type="button"

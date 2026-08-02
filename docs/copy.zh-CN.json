@@ -680,6 +680,7 @@
   "voice.problem.state.body": "已有内容不会更改。请重新载入。",
   "voice.problem.credentials.title": "无法使用 MiniMax",
   "voice.problem.credentials.body": "请检查 MiniMax API 密钥，然后再试一次。",
+  "voice.credentials.confirmRetry": "我已更新密钥，重新生成",
   "voice.problem.settings.title": "旁白设置需要检查",
   "voice.problem.settings.body": "请检查声音、语速和停顿设置后重新生成。",
   "voice.problem.service.title": "MiniMax 暂时不可用",

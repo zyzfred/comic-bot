@@ -506,6 +506,20 @@ test.each([
   expect(markup).not.toContain(">我已确认，重新生成<");
 });
 
+test("a credential rejection requires an explicit confirmation before formal narration can be resubmitted", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code: "narration.credentials_rejected", retryable: false },
+    }),
+  });
+
+  expect(markup).toContain(">我已更新密钥，重新生成<");
+  expect(markup).not.toContain(">再试一次<");
+  expect(markup).not.toContain(">生成旁白<");
+  expect(markup).not.toContain(">我已确认，重新生成<");
+});
+
 test("an uncertain paid submission hides blind retry and requires a dedicated confirmation", () => {
   const markup = renderWorkspace({
     snapshot: snapshot({
