@@ -2,6 +2,10 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 import characterDesignCatalogSchema from "../../docs/schemas/character-designs.schema.json";
 import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
+export {
+  characterReferenceGenerationNegativePrompt,
+  characterReferenceGenerationPrompt,
+} from "./character-reference-prompt";
 import type { SourceSpan } from "./script-analysis-contract";
 
 export type CharacterDesignApprovalStatus = "unapproved" | "approved";
@@ -341,43 +345,6 @@ export function createCharacterReferencePrompt(
   const maximumDetailLength = Math.max(0, 4_096 - prefix.length - suffix.length - 1);
   const detail = identityPrompt.slice(0, maximumDetailLength).trim();
   return detail.length === 0 ? `${prefix}${suffix}` : `${prefix}；${detail}${suffix}`;
-}
-
-/**
- * The editable Character Reference prompt stays distinct from Storyboard
- * prompts. These fixed visual constraints are enforced at submission time so
- * a saved role always produces a reusable, neutral reference asset.
- */
-export function characterReferenceGenerationPrompt(
-  design: Pick<CharacterDesign, "identityPrompt" | "referencePrompt">,
-): string {
-  const visualDescription =
-    design.referencePrompt?.trim() || design.identityPrompt.trim();
-  const fixedConstraints = [
-    "2D 中国仙侠风",
-    "白色背景",
-    "正面",
-    "全身站姿",
-    "完整脚部",
-    "人物居中",
-    "无文字",
-    "无水印",
-  ];
-  return [
-    visualDescription,
-    ...fixedConstraints.filter(
-      (constraint) => !visualDescription.includes(constraint),
-    ),
-  ].join("；");
-}
-
-export function characterReferenceGenerationNegativePrompt(
-  design: Pick<CharacterDesign, "negativePrompt">,
-): string {
-  return (
-    design.negativePrompt?.trim() ||
-    "侧身，半身，裁切脚部，复杂背景，文字，水印，多角色"
-  );
 }
 
 export function characterDesignCatalogStatus(

@@ -1,6 +1,7 @@
 import Ajv2020 from "ajv/dist/2020.js";
 
 import characterLibraryEntrySchema from "../../docs/schemas/character-library-entry.schema.json";
+export { defaultCharacterLibraryEntryName } from "./character-library-naming";
 import type {
   CharacterDesign,
   ManualCharacterDesignDraft,
@@ -40,13 +41,6 @@ export interface CharacterLibrarySnapshot {
   configured: boolean;
   libraryName: string | null;
   entries: CharacterLibraryEntryProjection[];
-}
-
-export function defaultCharacterLibraryEntryName(
-  characterName: string,
-  stateLabel: string,
-): string {
-  return `${characterName.trim()}－${stateLabel.trim()}`;
 }
 
 export function characterLibraryEntryProjection(

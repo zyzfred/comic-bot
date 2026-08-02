@@ -11,7 +11,7 @@ import type {
   ProtagonistState,
   TextIdentity,
 } from "../shared/character-design-contract";
-import { characterReferenceGenerationPrompt } from "../shared/character-design-contract";
+import { characterReferenceGenerationPrompt } from "../shared/character-reference-prompt";
 import type { CharacterReferenceGenerationProjection } from "../shared/character-reference-generation-contract";
 
 import copy from "../../docs/copy.zh-CN.json";

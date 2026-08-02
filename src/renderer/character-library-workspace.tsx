@@ -5,10 +5,10 @@ import type {
   CharacterDesignCatalogDocument,
   CharacterDesignsSnapshot,
 } from "../shared/character-design-contract";
-import {
-  defaultCharacterLibraryEntryName,
-  type CharacterLibraryEntryProjection,
-  type CharacterLibrarySnapshot,
+import { defaultCharacterLibraryEntryName } from "../shared/character-library-naming";
+import type {
+  CharacterLibraryEntryProjection,
+  CharacterLibrarySnapshot,
 } from "../shared/character-library-contract";
 
 import "./character-library-workspace.css";
