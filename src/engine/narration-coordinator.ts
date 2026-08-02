@@ -20,6 +20,8 @@ import {
 } from "../shared/narration-policy";
 import {
   assertNarrationGenerationCheckpoint,
+  canRestartNarrationBeforeProviderTask,
+  isNarrationPreTaskRecoveryProblem,
   type NarrationGenerationCheckpoint,
   type NarrationProductionSettings,
   type SourceNarrationSnapshot,
@@ -989,26 +991,12 @@ function uncertainNarrationGenerationId(
 function canResubmitPreTaskFailureNarration(
   stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
 ): boolean {
-  const checkpoint = stored.checkpoint;
   return (
     stored.synthesis.status === "failed" &&
-    isNarrationPreTaskRecoveryProblem(stored.synthesis.problem?.code) &&
-    checkpoint?.phase === "submitting" &&
-    checkpoint.providerTaskId === undefined &&
-    checkpoint.providerFileId === undefined
-  );
-}
-
-function isNarrationPreTaskRecoveryProblem(
-  code: string | undefined,
-): code is
-  | "narration.configuration_unavailable"
-  | "narration.credentials_rejected"
-  | "narration.credentials_unavailable" {
-  return (
-    code === "narration.configuration_unavailable" ||
-    code === "narration.credentials_rejected" ||
-    code === "narration.credentials_unavailable"
+    canRestartNarrationBeforeProviderTask(
+      stored.synthesis.problem?.code,
+      stored.checkpoint,
+    )
   );
 }
 

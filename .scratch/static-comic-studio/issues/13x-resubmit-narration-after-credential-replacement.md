@@ -13,6 +13,14 @@ Workspace then continues to hide every formal-generation action. The domain
 already permits a new submission only for this pre-task failure; the renderer
 leaves the Project unable to recover.
 
+A Project can also reach a new current Script Analysis with a checkpoint-free
+`ready` narration node while historic attempts have already reached the old
+budget. Treating that retained counter as current provider work rejects before
+the submission checkpoint and produces only a generic desktop failure. The
+budget must therefore reset only for this checkpoint-free new authority or for
+the already-proven pre-task recovery state; a retained provider checkpoint
+must remain bounded even when narration configuration changes.
+
 Current real-user QA also established that the packaged Adapter fixed every
 narration request to the international MiniMax endpoint. A Key verified on the
 China MiniMax platform is therefore rejected before a provider task exists,
@@ -40,6 +48,10 @@ while the product copy misleadingly attributes the failure only to the Key.
 - [x] The MiniMax Adapter resolves the selected fixed regional endpoint immediately
       before a provider request; product copy describes a safe Key-or-region mismatch
       without retaining provider text, source content, or credential bytes.
+- [x] A checkpoint-free `ready` narration node starts a fresh budget for its
+      current Script Analysis authority, and the fixed pre-task recovery state
+      does the same; exhausted nodes with a retained provider checkpoint remain
+      blocked even if the narration configuration hash changes.
 - [ ] The current real Source Script completes one user-authorized MiniMax
       Narration Master generation without starting Codex, JiMeng, or browser
       automation.
@@ -94,6 +106,15 @@ while the product copy misleadingly attributes the failure only to the Key.
   classified as configuration rather than credentials. A pre-task recovery
   capability includes that local configuration failure but remains false once
   either provider identifier exists.
+- Red: a checkpoint-free `ready` narration node with an exhausted historic
+  counter rejected before writing the local submission checkpoint; an exhausted
+  credential-recovery state did the same. A review also found that a generic
+  changed input hash could have reset a retained provider task budget.
+- Green: the DAG state store now resets only a checkpoint-free `ready` node
+  with new current authority or the shared fixed pre-task predicate. A retained
+  provider task stays bounded even when its narration configuration hash
+  changes. The shared predicate keeps the Coordinator and DAG safety checks in
+  agreement.
 
 ## Verification
 

@@ -2009,6 +2009,181 @@ test("a narration task checkpoints provider identity, downloads artifacts, and w
   ).toMatchObject({ status: "succeeded", attempts: 1 });
 });
 
+test("a checkpoint-free ready narration node starts a fresh budget for current analysis authority", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_narration_fresh_analysis";
+  const sourceId = "source_narration_fresh_analysis";
+  const sourceHash = "a".repeat(64);
+  const analysisHash = "b".repeat(64);
+  const store = new DagStateStore({
+    now: () => "2026-07-28T02:00:00.000Z",
+  });
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    scriptAnalysisInputHashes(sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: "artifact_script_analysis_fresh",
+      sha256: analysisHash,
+    },
+  );
+
+  const statePath = join(packagePath, "dag/state.json");
+  const exhausted = JSON.parse(
+    await readFile(statePath, "utf8"),
+  ) as DagStateDocument;
+  const narration = exhausted.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === sourceId,
+  )!;
+  narration.attempts = narration.maxAttempts;
+  await writeFile(statePath, canonicalJson(exhausted), "utf8");
+
+  const inputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    narration_text_sha256: "c".repeat(64),
+    narration_configuration_sha256: "d".repeat(64),
+  };
+  const running = await store.markNarrationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    narrationCheckpoint({ phase: "submitting" }),
+  );
+
+  expect(
+    running.nodes.find(({ type }) => type === "narration.synthesize"),
+  ).toMatchObject({
+    status: "running",
+    attempts: 1,
+    inputHashes,
+  });
+});
+
+test("a confirmed pre-task narration recovery resets its budget without reopening recorded provider work", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_narration_pre_task_recovery";
+  const sourceId = "source_narration_pre_task_recovery";
+  const sourceHash = "a".repeat(64);
+  const analysisHash = "b".repeat(64);
+  const store = new DagStateStore({
+    now: () => "2026-07-28T02:00:00.000Z",
+  });
+  await store.create(packagePath, projectId);
+  await store.registerSource(packagePath, projectId, sourceId, sourceHash);
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    sourceId,
+    scriptAnalysisInputHashes(sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: "artifact_script_analysis_pre_task_recovery",
+      sha256: analysisHash,
+    },
+  );
+  const inputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    narration_text_sha256: "c".repeat(64),
+    narration_configuration_sha256: "d".repeat(64),
+  };
+  const initialCheckpoint = narrationCheckpoint({ phase: "submitting" });
+  await store.markNarrationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    initialCheckpoint,
+  );
+  await store.markNarrationFailed(packagePath, projectId, sourceId, {
+    code: "narration.credentials_rejected",
+    messageKey: "narration.failed",
+    severity: "error",
+    retryable: false,
+  });
+
+  const statePath = join(packagePath, "dag/state.json");
+  const exhausted = JSON.parse(
+    await readFile(statePath, "utf8"),
+  ) as DagStateDocument;
+  const narration = exhausted.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === sourceId,
+  )!;
+  narration.attempts = narration.maxAttempts;
+  await writeFile(statePath, canonicalJson(exhausted), "utf8");
+
+  const recoveredCheckpoint = narrationCheckpoint({
+    generationId: "narration_generation_pre_task_recovery",
+  });
+  const recovered = await store.markNarrationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    inputHashes,
+    recoveredCheckpoint,
+  );
+  expect(
+    recovered.nodes.find(({ type }) => type === "narration.synthesize"),
+  ).toMatchObject({
+    status: "running",
+    attempts: 1,
+    checkpoint: recoveredCheckpoint,
+  });
+
+  const pollingCheckpoint = narrationCheckpoint({
+    generationId: recoveredCheckpoint.generationId,
+    phase: "polling",
+    providerTaskId: "95157322514444",
+  });
+  await store.updateNarrationCheckpoint(
+    packagePath,
+    projectId,
+    sourceId,
+    pollingCheckpoint,
+  );
+  await store.markNarrationFailed(packagePath, projectId, sourceId, {
+    code: "narration.provider_task_failed",
+    messageKey: "narration.failed",
+    severity: "error",
+    retryable: true,
+  });
+  const exhaustedProviderWork = JSON.parse(
+    await readFile(statePath, "utf8"),
+  ) as DagStateDocument;
+  exhaustedProviderWork.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === sourceId,
+  )!.attempts = 3;
+  await writeFile(statePath, canonicalJson(exhaustedProviderWork), "utf8");
+
+  await expect(
+    store.markNarrationRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      {
+        ...inputHashes,
+        narration_configuration_sha256: "e".repeat(64),
+      },
+      narrationCheckpoint({
+        generationId: "narration_generation_recorded_provider_retry",
+        configurationSha256: "e".repeat(64),
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "dag_state.conflict" });
+});
+
 test("locked Narration authority advances P50, P60, and per-Episode P70 in dependency order", async () => {
   const fixture = await createLockedNarrationDag();
   const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =

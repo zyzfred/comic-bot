@@ -16,6 +16,7 @@ import {
 } from "../node/bounded-regular-file";
 import {
   assertNarrationGenerationCheckpoint,
+  canRestartNarrationBeforeProviderTask,
   type NarrationGenerationCheckpoint,
 } from "../shared/narration-production-contract";
 
@@ -1590,11 +1591,23 @@ export class DagStateStore {
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
+        const retriesCurrentInput = equalJson(
+          narration.inputHashes,
+          inputHashes,
+        );
+        const restartsPreTaskFailure =
+          isRestartableNarrationPreTaskFailure(narration);
+        const startsNewAnalysisAuthority =
+          narration.status === "ready" &&
+          narration.checkpoint === undefined &&
+          !retriesCurrentInput;
+        const resetsAttemptBudget =
+          restartsPreTaskFailure || startsNewAnalysisAuthority;
         if (
           !["ready", "failed", "stale", "cancelled", "succeeded"].includes(
             narration.status,
           ) ||
-          narration.attempts >= narration.maxAttempts
+          (!resetsAttemptBudget && narration.attempts >= narration.maxAttempts)
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
@@ -1613,7 +1626,7 @@ export class DagStateStore {
               inputHashes: { ...inputHashes },
               cacheKey: hashCanonical(inputHashes),
               outputs: [],
-              attempts: node.attempts + 1,
+              attempts: resetsAttemptBudget ? 1 : node.attempts + 1,
               startedAt,
               checkpoint: structuredClone(checkpoint),
             };
@@ -6554,6 +6567,21 @@ function isUnsafeNarrationSubmissionState(node: DagStateNode): boolean {
   }
   assertNarrationGenerationCheckpoint(node.checkpoint);
   return true;
+}
+
+function isRestartableNarrationPreTaskFailure(node: DagStateNode): boolean {
+  if (
+    node.type !== "narration.synthesize" ||
+    node.status !== "failed" ||
+    node.checkpoint === undefined
+  ) {
+    return false;
+  }
+  const checkpoint = assertNarrationGenerationCheckpoint(node.checkpoint);
+  return canRestartNarrationBeforeProviderTask(
+    node.problem?.code,
+    checkpoint,
+  );
 }
 
 function assertDagStateDocument(value: unknown): DagStateDocument {

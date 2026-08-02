@@ -60,6 +60,33 @@ export interface NarrationGenerationCheckpoint {
   draft?: NarrationDraftReference;
 }
 
+export type NarrationPreTaskRecoveryProblemCode =
+  | "narration.configuration_unavailable"
+  | "narration.credentials_rejected"
+  | "narration.credentials_unavailable";
+
+export function isNarrationPreTaskRecoveryProblem(
+  code: string | undefined,
+): code is NarrationPreTaskRecoveryProblemCode {
+  return (
+    code === "narration.configuration_unavailable" ||
+    code === "narration.credentials_rejected" ||
+    code === "narration.credentials_unavailable"
+  );
+}
+
+export function canRestartNarrationBeforeProviderTask(
+  problemCode: string | undefined,
+  checkpoint: NarrationGenerationCheckpoint | null | undefined,
+): boolean {
+  return (
+    isNarrationPreTaskRecoveryProblem(problemCode) &&
+    checkpoint?.phase === "submitting" &&
+    checkpoint.providerTaskId === undefined &&
+    checkpoint.providerFileId === undefined
+  );
+}
+
 export type SourceNarrationStatus =
   | "not_ready"
   | "ready"
