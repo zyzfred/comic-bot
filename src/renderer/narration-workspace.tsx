@@ -55,6 +55,7 @@ export type NarrationWorkspaceStatus =
 export interface NarrationWorkspaceSnapshot {
   status: NarrationWorkspaceStatus;
   generationId?: string;
+  credentialResubmissionAllowed: boolean;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: readonly NarrationPronunciationEntry[];
   settings: {
@@ -882,7 +883,8 @@ export function NarrationWorkspace({
                 </button>
               )
             ) : status === "failed" || status === "cancelled" ? (
-              activeProblem?.code === "narration.credentials_rejected" ? (
+              isNarrationCredentialProblem(activeProblem?.code) &&
+              snapshot?.credentialResubmissionAllowed === true ? (
                 <button
                   className="button button-primary"
                   type="button"
@@ -1158,6 +1160,13 @@ function resolveNarrationProblem(
     retryable:
       snapshotProblem?.code === problemCode ? snapshotProblem.retryable : true,
   };
+}
+
+function isNarrationCredentialProblem(code: string | undefined): boolean {
+  return (
+    code === "narration.credentials_rejected" ||
+    code === "narration.credentials_unavailable"
+  );
 }
 
 function narrationProblemPresentation(

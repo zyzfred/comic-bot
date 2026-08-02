@@ -1,4 +1,9 @@
-import { createElement } from "react";
+import {
+  createElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 
@@ -46,6 +51,7 @@ function snapshot(
   return {
     sourceId: "source_fixture",
     status: "ready",
+    credentialResubmissionAllowed: false,
     draftReview: null,
     pronunciationDictionary: [],
     settings: providerSettings,
@@ -83,22 +89,65 @@ test("an edited pronunciation dictionary can be saved explicitly and will auto-s
 function renderWorkspace(
   overrides: Partial<NarrationWorkspaceProps> = {},
 ): string {
-  const noop = vi.fn();
   return renderToStaticMarkup(
-    createElement(NarrationWorkspace, {
-      snapshot: snapshot(),
-      settings,
-      onChangeSettings: noop,
-      onPreview: noop,
-      onGenerate: noop,
-      onCancel: noop,
-      onRetry: noop,
-      onLock: noop,
-      onConfirmLockedMasterInvalidation: () => true,
-      onConfirmUncertainSubmission: () => true,
-      ...overrides,
-    }),
+    createElement(NarrationWorkspace, workspaceProps(overrides)),
   );
+}
+
+function workspaceProps(
+  overrides: Partial<NarrationWorkspaceProps> = {},
+): NarrationWorkspaceProps {
+  const noop = vi.fn();
+  return {
+    snapshot: snapshot(),
+    settings,
+    onChangeSettings: noop,
+    onPreview: noop,
+    onGenerate: noop,
+    onCancel: noop,
+    onRetry: noop,
+    onLock: noop,
+    onConfirmLockedMasterInvalidation: () => true,
+    onConfirmUncertainSubmission: () => true,
+    ...overrides,
+  };
+}
+
+function reactText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(reactText).join("");
+  }
+  return isValidElement<{ children?: ReactNode }>(node)
+    ? reactText(node.props.children)
+    : "";
+}
+
+function findButton(
+  node: ReactNode,
+  label: string,
+): ReactElement<{
+  children?: ReactNode;
+  onClick?: () => void;
+}> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findButton(child, label);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(node)) {
+    return null;
+  }
+  if (node.type === "button" && reactText(node.props.children) === label) {
+    return node;
+  }
+  return findButton(node.props.children, label);
 }
 
 test("the narration workspace exposes the default voice, target rate, pauses, preview and generation", () => {
@@ -491,7 +540,6 @@ test("a failed generation offers retry copy without exposing its raw problem cod
 
 test.each([
   "narration.checkpoint_invalid",
-  "narration.credentials_rejected",
   "narration.artifact_invalid",
 ])("a non-retryable failure never falls through to paid generation: %s", (code) => {
   const markup = renderWorkspace({
@@ -506,18 +554,72 @@ test.each([
   expect(markup).not.toContain(">我已确认，重新生成<");
 });
 
-test("a credential rejection requires an explicit confirmation before formal narration can be resubmitted", () => {
-  const markup = renderWorkspace({
+test("a credential rejection requires an explicit confirmation and a safe state before formal narration can be resubmitted", () => {
+  const safeMarkup = renderWorkspace({
     snapshot: snapshot({
       status: "failed",
       problem: { code: "narration.credentials_rejected", retryable: false },
+      credentialResubmissionAllowed: true,
     }),
   });
 
-  expect(markup).toContain(">我已更新密钥，重新生成<");
-  expect(markup).not.toContain(">再试一次<");
-  expect(markup).not.toContain(">生成旁白<");
-  expect(markup).not.toContain(">我已确认，重新生成<");
+  expect(safeMarkup).toContain(">我已更新密钥，重新生成<");
+  expect(safeMarkup).not.toContain(">再试一次<");
+  expect(safeMarkup).not.toContain(">生成旁白<");
+  expect(safeMarkup).not.toContain(">我已确认，重新生成<");
+
+  const unsafeMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code: "narration.credentials_rejected", retryable: false },
+      credentialResubmissionAllowed: false,
+    }),
+  });
+
+  expect(unsafeMarkup).not.toContain(">我已更新密钥，重新生成<");
+  expect(unsafeMarkup).not.toContain(">再试一次<");
+  expect(unsafeMarkup).not.toContain(">生成旁白<");
+});
+
+test("a safe credential resubmission invokes the formal retry action", async () => {
+  const retry = vi.fn();
+  const safeWorkspace = NarrationWorkspace(
+    workspaceProps({
+      snapshot: snapshot({
+        status: "failed",
+        credentialResubmissionAllowed: true,
+        problem: {
+          code: "narration.credentials_rejected",
+          retryable: false,
+        },
+      }),
+      onRetry: retry,
+    }),
+  );
+  const action = findButton(safeWorkspace, "我已更新密钥，重新生成");
+  expect(action).not.toBeNull();
+  action!.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(retry).toHaveBeenCalledWith({
+      confirmLockedMasterInvalidation: false,
+    }),
+  );
+
+  const unsafeWorkspace = NarrationWorkspace(
+    workspaceProps({
+      snapshot: snapshot({
+        status: "failed",
+        credentialResubmissionAllowed: false,
+        problem: {
+          code: "narration.credentials_rejected",
+          retryable: false,
+        },
+      }),
+    }),
+  );
+  expect(
+    findButton(unsafeWorkspace, "我已更新密钥，重新生成"),
+  ).toBeNull();
 });
 
 test("an uncertain paid submission hides blind retry and requires a dedicated confirmation", () => {

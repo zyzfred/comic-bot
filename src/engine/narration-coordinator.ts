@@ -288,6 +288,18 @@ export class NarrationCoordinator {
       input.expectedSourceSha256,
     );
     const stored = await this.projectStore.inspectNarrationState(input.sourceId);
+    const credentialProblemCode = stored.synthesis.problem?.code;
+    if (
+      stored.synthesis.status === "failed" &&
+      isNarrationCredentialProblem(credentialProblemCode) &&
+      !canResubmitCredentialFailureNarration(stored)
+    ) {
+      throw new ProductionProblem(
+        credentialProblemCode,
+        "The previous narration task has a recorded provider checkpoint and cannot be resubmitted safely.",
+        { retryable: false },
+      );
+    }
     if (
       stored.synthesis.status === "failed" &&
       stored.synthesis.problem?.code === "narration.checkpoint_invalid"
@@ -481,6 +493,8 @@ export class NarrationCoordinator {
       ...(stored.checkpoint === null
         ? {}
         : { generationId: stored.checkpoint.generationId }),
+      credentialResubmissionAllowed:
+        canResubmitCredentialFailureNarration(stored),
       pronunciationDictionary: pronunciationLexicon.entries,
       settings,
       estimatedDurationSeconds,
@@ -943,6 +957,28 @@ function uncertainNarrationGenerationId(
     stored.checkpoint !== null
     ? stored.checkpoint.generationId
     : null;
+}
+
+function canResubmitCredentialFailureNarration(
+  stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
+): boolean {
+  const checkpoint = stored.checkpoint;
+  return (
+    stored.synthesis.status === "failed" &&
+    isNarrationCredentialProblem(stored.synthesis.problem?.code) &&
+    checkpoint?.phase === "submitting" &&
+    checkpoint.providerTaskId === undefined &&
+    checkpoint.providerFileId === undefined
+  );
+}
+
+function isNarrationCredentialProblem(
+  code: string | undefined,
+): code is "narration.credentials_rejected" | "narration.credentials_unavailable" {
+  return (
+    code === "narration.credentials_rejected" ||
+    code === "narration.credentials_unavailable"
+  );
 }
 
 function isPersistedProviderTaskCheckpoint(
