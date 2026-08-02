@@ -456,6 +456,111 @@ test("manual Character Design creates the portable catalog without starting the 
   ).resolves.toMatchObject({ status: "unapproved", problem: null });
 });
 
+test("a library Character Design adds portable role provenance and accepts materialized Local References", async () => {
+  const fixture = await createAnalyzedCharacterProject("角色库导入");
+  const beforeImport = await fixture.engine.inspect({ type: "project.snapshot" });
+
+  await fixture.engine.execute({
+    type: "characters.catalog.import_library",
+    commandId: "command_import_library_character",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: beforeImport.revision,
+      expectedCatalogRevision: null,
+      libraryEntryId: "character_library_entry_aqing_young",
+      draft: {
+        name: "阿青",
+        stateLabel: "初入江湖",
+        triggerDescription: "第一集至拜入宗门前",
+        ageDescription: "十六岁",
+        clothingDescription: "靛青短衫与竹剑",
+        identityPrompt: "清瘦少年，黑色束发，眉眼坚定，背负竹剑",
+        referencePrompt:
+          "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+      },
+    },
+  });
+
+  const imported = await fixture.engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: fixture.source.id },
+  });
+  const design = imported.catalog!.characterDesigns[0]!;
+  expect(imported).toMatchObject({
+    status: "unapproved",
+    catalog: {
+      revision: 1,
+      characterDesigns: [
+        {
+          id: design.id,
+          libraryEntryId: "character_library_entry_aqing_young",
+          userEdited: true,
+          localReferences: [],
+        },
+      ],
+    },
+  });
+
+  const libraryReference = join(fixture.rootPath, "library-copy.png");
+  await writeFile(libraryReference, validReferencePng);
+  const beforeReference = await fixture.engine.inspect({
+    type: "project.snapshot",
+  });
+  await fixture.engine.execute({
+    type: "characters.reference.import",
+    commandId: "command_materialize_library_reference",
+    input: {
+      sourceId: fixture.source.id,
+      characterDesignId: design.id,
+      sourcePath: libraryReference,
+      expectedProjectRevision: beforeReference.revision,
+      expectedCatalogRevision: imported.catalog!.revision,
+    },
+  });
+  await rm(libraryReference);
+
+  const withReference = await fixture.engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: fixture.source.id },
+  });
+  const localReference = withReference.catalog!.characterDesigns[0]!
+    .localReferences[0]!;
+  await expect(
+    readFile(join(fixture.packagePath, localReference.relativePath)),
+  ).resolves.toEqual(validReferencePng);
+
+  const beforeRetry = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.import_library",
+    commandId: "command_retry_library_character",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: beforeRetry.revision,
+      expectedCatalogRevision: withReference.catalog!.revision,
+      libraryEntryId: "character_library_entry_aqing_young",
+      draft: {
+        name: "阿青",
+        stateLabel: "初入江湖",
+        triggerDescription: "第一集至拜入宗门前",
+        ageDescription: "十六岁",
+        clothingDescription: "靛青短衫与竹剑",
+        identityPrompt: "清瘦少年，黑色束发，眉眼坚定，背负竹剑",
+      },
+    },
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    catalog: {
+      revision: withReference.catalog!.revision,
+      characterDesigns: [{ id: design.id }],
+    },
+  });
+});
+
 test("a successful Character Designer Run retains its validated raw output independently from the derived catalog across reopen", async () => {
   const fixture = await createGeneratedCharacterProject("角色原始输出审计");
   const project = await fixture.engine.inspect({ type: "project.snapshot" });

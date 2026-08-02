@@ -64,6 +64,11 @@ import {
 } from "./character-design-workspace";
 import { useCharacterDesignWorkspace } from "./character-design-workspace-controller";
 import {
+  CharacterLibraryInspector,
+  CharacterLibraryWorkspace,
+} from "./character-library-workspace";
+import { useCharacterLibraryWorkspace } from "./character-library-workspace-controller";
+import {
   EpisodeSubtitleInspector,
   EpisodeTimelineWorkspace,
 } from "./episode-timeline-workspace";
@@ -3561,7 +3566,7 @@ function stageNavigationBlocked(input: {
 
 export type ProjectWorkspaceView =
   | "stage"
-  | "characters"
+  | "library"
   | "settings";
 
 interface ProjectNavigationProps {
@@ -3606,15 +3611,15 @@ export function ProjectNavigation({
         </li>
         <li
           className={`project-navigation-action${
-            workspaceView === "characters" ? " is-current" : ""
+            workspaceView === "library" ? " is-current" : ""
           }`}
         >
           <button
             type="button"
-            aria-current={workspaceView === "characters" ? "page" : undefined}
-            onClick={() => onNavigate("characters")}
+            aria-current={workspaceView === "library" ? "page" : undefined}
+            onClick={() => onNavigate("library")}
           >
-            {text("project.assets")}
+            {text("project.characterLibrary")}
           </button>
         </li>
         <li className="project-navigation-action">
@@ -3693,6 +3698,15 @@ function ProjectWorkspace({
       await scriptWorkspace.reloadSources();
     },
   });
+  const characterLibraryWorkspace = useCharacterLibraryWorkspace({
+    selectedSourceId: scriptWorkspace.selectedSourceId,
+    onCharacterDesignsChanged: async () => {
+      await Promise.all([
+        characterWorkspace.reload(),
+        scriptWorkspace.refreshProjectSources(),
+      ]);
+    },
+  });
   const episodeWorkspace = useEpisodeTimelineWorkspace({
     projectRevision: scriptWorkspace.projectRevision,
     selectedSource: scriptWorkspace.selectedSource,
@@ -3744,8 +3758,8 @@ function ProjectWorkspace({
   const storyboardDraftActive =
     workspaceView === "stage" && selectedStage === "stage.storyboard";
   const isCharacterWorkspace =
-    workspaceView === "characters" ||
-    (workspaceView === "stage" && selectedStage === "stage.characters");
+    workspaceView === "stage" && selectedStage === "stage.characters";
+  const isCharacterLibraryWorkspace = workspaceView === "library";
   const disableStageNavigation = stageNavigationBlocked({
     storyboardDraftActive,
     storyboardOperationBusy,
@@ -3965,6 +3979,36 @@ function ProjectWorkspace({
               onAgentProfileChanged={reloadAfterAgentProfileChange}
               onAgentInstallationChanged={() =>
                 setAgentInstallationRevision((current) => current + 1)
+              }
+            />
+          ) : isCharacterLibraryWorkspace ? (
+            <CharacterLibraryWorkspace
+              sourceOptions={scriptWorkspace.sources.map((source) => ({
+                id: source.id,
+                label: source.originalFilename,
+              }))}
+              selectedSourceId={scriptWorkspace.selectedSourceId}
+              characterDesigns={characterWorkspace.snapshot}
+              snapshot={characterLibraryWorkspace.snapshot}
+              loading={characterLibraryWorkspace.loading}
+              operation={characterLibraryWorkspace.operation}
+              problemCode={characterLibraryWorkspace.problemCode}
+              onSelectSource={selectSourceWithDraftProtection}
+              onChooseDirectory={() =>
+                void characterLibraryWorkspace.chooseDirectory()
+              }
+              onOpenDirectory={() =>
+                void characterLibraryWorkspace.openDirectory()
+              }
+              onReload={() => void characterLibraryWorkspace.reload()}
+              onPublish={(characterDesignId, name) =>
+                void characterLibraryWorkspace.publish(characterDesignId, name)
+              }
+              onRename={(entryId, name) =>
+                void characterLibraryWorkspace.rename(entryId, name)
+              }
+              onImport={(entryId) =>
+                void characterLibraryWorkspace.importEntry(entryId)
               }
             />
           ) : isCharacterWorkspace ? (
@@ -4313,7 +4357,9 @@ function ProjectWorkspace({
             <div>
               <p className="eyebrow">
                 {text(
-                  isCharacterWorkspace
+                  isCharacterLibraryWorkspace
+                    ? "characterLibrary.inspector.eyebrow"
+                    : isCharacterWorkspace
                     ? "characters.inspector.eyebrow"
                     : workspaceView === "stage" &&
                         selectedStage === "stage.episodes"
@@ -4334,7 +4380,9 @@ function ProjectWorkspace({
                 )}
               </p>
               <h2>
-                {isCharacterWorkspace
+                {isCharacterLibraryWorkspace
+                  ? text("characterLibrary.inspector.title")
+                  : isCharacterWorkspace
                   ? text("characters.inspector.title")
                   : workspaceView === "stage" &&
                       selectedStage === "stage.episodes"
@@ -4392,7 +4440,11 @@ function ProjectWorkspace({
               </button>
             </div>
           </header>
-          {isCharacterWorkspace ? (
+          {isCharacterLibraryWorkspace ? (
+            <CharacterLibraryInspector
+              snapshot={characterLibraryWorkspace.snapshot}
+            />
+          ) : isCharacterWorkspace ? (
             <CharacterDesignInspector
               snapshot={characterWorkspace.snapshot}
               selectedIdentity={characterWorkspace.selectedIdentity}

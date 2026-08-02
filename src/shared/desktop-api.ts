@@ -18,6 +18,7 @@ import type {
   CharacterIdentityInvalidationImpact,
   ManualCharacterDesignDraft,
 } from "./character-design-contract";
+import type { CharacterLibrarySnapshot } from "./character-library-contract";
 import type {
   AgentTerminalCancelRequest,
   AgentTerminalInputRequest,
@@ -139,6 +140,12 @@ export const desktopChannels = {
   sourceCharacterDesignsRun: "source.character-designs-run",
   sourceCharacterDesignsManualCreate: "source.character-designs-manual-create",
   sourceCharacterDesignsChange: "source.character-designs-change",
+  characterLibrary: "characters.library",
+  chooseCharacterLibraryDirectory: "characters.library.choose-directory",
+  openCharacterLibrary: "characters.library.open",
+  characterLibraryPublish: "characters.library.publish",
+  characterLibraryRename: "characters.library.rename",
+  characterLibraryImport: "characters.library.import",
   chooseAndImportCharacterReference: "source.character-reference-import",
   characterReferenceImage: "source.character-reference-image",
   productionEvent: "engine.production-event",
@@ -460,6 +467,23 @@ export interface ImportCharacterReferenceRequest
   expectedCatalogRevision: number;
 }
 
+export interface PublishCharacterLibraryEntryRequest
+  extends CharacterDesignsRequest {
+  characterDesignId: string;
+  /** Optional human-facing Library entry name; paths never cross this boundary. */
+  name?: string;
+}
+
+export interface RenameCharacterLibraryEntryRequest {
+  entryId: string;
+  name: string;
+}
+
+export interface ImportCharacterLibraryEntryRequest
+  extends CharacterDesignsRequest {
+  entryId: string;
+}
+
 export interface CharacterReferenceImageRequest
   extends CharacterDesignsRequest {
   characterDesignId: string;
@@ -718,6 +742,20 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>>;
   changeCharacterDesigns(
     request: ChangeCharacterDesignsRequest
+  ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>>;
+  getCharacterLibrary(): Promise<DesktopResult<CharacterLibrarySnapshot>>;
+  chooseCharacterLibraryDirectory(): Promise<
+    DesktopResult<CharacterLibrarySnapshot | null>
+  >;
+  openCharacterLibrary(): Promise<DesktopResult<null>>;
+  publishCharacterLibraryEntry(
+    request: PublishCharacterLibraryEntryRequest
+  ): Promise<DesktopResult<CharacterLibrarySnapshot>>;
+  renameCharacterLibraryEntry(
+    request: RenameCharacterLibraryEntryRequest
+  ): Promise<DesktopResult<CharacterLibrarySnapshot>>;
+  importCharacterLibraryEntry(
+    request: ImportCharacterLibraryEntryRequest
   ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>>;
   chooseAndImportCharacterReference(
     request: ImportCharacterReferenceRequest

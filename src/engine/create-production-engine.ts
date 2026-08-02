@@ -398,6 +398,10 @@ class LocalProductionEngine implements ProductionEngine {
         characterDesignInvalidation =
           await this.characterDesignCoordinator.createManual(command.input);
         break;
+      case "characters.catalog.import_library":
+        characterDesignInvalidation =
+          await this.characterDesignCoordinator.importLibrary(command.input);
+        break;
       case "characters.reference.import":
         characterDesignInvalidation =
           await this.characterDesignCoordinator.importReference(command.input);

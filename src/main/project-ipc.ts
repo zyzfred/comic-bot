@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
-import { BrowserWindow, dialog, ipcMain } from "electron";
+import { BrowserWindow, dialog, ipcMain, shell } from "electron";
 import type { OpenDialogOptions } from "electron";
 
 import copy from "../../docs/copy.zh-CN.json";
@@ -17,6 +17,10 @@ import {
   supportedProjectSchemaVersion,
 } from "../engine/production-engine";
 import { readLocalReferenceCandidate } from "../characters/local-reference-import";
+import {
+  CharacterLibraryProblem,
+  CharacterLibraryService,
+} from "../characters/character-library";
 import type {
   CreateProjectRequest,
   CancelSourceAnalysisRequest,
@@ -80,6 +84,9 @@ import type {
   SourceAnalysisRequest,
   SourceNarrationRequest,
   ImportCharacterReferenceRequest,
+  ImportCharacterLibraryEntryRequest,
+  PublishCharacterLibraryEntryRequest,
+  RenameCharacterLibraryEntryRequest,
   UpdateEpisodeCandidateImageModelRequest
 } from "../shared/desktop-api";
 import type {
@@ -103,6 +110,10 @@ import type {
   CharacterIdentityInvalidationImpact,
   ManualCharacterDesignDraft
 } from "../shared/character-design-contract";
+import {
+  manualCharacterDesignDraftFromLibraryEntry,
+  type CharacterLibrarySnapshot,
+} from "../shared/character-library-contract";
 import { desktopChannels } from "../shared/desktop-api";
 import {
   assertValidEpisodeStoryboardSnapshot,
@@ -251,9 +262,12 @@ export function registerProjectIpc(
       Partial<
         Pick<NarrationMediaGrantStore, "grantCandidateImage" | "grantVideo">
       >;
+    /** App-local file library; never persisted in Project packages. */
+    characterLibrary?: CharacterLibraryService;
   } = {},
 ): void {
   let selectedCreateDirectory: string | null = null;
+  const characterLibrary = options.characterLibrary ?? new CharacterLibraryService();
 
   ipcMain.handle(
     desktopChannels.chooseCreateDirectory,
@@ -1870,6 +1884,226 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.characterLibrary,
+    async (event): Promise<DesktopResult<CharacterLibrarySnapshot>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await characterLibrary.snapshot() };
+      } catch (error) {
+        return characterLibraryProblemResult(error, "character_library.load_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.chooseCharacterLibraryDirectory,
+    async (event): Promise<DesktopResult<CharacterLibrarySnapshot | null>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
+      try {
+        const selection = await showDirectoryDialog();
+        if (selection === null) {
+          return { ok: true, value: null };
+        }
+        return { ok: true, value: await characterLibrary.configure(selection) };
+      } catch (error) {
+        return characterLibraryProblemResult(error, "character_library.choose_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.openCharacterLibrary,
+    async (event): Promise<DesktopResult<null>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
+      try {
+        const openFailure = await shell.openPath(
+          await characterLibrary.rootForFinder(),
+        );
+        if (openFailure.length > 0) {
+          throw new CharacterLibraryProblem("character_library.unavailable");
+        }
+        return { ok: true, value: null };
+      } catch (error) {
+        return characterLibraryProblemResult(error, "character_library.open_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.characterLibraryPublish,
+    async (
+      event,
+      request: PublishCharacterLibraryEntryRequest,
+    ): Promise<DesktopResult<CharacterLibrarySnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isPublishCharacterLibraryEntryRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const [project, characterDesigns] = await Promise.all([
+          inspectProject(engine),
+          inspectCharacterDesigns(engine, request.sourceId),
+        ]);
+        const design = characterDesigns.catalog?.characterDesigns.find(
+          ({ id }) => id === request.characterDesignId,
+        );
+        const protagonist = characterDesigns.catalog?.protagonists.find(
+          ({ states }) =>
+            states.some(
+              ({ characterDesignId }) =>
+                characterDesignId === request.characterDesignId,
+            ),
+        );
+        const state = protagonist?.states.find(
+          ({ characterDesignId }) =>
+            characterDesignId === request.characterDesignId,
+        );
+        if (
+          design === undefined ||
+          protagonist === undefined ||
+          state === undefined ||
+          design.approvalStatus !== "approved"
+        ) {
+          throw new ProductionProblem(
+            "character_library.approval_required",
+            "An approved Character Design is required before publishing to the Character Library.",
+            { retryable: false },
+          );
+        }
+        await characterLibrary.publish({
+          ...(request.name === undefined ? {} : { name: request.name }),
+          characterName: protagonist.name,
+          stateLabel: state.label,
+          triggerDescription: state.triggerDescription,
+          ...(state.ageDescription === undefined
+            ? {}
+            : { ageDescription: state.ageDescription }),
+          ...(state.clothingDescription === undefined
+            ? {}
+            : { clothingDescription: state.clothingDescription }),
+          ...(state.formDescription === undefined
+            ? {}
+            : { formDescription: state.formDescription }),
+          identityPrompt: design.identityPrompt,
+          ...(design.referencePrompt === undefined
+            ? {}
+            : { referencePrompt: design.referencePrompt }),
+          ...(design.negativePrompt === undefined
+            ? {}
+            : { negativePrompt: design.negativePrompt }),
+          referenceSourcePaths: design.localReferences.map(({ relativePath }) =>
+            join(project.project.packagePath, relativePath),
+          ),
+        });
+        return { ok: true, value: await characterLibrary.snapshot() };
+      } catch (error) {
+        return characterLibraryProblemResult(error, "character_library.publish_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.characterLibraryRename,
+    async (
+      event,
+      request: RenameCharacterLibraryEntryRequest,
+    ): Promise<DesktopResult<CharacterLibrarySnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isRenameCharacterLibraryEntryRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await characterLibrary.renameEntry(request.entryId, request.name) };
+      } catch (error) {
+        return characterLibraryProblemResult(error, "character_library.rename_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.characterLibraryImport,
+    async (
+      event,
+      request: ImportCharacterLibraryEntryRequest,
+    ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>> => {
+      if (!isTrustedMainFrame(event) || !isImportCharacterLibraryEntryRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const material = await characterLibrary.readImport(request.entryId);
+        const [project, before] = await Promise.all([
+          inspectProject(engine),
+          inspectCharacterDesigns(engine, request.sourceId),
+        ]);
+        const catalogReceipt = await engine.execute({
+          type: "characters.catalog.import_library",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            sourceId: request.sourceId,
+            expectedProjectRevision: project.revision,
+            expectedCatalogRevision: before.catalog?.revision ?? null,
+            libraryEntryId: material.entry.id,
+            draft: manualCharacterDesignDraftFromLibraryEntry(material.entry),
+          },
+        });
+        let invalidation = characterInvalidationFromReceipt(catalogReceipt);
+        let characterDesigns = await inspectCharacterDesigns(engine, request.sourceId);
+        const design = characterDesigns.catalog?.characterDesigns.find(
+          ({ libraryEntryId }) => libraryEntryId === material.entry.id,
+        );
+        if (design === undefined) {
+          throw new ProductionProblem(
+            "character_library.import_failed",
+            "The Character Library entry could not be added to this Project.",
+          );
+        }
+        for (const sourcePath of material.referenceSourcePaths) {
+          const [latestProject, latestDesigns] = await Promise.all([
+            inspectProject(engine),
+            inspectCharacterDesigns(engine, request.sourceId),
+          ]);
+          const latestCatalog = latestDesigns.catalog;
+          if (latestCatalog === null) {
+            throw new ProductionProblem(
+              "character_library.import_failed",
+              "The Character Library entry could not be materialized in this Project.",
+            );
+          }
+          const referenceReceipt = await engine.execute({
+            type: "characters.reference.import",
+            commandId: `command_${randomUUID()}`,
+            input: {
+              sourceId: request.sourceId,
+              characterDesignId: design.id,
+              sourcePath,
+              expectedProjectRevision: latestProject.revision,
+              expectedCatalogRevision: latestCatalog.revision,
+            },
+          });
+          invalidation = mergeCharacterInvalidation(
+            invalidation,
+            characterInvalidationFromReceipt(referenceReceipt),
+          );
+          characterDesigns = await inspectCharacterDesigns(engine, request.sourceId);
+        }
+        return {
+          ok: true,
+          value: { snapshot: characterDesigns, invalidation },
+        };
+      } catch (error) {
+        return characterLibraryProblemResult(error, "character_library.import_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.sourceCharacterDesignsRun,
     async (
       event,
@@ -3228,6 +3462,41 @@ function isImportCharacterReferenceRequest(
   );
 }
 
+function isPublishCharacterLibraryEntryRequest(
+  value: unknown,
+): value is PublishCharacterLibraryEntryRequest {
+  return (
+    hasRequiredAllowedKeys(
+      value,
+      ["characterDesignId", "sourceId"],
+      ["characterDesignId", "name", "sourceId"],
+    ) &&
+    isSourceId(value.sourceId) &&
+    isCharacterDesignId(value.characterDesignId) &&
+    (!Object.hasOwn(value, "name") || isBoundedCatalogText(value.name, 256))
+  );
+}
+
+function isRenameCharacterLibraryEntryRequest(
+  value: unknown,
+): value is RenameCharacterLibraryEntryRequest {
+  return (
+    hasExactObjectKeys(value, ["entryId", "name"]) &&
+    isCharacterLibraryEntryId(value.entryId) &&
+    isBoundedCatalogText(value.name, 256)
+  );
+}
+
+function isImportCharacterLibraryEntryRequest(
+  value: unknown,
+): value is ImportCharacterLibraryEntryRequest {
+  return (
+    hasExactObjectKeys(value, ["entryId", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    isCharacterLibraryEntryId(value.entryId)
+  );
+}
+
 function isCharacterReferenceImageRequest(
   value: unknown
 ): value is CharacterReferenceImageRequest {
@@ -3507,6 +3776,10 @@ function isTextIdentityId(value: unknown): value is string {
 
 function isLocalReferenceId(value: unknown): value is string {
   return typeof value === "string" && localReferenceIdPattern.test(value);
+}
+
+function isCharacterLibraryEntryId(value: unknown): value is string {
+  return typeof value === "string" && characterLibraryEntryIdPattern.test(value);
 }
 
 function hasExactObjectKeys(
@@ -4281,6 +4554,20 @@ function characterInvalidationFromReceipt(
   return receipt.characterDesignInvalidation;
 }
 
+function mergeCharacterInvalidation(
+  left: CharacterIdentityInvalidationImpact,
+  right: CharacterIdentityInvalidationImpact,
+): CharacterIdentityInvalidationImpact {
+  return {
+    promptIds: [...new Set([...left.promptIds, ...right.promptIds])],
+    imageJobIds: [...new Set([...left.imageJobIds, ...right.imageJobIds])],
+    candidateSelectionIds: [
+      ...new Set([...left.candidateSelectionIds, ...right.candidateSelectionIds]),
+    ],
+    renderIds: [...new Set([...left.renderIds, ...right.renderIds])],
+  };
+}
+
 function safeProjectFilename(title: string): string {
   const filename = title
     .trim()
@@ -4304,6 +4591,16 @@ function problemResult<T>(
     ok: false,
     problem: desktopProblem(error, fallbackCode)
   };
+}
+
+function characterLibraryProblemResult<T>(
+  error: unknown,
+  fallbackCode: string,
+): DesktopResult<T> {
+  if (error instanceof CharacterLibraryProblem) {
+    return { ok: false, problem: { code: error.code } };
+  }
+  return problemResult(error, fallbackCode);
 }
 
 const sourceImportRetryProblemCodes = new Set([
@@ -4353,6 +4650,8 @@ const narrationSegmentIdPattern =
   /^narration_segment_[A-Za-z0-9_-]{1,143}$/u;
 const characterDesignIdPattern =
   /^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$/u;
+const characterLibraryEntryIdPattern =
+  /^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$/u;
 const characterStateIdPattern =
   /^character_state_[A-Za-z0-9][A-Za-z0-9._-]{0,104}$/u;
 const protagonistIdPattern =

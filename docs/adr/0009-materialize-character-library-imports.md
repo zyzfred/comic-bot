@@ -1,0 +1,3 @@
+# Materialize Character Library imports into portable Projects
+
+Creators need a reusable local Character Library without making a production depend on a mutable external directory. We choose a user-selected file-based Character Library containing named Character Library Entries; importing an entry copies its visual brief and selected image bytes into the Project as a Character Design and Local References. A Project may publish an approved Character Design as a new or updated Entry, but it never stores a live external path as production authority. This keeps reuse visible in Finder while preserving portable, reproducible Projects without a database.

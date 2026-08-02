@@ -2570,7 +2570,7 @@ export class ProjectStore {
     }
   }
 
-  private async refreshCharacterDesignArtifact(
+  async refreshCharacterDesignArtifact(
     sourceId: string,
     artifact: StoredCharacterDesignArtifact,
   ): Promise<void> {

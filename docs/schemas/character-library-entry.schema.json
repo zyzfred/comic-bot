@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/character-library-entry.schema.json",
+  "title": "Character Library Entry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "characterName",
+    "stateLabel",
+    "triggerDescription",
+    "identityPrompt",
+    "references"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$"
+    },
+    "name": { "$ref": "#/$defs/shortText" },
+    "characterName": { "$ref": "#/$defs/shortText" },
+    "stateLabel": { "$ref": "#/$defs/shortText" },
+    "triggerDescription": { "$ref": "#/$defs/nonEmptyText" },
+    "ageDescription": { "$ref": "#/$defs/shortText" },
+    "clothingDescription": { "$ref": "#/$defs/shortText" },
+    "formDescription": { "$ref": "#/$defs/shortText" },
+    "identityPrompt": { "$ref": "#/$defs/nonEmptyText" },
+    "referencePrompt": { "$ref": "#/$defs/nonEmptyText" },
+    "negativePrompt": { "$ref": "#/$defs/nonEmptyText" },
+    "references": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/reference" }
+    }
+  },
+  "$defs": {
+    "nonEmptyText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileName", "sha256", "mediaType"],
+      "properties": {
+        "fileName": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}\\.(png|jpg|webp)$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "mediaType": { "enum": ["image/jpeg", "image/png", "image/webp"] }
+      }
+    }
+  }
+}

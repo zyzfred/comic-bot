@@ -10,8 +10,11 @@ import {
   buildBatchAgentPrompt,
   serializeBatchAgentTask,
 } from "../agents/batch-agent-task";
-import type { ProjectStore } from "../project-store/project-store";
-import type { CharacterDesignInputHashes } from "../project-store/project-store";
+import type {
+  CharacterDesignInputHashes,
+  PreparedCharacterDesignInput,
+  ProjectStore,
+} from "../project-store/project-store";
 import type {
   AgentRunDocument,
   AgentRunProblem,
@@ -22,6 +25,7 @@ import {
   assertValidCharacterDesignerOutput,
   CHARACTER_DESIGNER_OUTPUT_SCHEMA_ID,
   CharacterDesignContractProblem,
+  CHARACTER_DESIGN_LIMITS,
   characterDesignCatalogStatus,
   createCharacterDesignCatalog,
   type CharacterDesign,
@@ -68,6 +72,12 @@ export interface CreateManualCharacterDesignInput {
   sourceId: string;
   expectedProjectRevision: string;
   draft: ManualCharacterDesignDraft;
+}
+
+export interface ImportLibraryCharacterDesignInput
+  extends CreateManualCharacterDesignInput {
+  expectedCatalogRevision: number | null;
+  libraryEntryId: string;
 }
 
 export class CharacterDesignCoordinator {
@@ -414,58 +424,7 @@ export class CharacterDesignCoordinator {
       );
     }
 
-    const protagonistId = `character_${randomUUID()}`;
-    const stateId = `character_state_${randomUUID()}`;
-    const designId = `character_design_${randomUUID()}`;
-    const catalog: CharacterDesignCatalogDocument = {
-      schemaVersion: 1,
-      projectId: prepared.projectId,
-      sourceId: prepared.source.id,
-      sourceSha256: prepared.source.sha256,
-      analysisSha256: prepared.analysisSha256,
-      revision: 1,
-      protagonists: [
-        {
-          id: protagonistId,
-          name: input.draft.name,
-          aliases: [],
-          states: [
-            {
-              id: stateId,
-              label: input.draft.stateLabel,
-              triggerDescription: input.draft.triggerDescription,
-              ...(input.draft.ageDescription === undefined
-                ? {}
-                : { ageDescription: input.draft.ageDescription }),
-              ...(input.draft.clothingDescription === undefined
-                ? {}
-                : { clothingDescription: input.draft.clothingDescription }),
-              ...(input.draft.formDescription === undefined
-                ? {}
-                : { formDescription: input.draft.formDescription }),
-              characterDesignId: designId,
-            },
-          ],
-        },
-      ],
-      characterDesigns: [
-        {
-          id: designId,
-          stateId,
-          identityPrompt: input.draft.identityPrompt,
-          ...(input.draft.referencePrompt === undefined
-            ? {}
-            : { referencePrompt: input.draft.referencePrompt }),
-          ...(input.draft.negativePrompt === undefined
-            ? {}
-            : { negativePrompt: input.draft.negativePrompt }),
-          localReferences: [],
-          approvalStatus: "unapproved",
-          userEdited: true,
-        },
-      ],
-      textIdentities: [],
-    };
+    const catalog = createManualCharacterDesignCatalog(prepared, input.draft);
     assertValidCharacterDesignCatalog(catalog, {
       projectId: prepared.projectId,
       sourceId: prepared.source.id,
@@ -482,6 +441,110 @@ export class CharacterDesignCoordinator {
       artifact,
     );
     this.emit("character_designs.manually_created", prepared.source.id);
+    return emptyInvalidation();
+  }
+
+  async importLibrary(
+    input: ImportLibraryCharacterDesignInput,
+  ): Promise<CharacterIdentityInvalidationImpact> {
+    assertCharacterLibraryEntryId(input.libraryEntryId);
+    const openProject = this.projectStore.inspect();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before a Character Library entry could be imported.",
+      );
+    }
+    const source = openProject.manifest.sources.find(
+      ({ id }) => id === input.sourceId,
+    );
+    if (source === undefined) {
+      throw new ProductionProblem(
+        "source.not_found",
+        "The selected Source Script is unavailable for Character Library import.",
+      );
+    }
+    const prepared = await this.projectStore.prepareCharacterDesignInput(
+      input.sourceId,
+      source.sha256,
+    );
+    const current = await this.projectStore.readCharacterDesignCatalog(
+      prepared.source.id,
+    );
+    if (current === null) {
+      if (input.expectedCatalogRevision !== null) {
+        throw new ProductionProblem(
+          "character_designs.revision_stale",
+          "Character Designs changed before the Character Library entry could be imported.",
+        );
+      }
+      const catalog = createManualCharacterDesignCatalog(
+        prepared,
+        input.draft,
+        input.libraryEntryId,
+      );
+      assertValidCharacterDesignCatalog(catalog, {
+        projectId: prepared.projectId,
+        sourceId: prepared.source.id,
+        sourceSha256: prepared.source.sha256,
+        analysisSha256: prepared.analysisSha256,
+      });
+      const artifact = await this.projectStore.persistCharacterDesignCatalog(
+        catalog,
+        input.expectedProjectRevision,
+      );
+      await this.projectStore.markCharacterDesignsSucceeded(
+        prepared.source.id,
+        manualCharacterDesignInputHashes(prepared),
+        artifact,
+      );
+      this.emit("character_designs.library_imported", prepared.source.id);
+      return emptyInvalidation();
+    }
+    if (input.expectedCatalogRevision !== current.revision) {
+      throw new ProductionProblem(
+        "character_designs.revision_stale",
+        "Character Designs changed before the Character Library entry could be imported.",
+      );
+    }
+    if (
+      current.characterDesigns.some(
+        ({ libraryEntryId }) => libraryEntryId === input.libraryEntryId,
+      )
+    ) {
+      return emptyInvalidation();
+    }
+    if (current.protagonists.length >= CHARACTER_DESIGN_LIMITS.protagonists) {
+      throw new ProductionProblem(
+        "character_designs.resource_limit",
+        "The Project already has the maximum number of Character Library protagonists.",
+        { retryable: false },
+      );
+    }
+    const addition = createManualCharacterDesignCatalog(
+      prepared,
+      input.draft,
+      input.libraryEntryId,
+    );
+    const catalog = structuredClone(current);
+    catalog.revision += 1;
+    catalog.protagonists.push(addition.protagonists[0]!);
+    catalog.characterDesigns.push(addition.characterDesigns[0]!);
+    assertValidCharacterDesignCatalog(catalog, {
+      projectId: prepared.projectId,
+      sourceId: prepared.source.id,
+      sourceSha256: prepared.source.sha256,
+      analysisSha256: prepared.analysisSha256,
+    });
+    const artifact = await this.projectStore.persistCharacterDesignCatalog(
+      catalog,
+      input.expectedProjectRevision,
+    );
+    await this.projectStore.refreshCharacterDesignArtifact(
+      prepared.source.id,
+      artifact,
+    );
+    this.emit("character_designs.library_imported", prepared.source.id);
     return emptyInvalidation();
   }
 
@@ -528,6 +591,76 @@ export class CharacterDesignCoordinator {
     );
     this.emit("character_designs.reference_imported", input.sourceId);
     return result.invalidation;
+  }
+}
+
+function createManualCharacterDesignCatalog(
+  prepared: PreparedCharacterDesignInput,
+  draft: ManualCharacterDesignDraft,
+  libraryEntryId?: string,
+): CharacterDesignCatalogDocument {
+  const protagonistId = `character_${randomUUID()}`;
+  const stateId = `character_state_${randomUUID()}`;
+  const designId = `character_design_${randomUUID()}`;
+  return {
+    schemaVersion: 1,
+    projectId: prepared.projectId,
+    sourceId: prepared.source.id,
+    sourceSha256: prepared.source.sha256,
+    analysisSha256: prepared.analysisSha256,
+    revision: 1,
+    protagonists: [
+      {
+        id: protagonistId,
+        name: draft.name,
+        aliases: [],
+        states: [
+          {
+            id: stateId,
+            label: draft.stateLabel,
+            triggerDescription: draft.triggerDescription,
+            ...(draft.ageDescription === undefined
+              ? {}
+              : { ageDescription: draft.ageDescription }),
+            ...(draft.clothingDescription === undefined
+              ? {}
+              : { clothingDescription: draft.clothingDescription }),
+            ...(draft.formDescription === undefined
+              ? {}
+              : { formDescription: draft.formDescription }),
+            characterDesignId: designId,
+          },
+        ],
+      },
+    ],
+    characterDesigns: [
+      {
+        id: designId,
+        stateId,
+        ...(libraryEntryId === undefined ? {} : { libraryEntryId }),
+        identityPrompt: draft.identityPrompt,
+        ...(draft.referencePrompt === undefined
+          ? {}
+          : { referencePrompt: draft.referencePrompt }),
+        ...(draft.negativePrompt === undefined
+          ? {}
+          : { negativePrompt: draft.negativePrompt }),
+        localReferences: [],
+        approvalStatus: "unapproved",
+        userEdited: true,
+      },
+    ],
+    textIdentities: [],
+  };
+}
+
+function assertCharacterLibraryEntryId(value: string): void {
+  if (!/^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$/u.test(value)) {
+    throw new ProductionProblem(
+      "character_designs.change_invalid",
+      "The Character Library entry is unavailable.",
+      { retryable: false },
+    );
   }
 }
 

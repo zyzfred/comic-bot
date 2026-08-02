@@ -153,6 +153,17 @@ const desktopApi: StaticComicDesktopApi = {
     ),
   changeCharacterDesigns: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceCharacterDesignsChange, request),
+  getCharacterLibrary: () => ipcRenderer.invoke(desktopChannels.characterLibrary),
+  chooseCharacterLibraryDirectory: () =>
+    ipcRenderer.invoke(desktopChannels.chooseCharacterLibraryDirectory),
+  openCharacterLibrary: () =>
+    ipcRenderer.invoke(desktopChannels.openCharacterLibrary),
+  publishCharacterLibraryEntry: (request) =>
+    ipcRenderer.invoke(desktopChannels.characterLibraryPublish, request),
+  renameCharacterLibraryEntry: (request) =>
+    ipcRenderer.invoke(desktopChannels.characterLibraryRename, request),
+  importCharacterLibraryEntry: (request) =>
+    ipcRenderer.invoke(desktopChannels.characterLibraryImport, request),
   chooseAndImportCharacterReference: (request) =>
     ipcRenderer.invoke(
       desktopChannels.chooseAndImportCharacterReference,

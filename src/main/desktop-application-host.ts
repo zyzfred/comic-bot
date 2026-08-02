@@ -28,6 +28,7 @@ import {
   registerNarrationMediaScheme,
 } from "./narration-media-protocol";
 import { NarrationMediaGrantStore } from "./narration-media-grant-store";
+import { CharacterLibraryService } from "../characters/character-library";
 import { registerProductionEventIpc } from "./production-event-ipc";
 import { registerProjectIpc } from "./project-ipc";
 import { registerSettingsIpc } from "./settings-ipc";
@@ -147,6 +148,13 @@ export function startDesktopApplication(
     const installationStore = new CliInstallationStore(
       applicationSupportDirectory,
     );
+    const characterLibrary = new CharacterLibraryService({
+      settingsPath: join(
+        applicationSupportDirectory,
+        "settings",
+        "character-library.v1.json",
+      ),
+    });
     const synchronizeCliInstallations = async () => {
       const capabilities = await discoverCliCapabilities({
         homePath: homeDirectory,
@@ -189,7 +197,10 @@ export function startDesktopApplication(
     agentTerminal = terminal;
     batchAgentRunner = services.batchAgentRunner ?? null;
     narrationFileStager = services.narrationFileStager ?? null;
-    registerProjectIpc(utilityEngine, { narrationMediaGrants });
+    registerProjectIpc(utilityEngine, {
+      narrationMediaGrants,
+      characterLibrary,
+    });
     stopProductionEventIpc = registerProductionEventIpc(utilityEngine);
     registerSettingsIpc({
       secretStore,

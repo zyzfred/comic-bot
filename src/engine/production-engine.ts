@@ -248,6 +248,17 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "characters.catalog.import_library";
+      commandId: string;
+      input: {
+        sourceId: string;
+        expectedProjectRevision: string;
+        expectedCatalogRevision: number | null;
+        libraryEntryId: string;
+        draft: ManualCharacterDesignDraft;
+      };
+    }
+  | {
       type: "characters.reference.import";
       commandId: string;
       input: {
@@ -530,6 +541,7 @@ export type CharacterDesignMutationCommand = Extract<
     type:
       | "characters.catalog.change"
       | "characters.catalog.create_manual"
+      | "characters.catalog.import_library"
       | "characters.reference.import";
   }
 >;

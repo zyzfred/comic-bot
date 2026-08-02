@@ -184,6 +184,8 @@ export interface Protagonist {
 export interface CharacterDesign {
   id: string;
   stateId: string;
+  /** Portable provenance only; it never stores an external library path. */
+  libraryEntryId?: string;
   identityPrompt: string;
   /** Used only for a white-background Character Reference, never a Storyboard Shot. */
   referencePrompt?: string;

@@ -1,12 +1,14 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import type { ProductionEngine } from "../../src/engine/production-engine";
+import type { CharacterLibraryService } from "../../src/characters/character-library";
 import { registerProjectIpc } from "../../src/main/project-ipc";
 import { desktopChannels } from "../../src/shared/desktop-api";
 
 const electronBoundary = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   showOpenDialog: vi.fn(),
+  openPath: vi.fn(),
   readLocalReferenceCandidate: vi.fn(),
 }));
 
@@ -16,6 +18,7 @@ vi.mock("electron", () => ({
     getFocusedWindow: () => null,
   },
   dialog: { showOpenDialog: electronBoundary.showOpenDialog },
+  shell: { openPath: electronBoundary.openPath },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       electronBoundary.handlers.set(channel, handler);
@@ -34,6 +37,7 @@ vi.mock("../../src/characters/local-reference-import", () => ({
 afterEach(() => {
   electronBoundary.handlers.clear();
   electronBoundary.showOpenDialog.mockReset();
+  electronBoundary.openPath.mockReset();
   electronBoundary.readLocalReferenceCandidate.mockReset();
 });
 
@@ -159,6 +163,195 @@ test("manual Character Design IPC accepts only a bounded visual draft and never 
     problem: { code: "desktop.request_rejected" },
   });
   expect(execute).not.toHaveBeenCalled();
+});
+
+test("Character Library IPC keeps paths in Main, publishes approved roles, and materializes an entry through narrow commands", async () => {
+  const librarySnapshot = {
+    configured: true,
+    libraryName: "角色库",
+    entries: [
+      {
+        id: "character_library_entry_aqing_young",
+        name: "阿青－初入江湖",
+        characterName: "阿青",
+        stateLabel: "初入江湖",
+        referenceCount: 1,
+      },
+    ],
+  };
+  const library = {
+    snapshot: vi.fn().mockResolvedValue(librarySnapshot),
+    configure: vi.fn().mockResolvedValue(librarySnapshot),
+    rootForFinder: vi.fn().mockResolvedValue("/private/library"),
+    publish: vi.fn().mockResolvedValue(librarySnapshot.entries[0]),
+    renameEntry: vi.fn().mockResolvedValue(librarySnapshot),
+    readImport: vi.fn().mockResolvedValue({
+      entry: {
+        schemaVersion: 1,
+        id: "character_library_entry_aqing_young",
+        name: "阿青－初入江湖",
+        characterName: "阿青",
+        stateLabel: "初入江湖",
+        triggerDescription: "第一集至拜入宗门前",
+        ageDescription: "十六岁",
+        clothingDescription: "靛青短衫与竹剑",
+        identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+        referencePrompt:
+          "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+        references: [],
+      },
+      referenceSourcePaths: ["/private/library/阿青/reference.png"],
+    }),
+  } as unknown as CharacterLibraryService;
+  const characterDesigns = {
+    sourceId: "source_fixture",
+    status: "unapproved",
+    problem: null,
+    catalog: {
+      revision: 4,
+      protagonists: [
+        {
+          id: "character_aqing",
+          name: "阿青",
+          aliases: [],
+          states: [
+            {
+              id: "character_state_young",
+              label: "初入江湖",
+              triggerDescription: "第一集至拜入宗门前",
+              ageDescription: "十六岁",
+              clothingDescription: "靛青短衫与竹剑",
+              characterDesignId: "character_design_young",
+            },
+          ],
+        },
+      ],
+      characterDesigns: [
+        {
+          id: "character_design_young",
+          stateId: "character_state_young",
+          libraryEntryId: "character_library_entry_aqing_young",
+          identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+          referencePrompt:
+            "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+          localReferences: [
+            {
+              id: "local_reference_young_1",
+              relativePath: "characters/references/character_design_young/a.png",
+              sha256: "a".repeat(64),
+              mediaType: "image/png",
+            },
+          ],
+          approvalStatus: "approved",
+          userEdited: true,
+        },
+      ],
+      textIdentities: [],
+    },
+  };
+  const invalidation = {
+    promptIds: [],
+    imageJobIds: [],
+    candidateSelectionIds: [],
+    renderIds: [],
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "library",
+    status: "accepted",
+    characterDesignInvalidation: invalidation,
+  });
+  const inspect = vi.fn((query: { type: string }) =>
+    query.type === "project.snapshot"
+      ? {
+          revision: "a".repeat(64),
+          project: { packagePath: "/project/fixture.staticcomic" },
+        }
+      : characterDesigns,
+  );
+  electronBoundary.showOpenDialog.mockResolvedValue({
+    canceled: false,
+    filePaths: ["/private/chosen-library"],
+  });
+  electronBoundary.openPath.mockResolvedValue("");
+  registerProjectIpc(engineWith({ execute, inspect }), { characterLibrary: library });
+
+  await expect(handler(desktopChannels.characterLibrary)({})).resolves.toEqual({
+    ok: true,
+    value: librarySnapshot,
+  });
+  await expect(
+    handler(desktopChannels.chooseCharacterLibraryDirectory)({}),
+  ).resolves.toEqual({ ok: true, value: librarySnapshot });
+  await expect(handler(desktopChannels.openCharacterLibrary)({})).resolves.toEqual({
+    ok: true,
+    value: null,
+  });
+  await expect(
+    handler(desktopChannels.characterLibraryPublish)({}, {
+      sourceId: "source_fixture",
+      characterDesignId: "character_design_young",
+      name: "阿青－初入江湖",
+    }),
+  ).resolves.toEqual({ ok: true, value: librarySnapshot });
+  await expect(
+    handler(desktopChannels.characterLibraryImport)({}, {
+      sourceId: "source_fixture",
+      entryId: "character_library_entry_aqing_young",
+    }),
+  ).resolves.toEqual({
+    ok: true,
+    value: { snapshot: characterDesigns, invalidation },
+  });
+
+  expect(library.configure).toHaveBeenCalledWith("/private/chosen-library");
+  expect(electronBoundary.openPath).toHaveBeenCalledWith("/private/library");
+  expect(library.publish).toHaveBeenCalledWith({
+    name: "阿青－初入江湖",
+    characterName: "阿青",
+    stateLabel: "初入江湖",
+    triggerDescription: "第一集至拜入宗门前",
+    ageDescription: "十六岁",
+    clothingDescription: "靛青短衫与竹剑",
+    identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+    referencePrompt:
+      "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+    referenceSourcePaths: [
+      "/project/fixture.staticcomic/characters/references/character_design_young/a.png",
+    ],
+  });
+  expect(execute.mock.calls.map(([command]) => command)).toEqual([
+    {
+      type: "characters.catalog.import_library",
+      commandId: expect.stringMatching(/^command_/u),
+      input: {
+        sourceId: "source_fixture",
+        expectedProjectRevision: "a".repeat(64),
+        expectedCatalogRevision: 4,
+        libraryEntryId: "character_library_entry_aqing_young",
+        draft: {
+          name: "阿青",
+          stateLabel: "初入江湖",
+          triggerDescription: "第一集至拜入宗门前",
+          ageDescription: "十六岁",
+          clothingDescription: "靛青短衫与竹剑",
+          identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+          referencePrompt:
+            "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+        },
+      },
+    },
+    {
+      type: "characters.reference.import",
+      commandId: expect.stringMatching(/^command_/u),
+      input: {
+        sourceId: "source_fixture",
+        characterDesignId: "character_design_young",
+        sourcePath: "/private/library/阿青/reference.png",
+        expectedProjectRevision: "a".repeat(64),
+        expectedCatalogRevision: 4,
+      },
+    },
+  ]);
 });
 
 test("Character Designs IPC owns the image picker and never sends an unvalidated path-shaped payload", async () => {

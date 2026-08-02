@@ -51,6 +51,20 @@ test("点击 Agent 会切换同一个底部控制台", async () => {
   expect(agentConsole().hidden).toBe(false);
 });
 
+test("本地角色库位于侧边栏，角色设计仍由制作流程承载", async () => {
+  await renderNavigation();
+
+  expect(button("本地角色库").getAttribute("aria-current")).toBeNull();
+  await act(async () => button("本地角色库").click());
+
+  expect(state().dataset.workspaceView).toBe("library");
+  expect(
+    Array.from(container.querySelectorAll("button")).map((control) =>
+      control.textContent?.trim(),
+    ),
+  ).not.toContain("素材库");
+});
+
 test("分集由制作流程承载，不在左侧重复列出", async () => {
   await renderNavigation();
 

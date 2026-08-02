@@ -48,6 +48,14 @@ _Avoid_: Treating transient pose, expression, or camera angle as a new state
 A user-editable visual identity for one Protagonist State, with zero or more local reference assets.
 _Avoid_: Supporting-character reference system
 
+**Character Library**:
+A user-chosen local folder of reusable Character Library Entries. It is outside a Project and is never an implicit Project dependency.
+_Avoid_: A database or a shared live reference
+
+**Character Library Entry**:
+A named, file-based reusable visual brief and one or more reference images for a Character Design. Importing it materializes a Project-contained Character Design and Local References.
+_Avoid_: Linking a Project directly to a mutable external folder
+
 **Local Reference**:
 A Project-contained image imported to guide one Character Design and never shared implicitly across Protagonist States.
 _Avoid_: External-path-only references or references for supporting entities

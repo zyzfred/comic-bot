@@ -176,6 +176,10 @@
           "type": "string",
           "pattern": "^character_state_[A-Za-z0-9][A-Za-z0-9._-]{0,104}$"
         },
+        "libraryEntryId": {
+          "type": "string",
+          "pattern": "^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$"
+        },
         "identityPrompt": { "$ref": "#/$defs/nonEmptyText" },
         "referencePrompt": { "$ref": "#/$defs/nonEmptyText" },
         "negativePrompt": { "$ref": "#/$defs/nonEmptyText" },
