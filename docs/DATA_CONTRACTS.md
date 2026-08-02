@@ -105,8 +105,10 @@ flowchart LR
     T --> SRT["SRT"]
     T --> BM["Beat Map + BGM plan (P80)"]
     BM --> MIX["Rough mix (P90)"]
+    A --> C["Character Catalog + approved visual identities"]
     T --> SB["Storyboard Shots"]
     BM --> SB
+    C --> SB
     SB --> IMG["Candidate Images"]
     IMG --> SEL["Selections"]
     T --> R["Render"]
@@ -121,7 +123,8 @@ flowchart LR
 - Invalidation changes derivation authority but never erases paid-submit safety evidence. A failed `narration.submission_uncertain` node retains its original `submitting` checkpoint and generation ID; a failed `narration.checkpoint_invalid` node retains its non-retryable problem. Downstream derived nodes may still become stale.
 - A subtitle display-text or frame-boundary edit creates a new immutable Timeline revision and derived SRT, then invalidates render descendants; it never mutates or invalidates the locked narration. Editing spoken text follows the narration invalidation path instead.
 - A BGM selection edit invalidates Beat Map, rough mix, Storyboard Shots that snapped to beats, final Timeline compilation, and render. It never changes the locked Narration Master or P70 base Timeline duration.
-- A Character Design or prompt edit invalidates only affected image jobs, selections, and renders.
+- A scene-facing Character Design or Text Identity edit invalidates only affected image jobs, selections, and renders. A Character Reference prompt is a separate white-background, front-facing, full-body asset instruction; editing it returns that role to review but never changes Storyboard or Candidate authority.
+- A Character Catalog may be created from a validated Character Designer Agent Run or directly by the creator after Script Analysis. A manual Catalog has no `agentRunId`, is still bound to the exact Source and Analysis hashes, and completes the same `characters.extract` DAG prerequisite without resolving or starting an Agent runtime.
 - A user Prompt override is stored with its Storyboard Shot as human-authored input, then merged after every Prompt Writer run. Prompt-configuration invalidation may remove the derived Prompt Manifest but never the override. A visual-semantic edit must update an existing positive override in the same save; otherwise the save is rejected without changing authority.
 - A Candidate Image selection edit invalidates only affected render nodes.
 - A Primary Aspect Ratio is immutable. A different ratio requires a new Project.
@@ -161,8 +164,8 @@ flowchart LR
 - `narration-master.schema.json` — explicitly locked source-level narration authority.
 - `narration-alignment.schema.json` — deterministic P50 binding between Script Analysis narration units, locked spoken text, and provider timing segments.
 - `episode.schema.json` — one finalized Source-local Episode slice bound to its Narration Master.
-- `character-designs.schema.json` — protagonists, protagonist states, and Text Identities.
-- `character-designer-output.schema.json` — validated Character Designer evidence and draft identities before product derivation or user edits.
+- `character-designs.schema.json` — protagonists, protagonist states, Text Identities, an optional Agent Run provenance ID, and an optional role-reference prompt that is never a Storyboard input.
+- `character-designer-output.schema.json` — validated Character Designer evidence, 2D Chinese-xianxia visual profiles, and draft identities before product derivation or user edits.
 - `timeline.schema.json` — authoritative edit.
 - `storyboard.schema.json` — frame-covering visual Shot plan and deterministic motion inputs.
 - `prompt-manifest.schema.json` — JiMeng-ready Prompt items bound to Storyboard and Character Design authority.

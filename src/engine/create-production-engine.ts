@@ -50,6 +50,7 @@ import type { NarrationAdapter } from "../narration/narration-adapter";
 import { NarrationCoordinator } from "./narration-coordinator";
 import { CharacterDesignCoordinator } from "../characters/character-design-coordinator";
 import type { CharacterDesignInvalidationAdapter } from "../characters/character-design-invalidation-adapter";
+import type { CharacterDesignsSnapshot } from "../shared/character-design-contract";
 import { EpisodeTimelineCoordinator } from "./episode-timeline-coordinator";
 import { BgmCoordinator } from "./bgm-coordinator";
 import type { BgmAdapter } from "../bgm/bgm-adapter";
@@ -392,6 +393,10 @@ class LocalProductionEngine implements ProductionEngine {
       case "characters.catalog.change":
         characterDesignInvalidation =
           await this.characterDesignCoordinator.change(command.input);
+        break;
+      case "characters.catalog.create_manual":
+        characterDesignInvalidation =
+          await this.characterDesignCoordinator.createManual(command.input);
         break;
       case "characters.reference.import":
         characterDesignInvalidation =
@@ -1033,7 +1038,36 @@ class LocalProductionEngine implements ProductionEngine {
 
   private async inspectProjectSources(): Promise<ProjectSourcesSnapshot> {
     const storedSnapshot = await this.reconcileProjectSourceAnalysisFreshness();
-    return withSourceStageStates(publicProjectSourcesSnapshot(storedSnapshot));
+    const snapshot = withSourceStageStates(
+      publicProjectSourcesSnapshot(storedSnapshot),
+    );
+    const characterStage = aggregateProductionStageStates(
+      await Promise.all(
+        snapshot.sources.map(async (source) => {
+          if (source.analysisStatus === "stale") return "stale";
+          if (source.analysisStatus === "failed") return "failed";
+          if (source.analysisStatus !== "complete") return "notStarted";
+          try {
+            return characterCatalogProductionStageState(
+              await this.characterDesignCoordinator.inspect(source.id),
+            );
+          } catch {
+            return "failed";
+          }
+        }),
+      ),
+    );
+    return {
+      ...snapshot,
+      stageStates: {
+        ...snapshot.stageStates!,
+        "stage.characters": characterStage,
+        "stage.storyboard": storyboardStageAfterCharacterGate(
+          snapshot.stageStates!["stage.storyboard"],
+          characterStage,
+        ),
+      },
+    };
   }
 
   private async reconcileNarrationSourceAnalysisFreshness(): Promise<void> {
@@ -2002,6 +2036,7 @@ function withSourceStageStates(
     "stage.voice": "notStarted",
     "stage.episodes": "notStarted",
     "stage.rhythm": "notStarted",
+    "stage.characters": "notStarted",
     "stage.storyboard": "notStarted",
     "stage.images": "notStarted",
     "stage.final": "notStarted",
@@ -2017,6 +2052,54 @@ function withSourceStageStates(
           : base["stage.voice"],
     },
   };
+}
+
+function characterCatalogProductionStageState(
+  snapshot: CharacterDesignsSnapshot,
+): ProductionStageState {
+  switch (snapshot.status) {
+    case "empty":
+      return "ready";
+    case "running":
+      return "running";
+    case "unapproved":
+      return "waiting";
+    case "ready":
+      return "complete";
+    case "stale":
+      return "stale";
+    case "failed":
+      return "failed";
+  }
+}
+
+function storyboardStageAfterCharacterGate(
+  storyboard: ProductionStageState,
+  characters: ProductionStageState,
+): ProductionStageState {
+  if (characters === "complete") return storyboard;
+  if (characters === "stale" || characters === "failed") return "stale";
+  return storyboard === "complete" || storyboard === "running"
+    ? storyboard
+    : "notStarted";
+}
+
+function aggregateProductionStageStates(
+  states: readonly ProductionStageState[],
+): ProductionStageState {
+  if (states.length === 0) return "notStarted";
+  if (states.every((state) => state === "complete")) return "complete";
+  for (const state of [
+    "running",
+    "waiting",
+    "failed",
+    "stale",
+    "ready",
+    "notStarted",
+  ] as const) {
+    if (states.includes(state)) return state;
+  }
+  return "notStarted";
 }
 
 function indexSourceAnalysisRevalidation(

@@ -3708,6 +3708,7 @@ function decodeCommandReceipt(
 ): CommandReceipt {
   const requiresCharacterInvalidation =
     command.type === "characters.catalog.change" ||
+    command.type === "characters.catalog.create_manual" ||
     command.type === "characters.reference.import";
   if (
     !isRecord(value) ||

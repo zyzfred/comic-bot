@@ -49,6 +49,7 @@ import {
   type StableDirectoryIdentity,
 } from "../node/stable-directory-chain";
 import {
+  characterDesignerPromptTemplate,
   createDefaultAgentProfiles,
   defaultAgentSchemaFiles,
   defaultProjectSkillFiles,
@@ -13772,10 +13773,16 @@ async function reconcileCharacterDesignConfiguration(
     readCharacterDesignerConfiguration(packagePath, manifest),
   ]);
   const sourceNodes = indexDagSourceNodes(state);
-  const hasSucceededCharacterDesigns = manifest.sources.some(
-    ({ id }) => sourceNodes.characters.get(id)?.status === "succeeded",
+  const hasSucceededAgentCharacterDesigns = manifest.sources.some(
+    ({ id }) => {
+      const node = sourceNodes.characters.get(id);
+      return (
+        node?.status === "succeeded" &&
+        !isManualCharacterDesignInputHashes(node.inputHashes)
+      );
+    },
   );
-  const runtimeExecutionFingerprint = hasSucceededCharacterDesigns
+  const runtimeExecutionFingerprint = hasSucceededAgentCharacterDesigns
     ? await resolveCharacterDesignerRuntimeExecutionFingerprint(
         resolveRuntime,
         resolveRequest,
@@ -13788,19 +13795,25 @@ async function reconcileCharacterDesignConfiguration(
     if (node?.status !== "succeeded") {
       continue;
     }
-    const configurationMatches =
-      configuration !== null &&
-      runtimeExecutionFingerprint !== null &&
-      source.analysisPath !== undefined &&
-      node.inputHashes.source_sha256 === source.sha256 &&
-      node.inputHashes.analysis_sha256 ===
-        analysisContentSha256(source.analysisPath) &&
-      node.inputHashes.agent_profile_sha256 === configuration.profileSha256 &&
-      node.inputHashes.output_schema_sha256 ===
-        configuration.outputSchemaSha256 &&
-      node.inputHashes.runtime_execution_fingerprint ===
-        runtimeExecutionFingerprint &&
-      node.inputHashes.contract_version === sha256("character-designs/v1");
+    const configurationMatches = isManualCharacterDesignInputHashes(
+      node.inputHashes,
+    )
+      ? source.analysisPath !== undefined &&
+        node.inputHashes.source_sha256 === source.sha256 &&
+        node.inputHashes.analysis_sha256 ===
+          analysisContentSha256(source.analysisPath)
+      : configuration !== null &&
+        runtimeExecutionFingerprint !== null &&
+        source.analysisPath !== undefined &&
+        node.inputHashes.source_sha256 === source.sha256 &&
+        node.inputHashes.analysis_sha256 ===
+          analysisContentSha256(source.analysisPath) &&
+        node.inputHashes.agent_profile_sha256 === configuration.profileSha256 &&
+        node.inputHashes.output_schema_sha256 ===
+          configuration.outputSchemaSha256 &&
+        node.inputHashes.runtime_execution_fingerprint ===
+          runtimeExecutionFingerprint &&
+        node.inputHashes.contract_version === sha256("character-designs/v1");
     if (
       !configurationMatches ||
       source.characterDesignsPath === undefined ||
@@ -13830,6 +13843,12 @@ async function reconcileCharacterDesignConfiguration(
       outputRepairs,
     });
   }
+}
+
+function isManualCharacterDesignInputHashes(
+  value: Readonly<Record<string, string>>,
+): boolean {
+  return value.contract_version === sha256("character-designs/manual/v1");
 }
 
 async function resolveCharacterDesignerRuntimeExecutionFingerprint(
@@ -14810,10 +14829,32 @@ function productionStageStates(
     "stage.voice": voice,
     "stage.episodes": episodesStageState(nodes, sources, work),
     "stage.rhythm": rhythmStageState(nodes.episode, work),
+    "stage.characters": characterStageState(nodes, sources, work),
     "stage.storyboard": storyboardStageState(nodes.episode, work),
     "stage.images": imageGenerationStageState(nodes.episode, work),
     "stage.final": finalStageState(nodes.episode, work),
   };
+}
+
+function characterStageState(
+  nodes: DagSourceNodeIndex,
+  sources: readonly StoredSourceProjection[],
+  work: DagProjectionLookupWork,
+): ProductionStageState {
+  return aggregateStageStates(
+    sources.map((source): ProductionStageState => {
+      if (source.analysisStatus === "stale") return "stale";
+      if (source.analysisStatus === "failed") return "failed";
+      if (source.analysisStatus !== "complete") return "notStarted";
+      const characters = indexedDagValue(
+        nodes.characters,
+        source.id,
+        work,
+        "source",
+      );
+      return characters === undefined ? "ready" : dagNodeStageState(characters);
+    }),
+  );
 }
 
 function episodesStageState(
@@ -15128,11 +15169,16 @@ async function ensureDefaultAgentProfiles(
   if (profilesExist) {
     const profiles = await readAgentProfilesDocument(packagePath);
     const characterDesignerMigration =
-      await planHistoricalBundledCharacterDesignerMigration(
+      (await planPreReferencePromptCharacterDesignerMigration(
         packagePath,
         profiles,
         discoveredSkills,
-      );
+      )) ??
+      (await planHistoricalBundledCharacterDesignerMigration(
+        packagePath,
+        profiles,
+        discoveredSkills,
+      ));
     await applyKnownBundledAgentSchemaMigrations(
       packagePath,
       schemaMigrations,
@@ -15244,6 +15290,12 @@ const historicalBundledCharacterDesignerSkillSha256 =
   "d5f56ddee633453fd2d2f31fb7608380db4f0b34f4985a4de73d0d711ec9557f";
 const historicalBundledCharacterDesignerSkillPackageSha256 =
   "fab398e893c51f98b42d4caa4a3ca26218163f34688ea952bb678dee1b8295b1";
+const preReferencePromptCharacterDesignerSchemaSemanticSha256 =
+  "04290018552103404958de2d6bff25f0c07e7421974d34321ac607499ae08b78";
+const preReferencePromptCharacterDesignerSkillSha256 =
+  "ee0aedfd05be761c77363e73629b4e3384a5b62bdb8a780f5d17c02172afd039";
+const preReferencePromptCharacterDesignerSkillPackageSha256 =
+  "66100f406320c361328282ff0c86a439301b4ff4bf5b1f1fa7fda9b9a7c116fa";
 
 const historicalBundledCharacterDesignerProfile: AgentProfile = {
   id: "agent_profile_character_designer",
@@ -15282,6 +15334,24 @@ const historicalBundledCharacterDesignerProfile: AgentProfile = {
   userEditable: true,
 };
 
+const preReferencePromptCharacterDesignerProfile: AgentProfile = {
+  ...historicalBundledCharacterDesignerProfile,
+  skills: [
+    {
+      id: "staticcomic-character-designer",
+      sha256: preReferencePromptCharacterDesignerSkillPackageSha256,
+      invocation: "explicit",
+    },
+  ],
+};
+
+interface BundledCharacterDesignerBaseline {
+  schemaSemanticSha256: string;
+  skillSha256: string;
+  skillPackageSha256: string;
+  profile: AgentProfile;
+}
+
 interface BundledCharacterDesignerMigration {
   schema: BundledAgentSchemaMigration;
   skill: BundledAgentSchemaMigration;
@@ -15293,6 +15363,46 @@ async function planHistoricalBundledCharacterDesignerMigration(
   packagePath: string,
   loadedProfiles: LoadedAgentProfiles,
   discoveredSkills: readonly ProjectSkill[],
+): Promise<BundledCharacterDesignerMigration | null> {
+  return planBundledCharacterDesignerMigration(
+    packagePath,
+    loadedProfiles,
+    discoveredSkills,
+    {
+      schemaSemanticSha256:
+        historicalBundledCharacterDesignerSchemaSemanticSha256,
+      skillSha256: historicalBundledCharacterDesignerSkillSha256,
+      skillPackageSha256: historicalBundledCharacterDesignerSkillPackageSha256,
+      profile: historicalBundledCharacterDesignerProfile,
+    },
+  );
+}
+
+async function planPreReferencePromptCharacterDesignerMigration(
+  packagePath: string,
+  loadedProfiles: LoadedAgentProfiles,
+  discoveredSkills: readonly ProjectSkill[],
+): Promise<BundledCharacterDesignerMigration | null> {
+  return planBundledCharacterDesignerMigration(
+    packagePath,
+    loadedProfiles,
+    discoveredSkills,
+    {
+      schemaSemanticSha256:
+        preReferencePromptCharacterDesignerSchemaSemanticSha256,
+      skillSha256: preReferencePromptCharacterDesignerSkillSha256,
+      skillPackageSha256:
+        preReferencePromptCharacterDesignerSkillPackageSha256,
+      profile: preReferencePromptCharacterDesignerProfile,
+    },
+  );
+}
+
+async function planBundledCharacterDesignerMigration(
+  packagePath: string,
+  loadedProfiles: LoadedAgentProfiles,
+  discoveredSkills: readonly ProjectSkill[],
+  baseline: BundledCharacterDesignerBaseline,
 ): Promise<BundledCharacterDesignerMigration | null> {
   const schemaFile = defaultAgentSchemaFiles.find(
     ({ relativePath }) =>
@@ -15315,7 +15425,7 @@ async function planHistoricalBundledCharacterDesignerMigration(
     readBoundedRegularFileBytes(profilesPath, maximumAgentProfilesBytes),
   ]);
   const profileIndex = loadedProfiles.document.profiles.findIndex(
-    ({ id }) => id === historicalBundledCharacterDesignerProfile.id,
+    ({ id }) => id === baseline.profile.id,
   );
   const profile = loadedProfiles.document.profiles[profileIndex];
   const discoveredSkill = discoveredSkills.find(
@@ -15323,13 +15433,12 @@ async function planHistoricalBundledCharacterDesignerMigration(
   );
   if (
     agentSchemaSemanticSha256(schemaBytes.toString("utf8")) !==
-      historicalBundledCharacterDesignerSchemaSemanticSha256 ||
-    sha256(skillBytes) !== historicalBundledCharacterDesignerSkillSha256 ||
+      baseline.schemaSemanticSha256 ||
+    sha256(skillBytes) !== baseline.skillSha256 ||
     discoveredSkill?.sha256 !==
-      historicalBundledCharacterDesignerSkillPackageSha256 ||
+      baseline.skillPackageSha256 ||
     profile === undefined ||
-    canonicalJsonValue(profile) !==
-      canonicalJsonValue(historicalBundledCharacterDesignerProfile) ||
+    canonicalJsonValue(profile) !== canonicalJsonValue(baseline.profile) ||
     sha256(profilesBytes) !== loadedProfiles.revision
   ) {
     return null;
@@ -15345,6 +15454,7 @@ async function planHistoricalBundledCharacterDesignerMigration(
       index === profileIndex
         ? {
             ...candidate,
+            promptTemplate: characterDesignerPromptTemplate,
             skills: candidate.skills.map((binding) =>
               binding.id === "staticcomic-character-designer"
                 ? { ...binding, sha256: expectedSkillPackageSha256 }

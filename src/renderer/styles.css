@@ -198,7 +198,7 @@ textarea:focus-visible {
 .stage-rail {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   padding: 18px 28px 16px;
   border-bottom: 1px solid var(--line);
 }
@@ -206,8 +206,8 @@ textarea:focus-visible {
 .stage-track {
   position: absolute;
   top: 28px;
-  left: calc(28px + (100% - 56px) / 14);
-  right: calc(28px + (100% - 56px) / 14);
+  left: calc(28px + (100% - 56px) / 16);
+  right: calc(28px + (100% - 56px) / 16);
   height: 1px;
   background: var(--line-strong);
 }

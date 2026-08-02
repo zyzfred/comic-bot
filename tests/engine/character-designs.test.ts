@@ -26,6 +26,7 @@ import type { CharacterDesignInvalidationAdapter } from "../../src/characters/ch
 import { ProjectStore } from "../../src/project-store/project-store";
 import { AgentRunStore } from "../../src/project-store/agent-run-store";
 import {
+  characterDesignerPromptTemplate,
   defaultAgentSchemaFiles,
   defaultProjectSkillFiles,
 } from "../../src/shared/agent-profile-contract";
@@ -100,6 +101,15 @@ test("Character Designer turns the current Script Analysis into a portable unapp
     },
   });
 
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    stageStates: {
+      "stage.characters": "ready",
+      "stage.storyboard": "notStarted",
+    },
+  });
+
   await engine.execute({
     type: "production.run",
     commandId: "command_extract_character_designs",
@@ -112,6 +122,11 @@ test("Character Designer turns the current Script Analysis into a portable unapp
   const generated = await engine.inspect({
     type: "source.character_designs",
     input: { sourceId: source.id },
+  });
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    stageStates: { "stage.characters": "waiting" },
   });
   expect(generated).toMatchObject({
     sourceId: source.id,
@@ -355,6 +370,92 @@ test("Character Designer turns the current Script Analysis into a portable unapp
   });
 });
 
+test("manual Character Design creates the portable catalog without starting the Character Designer Agent", async () => {
+  const fixture = await createAnalyzedCharacterProject("手工角色设计");
+  const before = await fixture.engine.inspect({ type: "project.snapshot" });
+
+  const receipt = await fixture.engine.execute({
+    type: "characters.catalog.create_manual",
+    commandId: "command_create_manual_character",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: before.revision,
+      draft: {
+        name: "阿青",
+        stateLabel: "初入江湖",
+        triggerDescription: "第一集至拜入宗门前",
+        ageDescription: "十六岁",
+        clothingDescription: "靛青短衫与竹剑",
+        identityPrompt: "清瘦少年，黑色束发，眉眼坚定，背负竹剑",
+        referencePrompt:
+          "2D 中国仙侠风，十六岁清瘦少年，靛青短衫与竹剑；白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+      },
+    },
+  });
+
+  expect(receipt.characterDesignInvalidation).toEqual({
+    promptIds: [],
+    imageJobIds: [],
+    candidateSelectionIds: [],
+    renderIds: [],
+  });
+  expect(fixture.runner.characterRunCount).toBe(0);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "unapproved",
+    catalog: {
+      sourceId: fixture.source.id,
+      revision: 1,
+      protagonists: [
+        {
+          name: "阿青",
+          states: [
+            {
+              label: "初入江湖",
+              triggerDescription: "第一集至拜入宗门前",
+            },
+          ],
+        },
+      ],
+      characterDesigns: [
+        {
+          identityPrompt: "清瘦少年，黑色束发，眉眼坚定，背负竹剑",
+          approvalStatus: "unapproved",
+          userEdited: true,
+          localReferences: [],
+        },
+      ],
+    },
+  });
+  await expect(
+    fixture.engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    stageStates: { "stage.characters": "waiting" },
+  });
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_manual_character",
+  });
+  const reopened = createProductionEngine();
+  helperEngines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_manual_character",
+    input: { packagePath: fixture.packagePath },
+  });
+  await expect(
+    reopened.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({ status: "unapproved", problem: null });
+});
+
 test("a successful Character Designer Run retains its validated raw output independently from the derived catalog across reopen", async () => {
   const fixture = await createGeneratedCharacterProject("角色原始输出审计");
   const project = await fixture.engine.inspect({ type: "project.snapshot" });
@@ -591,6 +692,8 @@ test("reopen migrates the exact legacy bundled Character Designer schema, Skill,
   )!;
   characterProfile.skills[0]!.sha256 =
     "fab398e893c51f98b42d4caa4a3ca26218163f34688ea952bb678dee1b8295b1";
+  characterProfile.promptTemplate =
+    "提取主角、主角状态和 Text Identity，严格按输出 Schema 返回。";
   const customProfile: AgentProfile = {
     ...structuredClone(characterProfile),
     id: "agent_profile_custom_preserved",
@@ -683,6 +786,150 @@ test("reopen migrates the exact legacy bundled Character Designer schema, Skill,
       input: { sourceId: source.id },
     }),
   ).resolves.toMatchObject({ status: "unapproved", catalog: { revision: 1 } });
+});
+
+test("reopen migrates the exact pre-reference-prompt Character Designer bundle", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-characters-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "角色参考图迁移.staticcomic");
+  const creator = createProductionEngine();
+  helperEngines.push(creator);
+  await creator.execute({
+    type: "project.create",
+    commandId: "command_create_pre_reference_prompt_bundle",
+    input: {
+      packagePath,
+      title: "角色参考图迁移",
+      primaryAspectRatio: "9:16",
+    },
+  });
+  await creator.execute({
+    type: "project.close",
+    commandId: "command_close_pre_reference_prompt_bundle",
+  });
+
+  const schemaPath = join(
+    packagePath,
+    "agents/schemas/character-designs.schema.json",
+  );
+  const skillPath = join(
+    packagePath,
+    "agents/skills/staticcomic-character-designer/SKILL.md",
+  );
+  const profilesPath = join(packagePath, "agents/profiles.json");
+  const currentSchema = defaultAgentSchemaFiles.find(
+    ({ relativePath }) =>
+      relativePath === "agents/schemas/character-designs.schema.json",
+  )!;
+  const preReferenceSchema = JSON.parse(currentSchema.contents) as {
+    $defs: Record<
+      string,
+      { required?: string[]; properties?: Record<string, unknown> }
+    >;
+  };
+  preReferenceSchema.$defs.characterDesignDraft!.required = [
+    "id",
+    "identityPrompt",
+  ];
+  delete preReferenceSchema.$defs.characterDesignDraft!.properties!
+    .visualProfile;
+  delete preReferenceSchema.$defs.characterVisualProfile;
+  const preReferenceSchemaContents = `${JSON.stringify(
+    preReferenceSchema,
+    null,
+    2,
+  )}\n`;
+  const preReferenceSkill = [
+    "---",
+    "name: staticcomic-character-designer",
+    "description: 主角设计",
+    "---",
+    "",
+    "# 主角设计",
+    "",
+    "识别不超过三名主角及其状态，并为配角、场景和道具产生稳定的 Text Identity。",
+    "",
+    "必须遵守以下不变量：",
+    "- 每个主角状态只描述可持续的年龄、服装或形态变化，并选择一个唯一 Character Design。",
+    "- 瞬时姿势、表情、动作和镜头变化不得新建主角状态。",
+    "- 配角、场景和道具只能输出 Text Identity，不得输出 Character Design 或参考图。",
+    "- 所有 evidence 使用原始 sourceText 的 JavaScript UTF-16 索引，且不得越出原文。",
+    "- 所有主角、状态、设计和 Text Identity 的 ID 必须唯一。",
+    "",
+  ].join("\n");
+  expect(sha256Text(preReferenceSkill)).toBe(
+    "ee0aedfd05be761c77363e73629b4e3384a5b62bdb8a780f5d17c02172afd039",
+  );
+  const profiles = JSON.parse(
+    await readFile(profilesPath, "utf8"),
+  ) as AgentProfilesDocument;
+  const characterProfile = profiles.profiles.find(
+    ({ id }) => id === "agent_profile_character_designer",
+  )!;
+  characterProfile.skills = [
+    {
+      id: "staticcomic-character-designer",
+      sha256:
+        "66100f406320c361328282ff0c86a439301b4ff4bf5b1f1fa7fda9b9a7c116fa",
+      invocation: "explicit",
+    },
+  ];
+  characterProfile.promptTemplate =
+    "提取主角、主角状态和 Text Identity，严格按输出 Schema 返回。";
+  const preReferenceProfiles = `${JSON.stringify(profiles, null, 2)}\n`;
+
+  await writeFile(schemaPath, preReferenceSchemaContents, "utf8");
+  await writeFile(skillPath, preReferenceSkill, "utf8");
+  await writeFile(profilesPath, preReferenceProfiles, "utf8");
+
+  const opener = createProductionEngine();
+  helperEngines.push(opener);
+  await opener.execute({
+    type: "project.open",
+    commandId: "command_migrate_pre_reference_prompt_bundle",
+    input: { packagePath },
+  });
+
+  const currentSkill = defaultProjectSkillFiles.find(
+    ({ relativePath }) =>
+      relativePath === "agents/skills/staticcomic-character-designer/SKILL.md",
+  )!;
+  await expect(readFile(schemaPath, "utf8")).resolves.toBe(
+    currentSchema.contents,
+  );
+  await expect(readFile(skillPath, "utf8")).resolves.toBe(
+    currentSkill.contents,
+  );
+  await expect(
+    readFile(
+      `${schemaPath}.backup-${sha256Text(preReferenceSchemaContents)}`,
+      "utf8",
+    ),
+  ).resolves.toBe(preReferenceSchemaContents);
+  await expect(
+    readFile(
+      join(
+        packagePath,
+        "agents",
+        `staticcomic-character-designer.SKILL.md.backup-${sha256Text(
+          preReferenceSkill,
+        )}`,
+      ),
+      "utf8",
+    ),
+  ).resolves.toBe(preReferenceSkill);
+  await expect(
+    readFile(
+      `${profilesPath}.backup-${sha256Text(preReferenceProfiles)}`,
+      "utf8",
+    ),
+  ).resolves.toBe(preReferenceProfiles);
+  const migratedProfiles = await opener.inspect({ type: "agent.profiles" });
+  expect(
+    migratedProfiles.profiles.find(
+      ({ id }) => id === "agent_profile_character_designer",
+    ),
+  ).toMatchObject({ promptTemplate: characterDesignerPromptTemplate });
 });
 
 test("reopen preserves the whole legacy Character Designer bundle when its active built-in Profile was edited", async () => {
@@ -2272,6 +2519,15 @@ class CharacterFixtureRunner implements BatchAgentRunner {
                   characterDesign: {
                     id: "character_design_young",
                     identityPrompt: "清瘦少年，束发，青布短衫",
+                    visualProfile: {
+                      height: "一米七五",
+                      occupation: "外门剑修",
+                      temperament: "清冷坚韧",
+                      personality: "克制果决",
+                      age: "十五岁",
+                      facialFeatures: "左眉浅痣、眉眼清朗",
+                      costumeAndProps: "青布短衫、旧木剑",
+                    },
                   },
                 },
               ],
@@ -2474,10 +2730,13 @@ async function prepareExactLegacyCharacterBundle(title: string) {
   const profiles = JSON.parse(
     await readFile(profilesPath, "utf8"),
   ) as AgentProfilesDocument;
-  profiles.profiles.find(
+  const characterProfile = profiles.profiles.find(
     ({ id }) => id === "agent_profile_character_designer",
-  )!.skills[0]!.sha256 =
+  )!;
+  characterProfile.skills[0]!.sha256 =
     "fab398e893c51f98b42d4caa4a3ca26218163f34688ea952bb678dee1b8295b1";
+  characterProfile.promptTemplate =
+    "提取主角、主角状态和 Text Identity，严格按输出 Schema 返回。";
   const serializedProfiles = `${JSON.stringify(profiles, null, 2)}\n`;
   await writeFile(schemaPath, legacySchema, "utf8");
   await writeFile(skillPath, legacySkill, "utf8");

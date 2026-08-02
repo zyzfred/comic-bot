@@ -203,6 +203,8 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
       "",
       "必须遵守以下不变量：",
       "- 每个主角状态只描述可持续的年龄、服装或形态变化，并选择一个唯一 Character Design。",
+      "- 每个 Character Design 必须以 2D 中国仙侠风在 visualProfile 中准确填写身高、职业、气质、性格、年龄、面部特征、服化道七项；不得用空泛占位词代替剧本证据。",
+      "- identityPrompt 只用于分镜中的角色身份一致性；白色背景、正面全身等角色参考图构图由应用基于 visualProfile 确定性生成，不得写入分镜身份提示词。",
       "- 瞬时姿势、表情、动作和镜头变化不得新建主角状态。",
       "- 配角、场景和道具只能输出 Text Identity，不得输出 Character Design 或参考图。",
       "- 所有 evidence 使用原始 sourceText 的 JavaScript UTF-16 索引，且不得越出原文。",
@@ -244,6 +246,9 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
   ),
 ];
 
+export const characterDesignerPromptTemplate =
+  "提取主角、主角状态和 Text Identity，并为每个主角状态填写完整 visualProfile，严格按输出 Schema 返回。";
+
 export function createDefaultAgentProfiles(
   skills: ReadonlyMap<string, string>,
 ): AgentProfilesDocument {
@@ -265,7 +270,7 @@ export function createDefaultAgentProfiles(
         "character_designer",
         "staticcomic-character-designer",
         requiredSkillHash(skills, "staticcomic-character-designer"),
-        "提取主角、主角状态和 Text Identity，严格按输出 Schema 返回。",
+        characterDesignerPromptTemplate,
         "agents/schemas/character-designs.schema.json",
       ),
       defaultProfile(

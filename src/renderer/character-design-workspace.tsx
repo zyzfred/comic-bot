@@ -6,6 +6,7 @@ import type {
   CharacterDesignCatalogChange,
   CharacterDesignsSnapshot,
   CharacterIdentityInvalidationImpact,
+  ManualCharacterDesignDraft,
   Protagonist,
   ProtagonistState,
   TextIdentity,
@@ -34,6 +35,17 @@ function formatText(
 function optionalText(value: string): string | null {
   const normalized = value.trim();
   return normalized.length === 0 ? null : normalized;
+}
+
+function referencePromptChange(
+  current: string | undefined,
+  edited: string,
+): { referencePrompt?: string | null } {
+  const normalized = optionalText(edited);
+  if (normalized === null && current === undefined) {
+    return {};
+  }
+  return { referencePrompt: normalized };
 }
 
 type CharacterCatalogScope = Pick<
@@ -105,6 +117,7 @@ export interface CharacterDesignWorkspaceProps {
   >;
   onSelectSource(sourceId: string): void;
   onGenerate(): void;
+  onCreateManual(draft: ManualCharacterDesignDraft): void;
   onReload(): void;
   onOpenSettings(): void;
   onChange(change: CharacterDesignCatalogChange): void;
@@ -433,6 +446,9 @@ function CharacterStateCard({
   const [negativePrompt, setNegativePrompt] = useState(
     design.negativePrompt ?? "",
   );
+  const [referencePrompt, setReferencePrompt] = useState(
+    design.referencePrompt ?? "",
+  );
   const visibleReferences = selected
     ? design.localReferences.slice(0, maximumVisibleCharacterReferencePreviews)
     : [];
@@ -458,6 +474,7 @@ function CharacterStateCard({
       characterDesignId: design.id,
       identityPrompt: identityPrompt.trim(),
       negativePrompt: optionalText(negativePrompt),
+      ...referencePromptChange(design.referencePrompt, referencePrompt),
     });
   };
 
@@ -574,7 +591,11 @@ function CharacterStateCard({
           </div>
         </form>
 
-        <form className="character-edit-form is-design" onSubmit={saveDesign}>
+        <form
+          className="character-edit-form is-design"
+          aria-label={text("characters.prompt.reference")}
+          onSubmit={saveDesign}
+        >
           <label>
             <span>{text("characters.prompt.identity")}</span>
             <textarea
@@ -597,6 +618,22 @@ function CharacterStateCard({
               onChange={(event) => setNegativePrompt(event.currentTarget.value)}
             />
           </label>
+          <label>
+            <span>{text("characters.prompt.reference")}</span>
+            <textarea
+              name="reference-prompt"
+              rows={4}
+              maxLength={4096}
+              value={referencePrompt}
+              disabled={mutating}
+              onChange={(event) =>
+                setReferencePrompt(event.currentTarget.value)
+              }
+            />
+            <small className="character-reference-prompt-hint">
+              {text("characters.prompt.referenceHint")}
+            </small>
+          </label>
           <div className="character-form-actions">
             <button className="button button-secondary" disabled={mutating}>
               {text("characters.prompt.save")}
@@ -611,6 +648,10 @@ function CharacterStateCard({
                   characterDesignId: design.id,
                   identityPrompt: identityPrompt.trim(),
                   negativePrompt: optionalText(negativePrompt),
+                  ...referencePromptChange(
+                    design.referencePrompt,
+                    referencePrompt,
+                  ),
                   approvalStatus: "approved",
                 })
               }
@@ -703,6 +744,223 @@ function CharacterStateCard({
         </section>
       </div>
     </article>
+  );
+}
+
+function ManualCharacterCreateControl({
+  disabled,
+  onCreate,
+}: {
+  disabled: boolean;
+  onCreate(draft: ManualCharacterDesignDraft): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [stateLabel, setStateLabel] = useState("");
+  const [triggerDescription, setTriggerDescription] = useState("");
+  const [ageDescription, setAgeDescription] = useState("");
+  const [clothingDescription, setClothingDescription] = useState("");
+  const [formDescription, setFormDescription] = useState("");
+  const [identityPrompt, setIdentityPrompt] = useState("");
+  const [referencePrompt, setReferencePrompt] = useState("");
+  const [negativePrompt, setNegativePrompt] = useState("");
+  const [visualDetailsMissing, setVisualDetailsMissing] = useState(false);
+
+  const create = (event: FormEvent) => {
+    event.preventDefault();
+    const age = optionalText(ageDescription);
+    const clothing = optionalText(clothingDescription);
+    const form = optionalText(formDescription);
+    const trimmedName = name.trim();
+    const trimmedStateLabel = stateLabel.trim();
+    const trimmedTrigger = triggerDescription.trim();
+    const prompt = identityPrompt.trim();
+    const reference = referencePrompt.trim();
+    if (age === null && clothing === null && form === null) {
+      setVisualDetailsMissing(true);
+      return;
+    }
+    if (
+      trimmedName.length === 0 ||
+      trimmedStateLabel.length === 0 ||
+      trimmedTrigger.length === 0 ||
+      prompt.length === 0 ||
+      reference.length === 0
+    ) {
+      return;
+    }
+    onCreate({
+      name: trimmedName,
+      stateLabel: trimmedStateLabel,
+      triggerDescription: trimmedTrigger,
+      ...(age === null ? {} : { ageDescription: age }),
+      ...(clothing === null ? {} : { clothingDescription: clothing }),
+      ...(form === null ? {} : { formDescription: form }),
+      identityPrompt: prompt,
+      referencePrompt: reference,
+      ...(optionalText(negativePrompt) === null
+        ? {}
+        : { negativePrompt: optionalText(negativePrompt)! }),
+    });
+  };
+
+  if (!open) {
+    return (
+      <button
+        className="button button-secondary"
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        {text("characters.manual.open")}
+      </button>
+    );
+  }
+
+  return (
+    <form
+      className="character-manual-create"
+      aria-label={text("characters.manual.form")}
+      onSubmit={create}
+    >
+      <div className="character-manual-heading">
+        <div>
+          <p className="eyebrow">{text("characters.manual.eyebrow")}</p>
+          <h4>{text("characters.manual.title")}</h4>
+        </div>
+        <p>{text("characters.manual.body")}</p>
+      </div>
+      <div className="character-form-grid">
+        <label>
+          <span>{text("characters.manual.name")}</span>
+          <input
+            name="manual-character-name"
+            required
+            maxLength={256}
+            value={name}
+            disabled={disabled}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+        </label>
+        <label>
+          <span>{text("characters.state.label")}</span>
+          <input
+            name="manual-state-label"
+            required
+            maxLength={256}
+            value={stateLabel}
+            disabled={disabled}
+            onChange={(event) => setStateLabel(event.currentTarget.value)}
+          />
+        </label>
+        <label className="is-wide">
+          <span>{text("characters.state.trigger")}</span>
+          <input
+            name="manual-state-trigger"
+            required
+            maxLength={4096}
+            value={triggerDescription}
+            disabled={disabled}
+            onChange={(event) => setTriggerDescription(event.currentTarget.value)}
+          />
+        </label>
+        <label>
+          <span>{text("characters.state.age")}</span>
+          <input
+            name="manual-state-age"
+            maxLength={256}
+            value={ageDescription}
+            disabled={disabled}
+            onChange={(event) => {
+              setAgeDescription(event.currentTarget.value);
+              setVisualDetailsMissing(false);
+            }}
+          />
+        </label>
+        <label>
+          <span>{text("characters.state.clothing")}</span>
+          <input
+            name="manual-state-clothing"
+            maxLength={256}
+            value={clothingDescription}
+            disabled={disabled}
+            onChange={(event) => {
+              setClothingDescription(event.currentTarget.value);
+              setVisualDetailsMissing(false);
+            }}
+          />
+        </label>
+        <label>
+          <span>{text("characters.state.form")}</span>
+          <input
+            name="manual-state-form"
+            maxLength={256}
+            value={formDescription}
+            disabled={disabled}
+            onChange={(event) => {
+              setFormDescription(event.currentTarget.value);
+              setVisualDetailsMissing(false);
+            }}
+          />
+        </label>
+        <label className="is-wide">
+          <span>{text("characters.prompt.identity")}</span>
+          <textarea
+            name="manual-identity-prompt"
+            required
+            rows={3}
+            maxLength={4096}
+            value={identityPrompt}
+            disabled={disabled}
+            onChange={(event) => setIdentityPrompt(event.currentTarget.value)}
+          />
+        </label>
+        <label className="is-wide">
+          <span>{text("characters.prompt.reference")}</span>
+          <textarea
+            name="manual-reference-prompt"
+            required
+            rows={3}
+            maxLength={4096}
+            value={referencePrompt}
+            disabled={disabled}
+            onChange={(event) => setReferencePrompt(event.currentTarget.value)}
+          />
+          <small className="character-reference-prompt-hint">
+            {text("characters.manual.referenceHint")}
+          </small>
+        </label>
+        <label className="is-wide">
+          <span>{text("characters.prompt.negative")}</span>
+          <textarea
+            name="manual-negative-prompt"
+            rows={2}
+            maxLength={4096}
+            value={negativePrompt}
+            disabled={disabled}
+            onChange={(event) => setNegativePrompt(event.currentTarget.value)}
+          />
+        </label>
+      </div>
+      {visualDetailsMissing ? (
+        <p className="character-form-problem" role="alert">
+          {text("characters.state.visualRequired")}
+        </p>
+      ) : null}
+      <div className="character-form-actions">
+        <button
+          className="button button-quiet"
+          type="button"
+          disabled={disabled}
+          onClick={() => setOpen(false)}
+        >
+          {text("characters.cancel")}
+        </button>
+        <button className="button button-primary" disabled={disabled}>
+          {text("characters.manual.create")}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -998,6 +1256,7 @@ export function CharacterDesignWorkspace({
   referencePreviews,
   onSelectSource,
   onGenerate,
+  onCreateManual,
   onReload,
   onOpenSettings,
   onChange,
@@ -1035,6 +1294,9 @@ export function CharacterDesignWorkspace({
         <div>
           <p className="eyebrow">{text("characters.eyebrow")}</p>
           <h2>{text("characters.title")}</h2>
+          <p className="character-workspace-description">
+            {text("characters.description")}
+          </p>
         </div>
         <div className="character-header-actions">
           {snapshot !== null && !isEmpty ? (
@@ -1102,16 +1364,24 @@ export function CharacterDesignWorkspace({
                 {text("characters.empty.analysisRequired")}
               </p>
             ) : null}
-            <button
-              className="button button-primary"
-              type="button"
-              disabled={
-                running || selectedSourceId === null || !generationReady
-              }
-              onClick={onGenerate}
-            >
-              {text(running ? "characters.generating" : "characters.generate")}
-            </button>
+            <div className="character-empty-actions">
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={
+                  running || mutating || selectedSourceId === null || !generationReady
+                }
+                onClick={onGenerate}
+              >
+                {text(running ? "characters.generating" : "characters.extract")}
+              </button>
+              <ManualCharacterCreateControl
+                disabled={
+                  running || mutating || selectedSourceId === null || !generationReady
+                }
+                onCreate={onCreateManual}
+              />
+            </div>
           </div>
         ) : catalog === null ? null : (
           <div className="character-catalog">

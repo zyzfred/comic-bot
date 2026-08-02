@@ -107,6 +107,60 @@ test("Character Designs IPC exposes query, generation, and precise catalog mutat
   });
 });
 
+test("manual Character Design IPC accepts only a bounded visual draft and never starts an Agent run", async () => {
+  const snapshot = characterSnapshot(1);
+  const invalidation = {
+    promptIds: [],
+    imageJobIds: [],
+    candidateSelectionIds: [],
+    renderIds: [],
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "manual",
+    status: "accepted",
+    characterDesignInvalidation: invalidation,
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = {
+    sourceId: "source_fixture",
+    expectedProjectRevision: "a".repeat(64),
+    draft: {
+      name: "阿青",
+      stateLabel: "初入江湖",
+      triggerDescription: "第一集至拜入宗门前",
+      ageDescription: "十六岁",
+      identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+      referencePrompt:
+        "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+    },
+  };
+
+  await expect(
+    handler(desktopChannels.sourceCharacterDesignsManualCreate)({}, request),
+  ).resolves.toEqual({
+    ok: true,
+    value: { snapshot, invalidation },
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "characters.catalog.create_manual",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+
+  execute.mockClear();
+  await expect(
+    handler(desktopChannels.sourceCharacterDesignsManualCreate)({}, {
+      ...request,
+      sourcePath: "/must/not/cross/ipc",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 test("Character Designs IPC owns the image picker and never sends an unvalidated path-shaped payload", async () => {
   const snapshot = characterSnapshot(3);
   const execute = vi.fn().mockResolvedValue({

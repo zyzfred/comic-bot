@@ -7,6 +7,7 @@ export type ProductionStageKey =
   | "stage.voice"
   | "stage.episodes"
   | "stage.rhythm"
+  | "stage.characters"
   | "stage.storyboard"
   | "stage.images"
   | "stage.final";

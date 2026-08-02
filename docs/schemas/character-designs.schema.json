@@ -10,7 +10,6 @@
     "sourceId",
     "sourceSha256",
     "analysisSha256",
-    "agentRunId",
     "revision",
     "protagonists",
     "characterDesigns",
@@ -178,6 +177,7 @@
           "pattern": "^character_state_[A-Za-z0-9][A-Za-z0-9._-]{0,104}$"
         },
         "identityPrompt": { "$ref": "#/$defs/nonEmptyText" },
+        "referencePrompt": { "$ref": "#/$defs/nonEmptyText" },
         "negativePrompt": { "$ref": "#/$defs/nonEmptyText" },
         "localReferences": {
           "type": "array",

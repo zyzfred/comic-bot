@@ -27,6 +27,7 @@ import {
   type CharacterDesign,
   type CharacterDesignCatalogDocument,
   type CharacterDesignsSnapshot,
+  type ManualCharacterDesignDraft,
   type Protagonist,
   type ProtagonistState,
   type TextIdentity,
@@ -44,10 +45,29 @@ import type {
 
 const contractId = "character-designs/v1";
 const contractSha256 = sha256Text(contractId);
+const manualCharacterDesignContractId = "character-designs/manual/v1";
+const manualCharacterDesignContractSha256 = sha256Text(
+  manualCharacterDesignContractId,
+);
+const manualCharacterDesignProfileSha256 = sha256Text(
+  "character-designs/manual/profile/v1",
+);
+const manualCharacterDesignSchemaSha256 = sha256Text(
+  "character-designs/manual/schema/v1",
+);
+const manualCharacterDesignRuntimeSha256 = sha256Text(
+  "character-designs/manual/runtime/v1",
+);
 
 export interface CharacterDesignRunInput {
   sourceId: string;
   expectedSourceSha256: string;
+}
+
+export interface CreateManualCharacterDesignInput {
+  sourceId: string;
+  expectedProjectRevision: string;
+  draft: ManualCharacterDesignDraft;
 }
 
 export class CharacterDesignCoordinator {
@@ -358,6 +378,111 @@ export class CharacterDesignCoordinator {
       this.emit("character_designs.failed", prepared.source.id);
       throw problem;
     }
+  }
+
+  async createManual(
+    input: CreateManualCharacterDesignInput,
+  ): Promise<CharacterIdentityInvalidationImpact> {
+    const openProject = this.projectStore.inspect();
+    if (openProject.revision !== input.expectedProjectRevision) {
+      throw new ProductionProblem(
+        "project.revision_stale",
+        "The Project changed before a manual Character Design could be created.",
+      );
+    }
+    const source = openProject.manifest.sources.find(
+      ({ id }) => id === input.sourceId,
+    );
+    if (source === undefined) {
+      throw new ProductionProblem(
+        "source.not_found",
+        "The selected Source Script is unavailable for Character Designs.",
+      );
+    }
+    const prepared = await this.projectStore.prepareCharacterDesignInput(
+      input.sourceId,
+      source.sha256,
+    );
+    if (
+      (await this.projectStore.readCharacterDesignCatalog(prepared.source.id)) !==
+      null
+    ) {
+      throw new ProductionProblem(
+        "character_designs.already_exists",
+        "A Character Design catalog already exists for this Source Script.",
+        { retryable: false },
+      );
+    }
+
+    const protagonistId = `character_${randomUUID()}`;
+    const stateId = `character_state_${randomUUID()}`;
+    const designId = `character_design_${randomUUID()}`;
+    const catalog: CharacterDesignCatalogDocument = {
+      schemaVersion: 1,
+      projectId: prepared.projectId,
+      sourceId: prepared.source.id,
+      sourceSha256: prepared.source.sha256,
+      analysisSha256: prepared.analysisSha256,
+      revision: 1,
+      protagonists: [
+        {
+          id: protagonistId,
+          name: input.draft.name,
+          aliases: [],
+          states: [
+            {
+              id: stateId,
+              label: input.draft.stateLabel,
+              triggerDescription: input.draft.triggerDescription,
+              ...(input.draft.ageDescription === undefined
+                ? {}
+                : { ageDescription: input.draft.ageDescription }),
+              ...(input.draft.clothingDescription === undefined
+                ? {}
+                : { clothingDescription: input.draft.clothingDescription }),
+              ...(input.draft.formDescription === undefined
+                ? {}
+                : { formDescription: input.draft.formDescription }),
+              characterDesignId: designId,
+            },
+          ],
+        },
+      ],
+      characterDesigns: [
+        {
+          id: designId,
+          stateId,
+          identityPrompt: input.draft.identityPrompt,
+          ...(input.draft.referencePrompt === undefined
+            ? {}
+            : { referencePrompt: input.draft.referencePrompt }),
+          ...(input.draft.negativePrompt === undefined
+            ? {}
+            : { negativePrompt: input.draft.negativePrompt }),
+          localReferences: [],
+          approvalStatus: "unapproved",
+          userEdited: true,
+        },
+      ],
+      textIdentities: [],
+    };
+    assertValidCharacterDesignCatalog(catalog, {
+      projectId: prepared.projectId,
+      sourceId: prepared.source.id,
+      sourceSha256: prepared.source.sha256,
+      analysisSha256: prepared.analysisSha256,
+    });
+    const artifact = await this.projectStore.persistCharacterDesignCatalog(
+      catalog,
+      input.expectedProjectRevision,
+    );
+    await this.projectStore.markCharacterDesignsSucceeded(
+      prepared.source.id,
+      manualCharacterDesignInputHashes(prepared),
+      artifact,
+    );
+    this.emit("character_designs.manually_created", prepared.source.id);
+    return emptyInvalidation();
   }
 
   async change(input: {
@@ -782,4 +907,27 @@ function hasInvalidation(value: CharacterIdentityInvalidationImpact): boolean {
     value.candidateSelectionIds.length > 0 ||
     value.renderIds.length > 0
   );
+}
+
+function manualCharacterDesignInputHashes(input: {
+  source: { sha256: string };
+  analysisSha256: string;
+}): CharacterDesignInputHashes {
+  return {
+    source_sha256: input.source.sha256,
+    analysis_sha256: input.analysisSha256,
+    agent_profile_sha256: manualCharacterDesignProfileSha256,
+    output_schema_sha256: manualCharacterDesignSchemaSha256,
+    runtime_execution_fingerprint: manualCharacterDesignRuntimeSha256,
+    contract_version: manualCharacterDesignContractSha256,
+  };
+}
+
+function emptyInvalidation(): CharacterIdentityInvalidationImpact {
+  return {
+    promptIds: [],
+    imageJobIds: [],
+    candidateSelectionIds: [],
+    renderIds: [],
+  };
 }

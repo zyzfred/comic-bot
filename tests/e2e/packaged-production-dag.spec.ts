@@ -129,8 +129,8 @@ test("the packaged fixture completes the production DAG, requires browser authen
         .toBe("complete");
 
       await page
-        .getByRole("navigation", { name: "项目与制作" })
-        .getByRole("button", { name: "素材库", exact: true })
+        .getByRole("navigation", { name: "制作阶段" })
+        .getByRole("button", { name: /^角色/ })
         .click();
       const characterWorkspace = page.getByRole("region", {
         name: "角色设计工作区",

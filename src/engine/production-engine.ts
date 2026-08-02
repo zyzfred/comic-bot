@@ -21,6 +21,7 @@ import type {
   CharacterDesignCatalogChange,
   CharacterDesignsSnapshot,
   CharacterIdentityInvalidationImpact,
+  ManualCharacterDesignDraft,
 } from "../shared/character-design-contract";
 import type {
   EpisodeTimelineReviewSnapshot,
@@ -235,6 +236,15 @@ export type ProductionCommand =
         expectedProjectRevision: string;
         expectedCatalogRevision: number;
         change: CharacterDesignCatalogChange;
+      };
+    }
+  | {
+      type: "characters.catalog.create_manual";
+      commandId: string;
+      input: {
+        sourceId: string;
+        expectedProjectRevision: string;
+        draft: ManualCharacterDesignDraft;
       };
     }
   | {
@@ -517,7 +527,10 @@ interface AcceptedCommandReceipt {
 export type CharacterDesignMutationCommand = Extract<
   ProductionCommand,
   {
-    type: "characters.catalog.change" | "characters.reference.import";
+    type:
+      | "characters.catalog.change"
+      | "characters.catalog.create_manual"
+      | "characters.reference.import";
   }
 >;
 

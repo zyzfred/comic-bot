@@ -58,6 +58,7 @@ test("只有成片阶段激活工作区，离开后停用并允许重新进入",
       | "stage.voice"
       | "stage.episodes"
       | "stage.rhythm"
+      | "stage.characters"
       | "stage.storyboard"
       | "stage.images"
       | "stage.final",

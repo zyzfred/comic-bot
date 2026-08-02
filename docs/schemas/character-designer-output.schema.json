@@ -82,14 +82,37 @@
     "characterDesignDraft": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "identityPrompt"],
+      "required": ["id", "identityPrompt", "visualProfile"],
       "properties": {
         "id": {
           "type": "string",
           "pattern": "^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$"
         },
         "identityPrompt": { "$ref": "#/$defs/nonEmptyText" },
-        "negativePrompt": { "$ref": "#/$defs/nonEmptyText" }
+        "negativePrompt": { "$ref": "#/$defs/nonEmptyText" },
+        "visualProfile": { "$ref": "#/$defs/characterVisualProfile" }
+      }
+    },
+    "characterVisualProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "height",
+        "occupation",
+        "temperament",
+        "personality",
+        "age",
+        "facialFeatures",
+        "costumeAndProps"
+      ],
+      "properties": {
+        "height": { "$ref": "#/$defs/shortText" },
+        "occupation": { "$ref": "#/$defs/shortText" },
+        "temperament": { "$ref": "#/$defs/shortText" },
+        "personality": { "$ref": "#/$defs/shortText" },
+        "age": { "$ref": "#/$defs/shortText" },
+        "facialFeatures": { "$ref": "#/$defs/shortText" },
+        "costumeAndProps": { "$ref": "#/$defs/shortText" }
       }
     },
     "protagonistState": {

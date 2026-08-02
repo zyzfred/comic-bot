@@ -54,6 +54,8 @@ const unapprovedSnapshot: CharacterDesignsSnapshot = {
         id: "design_aqing_young",
         stateId: "state_young",
         identityPrompt: "清瘦的东方少年，黑色束发，靛青短衫",
+        referencePrompt:
+          "2D 中国仙侠风，身高：修长；职业：游侠；气质：清峻；性格：坚韧；年龄：十六岁；面部特征：清瘦、黑色束发；服化道：靛青短衫与竹剑。白色背景，正面，全身，完整双脚，居中，无文字，无水印。",
         negativePrompt: "现代服饰",
         localReferences: [
           {
@@ -108,6 +110,7 @@ function renderWorkspace(
       referencePreviews: {},
       onSelectSource: vi.fn(),
       onGenerate: vi.fn(),
+      onCreateManual: vi.fn(),
       onReload: vi.fn(),
       onOpenSettings: vi.fn(),
       onChange: vi.fn(),
@@ -126,7 +129,8 @@ test("an empty Character Designs workspace explains the gate and offers one gene
   expect(markup).toContain('aria-label="角色设计工作区"');
   expect(markup).toContain("先建立角色身份");
   expect(markup).toContain("剧本分析完成后，生成主角状态和文字身份。");
-  expect(markup).toContain(">生成角色<");
+  expect(markup).toContain(">从剧本提取<");
+  expect(markup).toContain(">手工建立角色<");
   expect(markup).not.toContain("Codex");
   expect(markup).not.toContain("Kimi");
 });
@@ -155,6 +159,9 @@ test("an unapproved catalog exposes protagonist state controls, visual reference
   expect(markup).toContain("少年");
   expect(markup).toContain("故事开篇至离开山村");
   expect(markup).toContain("清瘦的东方少年，黑色束发，靛青短衫");
+  expect(markup).toContain("角色生成提示词");
+  expect(markup).toContain("白色背景，正面，全身");
+  expect(markup).toContain("不会用于分镜候选图");
   expect(markup).toContain("保存状态");
   expect(markup).toContain("保存提示词");
   expect(markup).toContain("确认设计");

@@ -10,6 +10,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import type {
   CharacterDesignCatalogChange,
   CharacterDesignsSnapshot,
+  ManualCharacterDesignDraft,
 } from "../shared/character-design-contract";
 
 const hookHarness = vi.hoisted(() => ({
@@ -157,6 +158,43 @@ test("批准形象会保存当前提示词，并保留同卡片未保存的状�
   );
 });
 
+test("角色参考图提示词单独保存，且不会改写分镜身份提示词", () => {
+  const changes: CharacterDesignCatalogChange[] = [];
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({
+          ...design,
+          referencePrompt:
+            "2D 中国仙侠风，白色背景，正面，全身，完整双脚，居中。",
+        }),
+      ),
+    },
+  };
+
+  let tree = renderWorkspace(snapshot, changes);
+  changeControl(
+    tree,
+    "reference-prompt",
+    "2D 中国仙侠风，白色背景，正面，全身，完整双脚，居中，无文字。",
+  );
+  tree = renderWorkspace(snapshot, changes);
+  submitForm(tree, "角色生成提示词");
+
+  expect(changes).toEqual([
+    {
+      type: "character_design.set",
+      characterDesignId: "character_design_young",
+      identityPrompt: "黑色束发，靛青短衫",
+      negativePrompt: null,
+      referencePrompt:
+        "2D 中国仙侠风，白色背景，正面，全身，完整双脚，居中，无文字。",
+    },
+  ]);
+});
+
 test("批准文字身份会保存当前描述而不会恢复旧文本", () => {
   const changes: CharacterDesignCatalogChange[] = [];
   let tree = renderWorkspace(initialSnapshot, changes);
@@ -215,6 +253,54 @@ test("新状态分别保存年龄、服装、形态和独立身份提示词", ()
   expect(changes[0].characterDesign.identityPrompt).not.toBe(
     changes[0].state.ageDescription,
   );
+});
+
+test("手工建立第一位角色不会调用剧本提取，并保留独立的角色生成提示词", () => {
+  const creates: ManualCharacterDesignDraft[] = [];
+  const emptySnapshot: CharacterDesignsSnapshot = {
+    sourceId: "source_fixture",
+    status: "empty",
+    catalog: null,
+    problem: null,
+  };
+  const render = () =>
+    renderWorkspace(emptySnapshot, [], {
+      selectedIdentity: null,
+      onCreateManual: (draft) => creates.push(draft),
+    });
+
+  let tree = render();
+  clickButton(tree, "手工建立角色");
+  tree = render();
+  changeControl(tree, "manual-character-name", "阿青");
+  tree = render();
+  changeControl(tree, "manual-state-label", "初入江湖");
+  tree = render();
+  changeControl(tree, "manual-state-trigger", "第一集至拜入宗门前");
+  tree = render();
+  changeControl(tree, "manual-state-age", "十六岁");
+  tree = render();
+  changeControl(tree, "manual-identity-prompt", "清瘦少年，黑色束发，背负竹剑");
+  tree = render();
+  changeControl(
+    tree,
+    "manual-reference-prompt",
+    "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+  );
+  tree = render();
+  submitForm(tree, "手工建立角色");
+
+  expect(creates).toEqual([
+    {
+      name: "阿青",
+      stateLabel: "初入江湖",
+      triggerDescription: "第一集至拜入宗门前",
+      ageDescription: "十六岁",
+      identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+      referencePrompt:
+        "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+    },
+  ]);
 });
 
 test("新状态未填年龄、服装或形态时保留草稿并说明如何继续", () => {
@@ -319,6 +405,7 @@ function renderWorkspace(
     referencePreviews: {},
     onSelectSource: vi.fn(),
     onGenerate: vi.fn(),
+    onCreateManual: vi.fn(),
     onReload: vi.fn(),
     onOpenSettings: vi.fn(),
     onChange: (change) => changes.push(change),

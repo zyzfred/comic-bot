@@ -16,6 +16,7 @@ import type {
   CharacterDesignCatalogChange,
   CharacterDesignsSnapshot,
   CharacterIdentityInvalidationImpact,
+  ManualCharacterDesignDraft,
 } from "./character-design-contract";
 import type {
   AgentTerminalCancelRequest,
@@ -136,6 +137,7 @@ export const desktopChannels = {
   sourceAnalysisCancel: "source.analysis-cancel",
   sourceCharacterDesigns: "source.character-designs",
   sourceCharacterDesignsRun: "source.character-designs-run",
+  sourceCharacterDesignsManualCreate: "source.character-designs-manual-create",
   sourceCharacterDesignsChange: "source.character-designs-change",
   chooseAndImportCharacterReference: "source.character-reference-import",
   characterReferenceImage: "source.character-reference-image",
@@ -438,6 +440,12 @@ export interface RunCharacterDesignsRequest extends CharacterDesignsRequest {
   expectedSourceSha256: string;
 }
 
+export interface CreateManualCharacterDesignsRequest
+  extends CharacterDesignsRequest {
+  expectedProjectRevision: string;
+  draft: ManualCharacterDesignDraft;
+}
+
 export interface ChangeCharacterDesignsRequest
   extends CharacterDesignsRequest {
   expectedProjectRevision: string;
@@ -705,6 +713,9 @@ export interface StaticComicDesktopApi {
   runCharacterDesigns(
     request: RunCharacterDesignsRequest
   ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
+  createManualCharacterDesigns(
+    request: CreateManualCharacterDesignsRequest
+  ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>>;
   changeCharacterDesigns(
     request: ChangeCharacterDesignsRequest
   ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>>;

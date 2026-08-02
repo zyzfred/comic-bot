@@ -109,6 +109,7 @@ test("the stage rail exposes persisted downstream staleness", () => {
       "stage.voice": "stale",
       "stage.episodes": "notStarted",
       "stage.rhythm": "notStarted",
+      "stage.characters": "notStarted",
       "stage.storyboard": "notStarted",
       "stage.images": "notStarted",
       "stage.final": "notStarted",

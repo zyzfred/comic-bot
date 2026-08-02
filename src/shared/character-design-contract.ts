@@ -16,10 +16,21 @@ export const CHARACTER_DESIGN_LIMITS = {
   localReferencesPerDesign: 64,
 } as const;
 
+export interface CharacterVisualProfile {
+  height: string;
+  occupation: string;
+  temperament: string;
+  personality: string;
+  age: string;
+  facialFeatures: string;
+  costumeAndProps: string;
+}
+
 export interface CharacterDesignDraft {
   id: string;
   identityPrompt: string;
   negativePrompt?: string;
+  visualProfile: CharacterVisualProfile;
 }
 
 export interface CharacterDesignerStateDraft {
@@ -174,6 +185,8 @@ export interface CharacterDesign {
   id: string;
   stateId: string;
   identityPrompt: string;
+  /** Used only for a white-background Character Reference, never a Storyboard Shot. */
+  referencePrompt?: string;
   negativePrompt?: string;
   localReferences: LocalReference[];
   approvalStatus: CharacterDesignApprovalStatus;
@@ -197,11 +210,28 @@ export interface CharacterDesignCatalogDocument {
   sourceId: string;
   sourceSha256: string;
   analysisSha256: string;
-  agentRunId: string;
+  /** Present only when the catalog came from a Character Designer Agent Run. */
+  agentRunId?: string;
   revision: number;
   protagonists: Protagonist[];
   characterDesigns: CharacterDesign[];
   textIdentities: TextIdentity[];
+}
+
+/**
+ * A first visual identity entered by the creator rather than extracted by an
+ * Agent. It intentionally has no Agent Run or source-text payload.
+ */
+export interface ManualCharacterDesignDraft {
+  name: string;
+  stateLabel: string;
+  triggerDescription: string;
+  ageDescription?: string;
+  clothingDescription?: string;
+  formDescription?: string;
+  identityPrompt: string;
+  referencePrompt?: string;
+  negativePrompt?: string;
 }
 
 export type CharacterDesignCatalogStatus =
@@ -262,6 +292,10 @@ export function createCharacterDesignCatalog(
         id: state.characterDesign.id,
         stateId: state.id,
         identityPrompt: state.characterDesign.identityPrompt,
+        referencePrompt: createCharacterReferencePrompt(
+          state.characterDesign.visualProfile,
+          state.characterDesign.identityPrompt,
+        ),
         ...(state.characterDesign.negativePrompt === undefined
           ? {}
           : { negativePrompt: state.characterDesign.negativePrompt }),
@@ -283,6 +317,26 @@ export function createCharacterDesignCatalog(
       userEdited: false,
     })),
   };
+}
+
+export function createCharacterReferencePrompt(
+  visualProfile: CharacterVisualProfile,
+  identityPrompt: string,
+): string {
+  const prefix = [
+    "2D 中国仙侠风，单人角色设定",
+    `身高：${visualProfile.height}`,
+    `职业：${visualProfile.occupation}`,
+    `气质：${visualProfile.temperament}`,
+    `性格：${visualProfile.personality}`,
+    `年龄：${visualProfile.age}`,
+    `面部特征：${visualProfile.facialFeatures}`,
+    `服化道：${visualProfile.costumeAndProps}`,
+  ].join("；");
+  const suffix = "；白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印";
+  const maximumDetailLength = Math.max(0, 4_096 - prefix.length - suffix.length - 1);
+  const detail = identityPrompt.slice(0, maximumDetailLength).trim();
+  return detail.length === 0 ? `${prefix}${suffix}` : `${prefix}；${detail}${suffix}`;
 }
 
 export function characterDesignCatalogStatus(
@@ -332,6 +386,7 @@ export type CharacterDesignCatalogChange =
       type: "character_design.set";
       characterDesignId: string;
       identityPrompt?: string;
+      referencePrompt?: string | null;
       negativePrompt?: string | null;
       approvalStatus?: CharacterDesignApprovalStatus;
     }
@@ -390,13 +445,25 @@ export function applyCharacterDesignCatalogChange(
         );
       }
       const wasApproved = design.approvalStatus === "approved";
-      let contentChanged = false;
+      let sceneContentChanged = false;
+      let referenceContentChanged = false;
       if (
         change.identityPrompt !== undefined &&
         change.identityPrompt !== design.identityPrompt
       ) {
         design.identityPrompt = change.identityPrompt;
-        contentChanged = true;
+        sceneContentChanged = true;
+      }
+      if (change.referencePrompt !== undefined) {
+        const value = change.referencePrompt ?? undefined;
+        if (value !== design.referencePrompt) {
+          if (value === undefined) {
+            delete design.referencePrompt;
+          } else {
+            design.referencePrompt = value;
+          }
+          referenceContentChanged = true;
+        }
       }
       if (change.negativePrompt !== undefined) {
         const value = change.negativePrompt ?? undefined;
@@ -406,12 +473,14 @@ export function applyCharacterDesignCatalogChange(
           } else {
             design.negativePrompt = value;
           }
-          contentChanged = true;
+          sceneContentChanged = true;
         }
       }
-      if (contentChanged) {
+      if (sceneContentChanged || referenceContentChanged) {
         design.userEdited = true;
         design.approvalStatus = "unapproved";
+      }
+      if (sceneContentChanged) {
         invalidation = characterIdentityInvalidationImpact(
           catalog,
           { kind: "character_design", characterDesignId: design.id },
@@ -423,7 +492,8 @@ export function applyCharacterDesignCatalogChange(
         if (
           wasApproved &&
           change.approvalStatus === "unapproved" &&
-          !contentChanged
+          !sceneContentChanged &&
+          !referenceContentChanged
         ) {
           invalidation = characterIdentityInvalidationImpact(
             catalog,

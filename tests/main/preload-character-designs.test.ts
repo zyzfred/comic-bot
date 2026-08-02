@@ -41,6 +41,19 @@ test("the preload forwards Character Designs and reference previews through prov
       approvalStatus: "approved" as const,
     },
   };
+  const manualRequest = {
+    ...sourceRequest,
+    expectedProjectRevision: "d".repeat(64),
+    draft: {
+      name: "阿青",
+      stateLabel: "初入江湖",
+      triggerDescription: "第一集至拜入宗门前",
+      ageDescription: "十六岁",
+      identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+      referencePrompt:
+        "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+    },
+  };
   const importRequest = {
     ...sourceRequest,
     characterDesignId: "character_design_young",
@@ -55,6 +68,7 @@ test("the preload forwards Character Designs and reference previews through prov
 
   await api!.getCharacterDesigns(sourceRequest);
   await api!.runCharacterDesigns(runRequest);
+  await api!.createManualCharacterDesigns(manualRequest);
   await api!.changeCharacterDesigns(changeRequest);
   await api!.chooseAndImportCharacterReference(importRequest);
   await api!.getCharacterReferenceImage(previewRequest);
@@ -62,6 +76,7 @@ test("the preload forwards Character Designs and reference previews through prov
   expect(electronBoundary.invoke.mock.calls).toEqual([
     [desktopChannels.sourceCharacterDesigns, sourceRequest],
     [desktopChannels.sourceCharacterDesignsRun, runRequest],
+    [desktopChannels.sourceCharacterDesignsManualCreate, manualRequest],
     [desktopChannels.sourceCharacterDesignsChange, changeRequest],
     [desktopChannels.chooseAndImportCharacterReference, importRequest],
     [desktopChannels.characterReferenceImage, previewRequest],

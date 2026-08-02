@@ -146,6 +146,11 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.sourceCharacterDesigns, request),
   runCharacterDesigns: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceCharacterDesignsRun, request),
+  createManualCharacterDesigns: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.sourceCharacterDesignsManualCreate,
+      request,
+    ),
   changeCharacterDesigns: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceCharacterDesignsChange, request),
   chooseAndImportCharacterReference: (request) =>

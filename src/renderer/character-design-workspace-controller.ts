@@ -10,6 +10,7 @@ import type {
   CharacterDesignCatalogChange,
   CharacterDesignsSnapshot,
   CharacterIdentityInvalidationImpact,
+  ManualCharacterDesignDraft,
 } from "../shared/character-design-contract";
 import type { SourceScriptProjection } from "../shared/script-analysis-contract";
 import type {
@@ -29,6 +30,11 @@ export {
 type CharacterChangeBoundary = Pick<
   StaticComicDesktopApi,
   "getProjectSources" | "changeCharacterDesigns"
+>;
+
+type ManualCharacterCreateBoundary = Pick<
+  StaticComicDesktopApi,
+  "createManualCharacterDesigns" | "getProjectSources"
 >;
 
 type CharacterReferenceImportBoundary = Pick<
@@ -56,6 +62,20 @@ export async function commitCharacterDesignChange(
     return sources;
   }
   return boundary.changeCharacterDesigns({
+    ...request,
+    expectedProjectRevision: sources.value.revision,
+  });
+}
+
+export async function createManualCharacterDesign(
+  boundary: ManualCharacterCreateBoundary,
+  request: { sourceId: string; draft: ManualCharacterDesignDraft },
+): Promise<DesktopResult<CharacterDesignDesktopMutationResult>> {
+  const sources = await boundary.getProjectSources();
+  if (!sources.ok) {
+    return sources;
+  }
+  return boundary.createManualCharacterDesigns({
     ...request,
     expectedProjectRevision: sources.value.revision,
   });
@@ -251,6 +271,7 @@ export interface CharacterDesignWorkspaceController {
   >;
   reload(): Promise<void>;
   generate(): Promise<void>;
+  createManual(draft: ManualCharacterDesignDraft): Promise<void>;
   change(change: CharacterDesignCatalogChange): Promise<void>;
   importReference(characterDesignId: string): Promise<void>;
   retryReferencePreviews(): void;
@@ -567,6 +588,64 @@ export function useCharacterDesignWorkspace({
     selectedSource,
   ]);
 
+  const createManual = useCallback(
+    async (draft: ManualCharacterDesignDraft) => {
+      if (
+        selectedSource === null ||
+        visibleSnapshot?.status !== "empty" ||
+        running ||
+        mutating
+      ) {
+        return;
+      }
+      const operationContext = currentOperationContext(
+        ++operationRequestRef.current,
+      );
+      setMutating(true);
+      setProblemCode(null);
+      setInvalidation(null);
+      try {
+        const result = await createManualCharacterDesign(window.staticComic, {
+          sourceId: selectedSource.id,
+          draft,
+        });
+        if (
+          (await refreshIfOperationStale(operationContext)) ||
+          !operationIsCurrent(operationContext)
+        ) {
+          return;
+        }
+        if (!result.ok) {
+          setProblemCode(result.problem.code);
+          return;
+        }
+        presentSnapshot(result.value.snapshot);
+        setInvalidation(result.value.invalidation);
+        await refreshProject();
+      } catch {
+        if (
+          !(await refreshIfOperationStale(operationContext)) &&
+          operationIsCurrent(operationContext)
+        ) {
+          setProblemCode("character_designs.manual_create_failed");
+        }
+      } finally {
+        setMutating(false);
+      }
+    },
+    [
+      currentOperationContext,
+      mutating,
+      operationIsCurrent,
+      presentSnapshot,
+      refreshIfOperationStale,
+      refreshProject,
+      running,
+      selectedSource,
+      visibleSnapshot?.status,
+    ],
+  );
+
   const change = useCallback(
     async (catalogChange: CharacterDesignCatalogChange) => {
       const catalog = visibleSnapshot?.catalog;
@@ -698,6 +777,7 @@ export function useCharacterDesignWorkspace({
     referencePreviews,
     reload,
     generate,
+    createManual,
     change,
     importReference,
     retryReferencePreviews: () =>

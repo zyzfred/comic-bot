@@ -6,6 +6,7 @@ import {
   assertValidCharacterDesignerOutput,
   characterIdentityInvalidationImpact,
   applyCharacterDesignCatalogChange,
+  createCharacterDesignCatalog,
   resolveVisualIdentity,
   type CharacterDesignCatalogDocument,
   type CharacterDesignerOutputDocument,
@@ -124,6 +125,60 @@ describe("character design domain contract", () => {
         sourceTextLength: 12,
       }),
     ).toBe(output);
+  });
+
+  it("derives a dedicated white-background full-body reference prompt from the extracted Chinese-xianxia profile", () => {
+    const catalog = createCharacterDesignCatalog(
+      characterDesignerOutputFixture(),
+      "project_01",
+    );
+
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("2D 中国仙侠风");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("身高：一米七五");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("职业：外门剑修");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("气质：清冷坚韧");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("性格：克制果决");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("年龄：十五岁");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("面部特征：左眉浅痣、眉眼清朗");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("服化道：青布短衫、旧木剑");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("白色背景");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("正面");
+    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("全身");
+  });
+
+  it("returns a role reference prompt to review without invalidating storyboard image work", () => {
+    const edited = applyCharacterDesignCatalogChange(
+      catalog,
+      {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        referencePrompt:
+          "2D 中国仙侠风，白色背景，正面，全身，完整双脚，人物居中。",
+      },
+      [
+        {
+          promptId: "prompt_young",
+          characterDesignIds: ["character_design_young"],
+          textIdentityIds: [],
+          imageJobIds: ["image_job_young"],
+          candidateSelectionIds: ["selection_young"],
+          renderIds: ["render_episode_01"],
+        },
+      ],
+    );
+
+    expect(edited.catalog.characterDesigns[0]).toMatchObject({
+      referencePrompt:
+        "2D 中国仙侠风，白色背景，正面，全身，完整双脚，人物居中。",
+      approvalStatus: "unapproved",
+      userEdited: true,
+    });
+    expect(edited.invalidation).toEqual({
+      promptIds: [],
+      imageJobIds: [],
+      candidateSelectionIds: [],
+      renderIds: [],
+    });
   });
 
   it("requires Character Designer to return one to three protagonists", () => {
@@ -383,6 +438,15 @@ function characterDesignerOutputFixture(): CharacterDesignerOutputDocument {
             characterDesign: {
               id: "character_design_young",
               identityPrompt: "清瘦少年，束发，青布短衫",
+              visualProfile: {
+                height: "一米七五",
+                occupation: "外门剑修",
+                temperament: "清冷坚韧",
+                personality: "克制果决",
+                age: "十五岁",
+                facialFeatures: "左眉浅痣、眉眼清朗",
+                costumeAndProps: "青布短衫、旧木剑",
+              },
             },
           },
         ],

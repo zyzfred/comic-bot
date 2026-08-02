@@ -103,6 +103,7 @@ const stages = [
   "stage.voice",
   "stage.episodes",
   "stage.rhythm",
+  "stage.characters",
   "stage.storyboard",
   "stage.images",
   "stage.final",
@@ -3742,6 +3743,9 @@ function ProjectWorkspace({
     storyboardWorkspace.loading || storyboardWorkspace.operation !== null;
   const storyboardDraftActive =
     workspaceView === "stage" && selectedStage === "stage.storyboard";
+  const isCharacterWorkspace =
+    workspaceView === "characters" ||
+    (workspaceView === "stage" && selectedStage === "stage.characters");
   const disableStageNavigation = stageNavigationBlocked({
     storyboardDraftActive,
     storyboardOperationBusy,
@@ -3963,7 +3967,7 @@ function ProjectWorkspace({
                 setAgentInstallationRevision((current) => current + 1)
               }
             />
-          ) : workspaceView === "characters" ? (
+          ) : isCharacterWorkspace ? (
             <CharacterDesignWorkspace
               sourceOptions={scriptWorkspace.sources.map((source) => ({
                 id: source.id,
@@ -3984,6 +3988,9 @@ function ProjectWorkspace({
               referencePreviews={characterWorkspace.referencePreviews}
               onSelectSource={selectSourceWithDraftProtection}
               onGenerate={() => void characterWorkspace.generate()}
+              onCreateManual={(draft) =>
+                void characterWorkspace.createManual(draft)
+              }
               onReload={() => void characterWorkspace.reload()}
               onOpenSettings={() =>
                 navigateWorkspaceWithDraftProtection("settings")
@@ -4306,7 +4313,7 @@ function ProjectWorkspace({
             <div>
               <p className="eyebrow">
                 {text(
-                  workspaceView === "characters"
+                  isCharacterWorkspace
                     ? "characters.inspector.eyebrow"
                     : workspaceView === "stage" &&
                         selectedStage === "stage.episodes"
@@ -4327,7 +4334,7 @@ function ProjectWorkspace({
                 )}
               </p>
               <h2>
-                {workspaceView === "characters"
+                {isCharacterWorkspace
                   ? text("characters.inspector.title")
                   : workspaceView === "stage" &&
                       selectedStage === "stage.episodes"
@@ -4385,7 +4392,7 @@ function ProjectWorkspace({
               </button>
             </div>
           </header>
-          {workspaceView === "characters" ? (
+          {isCharacterWorkspace ? (
             <CharacterDesignInspector
               snapshot={characterWorkspace.snapshot}
               selectedIdentity={characterWorkspace.selectedIdentity}

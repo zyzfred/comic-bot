@@ -21,6 +21,7 @@ import type {
   CreateProjectRequest,
   CancelSourceAnalysisRequest,
   ChangeCharacterDesignsRequest,
+  CreateManualCharacterDesignsRequest,
   CharacterDesignDesktopMutationResult,
   CharacterDesignsRequest,
   ApproveEpisodeStoryboardRequest,
@@ -99,7 +100,8 @@ import type {
 import { normalizeEpisodeSubtitleDisplayText } from "../shared/episode-timeline-api";
 import type {
   CharacterDesignCatalogChange,
-  CharacterIdentityInvalidationImpact
+  CharacterIdentityInvalidationImpact,
+  ManualCharacterDesignDraft
 } from "../shared/character-design-contract";
 import { desktopChannels } from "../shared/desktop-api";
 import {
@@ -1899,6 +1901,37 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.sourceCharacterDesignsManualCreate,
+    async (
+      event,
+      request: CreateManualCharacterDesignsRequest,
+    ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCreateManualCharacterDesignsRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const receipt = await engine.execute({
+          type: "characters.catalog.create_manual",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: {
+            snapshot: await inspectCharacterDesigns(engine, request.sourceId),
+            invalidation: characterInvalidationFromReceipt(receipt),
+          },
+        };
+      } catch (error) {
+        return problemResult(error, "character_designs.manual_create_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.sourceCharacterDesignsChange,
     async (
       event,
@@ -3109,6 +3142,56 @@ function isRunCharacterDesignsRequest(
   );
 }
 
+function isCreateManualCharacterDesignsRequest(
+  value: unknown,
+): value is CreateManualCharacterDesignsRequest {
+  return (
+    hasExactObjectKeys(value, ["draft", "expectedProjectRevision", "sourceId"]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision) &&
+    isManualCharacterDesignDraft(value.draft)
+  );
+}
+
+function isManualCharacterDesignDraft(
+  value: unknown,
+): value is ManualCharacterDesignDraft {
+  if (
+    !hasRequiredAllowedKeys(
+      value,
+      ["identityPrompt", "name", "stateLabel", "triggerDescription"],
+      [
+        "ageDescription",
+        "clothingDescription",
+        "formDescription",
+        "identityPrompt",
+        "name",
+        "negativePrompt",
+        "referencePrompt",
+        "stateLabel",
+        "triggerDescription",
+      ],
+    ) ||
+    !isBoundedCatalogText(value.name, 256) ||
+    !isBoundedCatalogText(value.stateLabel, 256) ||
+    !isBoundedCatalogText(value.triggerDescription, 4_096) ||
+    !isBoundedCatalogText(value.identityPrompt, 4_096) ||
+    !isOptionalCatalogText(value, "ageDescription") ||
+    !isOptionalCatalogText(value, "clothingDescription") ||
+    !isOptionalCatalogText(value, "formDescription") ||
+    !isOptionalCatalogText(value, "referencePrompt") ||
+    !isOptionalCatalogText(value, "negativePrompt")
+  ) {
+    return false;
+  }
+  return (
+    Object.hasOwn(value, "ageDescription") ||
+    Object.hasOwn(value, "clothingDescription") ||
+    Object.hasOwn(value, "formDescription")
+  );
+}
+
 function isChangeCharacterDesignsRequest(
   value: unknown
 ): value is ChangeCharacterDesignsRequest {
@@ -3183,6 +3266,7 @@ function isCharacterDesignCatalogChange(
             "characterDesignId",
             "identityPrompt",
             "negativePrompt",
+            "referencePrompt",
             "type"
           ]
         ) &&
@@ -3190,6 +3274,9 @@ function isCharacterDesignCatalogChange(
         isCharacterDesignId(change.characterDesignId) &&
         (!Object.hasOwn(change, "identityPrompt") ||
           isBoundedCatalogText(change.identityPrompt, 4_096)) &&
+        (!Object.hasOwn(change, "referencePrompt") ||
+          change.referencePrompt === null ||
+          isBoundedCatalogText(change.referencePrompt, 4_096)) &&
         (!Object.hasOwn(change, "negativePrompt") ||
           change.negativePrompt === null ||
           isBoundedCatalogText(change.negativePrompt, 4_096)) &&
@@ -3305,32 +3392,39 @@ function isNewCharacterDesign(value: unknown): value is {
   id: string;
   stateId: string;
   identityPrompt: string;
+  referencePrompt?: string;
   negativePrompt?: string;
   localReferences: [];
   approvalStatus: "unapproved" | "approved";
   userEdited: boolean;
 } {
   return (
-    (hasExactObjectKeys(value, [
+    hasRequiredAllowedKeys(
+      value,
+      [
       "approvalStatus",
       "id",
       "identityPrompt",
       "localReferences",
       "stateId",
       "userEdited"
-    ]) ||
-      hasExactObjectKeys(value, [
+      ],
+      [
         "approvalStatus",
         "id",
         "identityPrompt",
         "localReferences",
         "negativePrompt",
+        "referencePrompt",
         "stateId",
         "userEdited"
-      ])) &&
+      ],
+    ) &&
     isCharacterDesignId(value.id) &&
     isCharacterStateId(value.stateId) &&
     isBoundedCatalogText(value.identityPrompt, 4_096) &&
+    (!Object.hasOwn(value, "referencePrompt") ||
+      isBoundedCatalogText(value.referencePrompt, 4_096)) &&
     (!Object.hasOwn(value, "negativePrompt") ||
       isBoundedCatalogText(value.negativePrompt, 4_096)) &&
     Array.isArray(value.localReferences) &&

@@ -12,6 +12,7 @@ import {
   characterReferencePreviewContextKey,
   characterReferencePreviewRequests,
   commitCharacterDesignChange,
+  createManualCharacterDesign,
   createCharacterReferencePreview,
   isCharacterOperationContextCurrent,
   loadCharacterReferencePreviews,
@@ -127,6 +128,52 @@ test("a catalog change reads the latest project revision before crossing the des
     expectedProjectRevision: "a".repeat(64),
     expectedCatalogRevision: 4,
     change,
+  });
+});
+
+test("a manual Character Design reads the latest Project revision before crossing the desktop boundary", async () => {
+  const mutation: CharacterDesignDesktopMutationResult = {
+    snapshot: {
+      sourceId: "source_fixture",
+      status: "unapproved",
+      catalog: null,
+      problem: null,
+    },
+    invalidation: {
+      promptIds: [],
+      imageJobIds: [],
+      candidateSelectionIds: [],
+      renderIds: [],
+    },
+  };
+  const getProjectSources = vi.fn().mockResolvedValue({
+    ok: true,
+    value: { revision: "a".repeat(64), sources: [] },
+  });
+  const createManualCharacterDesigns = vi.fn().mockResolvedValue({
+    ok: true,
+    value: mutation,
+  });
+  const draft = {
+    name: "阿青",
+    stateLabel: "初入江湖",
+    triggerDescription: "第一集至拜入宗门前",
+    ageDescription: "十六岁",
+    identityPrompt: "清瘦少年，黑色束发，背负竹剑",
+    referencePrompt:
+      "2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+  };
+
+  await expect(
+    createManualCharacterDesign(
+      { getProjectSources, createManualCharacterDesigns },
+      { sourceId: "source_fixture", draft },
+    ),
+  ).resolves.toEqual({ ok: true, value: mutation });
+  expect(createManualCharacterDesigns).toHaveBeenCalledWith({
+    sourceId: "source_fixture",
+    expectedProjectRevision: "a".repeat(64),
+    draft,
   });
 });
 

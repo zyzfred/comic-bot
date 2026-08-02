@@ -525,6 +525,17 @@ class RefreshingCharacterRunner implements BatchAgentRunner {
                     identityPrompt: refreshed
                       ? "Agent 新生成的青年阿青"
                       : "清瘦少年，束发，青布短衫",
+                    visualProfile: {
+                      height: metadataRefreshed ? "一米七八" : "一米七五",
+                      occupation: "外门剑修",
+                      temperament: "清冷坚韧",
+                      personality: "克制果决",
+                      age: metadataRefreshed ? "十八岁" : "十五岁",
+                      facialFeatures: "左眉浅痣、眉眼清朗",
+                      costumeAndProps: metadataRefreshed
+                        ? "深青劲装、佩剑"
+                        : "青布短衫、旧木剑",
+                    },
                   },
                 },
               ],
