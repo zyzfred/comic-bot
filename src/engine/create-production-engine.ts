@@ -49,6 +49,7 @@ import type {
 import type { NarrationAdapter } from "../narration/narration-adapter";
 import { NarrationCoordinator } from "./narration-coordinator";
 import { CharacterDesignCoordinator } from "../characters/character-design-coordinator";
+import { CharacterReferenceGenerationCoordinator } from "../characters/character-reference-generation-coordinator";
 import type { CharacterDesignInvalidationAdapter } from "../characters/character-design-invalidation-adapter";
 import type { CharacterDesignsSnapshot } from "../shared/character-design-contract";
 import { EpisodeTimelineCoordinator } from "./episode-timeline-coordinator";
@@ -132,6 +133,7 @@ class LocalProductionEngine implements ProductionEngine {
   private deferredRuntimeAuthorityReconciliationPending = false;
   private readonly narrationCoordinator: NarrationCoordinator;
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
+  private readonly characterReferenceGenerationCoordinator: CharacterReferenceGenerationCoordinator;
   private readonly episodeTimelineCoordinator: EpisodeTimelineCoordinator;
   private readonly bgmCoordinator: BgmCoordinator;
   private readonly storyboardCoordinator: StoryboardCoordinator;
@@ -163,11 +165,20 @@ class LocalProductionEngine implements ProductionEngine {
         : { previewTimeoutMs: narrationPreviewTimeoutMs }),
       emit: (type, sourceId) => this.emit(type, sourceId),
     });
+    this.characterReferenceGenerationCoordinator =
+      new CharacterReferenceGenerationCoordinator(
+        projectStore,
+        browserImageGenerator,
+        characterDesignInvalidationAdapter,
+        (type, sourceId) => this.emit(type, sourceId),
+      );
     this.characterDesignCoordinator = new CharacterDesignCoordinator(
       projectStore,
       agentRunner,
       (type, sourceId) => this.emit(type, sourceId),
       characterDesignInvalidationAdapter,
+      (sourceId, catalog) =>
+        this.characterReferenceGenerationCoordinator.inspect(sourceId, catalog),
     );
     this.episodeTimelineCoordinator = new EpisodeTimelineCoordinator(
       projectStore,
@@ -405,6 +416,12 @@ class LocalProductionEngine implements ProductionEngine {
       case "characters.reference.import":
         characterDesignInvalidation =
           await this.characterDesignCoordinator.importReference(command.input);
+        break;
+      case "characters.reference.generate":
+        await this.characterReferenceGenerationCoordinator.generate(command.input);
+        break;
+      case "characters.reference.continue":
+        await this.characterReferenceGenerationCoordinator.continue(command.input);
         break;
       case "episode.subtitle.save":
         await this.episodeTimelineCoordinator.saveSubtitle(command.input);
@@ -933,6 +950,7 @@ class LocalProductionEngine implements ProductionEngine {
     await this.reconcileProjectSourceAnalysisFreshness();
     await this.narrationCoordinator.resume();
     await this.episodeTimelineCoordinator.resume();
+    await this.characterReferenceGenerationCoordinator.resume();
     await this.candidateImageCoordinator.resume();
     await this.candidateSelectionCoordinator.resume();
     await this.renderCoordinator.resume();

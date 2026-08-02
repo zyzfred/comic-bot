@@ -83,6 +83,7 @@ import type {
   SavePronunciationLexiconRequest,
   SourceAnalysisRequest,
   SourceNarrationRequest,
+  CharacterReferenceGenerationRequest,
   ImportCharacterReferenceRequest,
   ImportCharacterLibraryEntryRequest,
   PublishCharacterLibraryEntryRequest,
@@ -2194,6 +2195,62 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.sourceCharacterReferenceGenerate,
+    async (
+      event,
+      request: CharacterReferenceGenerationRequest,
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCharacterReferenceGenerationRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "characters.reference.generate",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectCharacterDesigns(engine, request.sourceId),
+        };
+      } catch (error) {
+        return problemResult(error, "character_reference.generate_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.sourceCharacterReferenceContinue,
+    async (
+      event,
+      request: CharacterReferenceGenerationRequest,
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCharacterReferenceGenerationRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "characters.reference.continue",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectCharacterDesigns(engine, request.sourceId),
+        };
+      } catch (error) {
+        return problemResult(error, "character_reference.continue_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.chooseAndImportCharacterReference,
     async (
       event,
@@ -3444,9 +3501,9 @@ function isChangeCharacterDesignsRequest(
   );
 }
 
-function isImportCharacterReferenceRequest(
+function isCharacterReferenceGenerationRequest(
   value: unknown
-): value is ImportCharacterReferenceRequest {
+): value is CharacterReferenceGenerationRequest {
   return (
     hasExactObjectKeys(value, [
       "characterDesignId",
@@ -3460,6 +3517,12 @@ function isImportCharacterReferenceRequest(
     sha256Pattern.test(value.expectedProjectRevision) &&
     isCatalogRevision(value.expectedCatalogRevision)
   );
+}
+
+function isImportCharacterReferenceRequest(
+  value: unknown,
+): value is ImportCharacterReferenceRequest {
+  return isCharacterReferenceGenerationRequest(value);
 }
 
 function isPublishCharacterLibraryEntryRequest(

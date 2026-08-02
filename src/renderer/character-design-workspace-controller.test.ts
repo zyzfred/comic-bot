@@ -12,8 +12,10 @@ import {
   characterReferencePreviewContextKey,
   characterReferencePreviewRequests,
   commitCharacterDesignChange,
+  continueCharacterReference as continueCharacterReferenceRequest,
   createManualCharacterDesign,
   createCharacterReferencePreview,
+  generateCharacterReference as generateCharacterReferenceRequest,
   isCharacterOperationContextCurrent,
   loadCharacterReferencePreviews,
   maximumVisibleCharacterReferencePreviews,
@@ -174,6 +176,52 @@ test("a manual Character Design reads the latest Project revision before crossin
     sourceId: "source_fixture",
     expectedProjectRevision: "a".repeat(64),
     draft,
+  });
+});
+
+test("a Character Reference generation and browser continuation both read the latest Project revision", async () => {
+  const snapshot: CharacterDesignsSnapshot = {
+    sourceId: "source_fixture",
+    status: "unapproved",
+    catalog: null,
+    problem: null,
+  };
+  const getProjectSources = vi.fn().mockResolvedValue({
+    ok: true,
+    value: { revision: "f".repeat(64), sources: [] },
+  });
+  const generateCharacterReference = vi.fn().mockResolvedValue({
+    ok: true,
+    value: snapshot,
+  });
+  const continueCharacterReference = vi.fn().mockResolvedValue({
+    ok: true,
+    value: snapshot,
+  });
+  const request = {
+    sourceId: "source_fixture",
+    characterDesignId: "character_design_young",
+    expectedCatalogRevision: 3,
+  };
+  const boundary = {
+    getProjectSources,
+    generateCharacterReference,
+    continueCharacterReference,
+  };
+
+  await expect(
+    generateCharacterReferenceRequest(boundary, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    continueCharacterReferenceRequest(boundary, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  expect(generateCharacterReference).toHaveBeenCalledWith({
+    ...request,
+    expectedProjectRevision: "f".repeat(64),
+  });
+  expect(continueCharacterReference).toHaveBeenCalledWith({
+    ...request,
+    expectedProjectRevision: "f".repeat(64),
   });
 });
 

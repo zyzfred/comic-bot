@@ -11,6 +11,8 @@ import type {
   ProtagonistState,
   TextIdentity,
 } from "../shared/character-design-contract";
+import { characterReferenceGenerationPrompt } from "../shared/character-design-contract";
+import type { CharacterReferenceGenerationProjection } from "../shared/character-reference-generation-contract";
 
 import copy from "../../docs/copy.zh-CN.json";
 import { maximumVisibleCharacterReferencePreviews } from "./character-reference-preview-policy";
@@ -122,6 +124,8 @@ export interface CharacterDesignWorkspaceProps {
   onOpenSettings(): void;
   onChange(change: CharacterDesignCatalogChange): void;
   onImportReference(characterDesignId: string): void;
+  onGenerateReference(characterDesignId: string): void;
+  onContinueReference(characterDesignId: string): void;
   onRetryReferencePreviews(): void;
   onSelectIdentity(selection: CharacterIdentitySelection): void;
 }
@@ -305,6 +309,27 @@ function characterProblemPresentation(
   if (snapshot?.catalog === null || snapshot?.catalog === undefined) {
     return null;
   }
+  if (problemCode === "character_reference.browser_unavailable") {
+    return {
+      title: "characters.problem.referenceBrowser.title",
+      body: "characters.problem.referenceBrowser.body",
+      action: "action.openAgentSettings",
+      actionKind: "open_settings",
+      tone: "failed",
+    };
+  }
+  if (
+    problemCode === "character_reference.recovery_pending" ||
+    problemCode === "character_reference.recovery_input_changed"
+  ) {
+    return {
+      title: "characters.problem.referenceRecovery.title",
+      body: "characters.problem.referenceRecovery.body",
+      action: "characters.reload",
+      actionKind: "reload",
+      tone: "attention",
+    };
+  }
   if (problemCode?.startsWith("character_reference.") === true) {
     return {
       title: "characters.problem.reference.title",
@@ -411,8 +436,11 @@ interface CharacterStateCardProps {
   referencePreviews: Readonly<
     Record<string, CharacterReferencePreviewPresentation>
   >;
+  referenceGeneration: CharacterReferenceGenerationProjection | null;
   onChange(change: CharacterDesignCatalogChange): void;
   onImportReference(characterDesignId: string): void;
+  onGenerateReference(characterDesignId: string): void;
+  onContinueReference(characterDesignId: string): void;
   onRetryReferencePreviews(): void;
   onSelectIdentity(selection: CharacterIdentitySelection): void;
 }
@@ -424,8 +452,11 @@ function CharacterStateCard({
   selected,
   mutating,
   referencePreviews,
+  referenceGeneration,
   onChange,
   onImportReference,
+  onGenerateReference,
+  onContinueReference,
   onRetryReferencePreviews,
   onSelectIdentity,
 }: CharacterStateCardProps) {
@@ -449,11 +480,47 @@ function CharacterStateCard({
   const [referencePrompt, setReferencePrompt] = useState(
     design.referencePrompt ?? "",
   );
+  const hasUnsavedStateDraft =
+    label.trim() !== state.label ||
+    triggerDescription.trim() !== state.triggerDescription ||
+    optionalText(ageDescription) !== (state.ageDescription ?? null) ||
+    optionalText(clothingDescription) !== (state.clothingDescription ?? null) ||
+    optionalText(formDescription) !== (state.formDescription ?? null);
+  const hasUnsavedVisualDraft =
+    identityPrompt.trim() !== design.identityPrompt ||
+    optionalText(negativePrompt) !== (design.negativePrompt ?? null) ||
+    optionalText(referencePrompt) !== (design.referencePrompt ?? null);
+  const hasUnsavedCardDraft =
+    hasUnsavedStateDraft || hasUnsavedVisualDraft;
+  const referenceGenerationActive =
+    referenceGeneration?.status === "running" ||
+    referenceGeneration?.status === "waiting_for_user";
+  const referenceGenerationInputChanged =
+    referenceGenerationActive && referenceGeneration?.inputMatchesCurrent === false;
+  const editingLocked =
+    mutating || (referenceGenerationActive && !referenceGenerationInputChanged);
+  const draftReferencePrompt = optionalText(referencePrompt);
+  const finalDraftPrompt = characterReferenceGenerationPrompt({
+    identityPrompt: identityPrompt.trim() || design.identityPrompt,
+    ...(draftReferencePrompt === null
+      ? {}
+      : { referencePrompt: draftReferencePrompt }),
+  });
   const visibleReferences = selected
     ? design.localReferences.slice(0, maximumVisibleCharacterReferencePreviews)
     : [];
   const hiddenReferenceCount =
     design.localReferences.length - visibleReferences.length;
+  const referenceWaitingMessage: CopyKey =
+    referenceGeneration?.interaction === "recovery_required"
+      ? "characters.referenceGeneration.waitingRecovery"
+      : referenceGeneration?.interaction === "login_required"
+        ? "characters.referenceGeneration.waitingLogin"
+        : "characters.referenceGeneration.waitingVerification";
+  const continueReferenceLabel: CopyKey =
+    referenceGeneration?.interaction === "recovery_required"
+      ? "characters.referenceGeneration.continueRecovery"
+      : "characters.referenceGeneration.continue";
 
   const saveState = (event: FormEvent) => {
     event.preventDefault();
@@ -510,7 +577,7 @@ function CharacterStateCard({
         <button
           className="button button-quiet"
           type="button"
-          disabled={mutating || protagonist.states.length <= 1}
+          disabled={editingLocked || protagonist.states.length <= 1}
           title={
             protagonist.states.length <= 1
               ? text("characters.state.keepOne")
@@ -534,7 +601,7 @@ function CharacterStateCard({
                 required
                 maxLength={256}
                 value={label}
-                disabled={mutating}
+                disabled={editingLocked}
                 onChange={(event) => setLabel(event.currentTarget.value)}
               />
             </label>
@@ -544,7 +611,7 @@ function CharacterStateCard({
                 required
                 maxLength={4096}
                 value={triggerDescription}
-                disabled={mutating}
+                disabled={editingLocked}
                 onChange={(event) =>
                   setTriggerDescription(event.currentTarget.value)
                 }
@@ -555,7 +622,7 @@ function CharacterStateCard({
               <input
                 maxLength={256}
                 value={ageDescription}
-                disabled={mutating}
+                disabled={editingLocked}
                 onChange={(event) =>
                   setAgeDescription(event.currentTarget.value)
                 }
@@ -566,7 +633,7 @@ function CharacterStateCard({
               <input
                 maxLength={256}
                 value={clothingDescription}
-                disabled={mutating}
+                disabled={editingLocked}
                 onChange={(event) =>
                   setClothingDescription(event.currentTarget.value)
                 }
@@ -577,7 +644,7 @@ function CharacterStateCard({
               <input
                 maxLength={256}
                 value={formDescription}
-                disabled={mutating}
+                disabled={editingLocked}
                 onChange={(event) =>
                   setFormDescription(event.currentTarget.value)
                 }
@@ -585,7 +652,7 @@ function CharacterStateCard({
             </label>
           </div>
           <div className="character-form-actions">
-            <button className="button button-secondary" disabled={mutating}>
+            <button className="button button-secondary" disabled={editingLocked}>
               {text("characters.state.save")}
             </button>
           </div>
@@ -604,7 +671,7 @@ function CharacterStateCard({
               rows={4}
               maxLength={4096}
               value={identityPrompt}
-              disabled={mutating}
+              disabled={editingLocked}
               onChange={(event) => setIdentityPrompt(event.currentTarget.value)}
             />
           </label>
@@ -614,7 +681,7 @@ function CharacterStateCard({
               rows={2}
               maxLength={4096}
               value={negativePrompt}
-              disabled={mutating}
+              disabled={editingLocked}
               onChange={(event) => setNegativePrompt(event.currentTarget.value)}
             />
           </label>
@@ -625,7 +692,7 @@ function CharacterStateCard({
               rows={4}
               maxLength={4096}
               value={referencePrompt}
-              disabled={mutating}
+              disabled={editingLocked}
               onChange={(event) =>
                 setReferencePrompt(event.currentTarget.value)
               }
@@ -635,13 +702,13 @@ function CharacterStateCard({
             </small>
           </label>
           <div className="character-form-actions">
-            <button className="button button-secondary" disabled={mutating}>
+            <button className="button button-secondary" disabled={editingLocked}>
               {text("characters.prompt.save")}
             </button>
             <button
               className="button button-primary"
               type="button"
-              disabled={mutating || design.approvalStatus === "approved"}
+              disabled={editingLocked || design.approvalStatus === "approved"}
               onClick={() =>
                 onChange({
                   type: "character_design.set",
@@ -663,6 +730,97 @@ function CharacterStateCard({
           </div>
         </form>
 
+        <section className="character-reference-generation">
+          <div className="character-section-heading">
+            <div>
+              <p className="eyebrow">
+                {text("characters.referenceGeneration.eyebrow")}
+              </p>
+              <h4>{text("characters.referenceGeneration.title")}</h4>
+            </div>
+          </div>
+          <p className="character-reference-generation-hint">
+            {text("characters.referenceGeneration.modelHint")}
+          </p>
+          <label>
+            <span>{text("characters.referenceGeneration.prompt")}</span>
+            <textarea
+              aria-label={text("characters.referenceGeneration.prompt")}
+              name="character-reference-generation-prompt"
+              readOnly
+              rows={4}
+              value={
+                hasUnsavedVisualDraft
+                  ? finalDraftPrompt
+                  : referenceGeneration?.prompt ?? finalDraftPrompt
+              }
+            />
+          </label>
+          <p className="character-reference-generation-hint">
+            {text("characters.referenceGeneration.promptHint")}
+          </p>
+          {hasUnsavedCardDraft ? (
+            <p className="character-reference-generation-status" role="status">
+              {text(
+                referenceGenerationInputChanged
+                  ? "characters.referenceGeneration.saveRestoredPrompt"
+                  : "characters.referenceGeneration.approvalRequired",
+              )}
+            </p>
+          ) : referenceGenerationInputChanged ? (
+            <p className="character-reference-generation-status" role="status">
+              {text("characters.referenceGeneration.inputChanged")}
+            </p>
+          ) : referenceGeneration?.status === "waiting_for_user" ? (
+            <div className="character-reference-generation-actions">
+              <p className="character-reference-generation-status" role="status">
+                {text(referenceWaitingMessage)}
+              </p>
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={mutating}
+                onClick={() => onContinueReference(design.id)}
+              >
+                {text(continueReferenceLabel)}
+              </button>
+            </div>
+          ) : referenceGeneration?.status === "running" ? (
+            <p className="character-reference-generation-status" role="status">
+              {text("characters.referenceGeneration.generating")}
+            </p>
+          ) : design.approvalStatus !== "approved" ? (
+            <p className="character-reference-generation-status" role="status">
+              {referenceGeneration?.status === "succeeded"
+                ? formatText("characters.referenceGeneration.completed", {
+                    count: referenceGeneration.generatedReferenceCount,
+                  })
+                : text("characters.referenceGeneration.approvalRequired")}
+            </p>
+          ) : referenceGeneration?.status === "succeeded" ? (
+            <p className="character-reference-generation-status" role="status">
+              {formatText("characters.referenceGeneration.completed", {
+                count: referenceGeneration.generatedReferenceCount,
+              })}
+            </p>
+          ) : referenceGeneration?.status === "failed" ? (
+            <p className="character-reference-generation-status" role="status">
+              {text("characters.referenceGeneration.failed")}
+            </p>
+          ) : (
+            <div className="character-reference-generation-actions">
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={mutating || hasUnsavedCardDraft}
+                onClick={() => onGenerateReference(design.id)}
+              >
+                {text("characters.referenceGeneration.generate")}
+              </button>
+            </div>
+          )}
+        </section>
+
         <section className="character-references">
           <div className="character-section-heading">
             <div>
@@ -672,7 +830,7 @@ function CharacterStateCard({
             <button
               className="button button-secondary"
               type="button"
-              disabled={mutating}
+              disabled={editingLocked}
               onClick={() => onImportReference(design.id)}
             >
               {text("characters.references.choose")}
@@ -1261,6 +1419,8 @@ export function CharacterDesignWorkspace({
   onOpenSettings,
   onChange,
   onImportReference,
+  onGenerateReference,
+  onContinueReference,
   onRetryReferencePreviews,
   onSelectIdentity,
 }: CharacterDesignWorkspaceProps) {
@@ -1281,6 +1441,16 @@ export function CharacterDesignWorkspace({
   const submitReferenceImport = (characterDesignId: string) => {
     if (catalogAllowsMutation) {
       onImportReference(characterDesignId);
+    }
+  };
+  const submitReferenceGeneration = (characterDesignId: string) => {
+    if (catalogAllowsMutation) {
+      onGenerateReference(characterDesignId);
+    }
+  };
+  const submitReferenceContinuation = (characterDesignId: string) => {
+    if (catalogAllowsMutation) {
+      onContinueReference(characterDesignId);
     }
   };
   return (
@@ -1444,8 +1614,16 @@ export function CharacterDesignWorkspace({
                           }
                           mutating={mutationLocked}
                           referencePreviews={referencePreviews}
+                          referenceGeneration={
+                            snapshot?.referenceGenerations?.find(
+                              ({ characterDesignId }) =>
+                                characterDesignId === design.id,
+                            ) ?? null
+                          }
                           onChange={submitChange}
                           onImportReference={submitReferenceImport}
+                          onGenerateReference={submitReferenceGeneration}
+                          onContinueReference={submitReferenceContinuation}
                           onRetryReferencePreviews={onRetryReferencePreviews}
                           onSelectIdentity={onSelectIdentity}
                         />

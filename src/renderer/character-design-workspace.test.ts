@@ -115,6 +115,8 @@ function renderWorkspace(
       onOpenSettings: vi.fn(),
       onChange: vi.fn(),
       onImportReference: vi.fn(),
+      onGenerateReference: vi.fn(),
+      onContinueReference: vi.fn(),
       onRetryReferencePreviews: vi.fn(),
       onSelectIdentity: vi.fn(),
       ...overrides,
@@ -400,7 +402,7 @@ test("an ineligible production Agent routes Character recovery only to Agent set
   expect(markup).not.toContain("agent.cli_production_unavailable");
 });
 
-test("a mutation or reference import failure stays visible above a non-empty catalog and offers reload", () => {
+test("a mutation or reference-generation failure stays visible above a non-empty catalog and offers reload", () => {
   const mutationMarkup = renderWorkspace({
     snapshot: unapprovedSnapshot,
     problemCode: "character_designs.change_failed",
@@ -414,7 +416,7 @@ test("a mutation or reference import failure stays visible above a non-empty cat
   expect(mutationMarkup).toContain("更改仍保留在编辑器中。请刷新后再试。");
   expect(mutationMarkup).toContain(">刷新<");
   expect(mutationMarkup).toContain("阿青");
-  expect(importMarkup).toContain("无法导入参考图");
+  expect(importMarkup).toContain("角色参考图未完成");
   expect(importMarkup).toContain(">刷新<");
   expect(importMarkup).toContain("阿青");
 });

@@ -42,6 +42,13 @@ type CharacterReferenceImportBoundary = Pick<
   "getProjectSources" | "chooseAndImportCharacterReference"
 >;
 
+type CharacterReferenceGenerationBoundary = Pick<
+  StaticComicDesktopApi,
+  | "getProjectSources"
+  | "generateCharacterReference"
+  | "continueCharacterReference"
+>;
+
 type CharacterReferencePreviewBoundary = Pick<
   StaticComicDesktopApi,
   "getCharacterReferenceImage"
@@ -94,6 +101,42 @@ async function importCharacterReference(
     return sources;
   }
   return boundary.chooseAndImportCharacterReference({
+    ...request,
+    expectedProjectRevision: sources.value.revision,
+  });
+}
+
+export async function generateCharacterReference(
+  boundary: CharacterReferenceGenerationBoundary,
+  request: {
+    sourceId: string;
+    characterDesignId: string;
+    expectedCatalogRevision: number;
+  },
+): Promise<DesktopResult<CharacterDesignsSnapshot>> {
+  const sources = await boundary.getProjectSources();
+  if (!sources.ok) {
+    return sources;
+  }
+  return boundary.generateCharacterReference({
+    ...request,
+    expectedProjectRevision: sources.value.revision,
+  });
+}
+
+export async function continueCharacterReference(
+  boundary: CharacterReferenceGenerationBoundary,
+  request: {
+    sourceId: string;
+    characterDesignId: string;
+    expectedCatalogRevision: number;
+  },
+): Promise<DesktopResult<CharacterDesignsSnapshot>> {
+  const sources = await boundary.getProjectSources();
+  if (!sources.ok) {
+    return sources;
+  }
+  return boundary.continueCharacterReference({
     ...request,
     expectedProjectRevision: sources.value.revision,
   });
@@ -274,6 +317,8 @@ export interface CharacterDesignWorkspaceController {
   createManual(draft: ManualCharacterDesignDraft): Promise<void>;
   change(change: CharacterDesignCatalogChange): Promise<void>;
   importReference(characterDesignId: string): Promise<void>;
+  generateReference(characterDesignId: string): Promise<void>;
+  continueReference(characterDesignId: string): Promise<void>;
   retryReferencePreviews(): void;
   selectIdentity(selection: CharacterIdentitySelection): void;
 }
@@ -766,6 +811,88 @@ export function useCharacterDesignWorkspace({
     ],
   );
 
+  const runReferenceGeneration = useCallback(
+    async (
+      characterDesignId: string,
+      action: "generate" | "continue",
+    ) => {
+      const catalog = visibleSnapshot?.catalog;
+      if (
+        catalog === null ||
+        catalog === undefined ||
+        catalog.sourceId !== workspaceContextRef.current.sourceId ||
+        running ||
+        mutating
+      ) {
+        return;
+      }
+      const operationContext = currentOperationContext(
+        ++operationRequestRef.current,
+      );
+      setMutating(true);
+      setProblemCode(null);
+      setInvalidation(null);
+      try {
+        const request = {
+          sourceId: catalog.sourceId,
+          characterDesignId,
+          expectedCatalogRevision: catalog.revision,
+        };
+        const result =
+          action === "generate"
+            ? await generateCharacterReference(window.staticComic, request)
+            : await continueCharacterReference(window.staticComic, request);
+        if (
+          (await refreshIfOperationStale(operationContext)) ||
+          !operationIsCurrent(operationContext)
+        ) {
+          return;
+        }
+        if (!result.ok) {
+          setProblemCode(result.problem.code);
+          return;
+        }
+        presentSnapshot(result.value);
+        await refreshProject();
+      } catch {
+        if (
+          !(await refreshIfOperationStale(operationContext)) &&
+          operationIsCurrent(operationContext)
+        ) {
+          setProblemCode(
+            action === "generate"
+              ? "character_reference.generate_failed"
+              : "character_reference.continue_failed",
+          );
+        }
+      } finally {
+        setMutating(false);
+      }
+    },
+    [
+      currentOperationContext,
+      mutating,
+      operationIsCurrent,
+      presentSnapshot,
+      refreshIfOperationStale,
+      refreshProject,
+      running,
+      visibleSnapshot?.catalog,
+    ],
+  );
+
+  const generateReference = useCallback(
+    (characterDesignId: string) =>
+      runReferenceGeneration(characterDesignId, "generate"),
+    [runReferenceGeneration],
+  );
+
+  const continueReference = useCallback(
+    (characterDesignId: string) =>
+      runReferenceGeneration(characterDesignId, "continue"),
+    [runReferenceGeneration],
+  );
+
   return {
     snapshot: visibleSnapshot,
     loading,
@@ -780,6 +907,8 @@ export function useCharacterDesignWorkspace({
     createManual,
     change,
     importReference,
+    generateReference,
+    continueReference,
     retryReferencePreviews: () =>
       setPreviewRetryRevision((current) => current + 1),
     selectIdentity: setSelectedIdentity,

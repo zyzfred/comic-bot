@@ -4043,6 +4043,12 @@ function ProjectWorkspace({
               onImportReference={(characterDesignId) =>
                 void characterWorkspace.importReference(characterDesignId)
               }
+              onGenerateReference={(characterDesignId) =>
+                void characterWorkspace.generateReference(characterDesignId)
+              }
+              onContinueReference={(characterDesignId) =>
+                void characterWorkspace.continueReference(characterDesignId)
+              }
               onRetryReferencePreviews={
                 characterWorkspace.retryReferencePreviews
               }

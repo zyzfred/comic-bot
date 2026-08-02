@@ -426,6 +426,53 @@ test("Character Designs IPC owns the image picker and never sends an unvalidated
   expect(execute).not.toHaveBeenCalled();
 });
 
+test("Character Reference generation crosses IPC as one bounded role command without a provider payload", async () => {
+  const snapshot = characterSnapshot(5);
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "reference-generation",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = {
+    sourceId: "source_fixture",
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: "e".repeat(64),
+    expectedCatalogRevision: 5,
+  };
+
+  await expect(
+    handler(desktopChannels.sourceCharacterReferenceGenerate)({}, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.sourceCharacterReferenceContinue)({}, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  expect(execute.mock.calls.map(([command]) => command)).toEqual([
+    {
+      type: "characters.reference.generate",
+      commandId: expect.stringMatching(/^command_/u),
+      input: request,
+    },
+    {
+      type: "characters.reference.continue",
+      commandId: expect.stringMatching(/^command_/u),
+      input: request,
+    },
+  ]);
+
+  execute.mockClear();
+  await expect(
+    handler(desktopChannels.sourceCharacterReferenceGenerate)({}, {
+      ...request,
+      prompt: "Provider payload must not cross IPC",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 test("Character Designs IPC returns only a catalog-bound, revalidated local reference preview", async () => {
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const referenceSha = "d".repeat(64);

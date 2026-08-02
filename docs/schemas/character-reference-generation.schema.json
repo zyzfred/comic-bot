@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/character-reference-generation.schema.json",
+  "title": "Character Reference Generation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "sourceId",
+    "characterDesignId",
+    "generationInputSha256",
+    "model",
+    "status",
+    "attempts",
+    "startedAt"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^source_[A-Za-z0-9][A-Za-z0-9._-]{0,159}$"
+    },
+    "characterDesignId": {
+      "type": "string",
+      "pattern": "^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$"
+    },
+    "generationInputSha256": { "$ref": "#/$defs/sha256" },
+    "model": { "const": "jimeng-4.0" },
+    "status": {
+      "enum": ["running", "waiting_for_user", "succeeded", "failed"]
+    },
+    "attempts": { "const": 1 },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "finishedAt": { "type": "string", "format": "date-time" },
+    "checkpoint": { "$ref": "#/$defs/browserCheckpoint" },
+    "interaction": {
+      "enum": ["login_required", "verification_required", "recovery_required"]
+    },
+    "problem": { "$ref": "#/$defs/problem" },
+    "generatedReferenceIds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^local_reference_[A-Za-z0-9][A-Za-z0-9._-]{0,102}$"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "running" } }, "required": ["status"] },
+      "then": {
+        "properties": {
+          "finishedAt": false,
+          "interaction": false,
+          "problem": false,
+          "generatedReferenceIds": false
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "waiting_for_user" } }, "required": ["status"] },
+      "then": {
+        "required": ["interaction"],
+        "properties": {
+          "finishedAt": false,
+          "problem": false,
+          "generatedReferenceIds": false
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "succeeded" } }, "required": ["status"] },
+      "then": {
+        "required": ["finishedAt", "generatedReferenceIds"],
+        "properties": {
+          "checkpoint": false,
+          "interaction": false,
+          "problem": false
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+      "then": {
+        "required": ["finishedAt", "problem"],
+        "properties": {
+          "interaction": false,
+          "generatedReferenceIds": false
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "submittingCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapterVersion",
+        "phase",
+        "shotId",
+        "generationInputSha256",
+        "baselineSubmissionIds",
+        "startedAt"
+      ],
+      "properties": {
+        "adapterVersion": { "const": "jimeng-browser/v1" },
+        "phase": { "const": "submitting" },
+        "shotId": {
+          "type": "string",
+          "pattern": "^shot_character_[A-Za-z0-9_.-]{1,144}$"
+        },
+        "generationInputSha256": { "$ref": "#/$defs/sha256" },
+        "baselineSubmissionIds": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^submission_[A-Za-z0-9_-]{1,128}$"
+          }
+        },
+        "startedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "submittedCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapterVersion",
+        "phase",
+        "shotId",
+        "generationInputSha256",
+        "submissionId"
+      ],
+      "properties": {
+        "adapterVersion": { "const": "jimeng-browser/v1" },
+        "phase": { "const": "submitted" },
+        "shotId": {
+          "type": "string",
+          "pattern": "^shot_character_[A-Za-z0-9_.-]{1,144}$"
+        },
+        "generationInputSha256": { "$ref": "#/$defs/sha256" },
+        "submissionId": {
+          "type": "string",
+          "pattern": "^submission_[A-Za-z0-9_-]{1,128}$"
+        }
+      }
+    },
+    "browserCheckpoint": {
+      "oneOf": [
+        { "$ref": "#/$defs/submittingCheckpoint" },
+        { "$ref": "#/$defs/submittedCheckpoint" }
+      ]
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "retryable"],
+      "properties": {
+        "code": {
+          "enum": [
+            "character_reference.browser_unavailable",
+            "character_reference.generation_failed",
+            "character_reference.result_invalid",
+            "character_reference.persist_failed",
+            "character_reference.interrupted"
+          ]
+        },
+        "retryable": { "type": "boolean" }
+      }
+    }
+  }
+}

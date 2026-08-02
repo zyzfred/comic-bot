@@ -38,7 +38,10 @@ ProjectName.staticcomic/
 │       └── source_<id>.<master-sha256>.<alignment-sha256>.alignment.json
 ├── characters/
 │   ├── source_<id>.<source-sha256>.<catalog-sha256>.character-designs.json
+│   ├── reference-generations/
+│   │   └── source_<id>/<character-design-id>.<generation-input-sha256>.json
 │   └── references/
+│       └── <character-design-id>/<sha256>.<png|jpg>
 ├── episodes/
 │   └── episode_<id>/
 │       ├── episode.<sha256>.json
@@ -124,6 +127,7 @@ flowchart LR
 - A subtitle display-text or frame-boundary edit creates a new immutable Timeline revision and derived SRT, then invalidates render descendants; it never mutates or invalidates the locked narration. Editing spoken text follows the narration invalidation path instead.
 - A BGM selection edit invalidates Beat Map, rough mix, Storyboard Shots that snapped to beats, final Timeline compilation, and render. It never changes the locked Narration Master or P70 base Timeline duration.
 - A scene-facing Character Design or Text Identity edit invalidates only affected image jobs, selections, and renders. A Character Reference prompt is a separate white-background, front-facing, full-body asset instruction; editing it returns that role to review but never changes Storyboard or Candidate authority.
+- A Character Reference generation is a source-and-Character-Design-scoped recovery record bound to the final role-prompt hash. It always requests JiMeng 4.0 in the dedicated browser with the fixed 2D Chinese-xianxia, white-background, front-facing, full-body constraints. Its only successful output is a new Project Local Reference; it never creates a Storyboard Candidate, changes text Storyboard authority, or replaces an existing Local Reference. The record retains only safe status, opaque browser checkpoint identifiers, hashes, and Local Reference IDs—never browser cookies, credentials, selectors, raw provider output, or script text.
 - A Character Catalog may be created from a validated Character Designer Agent Run or directly by the creator after Script Analysis. A manual Catalog has no `agentRunId`, is still bound to the exact Source and Analysis hashes, and completes the same `characters.extract` DAG prerequisite without resolving or starting an Agent runtime.
 - A user Prompt override is stored with its Storyboard Shot as human-authored input, then merged after every Prompt Writer run. Prompt-configuration invalidation may remove the derived Prompt Manifest but never the override. A visual-semantic edit must update an existing positive override in the same save; otherwise the save is rejected without changing authority.
 - A Candidate Image selection edit invalidates only affected render nodes.
@@ -165,6 +169,7 @@ flowchart LR
 - `narration-alignment.schema.json` — deterministic P50 binding between Script Analysis narration units, locked spoken text, and provider timing segments.
 - `episode.schema.json` — one finalized Source-local Episode slice bound to its Narration Master.
 - `character-designs.schema.json` — protagonists, protagonist states, Text Identities, an optional Agent Run provenance ID, and an optional role-reference prompt that is never a Storyboard input.
+- `character-reference-generation.schema.json` — one explicit JiMeng 4.0 role-reference submission/recovery state, bound to a Character Design and final prompt hash; it stores no browser credentials or provider payload.
 - `character-designer-output.schema.json` — validated Character Designer evidence, 2D Chinese-xianxia visual profiles, and draft identities before product derivation or user edits.
 - `character-library-entry.schema.json` — an app-local file-based Character Library Entry. Its optional `libraryEntryId` provenance copied into a Project Character Design is an opaque reusable-entry identity only; it never carries a Library path or creates a live external dependency.
 - `timeline.schema.json` — authoritative edit.

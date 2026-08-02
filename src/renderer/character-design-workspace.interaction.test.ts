@@ -360,6 +360,228 @@ test("参考图预览失败时用户可以直接重试", () => {
   expect(retry).toHaveBeenCalledOnce();
 });
 
+test("已确认角色在提交前显示固定即梦 4.0 参考图方案，并只提交该角色状态", () => {
+  const generateReference = vi.fn();
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "not_started",
+        prompt:
+          "黑色束发，靛青短衫；2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+        negativePrompt: "侧身，半身，裁切脚部，复杂背景，文字，水印，多角色",
+        attempts: 0,
+        generatedReferenceCount: 0,
+        interaction: null,
+        problem: null,
+      },
+    ],
+  };
+  const tree = renderWorkspace(snapshot, [], {
+    onGenerateReference: generateReference,
+  });
+
+  expect(textContent(tree)).toContain("即梦 4.0（免费）");
+  expect(textContent(tree)).toContain("最终角色提示词");
+  expect(controlValue(tree, "character-reference-generation-prompt")).toContain(
+    "白色背景，正面，全身站姿",
+  );
+  clickButton(tree, "生成角色参考图");
+  expect(generateReference).toHaveBeenCalledWith("character_design_young");
+});
+
+test("已生成参考图后修改未保存的提示词时，必须重新保存并确认", () => {
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "succeeded",
+        prompt:
+          "黑色束发，靛青短衫；2D 中国仙侠风，白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印",
+        negativePrompt: "侧身，半身，裁切脚部，复杂背景，文字，水印，多角色",
+        attempts: 1,
+        generatedReferenceCount: 1,
+        interaction: null,
+        problem: null,
+      },
+    ],
+  };
+
+  let tree = renderWorkspace(snapshot, []);
+  changeControl(tree, "reference-prompt", "白衣剑修，神情冷峻");
+  tree = renderWorkspace(snapshot, []);
+
+  expect(controlValue(tree, "character-reference-generation-prompt")).toContain(
+    "白衣剑修，神情冷峻",
+  );
+  expect(textContent(tree)).toContain("先保存并确认角色设计，再生成参考图。");
+  expect(textContent(tree)).not.toContain("已保存 1 张项目内参考图。");
+});
+
+test("失败的角色参考图要求修改提示词，不提供会被拒绝的重复提交", () => {
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "failed",
+        prompt: "已确认角色提示词",
+        negativePrompt: "排除项",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: null,
+        problem: {
+          code: "character_reference.generation_failed",
+          retryable: false,
+        },
+      },
+    ],
+  };
+
+  const tree = renderWorkspace(snapshot, []);
+
+  expect(textContent(tree)).toContain("本次未生成参考图。请修改提示词后重新提交。");
+  expect(
+    allNodes(tree).some(
+      (node) =>
+        node.type === "button" &&
+        textContent(node.children).endsWith("生成角色参考图"),
+    ),
+  ).toBe(false);
+});
+
+test("角色参考图等待浏览器验证时只提供显式继续操作", () => {
+  const continueReference = vi.fn();
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "waiting_for_user",
+        prompt: "已确认角色提示词",
+        negativePrompt: "排除项",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: "verification_required",
+        problem: null,
+      },
+    ],
+  };
+  const tree = renderWorkspace(snapshot, [], {
+    onContinueReference: continueReference,
+  });
+
+  expect(textContent(tree)).toContain("请在应用专属浏览器完成验证后继续。");
+  clickButton(tree, "继续浏览器验证");
+  expect(continueReference).toHaveBeenCalledWith("character_design_young");
+});
+
+test("角色参考图恢复时明确检查已有任务，不把检查说成再次生成", () => {
+  const continueReference = vi.fn();
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "waiting_for_user",
+        prompt: "已确认角色提示词",
+        negativePrompt: "排除项",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: "recovery_required",
+        problem: null,
+      },
+    ],
+  };
+  const tree = renderWorkspace(snapshot, [], {
+    onContinueReference: continueReference,
+  });
+
+  expect(textContent(tree)).toContain("检查角色图任务状态后继续");
+  expect(textContent(tree)).not.toContain("生成角色参考图");
+  clickButton(tree, "检查即梦任务");
+  expect(continueReference).toHaveBeenCalledWith("character_design_young");
+});
+
+test("已有角色图任务与当前提示词不一致时允许恢复原提示词，但不提供继续提交", () => {
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: false,
+        status: "waiting_for_user",
+        prompt: "旧提示词",
+        negativePrompt: "排除项",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: "recovery_required",
+        problem: null,
+      },
+    ],
+  };
+  const tree = renderWorkspace(snapshot, []);
+
+  expect(textContent(tree)).toContain("角色提示词已变更。请恢复原提示词后检查已有任务。");
+  expect(control(tree, "identity-prompt").props.disabled).toBe(false);
+  expect(
+    allNodes(tree).some(
+      (node) =>
+        node.type === "button" &&
+        textContent(node.children).endsWith("检查即梦任务"),
+    ),
+  ).toBe(false);
+});
+
 test("生产 Agent 不可用时角色工作台只打开 Agent 设置", () => {
   const openSettings = vi.fn();
   const generate = vi.fn();
@@ -378,6 +600,22 @@ test("生产 Agent 不可用时角色工作台只打开 Agent 设置", () => {
   clickButton(tree, "打开 Agent 设置");
   expect(openSettings).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+});
+
+test("即梦浏览器不可用时角色工作台打开 Agent 设置，而不冒充导入失败", () => {
+  const openSettings = vi.fn();
+  const reload = vi.fn();
+  const tree = renderWorkspace(initialSnapshot, [], {
+    problemCode: "character_reference.browser_unavailable",
+    onOpenSettings: openSettings,
+    onReload: reload,
+  });
+
+  expect(textContent(tree)).toContain("即梦浏览器不可用");
+  expect(textContent(tree)).toContain("请在设置中检查即梦浏览器后再继续。");
+  clickButton(tree, "打开 Agent 设置");
+  expect(openSettings).toHaveBeenCalledOnce();
   expect(reload).not.toHaveBeenCalled();
 });
 
@@ -410,6 +648,8 @@ function renderWorkspace(
     onOpenSettings: vi.fn(),
     onChange: (change) => changes.push(change),
     onImportReference: vi.fn(),
+    onGenerateReference: vi.fn(),
+    onContinueReference: vi.fn(),
     onRetryReferencePreviews: vi.fn(),
     onSelectIdentity: vi.fn(),
     ...overrides,

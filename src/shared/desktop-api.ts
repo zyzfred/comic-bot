@@ -147,6 +147,8 @@ export const desktopChannels = {
   characterLibraryRename: "characters.library.rename",
   characterLibraryImport: "characters.library.import",
   chooseAndImportCharacterReference: "source.character-reference-import",
+  sourceCharacterReferenceGenerate: "source.character-reference-generate",
+  sourceCharacterReferenceContinue: "source.character-reference-continue",
   characterReferenceImage: "source.character-reference-image",
   productionEvent: "engine.production-event",
   engineProblem: "engine.problem",
@@ -460,12 +462,15 @@ export interface ChangeCharacterDesignsRequest
   change: CharacterDesignCatalogChange;
 }
 
-export interface ImportCharacterReferenceRequest
+export interface CharacterReferenceGenerationRequest
   extends CharacterDesignsRequest {
   characterDesignId: string;
   expectedProjectRevision: string;
   expectedCatalogRevision: number;
 }
+
+export interface ImportCharacterReferenceRequest
+  extends CharacterReferenceGenerationRequest {}
 
 export interface PublishCharacterLibraryEntryRequest
   extends CharacterDesignsRequest {
@@ -760,6 +765,12 @@ export interface StaticComicDesktopApi {
   chooseAndImportCharacterReference(
     request: ImportCharacterReferenceRequest
   ): Promise<DesktopResult<CharacterDesignDesktopMutationResult | null>>;
+  generateCharacterReference(
+    request: CharacterReferenceGenerationRequest
+  ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
+  continueCharacterReference(
+    request: CharacterReferenceGenerationRequest
+  ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
   getCharacterReferenceImage(
     request: CharacterReferenceImageRequest
   ): Promise<DesktopResult<CharacterReferenceImage>>;

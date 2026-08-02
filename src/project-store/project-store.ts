@@ -133,6 +133,10 @@ import {
   type LocalReference,
 } from "../shared/character-design-contract";
 import {
+  assertValidCharacterReferenceGeneration,
+  type CharacterReferenceGenerationDocument,
+} from "../shared/character-reference-generation-contract";
+import {
   assertValidPromptManifest,
   assertValidPromptWriterOutput,
   assertValidStoryboardDirectorOutput,
@@ -405,6 +409,15 @@ export interface StoredCharacterDesignArtifact {
   sha256: string;
 }
 
+export interface PersistCharacterDesignCatalogOptions {
+  /**
+   * A Local Reference changes visual guidance but never rewrites authored
+   * Storyboard text. Downstream image work is handled by the explicit
+   * Character Identity invalidation adapter instead.
+   */
+  preserveEpisodeStoryboardAuthority?: boolean;
+}
+
 export interface StoredCharacterDesignerOutputArtifact {
   relativePath: string;
   sha256: string;
@@ -464,8 +477,24 @@ export interface ImportCharacterReferenceInput {
   sourceId: string;
   characterDesignId: string;
   sourcePath: string;
+  expectedStaged?: {
+    byteLength: number;
+    sha256: string;
+    mediaType: "image/png" | "image/jpeg";
+  };
   expectedProjectRevision: string;
   expectedCatalogRevision: number;
+}
+
+export interface ReadCharacterReferenceGenerationInput {
+  sourceId: string;
+  characterDesignId: string;
+  generationInputSha256: string;
+}
+
+export interface ReadCharacterReferenceGenerationHistoryInput {
+  sourceId: string;
+  characterDesignId: string;
 }
 
 export interface ScriptAnalysisInputHashes extends Record<string, string> {
@@ -955,6 +984,7 @@ export class ProjectStore {
   private manifestPublicationInProgress = false;
   private projectRecoveryRequired = false;
   private characterReferenceImportQueue: Promise<void> = Promise.resolve();
+  private characterReferenceGenerationQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
   private currentCompatibilityProject: Extract<
     ProjectSession,
@@ -2866,6 +2896,188 @@ export class ProjectStore {
     }
   }
 
+  async readCharacterReferenceGeneration(
+    input: Readonly<ReadCharacterReferenceGenerationInput>,
+  ): Promise<CharacterReferenceGenerationDocument | null> {
+    assertCharacterReferenceGenerationInput(input);
+    const openProject = await this.inspectVerifiedProject();
+    const relativePath = characterReferenceGenerationRelativePath(input);
+    try {
+      await assertCharacterStorageDirectories(openProject.packagePath);
+      const generationDirectory = join(
+        openProject.packagePath,
+        "characters/reference-generations",
+      );
+      if (!(await hasRealDirectory(generationDirectory))) {
+        return null;
+      }
+      if (!(await hasRealDirectory(join(generationDirectory, input.sourceId)))) {
+        return null;
+      }
+      const serialized = await readBoundedRegularFileUtf8(
+        join(openProject.packagePath, relativePath),
+        maximumCharacterReferenceGenerationBytes,
+        { requireSingleLink: true },
+      );
+      await this.inspectVerifiedProject();
+      return assertValidCharacterReferenceGeneration(JSON.parse(serialized), input);
+    } catch (error) {
+      if (
+        error instanceof BoundedRegularFileProblem &&
+        error.reason === "missing"
+      ) {
+        return null;
+      }
+      throw asProjectProblem("character_reference.recovery_required", error);
+    }
+  }
+
+  async readCharacterReferenceGenerationHistory(
+    input: Readonly<ReadCharacterReferenceGenerationHistoryInput>,
+  ): Promise<CharacterReferenceGenerationDocument[]> {
+    assertCharacterReferenceGenerationHistoryInput(input);
+    const openProject = await this.inspectVerifiedProject();
+    try {
+      await assertCharacterStorageDirectories(openProject.packagePath);
+      const generationDirectory = join(
+        openProject.packagePath,
+        "characters/reference-generations",
+        input.sourceId,
+      );
+      if (!(await hasRealDirectory(generationDirectory))) {
+        return [];
+      }
+      const prefix = `${input.characterDesignId}.`;
+      const stateNames: string[] = [];
+      let scannedEntryCount = 0;
+      const entries = await opendir(generationDirectory);
+      for await (const entry of entries) {
+        if (
+          scannedEntryCount >=
+          maximumCharacterReferenceGenerationDirectoryEntries
+        ) {
+          throw new ProductionProblem(
+            "character_reference.resource_limit",
+            "The Character Reference generation directory exceeds the supported entry limit.",
+          );
+        }
+        scannedEntryCount += 1;
+        if (entry.isSymbolicLink()) {
+          throw projectSymlinkProblem();
+        }
+        if (!entry.isFile() || !entry.name.startsWith(prefix)) {
+          continue;
+        }
+        const generationInputSha256 = entry.name.slice(
+          prefix.length,
+          -".json".length,
+        );
+        if (
+          !entry.name.endsWith(".json") ||
+          !/^[a-f0-9]{64}$/u.test(generationInputSha256)
+        ) {
+          continue;
+        }
+        if (stateNames.length >= maximumCharacterReferenceGenerationStateEntries) {
+          throw new ProductionProblem(
+            "character_reference.resource_limit",
+            "The Character Reference generation history exceeds the supported entry limit.",
+          );
+        }
+        stateNames.push(generationInputSha256);
+      }
+      const history = await Promise.all(
+        stateNames.sort(compareAscii).map((generationInputSha256) =>
+          this.readCharacterReferenceGeneration({
+            ...input,
+            generationInputSha256,
+          }),
+        ),
+      );
+      if (history.some((document) => document === null)) {
+        throw new ProductionProblem(
+          "character_reference.recovery_required",
+          "A Character Reference generation state changed while it was being read.",
+        );
+      }
+      return history
+        .filter(
+          (document): document is CharacterReferenceGenerationDocument =>
+            document !== null,
+        )
+        .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+    } catch (error) {
+      throw asProjectProblem("character_reference.recovery_required", error);
+    }
+  }
+
+  async writeCharacterReferenceGeneration(
+    document: CharacterReferenceGenerationDocument,
+  ): Promise<void> {
+    const operation = this.characterReferenceGenerationQueue.then(() =>
+      this.performCharacterReferenceGenerationWrite(document),
+    );
+    this.characterReferenceGenerationQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private async performCharacterReferenceGenerationWrite(
+    document: CharacterReferenceGenerationDocument,
+  ): Promise<void> {
+    const validated = assertValidCharacterReferenceGeneration(document, {
+      sourceId: document.sourceId,
+      characterDesignId: document.characterDesignId,
+      generationInputSha256: document.generationInputSha256,
+    });
+    const openProject = await this.inspectVerifiedProject();
+    const catalog = await this.readCharacterDesignCatalog(validated.sourceId);
+    if (
+      catalog?.characterDesigns.some(
+        ({ id }) => id === validated.characterDesignId,
+      ) !== true
+    ) {
+      throw new ProductionProblem(
+        "character_reference.design_not_found",
+        "The Character Design is unavailable for reference generation.",
+      );
+    }
+    const relativePath = characterReferenceGenerationRelativePath(validated);
+    const serialized = `${JSON.stringify(validated, null, 2)}\n`;
+    if (
+      Buffer.byteLength(serialized, "utf8") >
+      maximumCharacterReferenceGenerationBytes
+    ) {
+      throw new ProductionProblem(
+        "character_reference.resource_limit",
+        "The Character Reference generation state exceeds the supported file size.",
+      );
+    }
+    try {
+      await assertCharacterStorageDirectories(openProject.packagePath);
+      await createOrVerifyRealDirectory(
+        join(openProject.packagePath, "characters/reference-generations"),
+      );
+      await createOrVerifyRealDirectory(
+        join(
+          openProject.packagePath,
+          "characters/reference-generations",
+          validated.sourceId,
+        ),
+      );
+      await this.inspectVerifiedProject();
+      await atomicWriteFile(
+        join(openProject.packagePath, relativePath),
+        serialized,
+      );
+      await this.inspectVerifiedProject();
+    } catch (error) {
+      throw asProjectProblem("character_reference.state_save_failed", error);
+    }
+  }
+
   async persistCharacterDesignerOutput(
     output: CharacterDesignerOutputDocument,
     expectedAgentRunId: string,
@@ -2977,6 +3189,7 @@ export class ProjectStore {
   async persistCharacterDesignCatalog(
     catalog: CharacterDesignCatalogDocument,
     expectedProjectRevision?: string,
+    options: Readonly<PersistCharacterDesignCatalogOptions> = {},
   ): Promise<StoredCharacterDesignArtifact> {
     const openProject = await this.inspectVerifiedProject();
     if (
@@ -3039,7 +3252,8 @@ export class ProjectStore {
       );
       const authorityChanged =
         currentSource.characterDesignsSha256 !== catalogSha256;
-      const affectedEpisodeIds = authorityChanged
+      const affectedEpisodeIds =
+        authorityChanged && options.preserveEpisodeStoryboardAuthority !== true
         ? currentProject.manifest.episodes
             .filter((episode) => episode.sourceId === source.id)
             .map(({ id }) => id)
@@ -3057,7 +3271,11 @@ export class ProjectStore {
             : candidate,
         ),
         episodes: currentProject.manifest.episodes.map((candidate) => {
-          if (!authorityChanged || candidate.sourceId !== source.id) {
+          if (
+            !authorityChanged ||
+            options.preserveEpisodeStoryboardAuthority === true ||
+            candidate.sourceId !== source.id
+          ) {
             return candidate;
           }
           return withoutEpisodeStoryboardAuthority(candidate);
@@ -3186,6 +3404,17 @@ export class ProjectStore {
     }
 
     const candidate = await readLocalReferenceCandidate(input.sourcePath);
+    if (
+      input.expectedStaged !== undefined &&
+      (candidate.bytes.byteLength !== input.expectedStaged.byteLength ||
+        candidate.sha256 !== input.expectedStaged.sha256 ||
+        candidate.mediaType !== input.expectedStaged.mediaType)
+    ) {
+      throw new ProductionProblem(
+        "character_reference.invalid",
+        "The generated Character Reference changed before it could be saved.",
+      );
+    }
     const existing = design.localReferences.find(
       ({ sha256: referenceSha256 }) => referenceSha256 === candidate.sha256,
     );
@@ -3276,6 +3505,7 @@ export class ProjectStore {
       const artifact = await this.persistCharacterDesignCatalog(
         next,
         input.expectedProjectRevision,
+        { preserveEpisodeStoryboardAuthority: true },
       );
       await this.refreshCharacterDesignArtifact(input.sourceId, artifact);
     } catch (error) {
@@ -16652,6 +16882,56 @@ async function readAgentProfilesDocument(
   }
 }
 
+function assertCharacterReferenceGenerationInput(
+  input: Readonly<ReadCharacterReferenceGenerationInput>,
+): void {
+  if (
+    !isCharacterReferenceGenerationHistoryInput(input) ||
+    !/^[a-f0-9]{64}$/u.test(input.generationInputSha256)
+  ) {
+    throw new ProductionProblem(
+      "character_reference.request_invalid",
+      "The Character Reference generation request is invalid.",
+    );
+  }
+}
+
+function assertCharacterReferenceGenerationHistoryInput(
+  input: Readonly<ReadCharacterReferenceGenerationHistoryInput>,
+): void {
+  if (!isCharacterReferenceGenerationHistoryInput(input)) {
+    throw new ProductionProblem(
+      "character_reference.request_invalid",
+      "The Character Reference generation request is invalid.",
+    );
+  }
+}
+
+function isCharacterReferenceGenerationHistoryInput(
+  input: Readonly<ReadCharacterReferenceGenerationHistoryInput>,
+): boolean {
+  return (
+    /^source_[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(input.sourceId) &&
+    /^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$/u.test(
+      input.characterDesignId,
+    )
+  );
+}
+
+function characterReferenceGenerationRelativePath(
+  input: Readonly<
+    Pick<
+      CharacterReferenceGenerationDocument,
+      "sourceId" | "characterDesignId" | "generationInputSha256"
+    >
+  >,
+): string {
+  return (
+    `characters/reference-generations/${input.sourceId}/` +
+    `${input.characterDesignId}.${input.generationInputSha256}.json`
+  );
+}
+
 const maximumAgentProfilesBytes = 1024 * 1024;
 const maximumAgentOutputSchemaBytes = 8 * 1024 * 1024;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
@@ -16663,6 +16943,9 @@ const maximumSourceScriptBytes = 4 * 1024 * 1024;
 const maximumAnalysisBytes = 8 * 1024 * 1024;
 const maximumCharacterDesignerOutputBytes = 16 * 1024 * 1024;
 const maximumCharacterDesignCatalogBytes = 16 * 1024 * 1024;
+const maximumCharacterReferenceGenerationBytes = 256 * 1024;
+const maximumCharacterReferenceGenerationStateEntries = 64;
+const maximumCharacterReferenceGenerationDirectoryEntries = 4_096;
 const maximumStoryboardDirectorOutputBytes = 32 * 1024 * 1024;
 const maximumStoryboardDocumentBytes = 32 * 1024 * 1024;
 const maximumPromptWriterOutputBytes = 32 * 1024 * 1024;
@@ -19885,6 +20168,18 @@ async function assertRealDirectory(path: string): Promise<void> {
   if (metadata === null || !metadata.isDirectory()) {
     throw projectLayoutProblem();
   }
+}
+
+async function hasRealDirectory(path: string): Promise<boolean> {
+  const metadata = await lstatIfPresent(path);
+  if (metadata === null) return false;
+  if (metadata.isSymbolicLink()) {
+    throw projectSymlinkProblem();
+  }
+  if (!metadata.isDirectory()) {
+    throw projectLayoutProblem();
+  }
+  return true;
 }
 
 async function assertSourceStorageDirectories(

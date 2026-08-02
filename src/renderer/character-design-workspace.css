@@ -186,6 +186,48 @@
   line-height: 1.55;
 }
 
+.character-reference-generation {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 13px;
+  background: color-mix(in srgb, var(--surface) 84%, var(--canvas));
+}
+
+.character-reference-generation .character-section-heading {
+  margin: 0;
+}
+
+.character-reference-generation label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.character-reference-generation textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.character-reference-generation-hint,
+.character-reference-generation-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.character-reference-generation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .character-problem {
   min-height: 100%;
   display: grid;

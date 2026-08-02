@@ -270,6 +270,26 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "characters.reference.generate";
+      commandId: string;
+      input: {
+        sourceId: string;
+        characterDesignId: string;
+        expectedProjectRevision: string;
+        expectedCatalogRevision: number;
+      };
+    }
+  | {
+      type: "characters.reference.continue";
+      commandId: string;
+      input: {
+        sourceId: string;
+        characterDesignId: string;
+        expectedProjectRevision: string;
+        expectedCatalogRevision: number;
+      };
+    }
+  | {
       type: "episode.subtitle.save";
       commandId: string;
       input: SaveEpisodeSubtitleInput;

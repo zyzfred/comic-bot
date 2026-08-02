@@ -5,6 +5,7 @@ import {
   assertValidCharacterDesignCatalog,
   assertValidCharacterDesignerOutput,
   characterIdentityInvalidationImpact,
+  characterReferenceGenerationPrompt,
   applyCharacterDesignCatalogChange,
   createCharacterDesignCatalog,
   resolveVisualIdentity,
@@ -144,6 +145,24 @@ describe("character design domain contract", () => {
     expect(catalog.characterDesigns[0]?.referencePrompt).toContain("白色背景");
     expect(catalog.characterDesigns[0]?.referencePrompt).toContain("正面");
     expect(catalog.characterDesigns[0]?.referencePrompt).toContain("全身");
+  });
+
+  it("enforces every reference-image constraint without duplicating an extracted role brief", () => {
+    const generated = createCharacterDesignCatalog(
+      characterDesignerOutputFixture(),
+      "project_01",
+    ).characterDesigns[0]!;
+    const prompt = characterReferenceGenerationPrompt(generated);
+
+    expect(prompt).toContain("2D 中国仙侠风");
+    expect(prompt).toContain("白色背景");
+    expect(prompt).toContain("正面");
+    expect(prompt).toContain("全身站姿");
+    expect(prompt).toContain("完整脚部");
+    expect(prompt).toContain("人物居中");
+    expect(prompt).toContain("无文字");
+    expect(prompt).toContain("无水印");
+    expect(prompt.match(/白色背景/gu)).toHaveLength(1);
   });
 
   it("returns a role reference prompt to review without invalidating storyboard image work", () => {

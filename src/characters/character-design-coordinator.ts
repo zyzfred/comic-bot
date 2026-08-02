@@ -46,6 +46,7 @@ import type {
   CharacterDesignCatalogChange,
   CharacterIdentityInvalidationImpact,
 } from "../shared/character-design-contract";
+import type { CharacterReferenceGenerationProjection } from "../shared/character-reference-generation-contract";
 
 const contractId = "character-designs/v1";
 const contractSha256 = sha256Text(contractId);
@@ -87,6 +88,10 @@ export class CharacterDesignCoordinator {
     private readonly emit: (type: string, sourceId: string) => void = () => {},
     private readonly invalidationAdapter: CharacterDesignInvalidationAdapter =
       new EmptyCharacterDesignInvalidationAdapter(),
+    private readonly referenceGenerationInspector: (
+      sourceId: string,
+      catalog: CharacterDesignCatalogDocument | null,
+    ) => Promise<CharacterReferenceGenerationProjection[]> = async () => [],
   ) {}
 
   async inspect(sourceId: string): Promise<CharacterDesignsSnapshot> {
@@ -102,11 +107,16 @@ export class CharacterDesignCoordinator {
             : catalog === null
               ? "empty"
               : characterDesignCatalogStatus(catalog);
+    const referenceGenerations = await this.referenceGenerationInspector(
+      sourceId,
+      catalog,
+    );
     return {
       sourceId,
       status,
       catalog,
       problem: dag.problem,
+      ...(referenceGenerations.length === 0 ? {} : { referenceGenerations }),
     };
   }
 

@@ -23,6 +23,11 @@ import type {
 } from "../../src/agents/batch-agent-runner";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import type { CharacterDesignInvalidationAdapter } from "../../src/characters/character-design-invalidation-adapter";
+import type {
+  BrowserImageGenerator,
+  BrowserImageGenerationRequest,
+} from "../../src/images/browser-image-generator";
+import { BrowserImageGeneratorProblem } from "../../src/images/browser-image-generator";
 import { ProjectStore } from "../../src/project-store/project-store";
 import { AgentRunStore } from "../../src/project-store/agent-run-store";
 import {
@@ -39,6 +44,10 @@ const temporaryRoots: string[] = [];
 const helperEngines: Array<ReturnType<typeof createProductionEngine>> = [];
 const validReferencePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+const validReferenceJpeg = Buffer.from(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==",
   "base64",
 );
 
@@ -367,6 +376,535 @@ test("Character Designer turns the current Script Analysis into a portable unapp
   await engine.execute({
     type: "project.close",
     commandId: "command_close_corrupt_reference",
+  });
+});
+
+test("a confirmed Character Design generates a JiMeng 4.0 Local Reference without creating Storyboard Candidates", async () => {
+  const generatedReferenceDirectory = await mkdtemp(
+    join(tmpdir(), "static-comic-character-reference-generation-"),
+  );
+  temporaryRoots.push(generatedReferenceDirectory);
+  const generatedReferencePath = join(generatedReferenceDirectory, "阿青.png");
+  const generatedReferenceJpegPath = join(
+    generatedReferenceDirectory,
+    "阿青-备用.jpg",
+  );
+  await Promise.all([
+    writeFile(generatedReferencePath, validReferencePng),
+    writeFile(generatedReferenceJpegPath, validReferenceJpeg),
+  ]);
+  const generatedSha256 = createHash("sha256")
+    .update(validReferencePng)
+    .digest("hex");
+  const generatedJpegSha256 = createHash("sha256")
+    .update(validReferenceJpeg)
+    .digest("hex");
+  const requests: BrowserImageGenerationRequest[] = [];
+  const releasedStagingTokens: string[] = [];
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => ({ status: "ready" }),
+    generate: async (request, checkpoint) => {
+      requests.push(structuredClone(request));
+      if (checkpoint === undefined) {
+        return {
+          status: "submitting",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitting",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            baselineSubmissionIds: [],
+            startedAt: "2026-08-03T00:00:00.000Z",
+          },
+        };
+      }
+      if (checkpoint.phase === "submitting") {
+        return {
+          status: "submitted",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitted",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            submissionId: "submission_character_reference_001",
+          },
+        };
+      }
+      return {
+        status: "completed",
+        submissionId: checkpoint.submissionId,
+        candidates: [
+          {
+            ordinal: 1,
+            stagingToken: "image_stage_character_reference_001",
+            stagingPath: generatedReferencePath,
+            byteLength: validReferencePng.byteLength,
+            sha256: generatedSha256,
+            mediaType: "image/png",
+            width: 1,
+            height: 1,
+          },
+          {
+            ordinal: 2,
+            stagingToken: "image_stage_character_reference_002",
+            stagingPath: generatedReferenceJpegPath,
+            byteLength: validReferenceJpeg.byteLength,
+            sha256: generatedJpegSha256,
+            mediaType: "image/jpeg",
+            width: 1,
+            height: 1,
+          },
+        ],
+        failedOrdinals: [3, 4],
+      };
+    },
+    releaseStagedCandidate: async (stagingToken) => {
+      releasedStagingTokens.push(stagingToken);
+    },
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图生成",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_for_reference_generation",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_character_reference",
+    input: {
+      sourceId: fixture.source.id,
+      characterDesignId: "character_design_young",
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 2,
+    },
+  });
+
+  expect(requests).toHaveLength(3);
+  expect(requests[0]).toMatchObject({
+    model: "jimeng-4.0",
+    quality: "2k",
+    sourceRatio: "3:4",
+    requestedCandidates: 4,
+    referenceArtifacts: [],
+    prompt: expect.stringContaining("白色背景，正面，全身"),
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    catalog: {
+      revision: 4,
+      characterDesigns: [
+        {
+          id: "character_design_young",
+          localReferences: [
+            {
+              sha256: generatedSha256,
+              mediaType: "image/png",
+            },
+            {
+              sha256: generatedJpegSha256,
+              mediaType: "image/jpeg",
+            },
+          ],
+        },
+      ],
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "succeeded",
+        model: "jimeng-4.0",
+        generatedReferenceCount: 2,
+      },
+    ],
+  });
+  expect(releasedStagingTokens).toEqual([
+    "image_stage_character_reference_001",
+    "image_stage_character_reference_002",
+  ]);
+  await expect(
+    readdir(join(fixture.packagePath, "episodes")),
+  ).resolves.toEqual([]);
+  const generationDirectory = join(
+    fixture.packagePath,
+    "characters/reference-generations",
+    fixture.source.id,
+  );
+  const generationStateName = (await readdir(generationDirectory))[0]!;
+  const generationState = await readFile(
+    join(generationDirectory, generationStateName),
+    "utf8",
+  );
+  expect(generationState).not.toContain("白色背景");
+  expect(generationState).not.toContain(generatedReferencePath);
+  expect(generationState).not.toContain("stagingToken");
+});
+
+test("a Character Reference waits for explicit dedicated-browser takeover before and after verification", async () => {
+  const receivedCheckpoints: Array<string | null> = [];
+  let browserReady = false;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({
+      status: browserReady ? "ready" as const : "login_required" as const,
+    }),
+    acknowledgeHumanTakeover: async () => {
+      browserReady = true;
+      return { status: "ready" as const };
+    },
+    generate: async (request, checkpoint) => {
+      receivedCheckpoints.push(checkpoint?.phase ?? null);
+      return {
+        status: "verification_required",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: [],
+          startedAt: "2026-08-03T00:00:00.000Z",
+        },
+      };
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图浏览器接管",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_for_browser_takeover",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const input = {
+    sourceId: fixture.source.id,
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: project.revision,
+    expectedCatalogRevision: 2,
+  };
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_wait_for_reference_browser_login",
+    input,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "login_required",
+        attempts: 1,
+      },
+    ],
+  });
+  expect(receivedCheckpoints).toEqual([]);
+
+  await fixture.engine.execute({
+    type: "characters.reference.continue",
+    commandId: "command_continue_reference_browser_takeover",
+    input,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "verification_required",
+        attempts: 1,
+      },
+    ],
+  });
+  expect(receivedCheckpoints).toEqual([null]);
+});
+
+test("a busy dedicated browser leaves the confirmed role waiting for an explicit continuation", async () => {
+  let attempts = 0;
+  let acknowledgements = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => {
+      acknowledgements += 1;
+      return { status: "ready" };
+    },
+    generate: async (request) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new BrowserImageGeneratorProblem(
+          "browser.operation_in_progress",
+          true,
+        );
+      }
+      return {
+        status: "verification_required",
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitting",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          baselineSubmissionIds: [],
+          startedAt: "2026-08-03T00:00:00.000Z",
+        },
+      };
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图浏览器繁忙",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_busy_reference_character",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const input = {
+    sourceId: fixture.source.id,
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: project.revision,
+    expectedCatalogRevision: 2,
+  };
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_wait_for_busy_reference_browser",
+    input,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "recovery_required",
+        attempts: 1,
+      },
+    ],
+  });
+  expect(attempts).toBe(1);
+
+  await fixture.engine.execute({
+    type: "characters.reference.continue",
+    commandId: "command_continue_busy_reference_browser",
+    input,
+  });
+  expect(attempts).toBe(2);
+  expect(acknowledgements).toBe(0);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "verification_required",
+        attempts: 1,
+      },
+    ],
+  });
+});
+
+test("a submitted Character Reference checkpoint that cannot be saved waits for manual recovery instead of submitting again", async () => {
+  const projectStore = new ProjectStore();
+  const saveGenerationState =
+    projectStore.writeCharacterReferenceGeneration.bind(projectStore);
+  let failSubmittedCheckpointSave = false;
+  projectStore.writeCharacterReferenceGeneration = async (document) => {
+    if (
+      failSubmittedCheckpointSave &&
+      document.status === "running" &&
+      document.checkpoint?.phase === "submitted"
+    ) {
+      failSubmittedCheckpointSave = false;
+      throw new Error("simulated checkpoint persistence interruption");
+    }
+    await saveGenerationState(document);
+  };
+  const checkpoints: Array<"submitting" | "submitted" | null> = [];
+  let acknowledgements = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => {
+      acknowledgements += 1;
+      return { status: "ready" };
+    },
+    generate: async (request, checkpoint) => {
+      checkpoints.push(checkpoint?.phase ?? null);
+      if (checkpoint === undefined) {
+        return {
+          status: "submitting",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitting",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            baselineSubmissionIds: [],
+            startedAt: "2026-08-03T00:00:00.000Z",
+          },
+        };
+      }
+      if (checkpoints.length === 2) {
+        return {
+          status: "submitted",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitted",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            submissionId: "submission_character_reference_checkpoint_001",
+          },
+        };
+      }
+      return {
+        status: "verification_required",
+        checkpoint,
+      };
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图检查点恢复",
+    undefined,
+    projectStore,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_checkpoint_recovery_character",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const input = {
+    sourceId: fixture.source.id,
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: project.revision,
+    expectedCatalogRevision: 2,
+  };
+  failSubmittedCheckpointSave = true;
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_checkpoint_recovery_reference",
+    input,
+  });
+  expect(checkpoints).toEqual([null, "submitting"]);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "recovery_required",
+      },
+    ],
+  });
+
+  await fixture.engine.execute({
+    type: "characters.reference.continue",
+    commandId: "command_continue_checkpoint_recovery_reference",
+    input,
+  });
+  expect(checkpoints).toEqual([null, "submitting", "submitting"]);
+  expect(acknowledgements).toBe(0);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "verification_required",
+      },
+    ],
   });
 });
 
@@ -2862,11 +3400,13 @@ async function createGeneratedCharacterProject(
   title: string,
   invalidation: CharacterDesignInvalidationAdapter = new FixtureCharacterInvalidationAdapter(),
   projectStore?: ProjectStore,
+  browserImageGenerator?: BrowserImageGenerator,
 ) {
   const fixture = await createAnalyzedCharacterProject(
     title,
     projectStore,
     invalidation,
+    browserImageGenerator,
   );
   await fixture.engine.execute({
     type: "production.run",
@@ -2883,6 +3423,7 @@ async function createAnalyzedCharacterProject(
   title: string,
   projectStore?: ProjectStore,
   invalidation: CharacterDesignInvalidationAdapter = new FixtureCharacterInvalidationAdapter(),
+  browserImageGenerator?: BrowserImageGenerator,
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-characters-"));
   temporaryRoots.push(rootPath);
@@ -2898,6 +3439,7 @@ async function createAnalyzedCharacterProject(
     ...(projectStore === undefined ? {} : { projectStore }),
     agentRunner: runner,
     characterDesignInvalidationAdapter: invalidation,
+    ...(browserImageGenerator === undefined ? {} : { browserImageGenerator }),
   });
   helperEngines.push(engine);
   await engine.execute({
