@@ -220,6 +220,41 @@ test("旁白状态过期但当前剧本分析有效时，仍可重新生成旁�
   );
 });
 
+test.each([
+  {
+    label: "我已更新密钥，重新生成",
+    snapshot: snapshot({
+      status: "failed",
+      credentialResubmissionAllowed: true,
+      problem: { code: "narration.credentials_rejected", retryable: false },
+    }),
+  },
+  {
+    label: "我已确认，重新生成",
+    snapshot: snapshot({
+      status: "failed",
+      generationId: "narration_generation_uncertain_script_fixture",
+      problem: { code: "narration.submission_uncertain", retryable: false },
+    }),
+  },
+] as const)("剧本分析未当前时禁用 $label 重提交", ({ label, snapshot }) => {
+  const markup = renderWorkspace({
+    snapshot,
+    scriptAnalysisCurrent: false,
+  });
+
+  expect(markup).toContain("请先完成剧本分析");
+  expect(markup).toContain(
+    "旁白依赖当前剧本分析。更新后即可生成。",
+  );
+  expect(markup).toMatch(
+    new RegExp(
+      `<button class="button button-primary" type="button" disabled="">${label}<\\/button>`,
+      "u",
+    ),
+  );
+});
+
 test("formal audio replaces the estimate with duration derived from its 30 fps authority", () => {
   const draftMarkup = renderWorkspace({
     snapshot: snapshot({

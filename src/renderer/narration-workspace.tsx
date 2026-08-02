@@ -273,10 +273,7 @@ export function NarrationWorkspace({
     ? snapshot?.generationId
     : undefined;
   const analysisRequired = !scriptAnalysisCurrent;
-  const showAnalysisRequiredGuidance =
-    analysisRequired &&
-    (activeProblem === null ||
-      activeProblem.code === "source.analysis_required");
+  const showAnalysisRequiredGuidance = analysisRequired;
   const problemPresentation: NarrationProblemPresentation | null =
     showAnalysisRequiredGuidance
       ? {
@@ -897,7 +894,7 @@ export function NarrationWorkspace({
                 <button
                   className="button button-primary"
                   type="button"
-                  disabled={interactionDisabled}
+                  disabled={interactionDisabled || analysisRequired}
                   onClick={requestUncertainRetry}
                 >
                   {text("voice.submissionUncertain.confirmRetry")}
@@ -909,7 +906,7 @@ export function NarrationWorkspace({
                 <button
                   className="button button-primary"
                   type="button"
-                  disabled={interactionDisabled}
+                  disabled={interactionDisabled || analysisRequired}
                   onClick={requestRetry}
                 >
                   {text("voice.credentials.confirmRetry")}
@@ -918,7 +915,7 @@ export function NarrationWorkspace({
                 <button
                   className="button button-primary"
                   type="button"
-                  disabled={interactionDisabled}
+                  disabled={interactionDisabled || analysisRequired}
                   onClick={requestRetry}
                 >
                   {text("action.tryAgain")}
