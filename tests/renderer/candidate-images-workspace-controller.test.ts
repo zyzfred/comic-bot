@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 
 import type { EpisodeCandidateImagesSnapshot } from "../../src/shared/candidate-image-api";
 import {
+  compileCandidateImagePrompts,
   continueCandidateImageGeneration,
   isCandidateImagesOperationIdentityCurrent,
   loadCandidateImages,
@@ -10,10 +11,12 @@ import {
   retryFailedCandidateImageShots,
   selectCandidateImage,
   startCandidateImageGeneration,
+  updateCandidateImageModel,
 } from "../../src/renderer/candidate-images-workspace-controller";
 
 const snapshot = {
   projectRevision: "a".repeat(64),
+  projectImageModel: "jimeng-4.6",
   episodeId: "episode_first",
   promptManifestRevision: 7,
   candidateManifestRevision: null,
@@ -54,6 +57,55 @@ test("迟到的生图结果不能覆盖已切换的 Episode、Project 修订或�
       requestId: 5,
     }),
   ).toBe(false);
+});
+
+test("候选图阶段保存项目即梦模型只绑定当前 Project 修订", async () => {
+  const updated = {
+    ...snapshot,
+    projectRevision: "b".repeat(64),
+    projectImageModel: "jimeng-4.0" as const,
+    promptManifestRevision: null,
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const updateEpisodeCandidateImageModel = vi.fn().mockResolvedValue({
+    ok: true,
+    value: updated,
+  });
+
+  await expect(
+    updateCandidateImageModel(
+      { updateEpisodeCandidateImageModel },
+      snapshot,
+      "jimeng-4.0",
+    ),
+  ).resolves.toEqual({ ok: true, value: updated });
+  expect(updateEpisodeCandidateImageModel).toHaveBeenCalledWith({
+    episodeId: "episode_first",
+    expectedProjectRevision: "a".repeat(64),
+    model: "jimeng-4.0",
+  });
+});
+
+test("候选图阶段编译提示词只绑定当前 Project 修订", async () => {
+  const compiled = {
+    ...snapshot,
+    projectRevision: "b".repeat(64),
+    promptManifestRevision: 8,
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const compileEpisodeCandidateImagePrompts = vi.fn().mockResolvedValue({
+    ok: true,
+    value: compiled,
+  });
+
+  await expect(
+    compileCandidateImagePrompts(
+      { compileEpisodeCandidateImagePrompts },
+      snapshot,
+    ),
+  ).resolves.toEqual({ ok: true, value: compiled });
+  expect(compileEpisodeCandidateImagePrompts).toHaveBeenCalledWith({
+    episodeId: "episode_first",
+    expectedProjectRevision: "a".repeat(64),
+  });
 });
 
 test("读取、打开浏览器、开始、接管与单 Shot 重试只通过候选图 Desktop 边界", async () => {

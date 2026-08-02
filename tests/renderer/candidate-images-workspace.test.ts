@@ -10,6 +10,7 @@ import {
 
 const waitingSnapshot = {
   projectRevision: "a".repeat(64),
+  projectImageModel: "jimeng-4.6",
   episodeId: "episode_fixture",
   promptManifestRevision: 3,
   candidateManifestRevision: null,
@@ -53,6 +54,9 @@ test("即梦登录接管明确要求在专用 Chrome 登录且不会混入安全
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser,
       onContinue: vi.fn(),
@@ -98,6 +102,9 @@ test("即梦安全验证接管只呈现验证动作且不会误导用户重新�
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser: vi.fn(),
       onContinue: vi.fn(),
@@ -138,6 +145,9 @@ test("常规生图工具栏允许无状态打开专用 Chrome", () => {
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser: vi.fn(),
       onContinue: vi.fn(),
@@ -151,6 +161,39 @@ test("常规生图工具栏允许无状态打开专用 Chrome", () => {
 
   expect(markup).toContain(">打开 Chrome<");
   expect(markup).toContain(">开始生图<");
+});
+
+test("候选图阶段在提交前呈现即梦模型选择", () => {
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot: {
+        ...waitingSnapshot,
+        status: "not_started",
+        interaction: null,
+      },
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: null,
+      problemCode: null,
+      problemContext: null,
+      onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
+      onGenerate: vi.fn(),
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain('name="candidate-image-model"');
+  expect(markup).toContain("即梦模型");
 });
 
 test("候选画廊工具栏只在存在可重试的失败镜头时启用批量重试", () => {
@@ -175,6 +218,9 @@ test("候选画廊工具栏只在存在可重试的失败镜头时启用批量�
     problemCode: null,
     problemContext: null,
     onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
     onGenerate: vi.fn(),
     onOpenBrowser: vi.fn(),
     onContinue: vi.fn(),
@@ -265,6 +311,9 @@ test("提交确认中断后明确进入人工核对且不会暗示自动重投",
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser: vi.fn(),
       onContinue: vi.fn(),
@@ -337,6 +386,9 @@ test("胶片接触表在无图片 URL 时密集呈现候选序号、尺寸、短
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser: vi.fn(),
       onContinue: vi.fn(),
@@ -384,6 +436,9 @@ test("不可重试的失败镜头显示具体中文恢复指引且不消耗重�
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser: vi.fn(),
       onContinue: vi.fn(),
@@ -416,6 +471,9 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
         selectedEpisodeId: "episode_fixture",
         operation: null,
         onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
         onGenerate: vi.fn(),
         onOpenBrowser: vi.fn(),
         onContinue: vi.fn(),
@@ -475,6 +533,35 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
   expect(browserFailed).toContain("无法打开 Chrome");
   expect(browserFailed).toContain("请确认 Chrome 可以正常启动，然后再试一次。");
   expect(browserFailed).not.toContain("部分镜头未能生成");
+
+  const promptCompileFailed = renderState({
+    snapshot: {
+      ...waitingSnapshot,
+      promptManifestRevision: null,
+      status: "not_started",
+      totalShotCount: 0,
+      shots: [],
+      interaction: null,
+    },
+    loading: false,
+    problemCode: "images.prompt_compile_failed",
+    problemContext: "compile_prompts",
+  });
+  expect(promptCompileFailed).toContain("无法编译提示词");
+  expect(promptCompileFailed).toContain(">编译提示词<");
+
+  const modelLocked = renderState({
+    snapshot: {
+      ...waitingSnapshot,
+      interaction: null,
+    },
+    loading: false,
+    problemCode: "images.model_locked",
+    problemContext: "update_model",
+  });
+  expect(modelLocked).toContain("即梦模型已锁定");
+  expect(modelLocked).toContain("当前项目已有候选图。为避免混用模型，不能再更改。");
+  expect(modelLocked).not.toContain("images.model_locked");
 });
 
 test("生图阶段的默认检查器直接定位当前阻断 Shot 而不引入候选选择", () => {
@@ -547,6 +634,9 @@ test("候选画廊呈现双视图、互斥筛选、默认与手动选择标记",
       problemCode: null,
       problemContext: null,
       onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
       onGenerate: vi.fn(),
       onOpenBrowser: vi.fn(),
       onContinue: vi.fn(),

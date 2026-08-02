@@ -26,6 +26,28 @@ test("the Candidate Images desktop snapshot exposes bounded metadata without hos
   expect(JSON.stringify(projection)).not.toMatch(/(?:\/Users\/|stagingPath)/u);
 });
 
+test("the Candidate Images desktop snapshot requires a supported Project JiMeng model", () => {
+  const missingModel = candidateImagesSnapshot() as unknown as Record<
+    string,
+    unknown
+  >;
+  delete missingModel.projectImageModel;
+  const unsupportedModel = candidateImagesSnapshot() as unknown as Record<
+    string,
+    unknown
+  >;
+  unsupportedModel.projectImageModel = "jimeng-9.9";
+
+  for (const snapshot of [missingModel, unsupportedModel]) {
+    expect(() =>
+      assertValidEpisodeCandidateImagesSnapshot(
+        snapshot,
+        "episode_candidate_api",
+      ),
+    ).toThrowError(TypeError);
+  }
+});
+
 test("the Candidate Images desktop snapshot rejects an ordinal reported as both saved and failed", () => {
   const snapshot = candidateImagesSnapshot();
   snapshot.shots[0]!.failedOrdinals = [1];
@@ -266,6 +288,7 @@ test.each(["shots", "candidates", "failedOrdinals"] as const)(
 function candidateImagesSnapshot(): EpisodeCandidateImagesSnapshot {
   return {
     projectRevision: "1".repeat(64),
+    projectImageModel: "jimeng-4.6",
     episodeId: "episode_candidate_api",
     promptManifestRevision: 1,
     candidateManifestRevision: 1,

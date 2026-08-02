@@ -46,6 +46,7 @@ import { useCandidateImagesWorkspace } from "../../src/renderer/candidate-images
 
 const initialSnapshot = {
   projectRevision: "a".repeat(64),
+  projectImageModel: "jimeng-4.6",
   episodeId: "episode_first",
   promptManifestRevision: 3,
   candidateManifestRevision: null,

@@ -47,7 +47,6 @@ export interface StoryboardShotPatch {
   characterStateIds?: string[];
   textIdentityIds?: string[];
   sourceRatio?: StoryboardSourceRatio;
-  imageModelOverride?: StoryboardImageModel | null;
   prompt?: string;
   negativePrompt?: string;
   motion?: StoryboardMotionProjection;
@@ -60,7 +59,6 @@ const storyboardShotPatchKeys = new Set([
   "composition",
   "endFrame",
   "expression",
-  "imageModelOverride",
   "lighting",
   "motion",
   "narrativeBeat",
@@ -108,9 +106,6 @@ export function isStoryboardShotPatch(
     isOptionalPatchIdList(value, "textIdentityIds", "identity_", 256) &&
     (!Object.hasOwn(value, "sourceRatio") ||
       isSourceRatio(value.sourceRatio)) &&
-    (!Object.hasOwn(value, "imageModelOverride") ||
-      value.imageModelOverride === null ||
-      isImageModel(value.imageModelOverride)) &&
     (!Object.hasOwn(value, "motion") || isMotion(value.motion))
   );
 }
@@ -149,7 +144,6 @@ export interface EpisodeStoryboardShotProjection {
   characterStateIds: string[];
   textIdentityIds: string[];
   sourceRatio: StoryboardSourceRatio;
-  imageModelOverride?: StoryboardImageModel;
   imageModel: StoryboardImageModel;
   motion: StoryboardMotionProjection;
   promptId?: string;
@@ -316,7 +310,6 @@ function isShotProjection(value: unknown, durationFrames: number): boolean {
   ];
   const allowed = new Set([
     ...required,
-    "imageModelOverride",
     "negativePrompt",
     "prompt",
     "promptId",
@@ -344,8 +337,6 @@ function isShotProjection(value: unknown, durationFrames: number): boolean {
     isIdList(value.characterStateIds, "character_state_", 192, false) &&
     isIdList(value.textIdentityIds, "identity_", 256, false) &&
     isSourceRatio(value.sourceRatio) &&
-    (value.imageModelOverride === undefined ||
-      isImageModel(value.imageModelOverride)) &&
     isImageModel(value.imageModel) &&
     isMotion(value.motion) &&
     (value.promptId === undefined || isPortableId(value.promptId, "prompt_")) &&

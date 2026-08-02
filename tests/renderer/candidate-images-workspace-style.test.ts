@@ -23,6 +23,7 @@ test("500 个 Shot 的首屏只挂载可见行与两行预载范围", () => {
     createElement(CandidateImagesWorkspace, {
       snapshot: {
         projectRevision: "a".repeat(64),
+        projectImageModel: "jimeng-4.6",
         episodeId: "episode_fixture",
         promptManifestRevision: 1,
         candidateManifestRevision: null,
@@ -41,6 +42,9 @@ test("500 个 Shot 的首屏只挂载可见行与两行预载范围", () => {
       problemCode: null,
       problemContext: null,
       onSelectEpisode: () => undefined,
+      onChangeProjectImageModel: () => undefined,
+      onCompilePrompts: () => undefined,
+      onOpenAgentSettings: () => undefined,
       onGenerate: () => undefined,
       onOpenBrowser: () => undefined,
       onContinue: () => undefined,

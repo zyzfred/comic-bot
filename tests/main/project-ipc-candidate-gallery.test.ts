@@ -56,6 +56,123 @@ test("Candidate selection IPC persists one exact revision-bound choice and retur
   });
 });
 
+test("Candidate Images IPC saves the Project JiMeng model before any image submission", async () => {
+  const snapshot = {
+    ...candidateImagesSnapshot(),
+    projectRevision: "c".repeat(64),
+    projectImageModel: "jimeng-4.0",
+    promptManifestRevision: null,
+    candidateManifestRevision: null,
+    selectionManifestRevision: null,
+    status: "not_started",
+    totalShotCount: 0,
+    completedShotCount: 0,
+    shots: [],
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_candidate_model",
+    status: "accepted",
+  });
+  const inspect = vi
+    .fn()
+    .mockResolvedValueOnce(projectEpisodeIndexSnapshot())
+    .mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = {
+    episodeId: "episode_fixture_001",
+    expectedProjectRevision: "a".repeat(64),
+    model: "jimeng-4.0" as const,
+  };
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImageModelUpdate)({}, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  expect(execute).toHaveBeenCalledWith({
+    type: "project.image_generation.model.update",
+    commandId: expect.stringMatching(/^command_/u),
+    input: {
+      expectedProjectRevision: request.expectedProjectRevision,
+      model: request.model,
+    },
+  });
+  expect(inspect).toHaveBeenLastCalledWith({
+    type: "episode.candidate_images",
+    input: { episodeId: request.episodeId },
+  });
+  expect(
+    execute.mock.calls.some(
+      ([command]) => command?.type === "episode.images.browser.open",
+    ),
+  ).toBe(false);
+
+  execute.mockClear();
+  await expect(
+    handler(desktopChannels.episodeCandidateImageModelUpdate)({}, {
+      ...request,
+      model: "jimeng-9.9",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test("Candidate Images IPC rejects an unknown Episode before changing its model", async () => {
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_candidate_model_unknown_episode",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue({
+    projectRevision: "a".repeat(64),
+    sources: [],
+  });
+  registerProjectIpc(engineWith({ execute, inspect }));
+
+  const result = await handler(
+    desktopChannels.episodeCandidateImageModelUpdate,
+  )({}, {
+    episodeId: "episode_missing_001",
+    expectedProjectRevision: "a".repeat(64),
+    model: "jimeng-4.0",
+  });
+
+  expect(result).toEqual({
+    ok: false,
+    problem: { code: "episode.not_found" },
+  });
+  expect(inspect).toHaveBeenCalledWith({ type: "project.episode_index" });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+test("Candidate Images IPC compiles prompts without opening the JiMeng browser", async () => {
+  const snapshot = candidateImagesSnapshot();
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_candidate_prompts",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+  const request = {
+    episodeId: "episode_fixture_001",
+    expectedProjectRevision: "a".repeat(64),
+  };
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePromptsCompile)({}, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  expect(execute).toHaveBeenCalledWith({
+    type: "episode.prompts.compile",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+  expect(
+    execute.mock.calls.some(
+      ([command]) => command?.type === "episode.images.browser.open",
+    ),
+  ).toBe(false);
+});
+
 test("Candidate preview IPC grants only the current Utility authority as an opaque image capability", async () => {
   const request = candidatePreviewRequest();
   const authority = candidatePreviewAuthority();
@@ -409,6 +526,7 @@ function candidatePreviewAuthority() {
 function candidateImagesSnapshot() {
   return {
     projectRevision: "b".repeat(64),
+    projectImageModel: "jimeng-4.6",
     episodeId: "episode_fixture_001",
     promptManifestRevision: 1,
     candidateManifestRevision: 2,
@@ -449,5 +567,32 @@ function candidateImagesSnapshot() {
       },
     ],
     interaction: null,
+  };
+}
+
+function projectEpisodeIndexSnapshot() {
+  return {
+    projectRevision: "a".repeat(64),
+    sources: [
+      {
+        sourceId: "source_fixture_001",
+        sourceLabel: "示例源稿",
+        status: "ready",
+        episodes: [
+          {
+            id: "episode_fixture_001",
+            sourceId: "source_fixture_001",
+            ordinal: 1,
+            status: "ready",
+            actualDurationFrames: 300,
+            manualPaddingFrames: 0,
+            sourceStartFrame: 0,
+            sourceEndFrame: 300,
+            timelineRevision: 2,
+          },
+        ],
+        problem: null,
+      },
+    ],
   };
 }

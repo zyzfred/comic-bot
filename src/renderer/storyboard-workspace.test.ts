@@ -69,7 +69,6 @@ test("镜头列表呈现时间、旁白、节拍、提示词、运镜、画幅�
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: vi.fn(),
@@ -104,7 +103,6 @@ test("分镜读取失败只显示可恢复的中文问题与一个动作", () =>
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: vi.fn(),
@@ -131,7 +129,6 @@ test("不可用的分镜或提示词生产 Agent 只引导打开 Agent 设置", 
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onOpenSettings: vi.fn(),
       onRetryShot: vi.fn(),
@@ -147,38 +144,6 @@ test("不可用的分镜或提示词生产 Agent 只引导打开 Agent 设置", 
   expect(markup).not.toContain(">再试一次<");
   expect(markup).toMatch(/<button[^>]*disabled[^>]*>生成分镜<\/button>/u);
   expect(markup).not.toContain("agent.cli_production_unavailable");
-});
-
-test.each([
-  "storyboard.image_model_invalid",
-  "storyboard.image_model_save_failed",
-])("Project 默认模型失败 %s 映射为可恢复中文问题", (problemCode) => {
-  const markup = renderToStaticMarkup(
-    createElement(StoryboardWorkspace, {
-      snapshot,
-      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
-      selectedEpisodeId: "episode_fixture",
-      selectedShotId: "shot_cliff",
-      draftDirty: false,
-      loading: false,
-      operation: null,
-      problemCode,
-      onSelectEpisode: vi.fn(),
-      onSelectShot: vi.fn(),
-      onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
-      onReload: vi.fn(),
-      onRetryShot: vi.fn(),
-      onApprove: vi.fn(),
-    }),
-  );
-
-  expect(markup).toContain("无法保存项目默认模型");
-  expect(markup).toContain(
-    "模型未更改。请重新选择；若问题仍然存在，请重新载入。",
-  );
-  expect(markup).toContain(">重新载入<");
-  expect(markup).not.toContain(problemCode);
 });
 
 test.each([
@@ -200,7 +165,6 @@ test.each([
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: vi.fn(),

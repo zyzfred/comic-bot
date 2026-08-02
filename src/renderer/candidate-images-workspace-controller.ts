@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { EpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
+import type {
+  CandidateImageBrowserModel,
+  EpisodeCandidateImagesSnapshot,
+} from "../shared/candidate-image-api";
 import type {
   DesktopProblem,
   DesktopResult,
@@ -23,7 +26,14 @@ export interface CandidateImagesOperationIdentity {
 }
 
 export type CandidateImagesOperation =
-  | { kind: "open_browser" | "generate" | "continue" }
+  | {
+      kind:
+        | "open_browser"
+        | "generate"
+        | "continue"
+        | "update_model"
+        | "compile_prompts";
+    }
   | { kind: "retry_failures" }
   | { kind: "retry"; shotId: string }
   | { kind: "select"; shotId: string; candidateId: string }
@@ -36,7 +46,9 @@ export type CandidateImagesProblemContext =
   | "continue"
   | "retry_failures"
   | "retry"
-  | "select";
+  | "select"
+  | "update_model"
+  | "compile_prompts";
 
 type CandidateImagesLoadBoundary = Pick<
   StaticComicDesktopApi,
@@ -46,6 +58,16 @@ type CandidateImagesLoadBoundary = Pick<
 type CandidateImagesGenerateBoundary = Pick<
   StaticComicDesktopApi,
   "generateEpisodeCandidateImages"
+>;
+
+type CandidateImageModelBoundary = Pick<
+  StaticComicDesktopApi,
+  "updateEpisodeCandidateImageModel"
+>;
+
+type CandidateImagePromptCompilationBoundary = Pick<
+  StaticComicDesktopApi,
+  "compileEpisodeCandidateImagePrompts"
 >;
 
 type CandidateImagesOpenBrowserBoundary = Pick<
@@ -83,6 +105,28 @@ export function startCandidateImageGeneration(
   return request === null
     ? missingPromptManifest()
     : boundary.generateEpisodeCandidateImages(request);
+}
+
+export function updateCandidateImageModel(
+  boundary: CandidateImageModelBoundary,
+  snapshot: EpisodeCandidateImagesSnapshot,
+  model: CandidateImageBrowserModel,
+): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> {
+  return boundary.updateEpisodeCandidateImageModel({
+    episodeId: snapshot.episodeId,
+    expectedProjectRevision: snapshot.projectRevision,
+    model,
+  });
+}
+
+export function compileCandidateImagePrompts(
+  boundary: CandidateImagePromptCompilationBoundary,
+  snapshot: EpisodeCandidateImagesSnapshot,
+): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> {
+  return boundary.compileEpisodeCandidateImagePrompts({
+    episodeId: snapshot.episodeId,
+    expectedProjectRevision: snapshot.projectRevision,
+  });
 }
 
 export function openCandidateImageBrowser(
@@ -224,6 +268,8 @@ export interface CandidateImagesWorkspaceController {
   problemCode: string | null;
   problemContext: CandidateImagesProblemContext | null;
   reload(): Promise<void>;
+  updateModel(model: CandidateImageBrowserModel): Promise<void>;
+  compilePrompts(): Promise<void>;
   openBrowser(): Promise<void>;
   generate(): Promise<void>;
   continueGeneration(): Promise<void>;
@@ -458,6 +504,45 @@ export function useCandidateImagesWorkspace({
     );
   }, [execute, visibleOperation, visibleSnapshot]);
 
+  const updateModel = useCallback(
+    async (model: CandidateImageBrowserModel) => {
+      if (
+        visibleSnapshot === null ||
+        visibleOperation !== null ||
+        visibleSnapshot.projectImageModel === model ||
+        visibleSnapshot.candidateManifestRevision !== null ||
+        visibleSnapshot.interaction !== null ||
+        (visibleSnapshot.status !== "not_started" &&
+          visibleSnapshot.status !== "stale")
+      ) {
+        return;
+      }
+      await execute(
+        { kind: "update_model" },
+        () => updateCandidateImageModel(window.staticComic, visibleSnapshot, model),
+        "images.model_save_failed",
+      );
+    },
+    [execute, visibleOperation, visibleSnapshot],
+  );
+
+  const compilePrompts = useCallback(async () => {
+    if (
+      visibleSnapshot === null ||
+      visibleOperation !== null ||
+      visibleSnapshot.promptManifestRevision !== null ||
+      visibleSnapshot.interaction !== null ||
+      visibleSnapshot.status !== "not_started"
+    ) {
+      return;
+    }
+    await execute(
+      { kind: "compile_prompts" },
+      () => compileCandidateImagePrompts(window.staticComic, visibleSnapshot),
+      "images.prompt_compile_failed",
+    );
+  }, [execute, visibleOperation, visibleSnapshot]);
+
   const openBrowser = useCallback(async () => {
     if (
       visibleSnapshot === null ||
@@ -617,6 +702,8 @@ export function useCandidateImagesWorkspace({
     problemCode: problemIsVisible ? problemCode : null,
     problemContext: problemIsVisible ? problemContext : null,
     reload,
+    updateModel,
+    compilePrompts,
     openBrowser,
     generate,
     continueGeneration,

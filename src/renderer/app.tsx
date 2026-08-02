@@ -4207,9 +4207,6 @@ function ProjectWorkspace({
               onGenerate={(approvalMode) =>
                 void storyboardWorkspace.generate(approvalMode)
               }
-              onChangeProjectImageModel={(model) =>
-                void storyboardWorkspace.updateProjectImageModel(model)
-              }
               onReload={() => void storyboardWorkspace.reload()}
               onReopenProject={reopenProjectWithDraftProtection}
               onOpenSettings={() =>
@@ -4230,6 +4227,15 @@ function ProjectWorkspace({
               problemCode={candidateImagesWorkspace.problemCode}
               problemContext={candidateImagesWorkspace.problemContext}
               onSelectEpisode={selectEpisodeWithDraftProtection}
+              onChangeProjectImageModel={(model) =>
+                void candidateImagesWorkspace.updateModel(model)
+              }
+              onCompilePrompts={() =>
+                void candidateImagesWorkspace.compilePrompts()
+              }
+              onOpenAgentSettings={() =>
+                navigateWorkspaceWithDraftProtection("settings")
+              }
               onGenerate={() => void candidateImagesWorkspace.generate()}
               onOpenBrowser={() =>
                 void candidateImagesWorkspace.openBrowser()

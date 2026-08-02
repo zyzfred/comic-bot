@@ -323,6 +323,14 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.prompts.compile";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+      };
+    }
+  | {
       type: "episode.images.browser.open";
       commandId: string;
       input: {

@@ -21,7 +21,7 @@ vi.mock("electron", () => ({
 
 await import("../../src/preload");
 
-test("the preload exposes Candidate Images through provider-neutral Episode and Shot channels", async () => {
+test("the preload exposes Candidate Images through provider-neutral model, prompt, Episode, and Shot channels", async () => {
   const api = electronBoundary.exposeInMainWorld.mock.calls[0]?.[1] as
     | StaticComicDesktopApi
     | undefined;
@@ -31,6 +31,15 @@ test("the preload exposes Candidate Images through provider-neutral Episode and 
     ...episode,
     expectedProjectRevision: "a".repeat(64),
     expectedPromptManifestRevision: 2,
+  };
+  const model = {
+    ...episode,
+    expectedProjectRevision: generation.expectedProjectRevision,
+    model: "jimeng-4.0" as const,
+  };
+  const promptCompilation = {
+    ...episode,
+    expectedProjectRevision: generation.expectedProjectRevision,
   };
   const retry = { ...generation, shotId: "shot_fixture_001" };
   const selection = {
@@ -59,6 +68,8 @@ test("the preload exposes Candidate Images through provider-neutral Episode and 
   };
 
   await api!.getEpisodeCandidateImages(episode);
+  await api!.updateEpisodeCandidateImageModel(model);
+  await api!.compileEpisodeCandidateImagePrompts(promptCompilation);
   await api!.openEpisodeCandidateImageBrowser(generation);
   await api!.generateEpisodeCandidateImages(generation);
   await api!.continueEpisodeCandidateImages(generation);
@@ -69,6 +80,8 @@ test("the preload exposes Candidate Images through provider-neutral Episode and 
 
   expect(electronBoundary.invoke.mock.calls).toEqual([
     [desktopChannels.episodeCandidateImages, episode],
+    [desktopChannels.episodeCandidateImageModelUpdate, model],
+    [desktopChannels.episodeCandidateImagePromptsCompile, promptCompilation],
     [desktopChannels.episodeCandidateImageBrowserOpen, generation],
     [desktopChannels.episodeCandidateImagesGenerate, generation],
     [desktopChannels.episodeCandidateImagesContinue, generation],

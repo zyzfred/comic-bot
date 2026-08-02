@@ -6,7 +6,6 @@ import {
   runStoryboardGeneration,
   retryStoryboardShot,
   saveStoryboardShot,
-  updateStoryboardProjectImageModel,
 } from "./storyboard-workspace-controller";
 
 const generatedSnapshot = {
@@ -67,31 +66,6 @@ test("生成分镜绑定当前 Project 与 Timeline 修订并进入人工确认"
   });
 });
 
-test("更新项目默认即梦模型绑定当前 Episode 与 Project 修订", async () => {
-  const updatedSnapshot = {
-    ...generatedSnapshot,
-    projectRevision: "c".repeat(64),
-    projectImageModel: "jimeng-4.1" as const,
-  } satisfies EpisodeStoryboardSnapshot;
-  const updateProjectImageModel = vi.fn().mockResolvedValue({
-    ok: true,
-    value: updatedSnapshot,
-  });
-
-  await expect(
-    updateStoryboardProjectImageModel(
-      { updateProjectImageModel },
-      generatedSnapshot,
-      "jimeng-4.1",
-    ),
-  ).resolves.toEqual({ ok: true, value: updatedSnapshot });
-  expect(updateProjectImageModel).toHaveBeenCalledWith({
-    episodeId: "episode_fixture",
-    expectedProjectRevision: "b".repeat(64),
-    model: "jimeng-4.1",
-  });
-});
-
 test("保存镜头绑定当前 Storyboard 修订并原子提交编辑", async () => {
   const savedSnapshot = {
     ...generatedSnapshot,
@@ -105,7 +79,6 @@ test("保存镜头绑定当前 Storyboard 修订并原子提交编辑", async ()
   const patch = {
     visualDescription: "低机位仰视被暮色笼罩的崖壁",
     sourceRatio: "3:4" as const,
-    imageModelOverride: "jimeng-4.5" as const,
     prompt: "低机位仰视陡峭崖壁，暮色压迫",
     motion: {
       type: "pan_vertical" as const,

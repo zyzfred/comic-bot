@@ -46,11 +46,6 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.episodeStoryboard, request),
   generateEpisodeStoryboard: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeStoryboardGenerate, request),
-  updateProjectImageModel: (request) =>
-    ipcRenderer.invoke(
-      desktopChannels.episodeStoryboardProjectModelUpdate,
-      request
-    ),
   saveEpisodeStoryboardShot: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeStoryboardShotSave, request),
   retryEpisodeStoryboardShot: (request) =>
@@ -59,6 +54,16 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.episodeStoryboardApprove, request),
   getEpisodeCandidateImages: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeCandidateImages, request),
+  updateEpisodeCandidateImageModel: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.episodeCandidateImageModelUpdate,
+      request,
+    ),
+  compileEpisodeCandidateImagePrompts: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.episodeCandidateImagePromptsCompile,
+      request,
+    ),
   openEpisodeCandidateImageBrowser: (request) =>
     ipcRenderer.invoke(
       desktopChannels.episodeCandidateImageBrowserOpen,

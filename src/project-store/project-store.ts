@@ -12422,6 +12422,16 @@ export class ProjectStore {
       );
     }
     if (openProject.manifest.imageGeneration.model === model) return;
+    if (
+      openProject.manifest.episodes.some(
+        ({ candidateManifest }) => candidateManifest !== undefined,
+      )
+    ) {
+      throw new ProductionProblem(
+        "images.model_locked",
+        "The Project image model is locked after Candidate Images exist.",
+      );
+    }
 
     const manifest: ProjectManifest = {
       ...openProject.manifest,

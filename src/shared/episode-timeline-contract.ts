@@ -194,8 +194,6 @@ export interface EpisodeTimelineShot {
   propIdentityIds?: string[];
   characterStateIds?: string[];
   sourceRatio: "9:16" | "16:9" | "21:9" | "3:4" | "4:3";
-  imageModelOverride?:
-    "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6";
   prompt: string;
   negativePrompt: string;
   motion: {

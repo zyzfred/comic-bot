@@ -219,7 +219,7 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
       "- Shots 必须按帧升序连续、无重叠、无空隙地覆盖 [0, durationFrames)。",
       "- 不得修改锁定旁白、Timeline 或 Beat Map；每个 Shot 只能引用输入中存在的旁白段、主角状态和 Text Identity。",
       "- 每个 Shot 必须明确场景、人物、动作、表情、构图、光线、道具和视觉描述。",
-      "- sourceRatio 必须来自 allowedSourceRatios；imageModelOverride 只能使用 Schema 允许的即梦模型。",
+      "- sourceRatio 必须来自 allowedSourceRatios；不得选择即梦模型。",
       "- 每个 Shot 必须且只能选择一种允许的运动，并提供画布内合法的起止裁切框。",
       "- 3–5 秒只是常规节奏目标，不得为了达成目标时长破坏故事完整性或覆盖边界。",
     ].join("\n"),

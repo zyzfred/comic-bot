@@ -70,7 +70,6 @@ export interface StoryboardDirectorShot {
   characterStateIds: string[];
   textIdentityIds: string[];
   sourceRatio: StoryboardSourceRatio;
-  imageModelOverride?: StoryboardImageModel;
   motion: StoryboardMotion;
 }
 
@@ -365,8 +364,7 @@ export function createPromptManifest(
       characterDesignIds: resolvedDesigns.map(({ id }) => id),
       localReferenceIds,
       sourceRatio: shot.sourceRatio,
-      imageModel:
-        shot.imageModelOverride ?? context.projectImageGeneration.model,
+      imageModel: context.projectImageGeneration.model,
       quality: context.projectImageGeneration.quality,
       userEdited: false,
     };
@@ -571,8 +569,7 @@ function promptManifestSemanticIssues(
           ),
         ) ||
         prompt.sourceRatio !== shot.sourceRatio ||
-        prompt.imageModel !==
-          (shot.imageModelOverride ?? expectations.defaultImageModel) ||
+        prompt.imageModel !== expectations.defaultImageModel ||
         prompt.quality !== expectations.quality
       );
     })

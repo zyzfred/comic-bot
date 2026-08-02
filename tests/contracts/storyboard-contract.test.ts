@@ -47,6 +47,21 @@ test("Storyboard Director output covers the complete visual Timeline with one al
   );
 });
 
+test("Storyboard Director output cannot choose an image-generation model", () => {
+  const output = structuredClone(storyboardDirectorOutput()) as unknown as {
+    shots: Array<Record<string, unknown>>;
+  };
+  output.shots[0]!.imageModelOverride = "jimeng-4.0";
+
+  expect(() =>
+    assertValidStoryboardDirectorOutput(output, storyboardExpectations()),
+  ).toThrowError(
+    expect.objectContaining<Partial<StoryboardContractProblem>>({
+      code: "storyboard_director.schema_invalid",
+    }),
+  );
+});
+
 test.each([
   {
     cropKey: "startCrop" as const,
@@ -446,6 +461,50 @@ test("Prompt compilation rejects more references than one JiMeng submission can 
   );
 });
 
+test("Prompt compilation ignores a legacy per-shot image model override", () => {
+  const storyboard = createStoryboardDocument(storyboardDirectorOutput(), {
+    approvalStatus: "approved",
+  });
+  (storyboard.shots[0] as unknown as { imageModelOverride?: string })
+    .imageModelOverride = "jimeng-4.5";
+  const characterCatalog: CharacterDesignCatalogDocument = {
+    schemaVersion: 1,
+    projectId: storyboard.projectId,
+    sourceId: storyboard.sourceId,
+    sourceSha256: "6".repeat(64),
+    analysisSha256: "7".repeat(64),
+    agentRunId: "agent_run_character_contract",
+    revision: 1,
+    protagonists: [],
+    characterDesigns: [
+      {
+        id: "character_design_young",
+        stateId: "character_state_young",
+        identityPrompt: "清瘦少年，束发，青布短衫",
+        localReferences: [],
+        approvalStatus: "approved",
+        userEdited: false,
+      },
+    ],
+    textIdentities: [],
+  };
+
+  const manifest = createPromptManifest(promptWriterOutput(), {
+    storyboard,
+    characterCatalog,
+    projectImageGeneration: {
+      model: "jimeng-4.0",
+      quality: "2k",
+      allowedSourceRatios: ["9:16", "3:4", "4:3"],
+    },
+  });
+
+  expect(manifest.prompts.map(({ imageModel }) => imageModel)).toEqual([
+    "jimeng-4.0",
+    "jimeng-4.0",
+  ]);
+});
+
 function storyboardExpectations(): StoryboardValidationExpectations {
   return {
     projectId: "project_storyboard_contract",
@@ -520,7 +579,6 @@ function storyboardDirectorOutput(): StoryboardDirectorOutputDocument {
         characterStateIds: ["character_state_young"],
         textIdentityIds: ["identity_cliff", "identity_rope"],
         sourceRatio: "3:4",
-        imageModelOverride: "jimeng-4.5",
         motion: {
           type: "pan_horizontal",
           startCrop: { x: 0, y: 0, width: 0.75, height: 1 },

@@ -42,6 +42,7 @@ import type {
   GenerateNarrationLedEpisodeBeatMapRequest,
   GenerateEpisodeStoryboardRequest,
   GenerateEpisodeCandidateImagesRequest,
+  CompileEpisodeCandidateImagePromptsRequest,
   InvalidateNarrationMasterRequest,
   LockNarrationRequest,
   NarrationDraftAudio,
@@ -78,7 +79,7 @@ import type {
   SourceAnalysisRequest,
   SourceNarrationRequest,
   ImportCharacterReferenceRequest,
-  UpdateProjectImageModelRequest
+  UpdateEpisodeCandidateImageModelRequest
 } from "../shared/desktop-api";
 import type {
   EpisodeCandidateImagesRequest,
@@ -779,48 +780,6 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
-    desktopChannels.episodeStoryboardProjectModelUpdate,
-    async (
-      event,
-      request: UpdateProjectImageModelRequest,
-    ): Promise<DesktopResult<EpisodeStoryboardSnapshot>> => {
-      if (
-        !isTrustedMainFrame(event) ||
-        !isUpdateProjectImageModelRequest(request)
-      ) {
-        return rejectedRequest();
-      }
-      try {
-        const episodeIndex = await inspectProjectEpisodeIndex(engine);
-        if (
-          !episodeIndex.sources.some((source) =>
-            source.episodes.some(({ id }) => id === request.episodeId),
-          )
-        ) {
-          throw new ProductionProblem(
-            "episode.not_found",
-            "The Episode could not be found.",
-          );
-        }
-        await engine.execute({
-          type: "project.image_generation.model.update",
-          commandId: `command_${randomUUID()}`,
-          input: {
-            expectedProjectRevision: request.expectedProjectRevision,
-            model: request.model,
-          },
-        });
-        return {
-          ok: true,
-          value: await inspectEpisodeStoryboard(engine, request),
-        };
-      } catch (error) {
-        return problemResult(error, "storyboard.image_model_save_failed");
-      }
-    },
-  );
-
-  ipcMain.handle(
     desktopChannels.episodeStoryboardShotRetry,
     async (
       event,
@@ -895,6 +854,76 @@ export function registerProjectIpc(
         };
       } catch (error) {
         return problemResult(error, "images.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImageModelUpdate,
+    async (
+      event,
+      request: UpdateEpisodeCandidateImageModelRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isUpdateEpisodeCandidateImageModelRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const episodeIndex = await inspectProjectEpisodeIndex(engine);
+        if (
+          !episodeIndex.sources.some((source) =>
+            source.episodes.some(({ id }) => id === request.episodeId),
+          )
+        ) {
+          throw new ProductionProblem(
+            "episode.not_found",
+            "The Episode could not be found.",
+          );
+        }
+        await engine.execute({
+          type: "project.image_generation.model.update",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            expectedProjectRevision: request.expectedProjectRevision,
+            model: request.model,
+          },
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.model_save_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImagePromptsCompile,
+    async (
+      event,
+      request: CompileEpisodeCandidateImagePromptsRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCompileEpisodeCandidateImagePromptsRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.prompts.compile",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.prompt_compile_failed");
       }
     },
   );
@@ -2122,9 +2151,9 @@ function isSaveEpisodeStoryboardShotRequest(
   );
 }
 
-function isUpdateProjectImageModelRequest(
+function isUpdateEpisodeCandidateImageModelRequest(
   value: unknown,
-): value is UpdateProjectImageModelRequest {
+): value is UpdateEpisodeCandidateImageModelRequest {
   return (
     hasExactObjectKeys(value, [
       "episodeId",
@@ -2188,6 +2217,18 @@ function isEpisodeCandidateImagesRequest(
     hasExactObjectKeys(value, ["episodeId"]) &&
     typeof value.episodeId === "string" &&
     episodeIdPattern.test(value.episodeId)
+  );
+}
+
+function isCompileEpisodeCandidateImagePromptsRequest(
+  value: unknown,
+): value is CompileEpisodeCandidateImagePromptsRequest {
+  return (
+    hasExactObjectKeys(value, ["episodeId", "expectedProjectRevision"]) &&
+    typeof value.episodeId === "string" &&
+    episodeIdPattern.test(value.episodeId) &&
+    typeof value.expectedProjectRevision === "string" &&
+    sha256Pattern.test(value.expectedProjectRevision)
   );
 }
 

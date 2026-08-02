@@ -117,8 +117,7 @@ const snapshot: EpisodeStoryboardSnapshot = {
       characterStateIds: ["character_state_young"],
       textIdentityIds: ["identity_broken_bone_cliff"],
       sourceRatio: "9:16",
-      imageModelOverride: "jimeng-4.5",
-      imageModel: "jimeng-4.5",
+      imageModel: "jimeng-4.6",
       motion: motion("pan_vertical"),
       promptId: "prompt_second",
       prompt: "低机位仰视碎骨崖",
@@ -267,7 +266,6 @@ test.each([
         onSelectEpisode: vi.fn(),
         onSelectShot: selectShot,
         onGenerate: vi.fn(),
-        onChangeProjectImageModel: vi.fn(),
         onReload: vi.fn(),
         onRetryShot: vi.fn(),
         onApprove: vi.fn(),
@@ -304,7 +302,6 @@ test.each([
         onSelectEpisode: vi.fn(),
         onSelectShot: selectShot,
         onGenerate: vi.fn(),
-        onChangeProjectImageModel: vi.fn(),
         onReload: vi.fn(),
         onRetryShot: vi.fn(),
         onApprove: vi.fn(),
@@ -357,7 +354,6 @@ test.each([
           onSelectEpisode: vi.fn(),
           onSelectShot: selectShot,
           onGenerate: vi.fn(),
-          onChangeProjectImageModel: vi.fn(),
           onReload: vi.fn(),
           onRetryShot: vi.fn(),
           onApprove: vi.fn(),
@@ -403,7 +399,6 @@ test("空分镜工作区从当前分集触发生成", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: generate,
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: vi.fn(),
@@ -416,44 +411,29 @@ test("空分镜工作区从当前分集触发生成", () => {
   expect(generate).toHaveBeenCalledWith("manual");
 });
 
-test("Storyboard 工作区显示并更新 Project 默认即梦模型", () => {
-  const updateProjectImageModel = vi.fn();
-  const renderWorkspace = (updating: boolean, draftDirty = false) =>
-    resolveNode(
-      createElement(StoryboardWorkspace, {
-        snapshot,
-        episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
-        selectedEpisodeId: "episode_fixture",
-        selectedShotId: "shot_first",
-        draftDirty,
-        loading: false,
-        operation: updating ? { kind: "update_project_model" } : null,
-        problemCode: null,
-        onSelectEpisode: vi.fn(),
-        onSelectShot: vi.fn(),
-        onGenerate: vi.fn(),
-        onChangeProjectImageModel: updateProjectImageModel,
-        onReload: vi.fn(),
-        onRetryShot: vi.fn(),
-        onApprove: vi.fn(),
-      }),
-      `project-model-workspace-${String(updating)}`,
-    );
-  let tree = renderWorkspace(false);
-  const modelControl = controlByName(tree, "project-image-model");
-
-  expect(modelControl?.props.value).toBe("jimeng-4.6");
-  expect(textContent(modelControl === undefined ? [] : [modelControl])).toBe(
-    "jimeng-4.0jimeng-4.1jimeng-4.5jimeng-4.6",
+test("Storyboard 工作区只编辑文字分镜，不暴露即梦模型", () => {
+  const tree = resolveNode(
+    createElement(StoryboardWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      selectedShotId: "shot_first",
+      draftDirty: false,
+      loading: false,
+      operation: null,
+      problemCode: null,
+      onSelectEpisode: vi.fn(),
+      onSelectShot: vi.fn(),
+      onGenerate: vi.fn(),
+      onReload: vi.fn(),
+      onRetryShot: vi.fn(),
+      onApprove: vi.fn(),
+    }),
+    "text-storyboard-workspace",
   );
-  changeControl(tree, "project-image-model", "jimeng-4.1");
-  expect(updateProjectImageModel).toHaveBeenCalledWith("jimeng-4.1");
 
-  tree = renderWorkspace(true);
-  expect(controlByName(tree, "project-image-model")?.props.disabled).toBe(true);
-
-  tree = renderWorkspace(false, true);
-  expect(controlByName(tree, "project-image-model")?.props.disabled).toBe(true);
+  expect(controlByName(tree, "project-image-model")).toBeUndefined();
+  expect(textContent(tree)).not.toContain("项目默认即梦模型");
 });
 
 test("关闭生成后检查会直接采用自动审批", () => {
@@ -479,7 +459,6 @@ test("关闭生成后检查会直接采用自动审批", () => {
         onSelectEpisode: vi.fn(),
         onSelectShot: vi.fn(),
         onGenerate: generate,
-        onChangeProjectImageModel: vi.fn(),
         onReload: vi.fn(),
         onRetryShot: vi.fn(),
         onApprove: vi.fn(),
@@ -515,7 +494,6 @@ test("等待人工审批时确认整集分镜", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: approve,
@@ -545,7 +523,6 @@ test("保存失败保留修改且不会转成整集生成", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: generate,
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
       onRetryShot: retryShot,
@@ -583,7 +560,6 @@ test("画面含义改变时提醒同步修改用户提示词", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
       onRetryShot: vi.fn(),
@@ -613,7 +589,6 @@ test("单镜重试失败只会再次重试当前镜头", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: generate,
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onReopenProject: vi.fn(),
       onRetryShot: retryShot,
@@ -646,7 +621,6 @@ test("分镜存储需要恢复时只提供重新打开项目", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: generate,
-      onChangeProjectImageModel: vi.fn(),
       onReload: reload,
       onReopenProject: reopenProject,
       onRetryShot: vi.fn(),
@@ -657,9 +631,6 @@ test("分镜存储需要恢复时只提供重新打开项目", () => {
 
   expect(textContent(tree)).toContain("需要重新打开项目");
   expect(textContent(tree)).toContain("分镜存储需要重新检查");
-  expect(controlByName(tree, "project-image-model")?.props.disabled).toBe(
-    true,
-  );
   const generateButton = allNodes(tree).find(
     (node) =>
       node.type === "button" && textContent([node]).trim() === "生成分镜",
@@ -747,7 +718,6 @@ test("存在未保存的镜头修改时暂不允许确认整集分镜", () => {
       onSelectEpisode: vi.fn(),
       onSelectShot: vi.fn(),
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: vi.fn(),
@@ -779,7 +749,6 @@ function StoryboardHarness() {
       onSelectEpisode: vi.fn(),
       onSelectShot: setSelectedShotId,
       onGenerate: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
       onReload: vi.fn(),
       onRetryShot: vi.fn(),
       onApprove: vi.fn(),
@@ -802,10 +771,7 @@ test("镜头检查器显示 30fps 时间码并以整数帧编辑可移动边界"
   const changeDraft = vi.fn();
   const save = vi.fn();
   const retry = vi.fn();
-  const renderInspector = (
-    draftDirty: boolean,
-    imageModelOverride: "jimeng-4.5" | null = "jimeng-4.5",
-  ) =>
+  const renderInspector = (draftDirty: boolean) =>
     resolveNode(
       createElement(StoryboardShotInspector, {
       snapshot,
@@ -817,7 +783,6 @@ test("镜头检查器显示 30fps 时间码并以整数帧编辑可移动边界"
         narrativeBeat: "险境显露",
         visualDescription: "低机位仰视陡峭崖壁",
         sourceRatio: "9:16",
-        imageModelOverride,
         prompt: "低机位仰视碎骨崖",
         negativePrompt: "现代服饰",
         motion: snapshot.shots[1]!.motion,
@@ -869,8 +834,6 @@ test("镜头检查器显示 30fps 时间码并以整数帧编辑可移动边界"
       easing: "ease_in_out",
     },
   });
-  changeControl(tree, "image-model", "");
-  expect(changeDraft).toHaveBeenCalledWith({ imageModelOverride: null });
   changeControl(tree, "camera-motion", "slow_pull_out");
   expect(changeDraft).toHaveBeenCalledWith({
     motion: {
@@ -885,8 +848,7 @@ test("镜头检查器显示 30fps 时间码并以整数帧编辑可移动边界"
     prompt: "暮色中的碎骨崖，少年仰头凝视",
   });
   clickButton(tree, "保存修改");
-  tree = renderInspector(false, null);
-  expect(controlByName(tree, "image-model")?.props.value).toBe("");
+  tree = renderInspector(false);
   clickButton(tree, "重新生成本镜");
   expect(save).toHaveBeenCalledOnce();
   expect(retry).toHaveBeenCalledOnce();

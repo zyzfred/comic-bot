@@ -79,6 +79,11 @@ export interface ApproveEpisodeStoryboardInput {
   expectedStoryboardRevision: number;
 }
 
+export interface CompileApprovedEpisodePromptsInput {
+  episodeId: string;
+  expectedProjectRevision: string;
+}
+
 export interface SaveEpisodeStoryboardShotInput {
   episodeId: string;
   shotId: string;
@@ -169,11 +174,16 @@ export class StoryboardCoordinator {
     const problem = storyboardProblem(dag);
     const shots = (storyboard?.document.shots ?? []).map((shot) => {
       const compiled = promptByShotId.get(shot.id);
+      // Read legacy package fields without exposing or executing their stale model choice.
       const {
         promptOverride: _privatePromptOverride,
+        imageModelOverride: _legacyImageModelOverride,
         ...projectedShot
-      } = structuredClone(shot);
+      } = structuredClone(shot) as typeof shot & {
+        imageModelOverride?: unknown;
+      };
       void _privatePromptOverride;
+      void _legacyImageModelOverride;
       return {
         ...projectedShot,
         narrationExcerpt: boundedNarrationExcerpt(
@@ -182,10 +192,7 @@ export class StoryboardCoordinator {
             .filter((text) => text.length > 0)
             .join(""),
         ),
-        imageModel:
-          compiled?.imageModel ??
-          shot.imageModelOverride ??
-          current.manifest.imageGeneration.model,
+        imageModel: compiled?.imageModel ?? current.manifest.imageGeneration.model,
         ...(compiled === undefined || promptFailed
           ? {}
           : {
@@ -320,6 +327,44 @@ export class StoryboardCoordinator {
         currentEpisode.timelineRevision,
       );
     await this.compilePrompts(promptPrepared, storyboard, false);
+  }
+
+  async compileApprovedPrompts(
+    input: CompileApprovedEpisodePromptsInput,
+  ): Promise<void> {
+    if (this.agentRunner === undefined) {
+      throw new ProductionProblem(
+        "agent.batch_unavailable",
+        "No batch Agent runner is available.",
+        { retryable: true },
+      );
+    }
+    const openProject = this.projectStore.inspect();
+    const episode = openProject.manifest.episodes.find(
+      ({ id }) => id === input.episodeId,
+    );
+    if (episode === undefined) {
+      throw new ProductionProblem(
+        "episode.not_found",
+        "The Episode could not be found.",
+      );
+    }
+    const prepared = await this.projectStore.prepareEpisodeStoryboardGeneration(
+      input.episodeId,
+      input.expectedProjectRevision,
+      episode.timelineRevision,
+    );
+    if (
+      prepared.storyboard === null ||
+      prepared.storyboard.document.approvalStatus !== "approved"
+    ) {
+      throw new ProductionProblem(
+        "storyboard.approval_required",
+        "Approve the Storyboard before compiling Candidate Image prompts.",
+        { retryable: true },
+      );
+    }
+    await this.compilePrompts(prepared, prepared.storyboard, false);
   }
 
   async saveShot(input: SaveEpisodeStoryboardShotInput): Promise<void> {
@@ -1500,11 +1545,6 @@ function applyShotPatch(
   ] as const) {
     const value = patch[key];
     if (value !== undefined) next[key] = [...value];
-  }
-  if (patch.imageModelOverride === null) {
-    delete next.imageModelOverride;
-  } else if (patch.imageModelOverride !== undefined) {
-    next.imageModelOverride = patch.imageModelOverride;
   }
   if (patch.motion !== undefined) {
     next.motion = structuredClone(patch.motion);

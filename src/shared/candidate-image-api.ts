@@ -73,6 +73,7 @@ export interface CandidateImagesHumanInteraction {
 
 export interface EpisodeCandidateImagesSnapshot {
   projectRevision: string;
+  projectImageModel: CandidateImageBrowserModel;
   episodeId: string;
   promptManifestRevision: number | null;
   candidateManifestRevision: number | null;
@@ -96,6 +97,7 @@ export function assertValidEpisodeCandidateImagesSnapshot(
       "completedShotCount",
       "episodeId",
       "interaction",
+      "projectImageModel",
       "projectRevision",
       "promptManifestRevision",
       "requestedCandidates",
@@ -106,6 +108,7 @@ export function assertValidEpisodeCandidateImagesSnapshot(
     ]) ||
     !/^episode_[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(expectedEpisodeId) ||
     !isSha256(value.projectRevision) ||
+    !browserModel(value.projectImageModel) ||
     value.episodeId !== expectedEpisodeId ||
     value.requestedCandidates !== 4 ||
     !Number.isSafeInteger(value.totalShotCount) ||
@@ -189,6 +192,7 @@ export function assertValidEpisodeCandidateImagesSnapshot(
   }
   return {
     projectRevision: value.projectRevision,
+    projectImageModel: value.projectImageModel,
     episodeId: value.episodeId,
     promptManifestRevision: value.promptManifestRevision as number | null,
     candidateManifestRevision: value.candidateManifestRevision as number | null,

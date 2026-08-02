@@ -421,6 +421,9 @@ class LocalProductionEngine implements ProductionEngine {
       case "episode.storyboard.approve":
         await this.storyboardCoordinator.approve(command.input);
         break;
+      case "episode.prompts.compile":
+        await this.storyboardCoordinator.compileApprovedPrompts(command.input);
+        break;
       case "episode.images.browser.open":
         await this.candidateImageCoordinator.open(command.input);
         break;

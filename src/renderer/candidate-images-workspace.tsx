@@ -11,6 +11,7 @@ import {
 import copy from "../../docs/copy.zh-CN.json";
 import type {
   CandidateImagesHumanInteraction,
+  CandidateImageBrowserModel,
   CandidateImageShotProjection,
   CandidateImageShotStatus,
   EpisodeCandidateImagesSnapshot,
@@ -55,6 +56,9 @@ export interface CandidateImagesWorkspaceProps {
   problemCode: string | null;
   problemContext: CandidateImagesProblemContext | null;
   onSelectEpisode(episodeId: string): void;
+  onChangeProjectImageModel(model: CandidateImageBrowserModel): void;
+  onCompilePrompts(): void;
+  onOpenAgentSettings(): void;
   onGenerate(): void;
   onOpenBrowser(): void;
   onContinue(): void;
@@ -111,6 +115,12 @@ const takeoverCopyKeys = {
 >;
 
 const candidateOrdinals = [1, 2, 3, 4] as const;
+const candidateImageModels = [
+  "jimeng-4.0",
+  "jimeng-4.1",
+  "jimeng-4.5",
+  "jimeng-4.6",
+] as const satisfies readonly CandidateImageBrowserModel[];
 const candidateGalleryListRowHeight = 190;
 const candidateGalleryGridRowHeight = 232;
 const candidateGalleryOverscanRows = 2;
@@ -407,7 +417,7 @@ function candidatePreviewKey(
 interface CandidateImagesProblemPresentation {
   title: CopyKey;
   body: CopyKey;
-  action: "reload" | "reopen" | null;
+  action: "reload" | "reopen" | "compile" | "settings" | null;
 }
 
 function problemPresentation(
@@ -424,12 +434,45 @@ function problemPresentation(
   if (
     code === "images.prompt_required" ||
     code === "storyboard.inputs_required" ||
-    code === "storyboard.rough_mix_required"
+    code === "storyboard.rough_mix_required" ||
+    code === "storyboard.approval_required"
   ) {
     return {
       title: "images.problem.prerequisite.title",
       body: "images.problem.prerequisite.body",
       action: null,
+    };
+  }
+  if (code === "images.model_locked") {
+    return {
+      title: "images.problem.modelLocked.title",
+      body: "images.problem.modelLocked.body",
+      action: null,
+    };
+  }
+  if (context === "update_model" || code === "images.model_save_failed") {
+    return {
+      title: "images.problem.modelSave.title",
+      body: "images.problem.modelSave.body",
+      action: "reload",
+    };
+  }
+  if (
+    context === "compile_prompts" &&
+    (code === "agent.batch_unavailable" ||
+      code === "agent.cli_production_unavailable")
+  ) {
+    return {
+      title: "images.problem.promptCompile.title",
+      body: "images.problem.promptCompile.body",
+      action: "settings",
+    };
+  }
+  if (context === "compile_prompts" || code === "images.prompt_compile_failed") {
+    return {
+      title: "images.problem.promptCompile.title",
+      body: "images.problem.promptCompile.body",
+      action: "compile",
     };
   }
   if (code === "images.download_failed") {
@@ -500,11 +543,15 @@ function CandidateImagesProblem({
   context,
   onReload,
   onReopenProject,
+  onCompilePrompts,
+  onOpenAgentSettings,
 }: {
   code: string;
   context: CandidateImagesProblemContext | null;
   onReload(): void;
   onReopenProject(): void;
+  onCompilePrompts(): void;
+  onOpenAgentSettings(): void;
 }) {
   const presentation = problemPresentation(code, context);
   return (
@@ -516,14 +563,26 @@ function CandidateImagesProblem({
       {presentation.action === null ? null : (
         <button
           type="button"
-          onClick={
-            presentation.action === "reopen" ? onReopenProject : onReload
-          }
+          onClick={() => {
+            if (presentation.action === "reopen") {
+              onReopenProject();
+            } else if (presentation.action === "compile") {
+              onCompilePrompts();
+            } else if (presentation.action === "settings") {
+              onOpenAgentSettings();
+            } else {
+              onReload();
+            }
+          }}
         >
           {text(
             presentation.action === "reopen"
               ? "action.reopenProject"
-              : "action.reload",
+              : presentation.action === "compile"
+                ? "images.prompts.compile"
+                : presentation.action === "settings"
+                  ? "action.openSettings"
+                  : "action.reload",
           )}
         </button>
       )}
@@ -680,6 +739,9 @@ export function CandidateImagesWorkspace({
   problemCode,
   problemContext,
   onSelectEpisode,
+  onChangeProjectImageModel,
+  onCompilePrompts,
+  onOpenAgentSettings,
   onGenerate,
   onOpenBrowser,
   onContinue,
@@ -710,6 +772,16 @@ export function CandidateImagesWorkspace({
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&
     (snapshot.status === "not_started" || snapshot.status === "stale");
+  const canChangeProjectImageModel =
+    snapshot !== null &&
+    snapshot.candidateManifestRevision === null &&
+    snapshot.interaction === null &&
+    (snapshot.status === "not_started" || snapshot.status === "stale");
+  const canCompilePrompts =
+    snapshot !== null &&
+    snapshot.promptManifestRevision === null &&
+    snapshot.interaction === null &&
+    snapshot.status === "not_started";
   const hasContactSheet =
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&
@@ -943,6 +1015,29 @@ export function CandidateImagesWorkspace({
             ))}
           </select>
         </label>
+        {snapshot === null ? null : (
+          <label>
+            <span>{text("images.model.label")}</span>
+            <select
+              name="candidate-image-model"
+              value={snapshot.projectImageModel}
+              disabled={
+                loading || operation !== null || !canChangeProjectImageModel
+              }
+              onChange={(event) =>
+                onChangeProjectImageModel(
+                  event.currentTarget.value as CandidateImageBrowserModel,
+                )
+              }
+            >
+              {candidateImageModels.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </header>
       {problemCode === null ? null : (
         <CandidateImagesProblem
@@ -950,6 +1045,8 @@ export function CandidateImagesWorkspace({
           context={problemContext}
           onReload={onReload}
           onReopenProject={onReopenProject}
+          onCompilePrompts={onCompilePrompts}
+          onOpenAgentSettings={onOpenAgentSettings}
         />
       )}
       {waitingForUser ? (
@@ -993,6 +1090,18 @@ export function CandidateImagesWorkspace({
         <section className="candidate-images-empty">
           <h3>{text("images.empty.title")}</h3>
           <p>{text("images.empty.body")}</p>
+          {snapshot !== null && snapshot.promptManifestRevision === null ? (
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={!canCompilePrompts || loading || operation !== null}
+              onClick={onCompilePrompts}
+            >
+              {operation?.kind === "compile_prompts"
+                ? text("images.prompts.compiling")
+                : text("images.prompts.compile")}
+            </button>
+          ) : null}
         </section>
       ) : !hasContactSheet || snapshot === null ? null : (
         <>

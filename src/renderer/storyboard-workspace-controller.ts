@@ -6,7 +6,6 @@ import type {
 } from "../shared/desktop-api";
 import type {
   EpisodeStoryboardSnapshot,
-  StoryboardImageModel,
   StoryboardShotPatch,
 } from "../shared/storyboard-api";
 import type {
@@ -24,11 +23,6 @@ type StoryboardGenerationBoundary = Pick<
 type StoryboardShotSaveBoundary = Pick<
   StaticComicDesktopApi,
   "saveEpisodeStoryboardShot"
->;
-
-type StoryboardProjectImageModelBoundary = Pick<
-  StaticComicDesktopApi,
-  "updateProjectImageModel"
 >;
 
 type StoryboardShotRetryBoundary = Pick<
@@ -78,18 +72,6 @@ export function saveStoryboardShot(
     expectedProjectRevision: snapshot.projectRevision,
     expectedStoryboardRevision: snapshot.storyboardRevision,
     patch,
-  });
-}
-
-export function updateStoryboardProjectImageModel(
-  boundary: StoryboardProjectImageModelBoundary,
-  snapshot: EpisodeStoryboardSnapshot,
-  model: StoryboardImageModel,
-): Promise<DesktopResult<EpisodeStoryboardSnapshot>> {
-  return boundary.updateProjectImageModel({
-    episodeId: snapshot.episodeId,
-    expectedProjectRevision: snapshot.projectRevision,
-    model,
   });
 }
 
@@ -153,7 +135,6 @@ function storyboardDraftFor(
     characterStateIds: [...shot.characterStateIds],
     textIdentityIds: [...shot.textIdentityIds],
     sourceRatio: shot.sourceRatio,
-    imageModelOverride: shot.imageModelOverride ?? null,
     ...(shot.prompt === undefined ? {} : { prompt: shot.prompt }),
     ...(shot.negativePrompt === undefined
       ? {}
@@ -206,7 +187,6 @@ export interface StoryboardWorkspaceController {
   selectShot(shotId: string): void;
   changeDraft(patch: StoryboardShotPatch): void;
   generate(approvalMode: StoryboardApprovalMode): Promise<void>;
-  updateProjectImageModel(model: StoryboardImageModel): Promise<void>;
   saveShot(): Promise<void>;
   retryShot(shotId: string): Promise<void>;
   approve(): Promise<void>;
@@ -420,53 +400,6 @@ export function useStoryboardWorkspace({
     timelineRevision,
   ]);
 
-  const updateProjectImageModel = useCallback(
-    async (model: StoryboardImageModel) => {
-      if (
-        snapshot === null ||
-        operation !== null ||
-        snapshot.projectImageModel === model
-      ) {
-        return;
-      }
-      const started = startOperation({ kind: "update_project_model" });
-      try {
-        const result = await updateStoryboardProjectImageModel(
-          window.staticComic,
-          snapshot,
-          model,
-        );
-        if (!operationIsCurrent(started)) {
-          return;
-        }
-        if (!result.ok) {
-          setProblemCode(result.problem.code);
-          setProblemContext("update_project_model");
-          return;
-        }
-        adopt(result.value, true);
-        await notifyProjectStateChanged();
-      } catch {
-        if (operationIsCurrent(started)) {
-          setProblemCode("storyboard.image_model_save_failed");
-          setProblemContext("update_project_model");
-        }
-      } finally {
-        if (operationIsCurrent(started)) {
-          setOperation(null);
-        }
-      }
-    },
-    [
-      adopt,
-      notifyProjectStateChanged,
-      operation,
-      operationIsCurrent,
-      snapshot,
-      startOperation,
-    ],
-  );
-
   const saveShot = useCallback(async () => {
     if (
       snapshot === null ||
@@ -666,7 +599,6 @@ export function useStoryboardWorkspace({
       setProblemContext(null);
     },
     generate,
-    updateProjectImageModel,
     saveShot,
     retryShot,
     approve,

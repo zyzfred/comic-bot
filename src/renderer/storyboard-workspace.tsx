@@ -8,7 +8,6 @@ import copy from "../../docs/copy.zh-CN.json";
 import type { CharacterDesignCatalogDocument } from "../shared/character-design-contract";
 import { createCropSafeStoryboardMotion } from "../shared/storyboard-geometry";
 import type {
-  StoryboardImageModel,
   StoryboardMotionType,
   EpisodeStoryboardShotProjection,
   EpisodeStoryboardSnapshot,
@@ -28,15 +27,7 @@ export type StoryboardProblemContext =
   | "generate"
   | "save"
   | "retry"
-  | "approve"
-  | "update_project_model";
-
-const storyboardImageModels = [
-  "jimeng-4.0",
-  "jimeng-4.1",
-  "jimeng-4.5",
-  "jimeng-4.6",
-] as const satisfies readonly StoryboardImageModel[];
+  | "approve";
 
 const storyboardMotionCopyKeys = {
   slow_push_in: "motion.pushIn",
@@ -55,7 +46,7 @@ const storyboardPromptStatusCopyKeys = {
 >;
 
 export type StoryboardOperation =
-  | { kind: "generate" | "approve" | "update_project_model" }
+  | { kind: "generate" | "approve" }
   | { kind: "save" | "retry"; shotId: string }
   | null;
 
@@ -78,7 +69,6 @@ export interface StoryboardWorkspaceProps {
   onSelectEpisode(episodeId: string): void;
   onSelectShot(shotId: string): boolean | void;
   onGenerate(approvalMode: StoryboardApprovalMode): void;
-  onChangeProjectImageModel(model: StoryboardImageModel): void;
   onReload(): void;
   onReopenProject?(): void;
   onOpenSettings?(): void;
@@ -500,7 +490,6 @@ export function StoryboardWorkspace({
   onSelectEpisode,
   onSelectShot,
   onGenerate,
-  onChangeProjectImageModel,
   onReload,
   onReopenProject = () => undefined,
   onOpenSettings = () => undefined,
@@ -575,32 +564,6 @@ export function StoryboardWorkspace({
               ))}
             </select>
           </label>
-          {snapshot === null ? null : (
-            <label>
-              <span>{text("storyboard.projectModel.label")}</span>
-              <select
-              name="project-image-model"
-              value={snapshot.projectImageModel}
-                disabled={
-                  busy ||
-                  recoveryLocked ||
-                  draftDirty ||
-                  selectedEpisodeId === null
-                }
-                onChange={(event) =>
-                  onChangeProjectImageModel(
-                    event.currentTarget.value as StoryboardImageModel,
-                  )
-                }
-              >
-                {storyboardImageModels.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {awaitingApproval ? null : (
             <label className="storyboard-approval-mode">
               <input
@@ -748,10 +711,6 @@ export function StoryboardShotInspector({
   const textIdentityIds = draft?.textIdentityIds ?? shot.textIdentityIds;
   const identityOptions = storyboardIdentityOptions(characterCatalog, snapshot);
   const sourceRatio = draft?.sourceRatio ?? shot.sourceRatio;
-  const imageModelOverride =
-    draft !== null && Object.hasOwn(draft, "imageModelOverride")
-      ? (draft.imageModelOverride ?? null)
-      : (shot.imageModelOverride ?? null);
   const prompt = draft?.prompt ?? shot.prompt ?? "";
   const negativePrompt = draft?.negativePrompt ?? shot.negativePrompt ?? "";
   const motion = draft?.motion ?? shot.motion;
@@ -1051,35 +1010,6 @@ export function StoryboardShotInspector({
               {snapshot.allowedSourceRatios.map((ratio) => (
                 <option key={ratio} value={ratio}>
                   {ratio}
-                </option>
-              ))}
-            </select>
-          </dd>
-        </div>
-        <div>
-          <dt>{text("storyboard.inspector.imageModel")}</dt>
-          <dd>
-            <select
-              name="image-model"
-              value={imageModelOverride ?? ""}
-              disabled={writeBlocked}
-              onChange={(event) =>
-                onChangeDraft({
-                  imageModelOverride:
-                    event.currentTarget.value === ""
-                      ? null
-                      : (event.currentTarget.value as StoryboardImageModel),
-                })
-              }
-            >
-              <option value="">
-                {formatCopy("storyboard.inspector.projectModel", {
-                  model: snapshot.projectImageModel,
-                })}
-              </option>
-              {storyboardImageModels.map((model) => (
-                <option key={model} value={model}>
-                  {model}
                 </option>
               ))}
             </select>

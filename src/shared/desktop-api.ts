@@ -46,10 +46,12 @@ import type {
 import type { BgmMediaType, BgmTrackAnalysis } from "./bgm-contract";
 import type {
   EpisodeStoryboardSnapshot,
-  StoryboardImageModel,
   StoryboardShotPatch,
 } from "./storyboard-api";
-import type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
+import type {
+  CandidateImageBrowserModel,
+  EpisodeCandidateImagesSnapshot,
+} from "./candidate-image-api";
 import type {
   CancelEpisodeRenderInput,
   EpisodeRenderSnapshot,
@@ -95,12 +97,13 @@ export const desktopChannels = {
   episodeBgmAudioRelease: "episode.bgm.audio-release",
   episodeStoryboard: "episode.storyboard",
   episodeStoryboardGenerate: "episode.storyboard.generate",
-  episodeStoryboardProjectModelUpdate:
-    "episode.storyboard.project-model-update",
   episodeStoryboardShotSave: "episode.storyboard.shot-save",
   episodeStoryboardShotRetry: "episode.storyboard.shot-retry",
   episodeStoryboardApprove: "episode.storyboard.approve",
   episodeCandidateImages: "episode.candidate-images",
+  episodeCandidateImageModelUpdate: "episode.candidate-images.model-update",
+  episodeCandidateImagePromptsCompile:
+    "episode.candidate-images.prompts-compile",
   episodeCandidateImageBrowserOpen: "episode.candidate-images.browser-open",
   episodeCandidateImagesGenerate: "episode.candidate-images.generate",
   episodeCandidateImagesContinue: "episode.candidate-images.continue",
@@ -295,10 +298,10 @@ export interface SaveEpisodeStoryboardShotRequest
   patch: StoryboardShotPatch;
 }
 
-export interface UpdateProjectImageModelRequest
-  extends EpisodeStoryboardRequest {
+export interface UpdateEpisodeCandidateImageModelRequest
+  extends EpisodeCandidateImagesRequest {
   expectedProjectRevision: string;
-  model: StoryboardImageModel;
+  model: CandidateImageBrowserModel;
 }
 
 export interface RetryEpisodeStoryboardShotRequest
@@ -316,6 +319,11 @@ export interface ApproveEpisodeStoryboardRequest
 
 export interface EpisodeCandidateImagesRequest {
   episodeId: string;
+}
+
+export interface CompileEpisodeCandidateImagePromptsRequest
+  extends EpisodeCandidateImagesRequest {
+  expectedProjectRevision: string;
 }
 
 export interface GenerateEpisodeCandidateImagesRequest
@@ -588,9 +596,6 @@ export interface StaticComicDesktopApi {
   generateEpisodeStoryboard(
     request: GenerateEpisodeStoryboardRequest
   ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
-  updateProjectImageModel(
-    request: UpdateProjectImageModelRequest
-  ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
   saveEpisodeStoryboardShot(
     request: SaveEpisodeStoryboardShotRequest
   ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
@@ -602,6 +607,12 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<EpisodeStoryboardSnapshot>>;
   getEpisodeCandidateImages(
     request: EpisodeCandidateImagesRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  updateEpisodeCandidateImageModel(
+    request: UpdateEpisodeCandidateImageModelRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  compileEpisodeCandidateImagePrompts(
+    request: CompileEpisodeCandidateImagePromptsRequest
   ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
   openEpisodeCandidateImageBrowser(
     request: GenerateEpisodeCandidateImagesRequest

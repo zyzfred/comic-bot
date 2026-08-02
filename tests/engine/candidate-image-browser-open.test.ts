@@ -126,6 +126,7 @@ test("the latest Candidate snapshot stays read-only when its generation DAG has 
       inspect: vi.fn().mockReturnValue({
         revision: input.expectedProjectRevision,
         manifest: {
+          imageGeneration: { model: "jimeng-4.0" },
           episodes: [
             {
               id: input.episodeId,
@@ -148,6 +149,7 @@ test("the latest Candidate snapshot stays read-only when its generation DAG has 
     }),
   ).resolves.toMatchObject({
     projectRevision: input.expectedProjectRevision,
+    projectImageModel: "jimeng-4.0",
     episodeId: input.episodeId,
     promptManifestRevision: input.expectedPromptManifestRevision,
     candidateManifestRevision: null,

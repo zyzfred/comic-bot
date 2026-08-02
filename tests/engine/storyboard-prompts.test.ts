@@ -117,7 +117,7 @@ test("generated storyboard shots cover the visual Timeline without gaps and own 
   }
   expect(storyboard.shots.map(({ imageModel }) => imageModel)).toEqual([
     "jimeng-4.6",
-    "jimeng-4.5",
+    "jimeng-4.6",
     "jimeng-4.6",
   ]);
 });
@@ -300,7 +300,7 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.5",
+      model: "jimeng-4.6",
       quality: "2k",
       sourceRatio: "9:16",
     },
@@ -324,19 +324,19 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.5",
+      model: "jimeng-4.6",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.5",
+      model: "jimeng-4.6",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.5",
+      model: "jimeng-4.6",
       quality: "2k",
       sourceRatio: "9:16",
     },
@@ -378,6 +378,17 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     },
   });
   expect(browser.generateCalls).toHaveLength(callsBeforeNoopRun);
+
+  await expect(
+    reopened.execute({
+      type: "project.image_generation.model.update",
+      commandId: "command_reject_model_change_after_candidate_generation",
+      input: {
+        expectedProjectRevision: restored.projectRevision,
+        model: "jimeng-4.0",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "images.model_locked" });
 
   const restoredShot = restored.shots.find(
     ({ candidates }) => candidates.length > 0,
@@ -2161,7 +2172,7 @@ test("unchanged Timeline, Beat Map, Character, Profile, and runtime inputs reuse
   expect(reused.shots).toEqual(first.shots);
 });
 
-test("changing the Project JiMeng model invalidates only prompt compilation and preserves per-Shot overrides", async () => {
+test("changing the Project JiMeng model recompiles all prompts without regenerating the text storyboard", async () => {
   const fixture = await createStoryboardFixture();
   await generateStoryboard(fixture);
   const generated = await fixture.engine.inspect({
@@ -2209,7 +2220,7 @@ test("changing the Project JiMeng model invalidates only prompt compilation and 
   expect(stale.projectRevision).not.toBe(before.projectRevision);
   expect(stale.shots.map(({ imageModel }) => imageModel)).toEqual([
     "jimeng-4.1",
-    "jimeng-4.5",
+    "jimeng-4.1",
     "jimeng-4.1",
   ]);
   expect(
@@ -2217,12 +2228,11 @@ test("changing the Project JiMeng model invalidates only prompt compilation and 
   ).toBe(true);
 
   await fixture.engine.execute({
-    type: "production.run",
-    commandId: "command_recompile_prompts_for_project_jimeng_model",
+    type: "episode.prompts.compile",
+    commandId: "command_compile_prompts_for_project_jimeng_model",
     input: {
-      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      episodeId: fixture.episodeId,
       expectedProjectRevision: stale.projectRevision,
-      expectedTimelineRevision: stale.timelineRevision,
     },
   });
   expect(fixture.agentRunner.storyboardRunCount).toBe(1);
@@ -2800,7 +2810,6 @@ test("saving one shot preserves Timeline boundaries and recompiles only its loca
         visualDescription: "少年在云海前停步。",
         prompt: "仙侠写实漫画，少年停在古朴山门前，云海翻涌",
         negativePrompt: "文字，水印",
-        imageModelOverride: null,
         motion: {
           type: "slow_pull_out",
           startCrop: { x: 0.05, y: 0.05, width: 0.9, height: 0.9 },
@@ -2836,7 +2845,6 @@ test("saving one shot preserves Timeline boundaries and recompiles only its loca
     userEdited: true,
     motion: { type: "slow_pull_out" },
   });
-  expect(saved.shots[1]).not.toHaveProperty("imageModelOverride");
   await fixture.engine.execute({
     type: "production.run",
     commandId: "command_reuse_user_edited_storyboard_shot",
@@ -5564,7 +5572,6 @@ function storyboardShot(
     characterStateIds: ["character_state_storyboard_hero"],
     textIdentityIds: ["identity_storyboard_gate"],
     sourceRatio: "9:16",
-    ...(id === "shot_002" ? { imageModelOverride: "jimeng-4.5" } : {}),
     motion: {
       type: motionType,
       ...motionCrops[motionType],

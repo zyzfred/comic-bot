@@ -172,6 +172,7 @@ export class CandidateImageCoordinator {
     if (episode.promptManifest === undefined) {
       return {
         projectRevision: open.revision,
+        projectImageModel: open.manifest.imageGeneration.model,
         episodeId,
         promptManifestRevision: null,
         candidateManifestRevision: null,
@@ -291,6 +292,7 @@ export class CandidateImageCoordinator {
     }
     return {
       projectRevision: current.revision,
+      projectImageModel: current.manifest.imageGeneration.model,
       episodeId,
       promptManifestRevision: prepared.promptManifest.document.revision,
       candidateManifestRevision:
@@ -696,6 +698,7 @@ export class CandidateImageCoordinator {
   ): EpisodeCandidateImagesSnapshot {
     return {
       projectRevision: this.projectStore.inspect().revision,
+      projectImageModel: this.projectStore.inspect().manifest.imageGeneration.model,
       episodeId: prepared.episodeId,
       promptManifestRevision: prepared.promptManifest.document.revision,
       candidateManifestRevision:

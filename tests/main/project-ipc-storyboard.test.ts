@@ -224,7 +224,6 @@ test("Storyboard IPC saves one atomic Shot patch without exposing Timeline hash 
       startFrame: 0,
       endFrame: 300,
       visualDescription: "低机位看少年攀上碎骨崖。",
-      imageModelOverride: null,
       prompt: "仙侠写实漫画，少年攀崖，低机位中景",
       negativePrompt: "文字，水印，模糊",
       motion: {
@@ -249,7 +248,7 @@ test("Storyboard IPC saves one atomic Shot patch without exposing Timeline hash 
   await expect(
     handler(desktopChannels.episodeStoryboardShotSave)({}, {
       ...request,
-      patch: { ...request.patch, timelineSha256: "b".repeat(64) },
+      patch: { ...request.patch, imageModelOverride: "jimeng-4.0" },
     }),
   ).resolves.toEqual({
     ok: false,
@@ -292,79 +291,6 @@ test("Storyboard IPC retries only the selected revision-bound Shot", async () =>
     ok: false,
     problem: { code: "desktop.request_rejected" },
   });
-  expect(execute).not.toHaveBeenCalled();
-});
-
-test("Storyboard IPC updates the Project JiMeng model with revision binding", async () => {
-  const snapshot = { ...storyboardSnapshot(), projectImageModel: "jimeng-4.1" };
-  const execute = vi.fn().mockResolvedValue({
-    commandId: "command_project_image_model",
-    status: "accepted",
-  });
-  const inspect = vi
-    .fn()
-    .mockResolvedValueOnce(projectEpisodeIndexSnapshot())
-    .mockResolvedValue(snapshot);
-  registerProjectIpc(engineWith({ execute, inspect }));
-  const request = {
-    episodeId: "episode_fixture_001",
-    expectedProjectRevision: "a".repeat(64),
-    model: "jimeng-4.1" as const,
-  };
-
-  await expect(
-    handler(desktopChannels.episodeStoryboardProjectModelUpdate)({}, request),
-  ).resolves.toEqual({ ok: true, value: snapshot });
-  expect(execute).toHaveBeenCalledWith({
-    type: "project.image_generation.model.update",
-    commandId: expect.stringMatching(/^command_/u),
-    input: {
-      expectedProjectRevision: request.expectedProjectRevision,
-      model: request.model,
-    },
-  });
-  expect(inspect).toHaveBeenCalledWith({
-    type: "episode.storyboard",
-    input: { episodeId: request.episodeId },
-  });
-
-  execute.mockClear();
-  await expect(
-    handler(desktopChannels.episodeStoryboardProjectModelUpdate)({}, {
-      ...request,
-      model: "jimeng-9.9",
-    }),
-  ).resolves.toEqual({
-    ok: false,
-    problem: { code: "desktop.request_rejected" },
-  });
-  expect(execute).not.toHaveBeenCalled();
-});
-
-test("Storyboard IPC rejects an unknown Episode before changing the Project image model", async () => {
-  const execute = vi.fn().mockResolvedValue({
-    commandId: "command_project_image_model_unknown_episode",
-    status: "accepted",
-  });
-  const inspect = vi.fn().mockResolvedValue({
-    projectRevision: "a".repeat(64),
-    sources: [],
-  });
-  registerProjectIpc(engineWith({ execute, inspect }));
-
-  const result = await handler(
-    desktopChannels.episodeStoryboardProjectModelUpdate,
-  )({}, {
-    episodeId: "episode_missing_001",
-    expectedProjectRevision: "a".repeat(64),
-    model: "jimeng-4.1",
-  });
-
-  expect(result).toEqual({
-    ok: false,
-    problem: { code: "episode.not_found" },
-  });
-  expect(inspect).toHaveBeenCalledWith({ type: "project.episode_index" });
   expect(execute).not.toHaveBeenCalled();
 });
 
@@ -562,6 +488,7 @@ function storyboardSnapshot() {
 function candidateImagesSnapshot() {
   return {
     projectRevision: "b".repeat(64),
+    projectImageModel: "jimeng-4.5",
     episodeId: "episode_fixture_001",
     promptManifestRevision: 1,
     candidateManifestRevision: 1,
