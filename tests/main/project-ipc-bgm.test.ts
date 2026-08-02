@@ -376,6 +376,56 @@ test("the Episode BGM rough-mix IPC forwards one bounded generation command", as
   });
 });
 
+test("the narration-led Beat Map IPC submits no music path or rough-mix settings", async () => {
+  const generated = {
+    projectRevision: "f".repeat(64),
+    timelineRevision: 2,
+    episodeId: "episode_fixture_001",
+    status: "ready" as const,
+    fps: 30 as const,
+    snapToleranceFrames: 9,
+    ducking: {
+      enabled: true as const,
+      targetGainDb: -18,
+      attackFrames: 3,
+      releaseFrames: 12,
+    },
+    tracks: [],
+    clips: [],
+    roughMix: null,
+    problem: null,
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const engine = {
+    execute,
+    inspect: vi.fn().mockResolvedValue(generated),
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const request = {
+    episodeId: "episode_fixture_001",
+    expectedProjectRevision: "e".repeat(64),
+    expectedTimelineRevision: 2,
+  };
+
+  const handler = electronBoundary.handlers.get(
+    desktopChannels.episodeBgmNarrationLedGenerate,
+  );
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: generated,
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "episode.bgm.narration_led.generate",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+});
+
 test("the Episode BGM audio IPC grants and releases a path-free track capability", async () => {
   const identity = {
     schemaVersion: 2,

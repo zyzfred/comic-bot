@@ -9,6 +9,7 @@ import {
   changeRhythmSnapTolerance,
   executeRhythmImport,
   executeRhythmGeneration,
+  generateNarrationLedRhythmBeatMap,
   generateRhythmRoughMix,
   importRhythmTrack,
   isRhythmOperationContextCurrent,
@@ -43,6 +44,28 @@ test("节拍快照读取失败时保留分集时间线的重新导入权威", ()
       timelineRevision: null,
     }),
   ).toBeNull();
+});
+
+test("无音乐时仅提交旁白节拍分析，不提交音乐计划或粗剪请求", async () => {
+  const generateNarrationLedEpisodeBeatMap = vi.fn().mockResolvedValue({
+    ok: true,
+    value: { status: "ready" },
+  });
+
+  await generateNarrationLedRhythmBeatMap(
+    { generateNarrationLedEpisodeBeatMap },
+    {
+      episodeId: "episode_fixture",
+      projectRevision,
+      timelineRevision: 7,
+    },
+  );
+
+  expect(generateNarrationLedEpisodeBeatMap).toHaveBeenCalledWith({
+    episodeId: "episode_fixture",
+    expectedProjectRevision: projectRevision,
+    expectedTimelineRevision: 7,
+  });
 });
 
 function snapshotFixture(): EpisodeBgmWorkspaceSnapshot {

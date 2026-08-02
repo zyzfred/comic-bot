@@ -122,6 +122,27 @@ test("generated storyboard shots cover the visual Timeline without gaps and own 
   ]);
 });
 
+test("a narration-led Beat Map directly unlocks Storyboard generation without BGM audio", async () => {
+  const fixture = await createStoryboardFixture({ narrationOnly: true });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_narration_led_storyboard",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.storyboard",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({ status: "ready" });
+});
+
 test("Candidate Image generation resumes human takeover, preserves partial results, and retries only the failed Shot", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   const fixture = await createStoryboardFixture({
@@ -565,6 +586,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     ),
     browserImageGenerator: browser,
     renderAdapter,
+    narrationOnly: true,
   });
   await generateStoryboard(fixture);
   const storyboard = await fixture.engine.inspect({
@@ -752,9 +774,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
         "final_video",
         "narration_master",
         "narration_audio",
-        "bgm_track",
         "beat_map",
-        "bgm_mix",
         "srt",
         "base_timeline",
         "final_timeline",
@@ -771,6 +791,8 @@ test("final rendering and Delivery Bundle export cross the real Project package 
       ],
     ),
   );
+  expect(roles).not.toContain("bgm_track");
+  expect(roles).not.toContain("bgm_mix");
   const upstreamBeforeReopen = {
     browserCalls: browser.generateCalls.length,
     renderCalls: renderAdapter.renderCalls,
@@ -4428,6 +4450,7 @@ async function createStoryboardFixture(
     spokenText?: string;
     narrationSentences?: string[];
     useAllNarrationSegments?: boolean;
+    narrationOnly?: boolean;
   } = {},
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-storyboard-"));
@@ -4647,6 +4670,22 @@ async function createStoryboardFixture(
     type: "episode.timeline_review",
     input: { episodeId },
   });
+  if (options.narrationOnly === true) {
+    await engine.execute({
+      type: "episode.bgm.narration_led.generate",
+      commandId: "command_generate_storyboard_narration_led_beat_map",
+      input: {
+        episodeId,
+        expectedProjectRevision: index.projectRevision,
+        expectedTimelineRevision: timeline.timelineRevision,
+      },
+    });
+    const rhythm = await engine.inspect({
+      type: "episode.bgm",
+      input: { episodeId },
+    });
+    return { engine, episodeId, rhythm, agentRunner, packagePath, sourceId: source.id };
+  }
   await engine.execute({
     type: "episode.bgm.import",
     commandId: "command_import_storyboard_bgm",

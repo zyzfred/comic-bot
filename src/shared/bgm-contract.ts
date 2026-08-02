@@ -29,6 +29,12 @@ export type { BgmEnergyBand } from "./bgm-constants";
 
 export type BgmMediaType = "audio/mpeg" | "audio/wav" | "audio/flac";
 
+/**
+ * A deterministic Beat Map derived from the locked Narration Master and its
+ * Timeline. It deliberately has no BGM tracks, clips, or rendered mix.
+ */
+export const NARRATION_LED_BEAT_MAP_ANALYSIS_VERSION = "narration-led/v1";
+
 export interface BgmBeat {
   frame: number;
   strength: number;
@@ -254,6 +260,16 @@ export function assertBgmBeatMapDocument(
     clipIds.add(clip.id);
   }
   return structuredClone(value);
+}
+
+export function isNarrationLedBeatMap(
+  value: Pick<BgmBeatMapDocument, "analysisVersion" | "tracks" | "mixPlan">,
+): boolean {
+  return (
+    value.analysisVersion === NARRATION_LED_BEAT_MAP_ANALYSIS_VERSION &&
+    value.tracks.length === 0 &&
+    value.mixPlan.clips.length === 0
+  );
 }
 
 function bgmExtensionForMediaType(

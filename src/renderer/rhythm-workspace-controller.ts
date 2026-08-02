@@ -81,6 +81,11 @@ type RhythmGenerateBoundary = Pick<
   "generateEpisodeBgmRoughMix"
 >;
 
+type RhythmNarrationLedGenerateBoundary = Pick<
+  StaticComicDesktopApi,
+  "generateNarrationLedEpisodeBeatMap"
+>;
+
 type RhythmGenerationBoundary = RhythmPlanSaveBoundary & RhythmGenerateBoundary;
 
 export interface RhythmGenerationCommitCallbacks {
@@ -95,6 +100,7 @@ export type RhythmDesktopBoundary = Pick<
   | "chooseAndImportEpisodeBgm"
   | "saveEpisodeBgmPlan"
   | "generateEpisodeBgmRoughMix"
+  | "generateNarrationLedEpisodeBeatMap"
   | "getEpisodeBgmAudio"
   | "releaseEpisodeBgmAudio"
 >;
@@ -131,6 +137,7 @@ export interface RhythmWorkspaceController {
   changeSnapTolerance(frames: number): void;
   discardPlan(): void;
   savePlan(): Promise<void>;
+  analyzeNarration(): Promise<void>;
   generate(): Promise<void>;
   auditionTrack(trackId: string): Promise<void>;
   auditionRoughMix(): Promise<void>;
@@ -641,6 +648,20 @@ export function generateRhythmRoughMix(
     expectedProjectRevision: snapshot.projectRevision,
     expectedTimelineRevision: snapshot.timelineRevision,
     snapToleranceFrames: snapshot.snapToleranceFrames,
+  });
+}
+
+export function generateNarrationLedRhythmBeatMap(
+  boundary: RhythmNarrationLedGenerateBoundary,
+  snapshot: Pick<
+    EpisodeBgmWorkspaceSnapshot,
+    "episodeId" | "projectRevision" | "timelineRevision"
+  >,
+): ReturnType<RhythmNarrationLedGenerateBoundary["generateNarrationLedEpisodeBeatMap"]> {
+  return boundary.generateNarrationLedEpisodeBeatMap({
+    episodeId: snapshot.episodeId,
+    expectedProjectRevision: snapshot.projectRevision,
+    expectedTimelineRevision: snapshot.timelineRevision,
   });
 }
 
@@ -1201,6 +1222,44 @@ export function useRhythmWorkspace({
     }
   }, [adopt, authority, authorityConflict, busy, desktop, notifyProjectStateChanged, operationIsCurrent, plan, planDirty, startOperation]);
 
+  const analyzeNarration = useCallback(async () => {
+    if (
+      authority === null ||
+      busy ||
+      authorityConflict ||
+      authority.tracks.length !== 0 ||
+      authority.status === "ready"
+    ) {
+      return;
+    }
+    const started = startOperation(authority);
+    setGenerating(true);
+    setProblemCode(null);
+    try {
+      const generated = await generateNarrationLedRhythmBeatMap(
+        desktop,
+        authority,
+      );
+      if (!operationIsCurrent(started)) {
+        return;
+      }
+      if (!generated.ok) {
+        setProblemCode(generated.problem.code);
+        return;
+      }
+      adopt(generated.value);
+      await notifyProjectStateChanged();
+    } catch {
+      if (identityRef.current.requestId === started.requestId) {
+        setProblemCode("bgm.narration_only_failed");
+      }
+    } finally {
+      if (identityRef.current.requestId === started.requestId) {
+        setGenerating(false);
+      }
+    }
+  }, [adopt, authority, authorityConflict, busy, desktop, notifyProjectStateChanged, operationIsCurrent, startOperation]);
+
   const stopAudition = useCallback(() => {
     auditionTargetRef.current = null;
     setAuditioningTrackId(null);
@@ -1275,6 +1334,7 @@ export function useRhythmWorkspace({
     changeSnapTolerance,
     discardPlan,
     savePlan,
+    analyzeNarration,
     generate,
     auditionTrack: (trackId) =>
       audition({ kind: "track", trackId }, `track:${trackId}`),

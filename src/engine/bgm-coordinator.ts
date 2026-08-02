@@ -16,6 +16,7 @@ import {
   assertBgmRoughMixArtifact,
   assertBgmTrackAnalysis,
   DEFAULT_BGM_SNAP_TOLERANCE_FRAMES,
+  isNarrationLedBeatMap,
   type EpisodeBgmWorkspaceSnapshot,
   type BgmBeatMapDocument,
 } from "../shared/bgm-contract";
@@ -133,6 +134,21 @@ export class BgmCoordinator {
     }
   }
 
+  async generateNarrationLedBeatMap(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+  }): Promise<void> {
+    this.emit("episode_bgm.narration_led_started");
+    try {
+      await this.projectStore.createNarrationLedEpisodeBeatMap(input);
+      this.emit("episode_bgm.narration_led_completed");
+    } catch (error) {
+      this.emit("episode_bgm.narration_led_failed");
+      throw bgmProductionProblem(error, "analysis");
+    }
+  }
+
   async savePlan(input: {
     episodeId: string;
     expectedProjectRevision: string;
@@ -157,7 +173,9 @@ export class BgmCoordinator {
       status:
         beatMap === null
           ? "empty"
-          : state.roughMix === null
+          : isNarrationLedBeatMap(beatMap)
+            ? "ready"
+            : state.roughMix === null
             ? "selected"
             : "ready",
       fps: 30,

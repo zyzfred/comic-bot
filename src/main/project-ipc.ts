@@ -39,6 +39,7 @@ import type {
   ImportEpisodeBgmRequest,
   GenerateNarrationRequest,
   GenerateEpisodeBgmRoughMixRequest,
+  GenerateNarrationLedEpisodeBeatMapRequest,
   GenerateEpisodeStoryboardRequest,
   GenerateEpisodeCandidateImagesRequest,
   InvalidateNarrationMasterRequest,
@@ -565,6 +566,32 @@ export function registerProjectIpc(
         return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
       } catch (error) {
         return problemResult(error, "bgm.rough_mix_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgmNarrationLedGenerate,
+    async (
+      event,
+      request: GenerateNarrationLedEpisodeBeatMapRequest,
+    ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isImportEpisodeBgmRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.bgm.narration_led.generate",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        const workspace = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
+      } catch (error) {
+        return problemResult(error, "bgm.narration_only_failed");
       }
     },
   );

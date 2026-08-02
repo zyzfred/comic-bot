@@ -120,6 +120,30 @@
         "channels": { "const": 2 }
       }
     },
+    "narrationMasterBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "relativePath",
+        "sha256",
+        "durationFrames",
+        "mediaType"
+      ],
+      "properties": {
+        "kind": { "const": "narration_master" },
+        "relativePath": { "$ref": "#/$defs/relativePath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "durationFrames": { "$ref": "#/$defs/positiveFrame" },
+        "mediaType": { "enum": ["audio/mpeg", "audio/wav", "audio/flac"] }
+      }
+    },
+    "audioBinding": {
+      "oneOf": [
+        { "$ref": "#/$defs/roughMixBinding" },
+        { "$ref": "#/$defs/narrationMasterBinding" }
+      ]
+    },
     "bindings": {
       "type": "object",
       "additionalProperties": false,
@@ -134,7 +158,7 @@
       "properties": {
         "baseTimeline": { "$ref": "#/$defs/revisionBinding" },
         "srt": { "$ref": "#/$defs/srtBinding" },
-        "roughMix": { "$ref": "#/$defs/roughMixBinding" },
+        "roughMix": { "$ref": "#/$defs/audioBinding" },
         "storyboard": { "$ref": "#/$defs/revisionBinding" },
         "candidateManifest": { "$ref": "#/$defs/revisionBinding" },
         "selectionManifest": { "$ref": "#/$defs/revisionBinding" }

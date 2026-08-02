@@ -761,6 +761,15 @@ function validateRenderRequest(request: RenderRequest): void {
     request.primaryAspectRatio === "16:9"
       ? { width: 2_560, height: 1_440 }
       : { width: 1_440, height: 2_560 };
+  const audioIsSupported =
+    (request.audio.relativePath === "rough-mix.wav" &&
+      request.audio.mediaType === "audio/wav") ||
+    (request.audio.relativePath === "narration.mp3" &&
+      request.audio.mediaType === "audio/mpeg") ||
+    (request.audio.relativePath === "narration.wav" &&
+      request.audio.mediaType === "audio/wav") ||
+    (request.audio.relativePath === "narration.flac" &&
+      request.audio.mediaType === "audio/flac");
   if (
     (request.kind !== "final" && request.kind !== "preview") ||
     (request.primaryAspectRatio !== "16:9" &&
@@ -775,8 +784,7 @@ function validateRenderRequest(request: RenderRequest): void {
     request.shots.length < 1 ||
     request.shots.length > maximumShots ||
     !isSha256(request.audio.sha256) ||
-    request.audio.relativePath !== "rough-mix.wav" ||
-    request.audio.mediaType !== "audio/wav" ||
+    !audioIsSupported ||
     !isSha256(request.subtitles.sha256)
   ) {
     throw new RenderAdapterProblem("render.request_invalid", false);

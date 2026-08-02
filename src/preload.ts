@@ -36,6 +36,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.episodeBgmPlanSave, request),
   generateEpisodeBgmRoughMix: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeBgmRoughMixGenerate, request),
+  generateNarrationLedEpisodeBeatMap: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgmNarrationLedGenerate, request),
   getEpisodeBgmAudio: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeBgmAudio, request),
   releaseEpisodeBgmAudio: (request) =>

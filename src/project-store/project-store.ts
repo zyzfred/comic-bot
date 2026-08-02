@@ -108,6 +108,8 @@ import {
   assertBgmRoughMixArtifact,
   assertBgmTrackAnalysis,
   DEFAULT_BGM_SNAP_TOLERANCE_FRAMES,
+  isNarrationLedBeatMap,
+  NARRATION_LED_BEAT_MAP_ANALYSIS_VERSION,
   type BgmBeatMapDocument,
   type BgmMediaType,
   type BgmRoughMixOutput,
@@ -166,7 +168,9 @@ import {
   buildFinalTimelineDocument,
   buildRenderManifestDocument,
   finalTimelineInputSha256,
+  isNarrationMasterAudioBinding,
   renderShotInputSha256,
+  type FinalTimelineAudioBinding,
   type FinalTimelineDocument,
   type RenderManifestDocument,
   type RenderOutputMetadata,
@@ -3338,12 +3342,11 @@ export class ProjectStore {
     if (
       characterCatalog === null ||
       characterDesignCatalogStatus(characterCatalog) !== "ready" ||
-      reference.bgm === undefined ||
-      reference.bgm.roughMix === undefined
+      reference.bgm === undefined
     ) {
       throw new ProductionProblem(
         "storyboard.inputs_required",
-        "Complete Character Designs and the Episode rough mix before generating Storyboard Shots.",
+        "Complete Character Designs and the Episode rhythm before generating Storyboard Shots.",
       );
     }
     const beatMap = await readEpisodeBeatMap(
@@ -3359,11 +3362,32 @@ export class ProjectStore {
         "Complete the Beat Map before generating Storyboard Shots.",
       );
     }
-    await verifyEpisodeBgmRoughMixAuthority(
-      openProject.packagePath,
-      reference.bgm.roughMix,
-      this.fileSystemBoundary,
-    );
+    const narrationLed = isNarrationLedBeatMap(beatMap);
+    const roughMix = reference.bgm.roughMix;
+    if (!narrationLed && roughMix === undefined) {
+      throw new ProductionProblem(
+        "storyboard.inputs_required",
+        "Complete the Episode rhythm before generating Storyboard Shots.",
+      );
+    }
+    if (narrationLed) {
+      await verifyEpisodeBgmNarrationForRoughMix(
+        openProject.packagePath,
+        bundle.timeline.narrationMaster.audio.path,
+        bundle.timeline.narrationMaster.audio.sha256,
+        this.fileSystemBoundary,
+      );
+    } else {
+      await verifyEpisodeBgmRoughMixAuthority(
+        openProject.packagePath,
+        roughMix!,
+        this.fileSystemBoundary,
+      );
+    }
+    const rhythmAuthoritySha256 = narrationLed
+      ? bundle.timeline.narrationMaster.sha256
+      : roughMix!.sha256;
+    const rhythmOutputName = narrationLed ? "narration_master" : "rough_mix";
     const dagState = await this.dagStateStore.inspect(
       openProject.packagePath,
       openProject.manifest.id,
@@ -3376,8 +3400,7 @@ export class ProjectStore {
       roughMixNode?.status !== "succeeded" ||
       !roughMixNode.outputs.some(
         ({ name, sha256: outputSha256 }) =>
-          name === "rough_mix" &&
-          outputSha256 === reference.bgm!.roughMix!.sha256,
+          name === rhythmOutputName && outputSha256 === rhythmAuthoritySha256,
       )
     ) {
       throw new ProductionProblem(
@@ -3454,7 +3477,7 @@ export class ProjectStore {
       beatMapSha256: reference.bgm.beatMapSha256,
       characterCatalog,
       characterDesignsSha256,
-      roughMixSha256: reference.bgm.roughMix.sha256,
+      roughMixSha256: rhythmAuthoritySha256,
       primaryAspectRatio: openProject.manifest.primaryAspectRatio,
       allowedSourceRatios,
       imageGeneration,
@@ -4066,14 +4089,22 @@ export class ProjectStore {
     }
     const storyboard = storyboardPrepared.storyboard;
     const selectionManifest = candidatePrepared.selectionManifest;
-    const roughMix = episode.bgm?.roughMix;
+    const audioBinding = episodeFinalTimelineAudioBinding(
+      episode,
+      storyboardPrepared.timeline,
+      storyboardPrepared.beatMap,
+    );
+    const storyboardRhythmAuthoritySha256 = isNarrationLedBeatMap(
+      storyboardPrepared.beatMap,
+    )
+      ? storyboardPrepared.timeline.narrationMaster.sha256
+      : audioBinding.sha256;
     if (
       storyboard === null ||
       selectionManifest === null ||
-      roughMix === undefined ||
       storyboard.sha256 !== episode.storyboard?.sha256 ||
       storyboardPrepared.timelineSha256 !== episode.timelineSha256 ||
-      storyboardPrepared.roughMixSha256 !== roughMix.sha256 ||
+      storyboardPrepared.roughMixSha256 !== storyboardRhythmAuthoritySha256 ||
       candidatePrepared.candidateManifest.sha256 !==
         episode.candidateManifest?.sha256 ||
       selectionManifest.sha256 !== episode.selectionManifest?.sha256 ||
@@ -4093,9 +4124,9 @@ export class ProjectStore {
         ),
         inspectProjectRenderRegularFile(
           openProject.packagePath,
-          roughMix.relativePath,
-          roughMix.sha256,
-          maximumBgmAudioBytes,
+          audioBinding.relativePath,
+          audioBinding.sha256,
+          maximumFinalTimelineAudioBytes(audioBinding),
         ),
       ]);
     } catch (error) {
@@ -4111,13 +4142,7 @@ export class ProjectStore {
         relativePath: episode.srtPath,
         sha256: episode.srtSha256,
       },
-      roughMix: {
-        relativePath: roughMix.relativePath,
-        sha256: roughMix.sha256,
-        durationFrames: roughMix.durationFrames,
-        sampleRateHz: roughMix.sampleRateHz,
-        channels: roughMix.channels,
-      },
+      roughMix: audioBinding,
       storyboard: {
         document: storyboard.document,
         sha256: storyboard.sha256,
@@ -4197,7 +4222,7 @@ export class ProjectStore {
       const inputHashes: DagFinalTimelineInputHashes = {
         base_timeline_sha256: episode.timelineSha256,
         srt_sha256: episode.srtSha256,
-        rough_mix_sha256: roughMix.sha256,
+        rough_mix_sha256: audioBinding.sha256,
         storyboard_sha256: storyboard.sha256,
         candidate_manifest_sha256: candidatePrepared.candidateManifest.sha256,
         selection_manifest_sha256: selectionManifest.sha256,
@@ -4308,7 +4333,8 @@ export class ProjectStore {
     );
 
     const finalTimeline = input.prepared.finalTimeline.document;
-    const audioRelativePath = "rough-mix.wav";
+    const audioBinding = finalTimeline.bindings.roughMix;
+    const audioRelativePath = stagedFinalTimelineAudioRelativePath(audioBinding);
     const subtitleRelativePath = "subtitles.srt";
     try {
       await copyBoundedRegularFile({
@@ -4317,8 +4343,8 @@ export class ProjectStore {
           finalTimeline.bindings.roughMix.relativePath,
         ),
         destinationPath: join(input.stagingDirectory, audioRelativePath),
-        expectedSha256: finalTimeline.bindings.roughMix.sha256,
-        maximumBytes: maximumBgmAudioBytes,
+        expectedSha256: audioBinding.sha256,
+        maximumBytes: maximumFinalTimelineAudioBytes(audioBinding),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
       await copyBoundedRegularFile({
@@ -4459,8 +4485,10 @@ export class ProjectStore {
         durationFrames: finalTimeline.durationFrames,
         audio: {
           relativePath: audioRelativePath,
-          sha256: finalTimeline.bindings.roughMix.sha256,
-          mediaType: "audio/wav",
+          sha256: audioBinding.sha256,
+          mediaType: isNarrationMasterAudioBinding(audioBinding)
+            ? audioBinding.mediaType
+            : "audio/wav",
         },
         subtitles: {
           relativePath: subtitleRelativePath,
@@ -5700,12 +5728,13 @@ export class ProjectStore {
     const master = narration.master;
     const beatMap = bgm.beatMap;
     const roughMix = bgm.roughMix;
+    const narrationLed = beatMap !== null && isNarrationLedBeatMap(beatMap);
     if (
       master === null ||
       source.narrationMasterPath === undefined ||
       source.narrationMasterSha256 === undefined ||
       beatMap === null ||
-      roughMix === null ||
+      (!narrationLed && roughMix === null) ||
       storyboard === null ||
       promptManifest === null ||
       selection.selectionManifest === null
@@ -5882,7 +5911,9 @@ export class ProjectStore {
     });
     await add({
       sourceRelativePath: episode.bgm!.beatMapPath,
-      relativePath: "audio/bgm/beat-map.json",
+      relativePath: narrationLed
+        ? "audio/rhythm/beat-map.json"
+        : "audio/bgm/beat-map.json",
       role: "beat_map",
       mediaType: "application/json",
       maximumBytes: maximumBeatMapBytes,
@@ -5901,14 +5932,16 @@ export class ProjectStore {
         expectedSha256: track.sha256,
       });
     }
-    await add({
-      sourceRelativePath: roughMix.relativePath,
-      relativePath: "audio/bgm/final-mix.wav",
-      role: "bgm_mix",
-      mediaType: roughMix.mediaType,
-      maximumBytes: maximumBgmAudioBytes,
-      expectedSha256: roughMix.sha256,
-    });
+    if (!narrationLed) {
+      await add({
+        sourceRelativePath: roughMix!.relativePath,
+        relativePath: "audio/bgm/final-mix.wav",
+        role: "bgm_mix",
+        mediaType: roughMix!.mediaType,
+        maximumBytes: maximumBgmAudioBytes,
+        expectedSha256: roughMix!.sha256,
+      });
+    }
     if (
       source.characterDesignsPath !== undefined &&
       source.characterDesignsSha256 !== undefined &&
@@ -6178,6 +6211,28 @@ export class ProjectStore {
     return entries;
   }
 
+  private async currentEpisodeFinalTimelineAudioBinding(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+  ): Promise<FinalTimelineAudioBinding> {
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      episode,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const beatMap = await readEpisodeBeatMap(
+      openProject.packagePath,
+      episode,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (beatMap === null) {
+      throw renderInputsMissingProblem();
+    }
+    return episodeFinalTimelineAudioBinding(episode, bundle.timeline, beatMap);
+  }
+
   private async assertPreparedEpisodeRenderAuthority(
     prepared: Pick<
       PreparedEpisodeFinalTimeline,
@@ -6235,7 +6290,6 @@ export class ProjectStore {
       episode.timelineRevision !== staged.timelineRevision ||
       episode.timelineSha256 !== timeline.bindings.baseTimeline.sha256 ||
       episode.srtSha256 !== timeline.bindings.srt.sha256 ||
-      episode.bgm?.roughMix?.sha256 !== timeline.bindings.roughMix.sha256 ||
       episode.storyboard?.sha256 !== timeline.bindings.storyboard.sha256 ||
       episode.candidateManifest?.sha256 !==
         timeline.bindings.candidateManifest.sha256 ||
@@ -6247,6 +6301,29 @@ export class ProjectStore {
         staged.renderConfigurationSha256 ||
       staged.inputHashes.render_adapter_sha256 !==
         staged.adapterFingerprintSha256
+    ) {
+      throw new ProductionProblem(
+        "render.inputs_changed",
+        "渲染输入已更新。请重新打开“成片”后再试。",
+        { retryable: true },
+      );
+    }
+    let audioBinding: FinalTimelineAudioBinding;
+    try {
+      audioBinding = await this.currentEpisodeFinalTimelineAudioBinding(
+        openProject,
+        episode,
+      );
+    } catch {
+      throw new ProductionProblem(
+        "render.inputs_changed",
+        "渲染输入已更新。请重新打开“成片”后再试。",
+        { retryable: true },
+      );
+    }
+    if (
+      JSON.stringify(audioBinding) !==
+      JSON.stringify(timeline.bindings.roughMix)
     ) {
       throw new ProductionProblem(
         "render.inputs_changed",
@@ -6329,12 +6406,25 @@ export class ProjectStore {
       stored.episodeId !== episode.id ||
       stored.bindings.baseTimeline.sha256 !== episode.timelineSha256 ||
       stored.bindings.srt.sha256 !== episode.srtSha256 ||
-      stored.bindings.roughMix.sha256 !== episode.bgm?.roughMix?.sha256 ||
       stored.bindings.storyboard.sha256 !== episode.storyboard?.sha256 ||
       stored.bindings.candidateManifest.sha256 !==
         episode.candidateManifest?.sha256 ||
       stored.bindings.selectionManifest.sha256 !==
         episode.selectionManifest?.sha256
+    ) {
+      throw renderInputsMissingProblem();
+    }
+    let audioBinding: FinalTimelineAudioBinding;
+    try {
+      audioBinding = await this.currentEpisodeFinalTimelineAudioBinding(
+        openProject,
+        episode,
+      );
+    } catch {
+      throw renderInputsMissingProblem();
+    }
+    if (
+      JSON.stringify(stored.bindings.roughMix) !== JSON.stringify(audioBinding)
     ) {
       throw renderInputsMissingProblem();
     }
@@ -6409,14 +6499,22 @@ export class ProjectStore {
       ]);
       const storyboard = storyboardPrepared.storyboard;
       const selectionManifest = candidatePrepared.selectionManifest;
-      const roughMix = episode.bgm?.roughMix;
+      const audioBinding = episodeFinalTimelineAudioBinding(
+        episode,
+        storyboardPrepared.timeline,
+        storyboardPrepared.beatMap,
+      );
+      const storyboardRhythmAuthoritySha256 = isNarrationLedBeatMap(
+        storyboardPrepared.beatMap,
+      )
+        ? storyboardPrepared.timeline.narrationMaster.sha256
+        : audioBinding.sha256;
       if (
         storyboard === null ||
         selectionManifest === null ||
-        roughMix === undefined ||
         storyboard.sha256 !== episode.storyboard?.sha256 ||
         storyboardPrepared.timelineSha256 !== episode.timelineSha256 ||
-        storyboardPrepared.roughMixSha256 !== roughMix.sha256 ||
+        storyboardPrepared.roughMixSha256 !== storyboardRhythmAuthoritySha256 ||
         candidatePrepared.candidateManifest.sha256 !==
           episode.candidateManifest?.sha256 ||
         selectionManifest.sha256 !== episode.selectionManifest?.sha256
@@ -6433,13 +6531,7 @@ export class ProjectStore {
           relativePath: episode.srtPath,
           sha256: episode.srtSha256,
         },
-        roughMix: {
-          relativePath: roughMix.relativePath,
-          sha256: roughMix.sha256,
-          durationFrames: roughMix.durationFrames,
-          sampleRateHz: roughMix.sampleRateHz,
-          channels: roughMix.channels,
-        },
+        roughMix: audioBinding,
         storyboard: {
           document: storyboard.document,
           sha256: storyboard.sha256,
@@ -6459,7 +6551,8 @@ export class ProjectStore {
         document.episodeId !== episode.id ||
         document.bindings.baseTimeline.sha256 !== episode.timelineSha256 ||
         document.bindings.srt.sha256 !== episode.srtSha256 ||
-        document.bindings.roughMix.sha256 !== episode.bgm?.roughMix?.sha256 ||
+        JSON.stringify(document.bindings.roughMix) !==
+          JSON.stringify(audioBinding) ||
         document.bindings.storyboard.sha256 !== episode.storyboard?.sha256 ||
         document.bindings.candidateManifest.sha256 !==
           episode.candidateManifest?.sha256 ||
@@ -9961,6 +10054,75 @@ export class ProjectStore {
       );
     } catch (error) {
       throw asProjectProblem("bgm.analysis_save_failed", error);
+    }
+    return this.inspectEpisodeBgmState(reference.id);
+  }
+
+  async createNarrationLedEpisodeBeatMap(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+  }): Promise<StoredEpisodeBgmState> {
+    const openProject = await this.inspectVerifiedProject();
+    const reference = assertEpisodeBgmRequestAuthority(
+      openProject,
+      input.episodeId,
+      input.expectedProjectRevision,
+      input.expectedTimelineRevision,
+    );
+    const bundle = await this.episodeTimelineStore.readEpisodeBundle(
+      openProject.packagePath,
+      reference,
+    );
+    await this.assertEpisodeTimelineBundleAuthority(openProject, bundle);
+    const current = await readEpisodeBeatMap(
+      openProject.packagePath,
+      reference,
+      bundle.timeline.durationFrames,
+      bundle.timeline.narrationMaster.sha256,
+      this.fileSystemBoundary,
+    );
+    if (current !== null && isNarrationLedBeatMap(current)) {
+      return this.inspectEpisodeBgmState(reference.id);
+    }
+    if (reference.bgm !== undefined) {
+      throw new ProductionProblem(
+        "bgm.narration_only_unavailable",
+        "Remove the existing BGM plan before switching this Episode to narration-only rhythm.",
+        { retryable: true },
+      );
+    }
+    const beatMap = assertBgmBeatMapDocument(
+      {
+        schemaVersion: 1,
+        episodeId: reference.id,
+        fps: 30,
+        timelineSha256: reference.timelineSha256,
+        narrationMasterSha256: bundle.timeline.narrationMaster.sha256,
+        analysisVersion: NARRATION_LED_BEAT_MAP_ANALYSIS_VERSION,
+        tracks: [],
+        mixPlan: {
+          snapToleranceFrames: DEFAULT_BGM_SNAP_TOLERANCE_FRAMES,
+          ducking: {
+            enabled: true,
+            targetGainDb: -18,
+            attackFrames: 3,
+            releaseFrames: 12,
+          },
+          clips: [],
+        },
+      },
+      bundle.timeline.durationFrames,
+    );
+    try {
+      await this.persistEpisodeBgmPlanWithinRevision(
+        openProject,
+        reference,
+        beatMap,
+        bundle.timeline.narrationMaster.sha256,
+      );
+    } catch (error) {
+      throw asProjectProblem("bgm.narration_only_save_failed", error);
     }
     return this.inspectEpisodeBgmState(reference.id);
   }
@@ -16661,7 +16823,7 @@ function episodeDeliveryChecklist(
     "## 人工交付",
     "",
     paddingLine,
-    "- [ ] 抽查字幕、配音、背景音乐与画面同步",
+    "- [ ] 抽查字幕、配音、音乐（如有）与画面同步",
     "- [ ] 确认发布平台标题、封面和版权信息",
     "",
   ].join("\n");
@@ -18943,6 +19105,55 @@ function isRepairableDerivedSrtProblem(error: unknown): boolean {
   );
 }
 
+function episodeFinalTimelineAudioBinding(
+  reference: ProjectManifest["episodes"][number],
+  timeline: StoredEpisodeBundle["timeline"],
+  beatMap: BgmBeatMapDocument,
+): FinalTimelineAudioBinding {
+  if (isNarrationLedBeatMap(beatMap)) {
+    return {
+      kind: "narration_master",
+      relativePath: timeline.narrationMaster.audio.path,
+      sha256: timeline.narrationMaster.audio.sha256,
+      durationFrames: timeline.durationFrames,
+      mediaType: timeline.narrationMaster.audio.mediaType,
+    };
+  }
+  const roughMix = reference.bgm?.roughMix;
+  if (roughMix === undefined) {
+    throw renderInputsMissingProblem();
+  }
+  return {
+    relativePath: roughMix.relativePath,
+    sha256: roughMix.sha256,
+    durationFrames: roughMix.durationFrames,
+    sampleRateHz: roughMix.sampleRateHz,
+    channels: roughMix.channels,
+  };
+}
+
+function maximumFinalTimelineAudioBytes(
+  binding: FinalTimelineAudioBinding,
+): number {
+  return isNarrationMasterAudioBinding(binding)
+    ? maximumNarrationAudioBytes
+    : maximumBgmAudioBytes;
+}
+
+function stagedFinalTimelineAudioRelativePath(
+  binding: FinalTimelineAudioBinding,
+): string {
+  if (!isNarrationMasterAudioBinding(binding)) {
+    return "rough-mix.wav";
+  }
+  const extensionByMediaType = {
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+    "audio/flac": "flac",
+  } as const;
+  return `narration.${extensionByMediaType[binding.mediaType]}`;
+}
+
 function episodeBgmDagAuthority(
   reference: ProjectManifest["episodes"][number],
   beatMap: BgmBeatMapDocument,
@@ -18977,11 +19188,26 @@ function episodeBgmDagAuthority(
     },
   };
   const roughMix = reference.bgm.roughMix;
+  const narrationLed = isNarrationLedBeatMap(beatMap);
   return {
     analysis,
     roughMix:
-      roughMix === undefined
-        ? null
+      narrationLed
+        ? {
+            inputHashes: {
+              timeline_sha256: reference.timelineSha256,
+              narration_master_sha256: beatMap.narrationMasterSha256,
+              beat_map_sha256: reference.bgm.beatMapSha256,
+              mix_plan_sha256: mixPlanSha256,
+            },
+            output: {
+              name: "narration_master",
+              artifactId: `artifact_episode_narration_master_${reference.id}`,
+              sha256: beatMap.narrationMasterSha256,
+            },
+          }
+        : roughMix === undefined
+          ? null
         : {
             inputHashes: {
               timeline_sha256: reference.timelineSha256,

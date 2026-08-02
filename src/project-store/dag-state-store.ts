@@ -6859,7 +6859,14 @@ function assertNodeExecutionState(node: DagStateNode): void {
     }
     if (
       node.status === "succeeded" &&
-      (node.outputs.length !== 1 || node.outputs[0]!.name !== "rough_mix")
+      (node.outputs.length !== 1 ||
+        !["rough_mix", "narration_master"].includes(
+          node.outputs[0]!.name,
+        ) ||
+        (node.outputs[0]!.name === "narration_master" &&
+          node.outputs[0]!.sha256 !==
+            (node.inputHashes as DagBgmRoughMixInputHashes)
+              .narration_master_sha256))
     ) {
       throw new DagStateStoreProblem("dag_state.invalid");
     }
@@ -8110,7 +8117,11 @@ function assertStoryboardUpstreamAuthority(
     ) ||
     roughMix?.status !== "succeeded" ||
     !roughMix.outputs.some(
-      ({ name, sha256 }) => name === "rough_mix" && sha256 === roughMixSha256,
+      ({ name, sha256 }) =>
+        (name === "rough_mix" && sha256 === roughMixSha256) ||
+        (name === "narration_master" &&
+          sha256 === roughMixSha256 &&
+          roughMix.inputHashes.narration_master_sha256 === roughMixSha256),
     )
   ) {
     throw new DagStateStoreProblem("dag_state.conflict");
@@ -8142,7 +8153,12 @@ function storyboardUpstreamIsSucceeded(
     beatMap?.status === "succeeded" &&
     beatMap.outputs.some(({ name }) => name === "beat_map") &&
     roughMix?.status === "succeeded" &&
-    roughMix.outputs.some(({ name }) => name === "rough_mix")
+    roughMix.outputs.some(
+      ({ name, sha256 }) =>
+        name === "rough_mix" ||
+        (name === "narration_master" &&
+          sha256 === roughMix.inputHashes.narration_master_sha256),
+    )
   );
 }
 
@@ -8287,7 +8303,12 @@ function assertEpisodeBgmAuthority(authority: DagEpisodeBgmAuthority): void {
     assertBgmRoughMixInputHashes(authority.roughMix.inputHashes);
     assertArtifactOutput(authority.roughMix.output);
     if (
-      authority.roughMix.output.name !== "rough_mix" ||
+      !["rough_mix", "narration_master"].includes(
+        authority.roughMix.output.name,
+      ) ||
+      (authority.roughMix.output.name === "narration_master" &&
+        authority.roughMix.output.sha256 !==
+          authority.roughMix.inputHashes.narration_master_sha256) ||
       authority.roughMix.inputHashes.timeline_sha256 !==
         authority.analysis.inputHashes.timeline_sha256 ||
       authority.roughMix.inputHashes.narration_master_sha256 !==

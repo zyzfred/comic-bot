@@ -378,6 +378,7 @@ export interface RhythmWorkspaceProps {
   onAuditionRoughMix(): void;
   onStopAudition(): void;
   onSavePlan(): void;
+  onAnalyzeNarration?(): void;
   onGenerate(): void;
 }
 
@@ -671,6 +672,7 @@ export function RhythmWorkspace({
   onAuditionRoughMix,
   onStopAudition,
   onSavePlan,
+  onAnalyzeNarration = () => undefined,
   onGenerate,
 }: RhythmWorkspaceProps) {
   const busy = loading || importing || saving || generating;
@@ -697,6 +699,17 @@ export function RhythmWorkspace({
     snapshot === null || selectedClip === null
       ? snapshot?.tracks[0] ?? null
       : trackForClip(snapshot, selectedClip) ?? null;
+  const narrationOnlyReady =
+    snapshot !== null &&
+    snapshot.status === "ready" &&
+    snapshot.tracks.length === 0 &&
+    snapshot.clips.length === 0 &&
+    snapshot.roughMix === null;
+  const narrationOnlyAvailable =
+    snapshot !== null &&
+    snapshot.status === "empty" &&
+    snapshot.tracks.length === 0 &&
+    snapshot.clips.length === 0;
   const durationFrames = Math.max(
     1,
     selectedClip?.timelineEndFrame ?? 0,
@@ -745,21 +758,33 @@ export function RhythmWorkspace({
           >
             {saving ? text("rhythm.saving") : text("rhythm.plan.save")}
           </button>
-          <button
-            className="button button-primary"
-            type="button"
-            disabled={
-              busy ||
-              authorityBlocked ||
-              snapshot === null ||
-              snapshot.clips.length === 0
-            }
-            onClick={onGenerate}
-          >
-            {generating
-              ? text("rhythm.generating")
-              : text("action.generateRoughCut")}
-          </button>
+          {!narrationOnlyReady ? (
+            <button
+              className="button button-primary"
+              type="button"
+              disabled={
+                busy ||
+                authorityBlocked ||
+                snapshot === null ||
+                (narrationOnlyAvailable
+                  ? false
+                  : snapshot.clips.length === 0)
+              }
+              onClick={
+                narrationOnlyAvailable ? onAnalyzeNarration : onGenerate
+              }
+            >
+              {generating
+                ? text(
+                    narrationOnlyAvailable
+                      ? "rhythm.narrationOnly.analyzing"
+                      : "rhythm.generating",
+                  )
+                : narrationOnlyAvailable
+                  ? text("rhythm.narrationOnly.analyze")
+                  : text("action.generateRoughCut")}
+            </button>
+          ) : null}
         </div>
       </header>
       {auditionUrl === null ? null : (
@@ -838,8 +863,20 @@ export function RhythmWorkspace({
               </div>
             ) : snapshot.tracks.length === 0 ? (
               <div className="rhythm-empty-state">
-                <strong>{text("rhythm.library.empty.title")}</strong>
-                <p>{text("rhythm.library.empty.body")}</p>
+                <strong>
+                  {text(
+                    narrationOnlyReady
+                      ? "rhythm.narrationOnly.ready.title"
+                      : "rhythm.library.empty.title",
+                  )}
+                </strong>
+                <p>
+                  {text(
+                    narrationOnlyReady
+                      ? "rhythm.narrationOnly.ready.body"
+                      : "rhythm.library.empty.body",
+                  )}
+                </p>
                 <button
                   className="button button-secondary"
                   type="button"

@@ -53,6 +53,25 @@ export interface FinalTimelineRoughMixBinding {
   channels: 2;
 }
 
+/** The locked narration is the render audio authority when no BGM was chosen. */
+export interface FinalTimelineNarrationMasterBinding {
+  kind: "narration_master";
+  relativePath: string;
+  sha256: string;
+  durationFrames: number;
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+}
+
+export type FinalTimelineAudioBinding =
+  | FinalTimelineRoughMixBinding
+  | FinalTimelineNarrationMasterBinding;
+
+export function isNarrationMasterAudioBinding(
+  binding: FinalTimelineAudioBinding,
+): binding is FinalTimelineNarrationMasterBinding {
+  return "kind" in binding && binding.kind === "narration_master";
+}
+
 export interface FinalTimelineSelectedImage
   extends Omit<CandidateImageArtifact, "downloadedAt"> {
   candidateId: string;
@@ -85,7 +104,7 @@ export interface FinalTimelineDocument {
   bindings: {
     baseTimeline: FinalTimelineRevisionBinding;
     srt: FinalTimelineSrtBinding;
-    roughMix: FinalTimelineRoughMixBinding;
+    roughMix: FinalTimelineAudioBinding;
     storyboard: FinalTimelineRevisionBinding;
     candidateManifest: FinalTimelineRevisionBinding;
     selectionManifest: FinalTimelineRevisionBinding;
@@ -100,7 +119,7 @@ export interface BuildFinalTimelineDocumentInput {
     sha256: string;
   };
   srt: FinalTimelineSrtBinding;
-  roughMix: FinalTimelineRoughMixBinding;
+  roughMix: FinalTimelineAudioBinding;
   storyboard: {
     document: StoryboardDocument;
     sha256: string;
@@ -728,7 +747,7 @@ function finalTimelineSemanticIssues(
   if (
     document.bindings.roughMix.durationFrames !== document.durationFrames ||
     !srtPathIsExact(document.episodeId, document.bindings.srt) ||
-    !roughMixPathIsExact(document.episodeId, document.bindings.roughMix)
+    !audioBindingPathIsExact(document.episodeId, document.bindings.roughMix)
   ) {
     issues.push("bindings.media");
   }
@@ -1014,10 +1033,23 @@ function srtPathIsExact(
   ).test(binding.relativePath);
 }
 
-function roughMixPathIsExact(
+function audioBindingPathIsExact(
   episodeId: string,
-  binding: FinalTimelineRoughMixBinding,
+  binding: FinalTimelineAudioBinding,
 ): boolean {
+  if (isNarrationMasterAudioBinding(binding)) {
+    const extensionByMediaType = {
+      "audio/mpeg": "mp3",
+      "audio/wav": "wav",
+      "audio/flac": "flac",
+    } as const;
+    return (
+      binding.relativePath.startsWith("sources/narration/") &&
+      binding.relativePath.endsWith(
+        `.audio.${extensionByMediaType[binding.mediaType]}`,
+      )
+    );
+  }
   const escapedEpisodeId = escapeRegExp(episodeId);
   return new RegExp(
     `^episodes/${escapedEpisodeId}/bgm/rough-mix\\.${binding.sha256}` +

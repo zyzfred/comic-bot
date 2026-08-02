@@ -274,6 +274,15 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.bgm.narration_led.generate";
+      commandId: string;
+      input: {
+        episodeId: string;
+        expectedProjectRevision: string;
+        expectedTimelineRevision: number;
+      };
+    }
+  | {
       type: "episode.bgm.plan.save";
       commandId: string;
       input: {

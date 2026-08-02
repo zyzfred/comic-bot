@@ -104,6 +104,24 @@ test("Final Timeline binds every render authority and resolves one same-Shot sel
   ]);
 });
 
+test("Final Timeline may bind the locked Narration Master when no BGM mix exists", async () => {
+  const input = finalTimelineInput();
+  input.roughMix = {
+    kind: "narration_master",
+    relativePath: "sources/narration/narration_render_contract.audio.mp3",
+    sha256: SHA.roughMix,
+    durationFrames: input.baseTimeline.document.durationFrames,
+    mediaType: "audio/mpeg",
+  };
+
+  const document = await buildFinalTimelineDocument(input);
+
+  expect(document.bindings.roughMix).toEqual(input.roughMix);
+  await expect(assertValidFinalTimelineDocument(document, input)).resolves.toEqual(
+    document,
+  );
+});
+
 test("a short complete Source keeps its actual Timeline while exposing a larger manual gap", async () => {
   const input = finalTimelineInput();
   input.baseTimeline.document.durationFrames = 300;

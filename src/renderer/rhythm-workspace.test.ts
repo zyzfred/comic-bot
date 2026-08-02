@@ -303,6 +303,7 @@ test("导入期间检查器禁用编辑，避免静默忽略用户调整", () =>
       onAuditionRoughMix: vi.fn(),
       onStopAudition: vi.fn(),
       onSavePlan: vi.fn(),
+      onAnalyzeNarration: vi.fn(),
       onGenerate: vi.fn(),
     }),
   );
@@ -1198,8 +1199,54 @@ test("空音乐库只说明可执行的下一步", () => {
 
   expect(markup).toContain("还没有音乐");
   expect(markup).toContain("导入音乐…");
+  expect(markup).toContain("仅分析旁白节拍");
   expect(markup).toContain("MP3、WAV 或 FLAC");
   expect(markup).not.toContain("bgm.");
+});
+
+test("旁白节拍就绪后不再显示无效的生成粗剪操作", () => {
+  const markup = renderToStaticMarkup(
+    createElement(RhythmWorkspace, {
+      snapshot: {
+        ...snapshot,
+        status: "ready",
+        tracks: [],
+        clips: [],
+        roughMix: null,
+      },
+      episodeOptions: [{ id: "episode_fixture_001", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture_001",
+      narrationSegments: [],
+      selectedClipId: null,
+      auditioningTrackId: null,
+      auditioningRoughMix: false,
+      auditionUrl: null,
+      loading: false,
+      importing: false,
+      saving: false,
+      generating: false,
+      planDirty: false,
+      problemCode: null,
+      onImport: vi.fn(),
+      onSelectEpisode: vi.fn(),
+      onReload: vi.fn(),
+      onSelectClip: vi.fn(),
+      onMoveClip: vi.fn(),
+      onRemoveClip: vi.fn(),
+      onChangeClip: vi.fn(),
+      onChangeDucking: vi.fn(),
+      onChangeSnapTolerance: vi.fn(),
+      onAudition: vi.fn(),
+      onAuditionRoughMix: vi.fn(),
+      onStopAudition: vi.fn(),
+      onSavePlan: vi.fn(),
+      onGenerate: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("旁白节拍已就绪");
+  expect(markup).toContain("将直接使用锁定旁白进入分镜");
+  expect(markup).not.toContain(">生成粗剪<");
 });
 
 test("分集时间线未就绪时禁用所有导入入口，就绪后恢复", () => {

@@ -46,6 +46,7 @@ test("the preload exposes the Episode BGM workspace and opaque playback through 
     },
   };
   const roughMix = { ...revision, snapToleranceFrames: 9 };
+  const narrationOnly = { ...revision };
   const trackAudio = {
     ...revision,
     target: { kind: "track" as const, trackId: "bgm_track_01" },
@@ -62,6 +63,7 @@ test("the preload exposes the Episode BGM workspace and opaque playback through 
   await api!.chooseAndImportEpisodeBgm(revision);
   await api!.saveEpisodeBgmPlan(plan);
   await api!.generateEpisodeBgmRoughMix(roughMix);
+  await api!.generateNarrationLedEpisodeBeatMap(narrationOnly);
   await api!.getEpisodeBgmAudio(trackAudio);
   await api!.getEpisodeBgmAudio(roughMixAudio);
   await api!.releaseEpisodeBgmAudio(release);
@@ -71,6 +73,7 @@ test("the preload exposes the Episode BGM workspace and opaque playback through 
     [desktopChannels.chooseAndImportEpisodeBgm, revision],
     [desktopChannels.episodeBgmPlanSave, plan],
     [desktopChannels.episodeBgmRoughMixGenerate, roughMix],
+    [desktopChannels.episodeBgmNarrationLedGenerate, narrationOnly],
     [desktopChannels.episodeBgmAudio, trackAudio],
     [desktopChannels.episodeBgmAudio, roughMixAudio],
     [desktopChannels.episodeBgmAudioRelease, release],

@@ -90,6 +90,7 @@ export const desktopChannels = {
   chooseAndImportEpisodeBgm: "episode.bgm.choose-and-import",
   episodeBgmPlanSave: "episode.bgm.plan-save",
   episodeBgmRoughMixGenerate: "episode.bgm.rough-mix-generate",
+  episodeBgmNarrationLedGenerate: "episode.bgm.narration-led-generate",
   episodeBgmAudio: "episode.bgm.audio",
   episodeBgmAudioRelease: "episode.bgm.audio-release",
   episodeStoryboard: "episode.storyboard",
@@ -257,6 +258,9 @@ export interface GenerateEpisodeBgmRoughMixRequest
   extends ImportEpisodeBgmRequest {
   snapToleranceFrames: number;
 }
+
+export interface GenerateNarrationLedEpisodeBeatMapRequest
+  extends ImportEpisodeBgmRequest {}
 
 export interface EpisodeBgmAudioRequest extends ImportEpisodeBgmRequest {
   target: { kind: "track"; trackId: string } | { kind: "rough_mix" };
@@ -568,6 +572,9 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
   generateEpisodeBgmRoughMix(
     request: GenerateEpisodeBgmRoughMixRequest
+  ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
+  generateNarrationLedEpisodeBeatMap(
+    request: GenerateNarrationLedEpisodeBeatMapRequest
   ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
   getEpisodeBgmAudio(
     request: EpisodeBgmAudioRequest

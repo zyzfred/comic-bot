@@ -4184,6 +4184,9 @@ function ProjectWorkspace({
               }
               onStopAudition={rhythmWorkspace.stopAudition}
               onSavePlan={() => void rhythmWorkspace.savePlan()}
+              onAnalyzeNarration={() =>
+                void rhythmWorkspace.analyzeNarration()
+              }
               onGenerate={() => void rhythmWorkspace.generate()}
             />
           ) : selectedStage === "stage.storyboard" ? (

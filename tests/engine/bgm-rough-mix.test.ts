@@ -4143,7 +4143,7 @@ test("P80 and P90 expose durable running attempts before publishing artifacts", 
   expect(completedAnalysis.inputHashes).toEqual(runningAnalysis.inputHashes);
   expect(completedAnalysis).not.toHaveProperty("checkpoint");
   await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject(
-    { stageStates: { "stage.rhythm": "ready" } },
+    { stageStates: { "stage.rhythm": "complete" } },
   );
   const generating = engine.execute({
     type: "episode.bgm.rough_mix.generate",
@@ -4706,6 +4706,74 @@ test("missing local audio tools persist a recoverable P80 setup wait", async () 
       ],
     }),
   );
+});
+
+test("a narration-led Beat Map completes rhythm without a BGM or rough-mix artifact", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-rhythm-"));
+  temporaryRoots.push(rootPath);
+  const { engine, packagePath, index, episodeId, before } =
+    await createCompiledEpisodeFixture(rootPath);
+
+  await (engine.execute as unknown as (command: {
+    type: "episode.bgm.narration_led.generate";
+    commandId: string;
+    input: {
+      episodeId: string;
+      expectedProjectRevision: string;
+      expectedTimelineRevision: number;
+    };
+  }) => Promise<unknown>)({
+    type: "episode.bgm.narration_led.generate",
+    commandId: "command_generate_narration_led_beat_map",
+    input: {
+      episodeId,
+      expectedProjectRevision: index.projectRevision,
+      expectedTimelineRevision: before.timelineRevision,
+    },
+  });
+
+  await expect(
+    engine.inspect({ type: "episode.bgm", input: { episodeId } }),
+  ).resolves.toMatchObject({
+    status: "ready",
+    tracks: [],
+    clips: [],
+    roughMix: null,
+    problem: null,
+  });
+  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject(
+    { stageStates: { "stage.rhythm": "complete" } },
+  );
+
+  const manifest = JSON.parse(
+    await readFile(join(packagePath, "project.json"), "utf8"),
+  ) as {
+    id: string;
+    episodes: Array<{
+      id: string;
+      bgm?: { beatMapPath: string; roughMix?: unknown };
+    }>;
+  };
+  const episode = manifest.episodes.find(({ id }) => id === episodeId)!;
+  expect(episode.bgm?.roughMix).toBeUndefined();
+  const beatMap = JSON.parse(
+    await readFile(join(packagePath, episode.bgm!.beatMapPath), "utf8"),
+  ) as { analysisVersion: string; tracks: unknown[]; mixPlan: { clips: unknown[] } };
+  expect(beatMap).toMatchObject({
+    analysisVersion: "narration-led/v1",
+    tracks: [],
+    mixPlan: { clips: [] },
+  });
+  const dag = await new DagStateStore().inspect(packagePath, manifest.id);
+  expect(
+    dag.nodes.find(
+      (node) =>
+        node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
+    ),
+  ).toMatchObject({
+    status: "succeeded",
+    outputs: [expect.objectContaining({ name: "narration_master" })],
+  });
 });
 
 function bgmTrackAnalysisFixture(

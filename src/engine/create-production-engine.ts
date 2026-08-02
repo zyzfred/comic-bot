@@ -406,6 +406,9 @@ class LocalProductionEngine implements ProductionEngine {
       case "episode.bgm.rough_mix.generate":
         await this.bgmCoordinator.generateRoughMix(command.input);
         break;
+      case "episode.bgm.narration_led.generate":
+        await this.bgmCoordinator.generateNarrationLedBeatMap(command.input);
+        break;
       case "episode.bgm.plan.save":
         await this.bgmCoordinator.savePlan(command.input);
         break;
