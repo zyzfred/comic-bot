@@ -12,7 +12,7 @@
 - [x] 真实生图仍使用同一专用 Profile；普通浏览器 Profile 不可替代。
 - [x] 公共桌面接口和设置交互测试先红后绿。
 
-## 验证记录
+## Verification
 
 - 先运行桌面接口、IPC 和设置页测试，确认缺少公开接口、处理器和状态映射时共 3 项失败；补齐后 `11` 项通过。
 - `pnpm typecheck`、`pnpm copy:check`、`pnpm secret:scan` 与 macOS 打包通过。

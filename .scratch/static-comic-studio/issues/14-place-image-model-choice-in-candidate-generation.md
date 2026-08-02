@@ -12,7 +12,7 @@
 - [x] 模型保存和提示词编译都完成后，候选图页才允许提交即梦生成；变更模型本身不打开浏览器、不上传素材、不提交任务。
 - [x] 公共桌面接口与两个工作区的行为测试先红后绿。
 
-**Verification:**
+## Verification
 
 - `pnpm vitest run tests/contracts/storyboard-contract.test.ts tests/contracts/candidate-image-api.test.ts tests/renderer/candidate-images-workspace.test.ts tests/renderer/candidate-images-workspace-style.test.ts src/renderer/storyboard-workspace.interaction.test.ts src/renderer/storyboard-workspace-controller.test.ts src/renderer/storyboard-workspace.test.ts tests/engine/storyboard-prompts.test.ts tests/engine/candidate-image-browser-open.test.ts tests/main/project-ipc-storyboard.test.ts tests/main/project-ipc-candidate-gallery.test.ts tests/renderer/candidate-images-workspace-controller.test.ts tests/renderer/candidate-images-workspace-controller.interaction.test.ts tests/main/preload-candidate-images.test.ts --reporter=verbose`
 - `pnpm typecheck`

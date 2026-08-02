@@ -12,4 +12,8 @@
 - [x] 现有角色状态、文字身份、审批与下游失效规则保持兼容；不重写既有已批准角色。
 - [x] 公共生产阶段投影、主界面路由和角色工作区行为先红后绿，并通过类型与聚焦回归。
 
-**Verification:** `pnpm typecheck`; `pnpm schema:check`; focused Character Design, IPC, preload, controller, renderer, and Storyboard regressions.
+## Verification
+
+- `pnpm typecheck`
+- `pnpm schema:check`
+- 聚焦运行 Character Design、IPC、preload、controller、renderer 和 Storyboard 回归测试。

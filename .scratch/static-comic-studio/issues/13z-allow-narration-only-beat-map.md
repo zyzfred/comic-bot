@@ -12,7 +12,7 @@
 - [x] 分镜和最终成片在无 BGM 路径中仅使用锁定旁白，不附加虚构音乐轨道。
 - [x] 公共生产接口与 Rhythm Workspace 行为测试先红后绿。
 
-## 验证记录
+## Verification
 
 - 先运行新增的 production command 测试；在命令不存在时以
   `Unsupported command episode.bgm.narration_led.generate` 失败，补齐实现后通过。
