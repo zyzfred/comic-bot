@@ -18,6 +18,7 @@ import { MiniMaxAsyncNarrationAdapter } from "./narration/minimax-narration-adap
 import { MiniMaxNarrationFileStager } from "./narration/minimax-narration-file-stager";
 import { decodeMiniMaxDownloadedOutput } from "./narration/minimax-output-decoder";
 import { WorkerMiniMaxNarrationFileDecoder } from "./narration/worker-minimax-narration-file-decoder";
+import { minimaxBaseUrlForRegion } from "./shared/settings-contract";
 
 const trustedChromeExecutableCandidates = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -67,6 +68,10 @@ async function createProductionServices(
       new MiniMaxAsyncNarrationAdapter({
         resolveApiKey: () =>
           context.secretStore.get("secret_slot_minimax_api_key"),
+        resolveBaseUrl: async () =>
+          minimaxBaseUrlForRegion(
+            await context.secretStore.getMiniMaxApiRegion(),
+          ),
         resolveProviderSpeed,
         decodeDownloadedOutput: decodeMiniMaxDownloadedOutput,
         stageDownloadedOutput: (input) =>

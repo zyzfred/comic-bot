@@ -44,6 +44,7 @@ import type {
 } from "../shared/desktop-api";
 import type {
   CliCapability,
+  MiniMaxApiRegion,
   SecretStoreStatus,
 } from "../shared/settings-contract";
 import { evaluateProductionAgentAdmission } from "../shared/production-agent-admission";
@@ -131,6 +132,23 @@ const secretSlots = [
     replaceTitle: "secret.replace.custom.title",
   },
 ] as const;
+
+const minimaxRegionOptions: ReadonlyArray<{
+  region: MiniMaxApiRegion;
+  label: CopyKey;
+  hint: CopyKey;
+}> = [
+  {
+    region: "china",
+    label: "settings.minimax.region.china",
+    hint: "settings.minimax.region.china.hint",
+  },
+  {
+    region: "international",
+    label: "settings.minimax.region.international",
+    hint: "settings.minimax.region.international.hint",
+  },
+];
 
 const cliKinds = [
   { kind: "codex", label: "cli.codex" },
@@ -5148,6 +5166,8 @@ function SecretSettings({
   const [removingSlotId, setRemovingSlotId] = useState<string | null>(null);
   const [editor, setEditor] = useState<SecretEditorState | null>(null);
   const [problem, setProblem] = useState<SecretProblemState | null>(null);
+  const [minimaxRegionSaving, setMinimaxRegionSaving] = useState(false);
+  const [minimaxRegionProblem, setMinimaxRegionProblem] = useState(false);
   const [cliCapabilities, setCliCapabilities] = useState<
     CliCapability[] | null
   >(null);
@@ -5159,6 +5179,7 @@ function SecretSettings({
   const loadSecretStatus = async () => {
     setLoading(true);
     setProblem(null);
+    setMinimaxRegionProblem(false);
     try {
       const result = await window.staticComic.getSecretStatus();
       if (!result.ok) {
@@ -5260,6 +5281,30 @@ function SecretSettings({
       });
     } finally {
       setRemovingSlotId(null);
+    }
+  };
+
+  const saveMiniMaxApiRegion = async (region: MiniMaxApiRegion) => {
+    if (
+      status === null ||
+      minimaxRegionSaving ||
+      status.minimaxApiRegion === region
+    ) {
+      return;
+    }
+    setMinimaxRegionSaving(true);
+    setMinimaxRegionProblem(false);
+    try {
+      const result = await window.staticComic.updateMiniMaxApiRegion({ region });
+      if (!result.ok) {
+        setMinimaxRegionProblem(true);
+        return;
+      }
+      setStatus(result.value);
+    } catch {
+      setMinimaxRegionProblem(true);
+    } finally {
+      setMinimaxRegionSaving(false);
     }
   };
 
@@ -5385,6 +5430,62 @@ function SecretSettings({
           );
         })}
       </div>
+
+      <section
+        className="minimax-region-settings"
+        aria-labelledby="minimax-region-title"
+        aria-busy={minimaxRegionSaving}
+      >
+        <header className="minimax-region-heading">
+          <h3 id="minimax-region-title">{text("settings.minimax.region")}</h3>
+          <p>{text("settings.minimax.region.hint")}</p>
+        </header>
+
+        {minimaxRegionSaving ? (
+          <p className="operation-status" role="status">
+            {text("settings.minimax.region.saving")}
+          </p>
+        ) : null}
+        {minimaxRegionProblem ? (
+          <div className="problem-alert" role="alert">
+            <h2>{text("settings.minimax.region.error.title")}</h2>
+            <span>{text("settings.minimax.region.error.body")}</span>
+            <button
+              className="button button-secondary problem-action"
+              type="button"
+              disabled={loading || minimaxRegionSaving}
+              onClick={() => void loadSecretStatus()}
+            >
+              {text("action.tryAgain")}
+            </button>
+          </div>
+        ) : null}
+
+        <fieldset
+          className="minimax-region-options"
+          aria-label={text("settings.minimax.region")}
+          disabled={loading || status === null || minimaxRegionSaving}
+        >
+          {minimaxRegionOptions.map((option) => {
+            const selected = status?.minimaxApiRegion === option.region;
+            return (
+              <label key={option.region} data-selected={selected}>
+                <input
+                  name="minimax-api-region"
+                  type="radio"
+                  value={option.region}
+                  checked={selected}
+                  onChange={() => void saveMiniMaxApiRegion(option.region)}
+                />
+                <span>
+                  <strong>{text(option.label)}</strong>
+                  <small>{text(option.hint)}</small>
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+      </section>
 
       <section
         className="cli-settings-section"

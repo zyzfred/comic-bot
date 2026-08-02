@@ -11,9 +11,13 @@ import type {
   CliCapability,
   PutSecretRequest,
   RemoveSecretRequest,
-  SecretStoreStatus
+  SecretStoreStatus,
+  UpdateMiniMaxApiRegionRequest
 } from "../shared/settings-contract";
-import { isBuiltInSecretSlotId } from "../shared/settings-contract";
+import {
+  isBuiltInSecretSlotId,
+  isMiniMaxApiRegion
+} from "../shared/settings-contract";
 import { isTrustedMainFrame } from "./trusted-ipc";
 
 interface SettingsIpcDependencies {
@@ -68,6 +72,24 @@ export function registerSettingsIpc({
       }
       try {
         await secretStore.delete(request.slotId);
+        return { ok: true, value: await secretStore.status() };
+      } catch (error) {
+        return problemResult(error);
+      }
+    }
+  );
+
+  ipcMain.handle(
+    desktopChannels.updateMiniMaxApiRegion,
+    async (
+      event,
+      request: UpdateMiniMaxApiRegionRequest
+    ): Promise<DesktopResult<SecretStoreStatus>> => {
+      if (!isTrustedMainFrame(event) || !isUpdateMiniMaxApiRegionRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await secretStore.setMiniMaxApiRegion(request.region);
         return { ok: true, value: await secretStore.status() };
       } catch (error) {
         return problemResult(error);
@@ -137,6 +159,18 @@ function isRemoveSecretRequest(value: unknown): value is RemoveSecretRequest {
     Object.keys(value).join(",") === "slotId" &&
     "slotId" in value &&
     isBuiltInSecretSlotId(value.slotId)
+  );
+}
+
+function isUpdateMiniMaxApiRegionRequest(
+  value: unknown
+): value is UpdateMiniMaxApiRegionRequest {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).join(",") === "region" &&
+    "region" in value &&
+    isMiniMaxApiRegion(value.region)
   );
 }
 

@@ -53,19 +53,29 @@ export interface MiniMaxAsyncNarrationAdapterOptions {
   releaseStagedOutput?(token: string): void | Promise<void>;
   fetch?: typeof globalThis.fetch;
   baseUrl?: string;
+  resolveBaseUrl?(): Promise<string>;
   maximumDownloadBytes?: number;
 }
 
 export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
   private readonly fetchImpl: typeof globalThis.fetch;
-  private readonly baseUrl: string;
+  private readonly baseUrl: string | null;
   private readonly maximumDownloadBytes: number;
 
   constructor(
     private readonly options: MiniMaxAsyncNarrationAdapterOptions
   ) {
+    if (options.baseUrl !== undefined && options.resolveBaseUrl !== undefined) {
+      throw new NarrationAdapterProblem(
+        "narration.request_invalid",
+        false
+      );
+    }
     this.fetchImpl = options.fetch ?? globalThis.fetch;
-    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? defaultBaseUrl);
+    this.baseUrl =
+      options.resolveBaseUrl === undefined
+        ? normalizeBaseUrl(options.baseUrl ?? defaultBaseUrl)
+        : null;
     this.maximumDownloadBytes =
       options.maximumDownloadBytes ?? defaultMaximumDownloadBytes;
     if (
@@ -435,10 +445,11 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     if (operation.signal !== undefined) {
       requestInit.signal = operation.signal;
     }
+    const baseUrl = await this.resolveBaseUrl(operation.signal);
     let response: Response;
     try {
       response = await this.fetchImpl(
-        `${this.baseUrl}/v1/files/retrieve_content?file_id=${encodeURIComponent(providerFileId)}`,
+        `${baseUrl}/v1/files/retrieve_content?file_id=${encodeURIComponent(providerFileId)}`,
         requestInit
       );
     } catch (error) {
@@ -521,6 +532,37 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     return apiKey;
   }
 
+  private async resolveBaseUrl(signal?: AbortSignal): Promise<string> {
+    if (this.baseUrl !== null) {
+      return this.baseUrl;
+    }
+    const resolver = this.options.resolveBaseUrl;
+    if (resolver === undefined) {
+      throw new NarrationAdapterProblem(
+        "narration.configuration_unavailable",
+        false
+      );
+    }
+    let baseUrl: string;
+    try {
+      baseUrl = await resolver();
+    } catch {
+      throw new NarrationAdapterProblem(
+        "narration.configuration_unavailable",
+        false
+      );
+    }
+    throwIfNarrationCancelled(signal);
+    try {
+      return normalizeBaseUrl(baseUrl);
+    } catch {
+      throw new NarrationAdapterProblem(
+        "narration.configuration_unavailable",
+        false
+      );
+    }
+  }
+
   private async requestJson(
     path: string,
     init: RequestInit,
@@ -531,9 +573,10 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     if (signal !== undefined) {
       requestInit.signal = signal;
     }
+    const baseUrl = await this.resolveBaseUrl(signal);
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, requestInit);
+      response = await this.fetchImpl(`${baseUrl}${path}`, requestInit);
     } catch (error) {
       if (signal?.aborted === true || isAbortError(error)) {
         throw new NarrationAdapterProblem(

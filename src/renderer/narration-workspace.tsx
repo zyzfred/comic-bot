@@ -1250,7 +1250,8 @@ function narrationProblemPresentation(
   }
   if (
     code === "narration.credentials_unavailable" ||
-    code === "narration.credentials_rejected"
+    code === "narration.credentials_rejected" ||
+    code === "narration.configuration_unavailable"
   ) {
     return {
       title: "voice.problem.credentials.title",

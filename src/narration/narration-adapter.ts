@@ -114,6 +114,7 @@ export interface StagingNarrationAdapter extends NarrationAdapter {
 
 export type NarrationAdapterProblemCode =
   | "narration.request_invalid"
+  | "narration.configuration_unavailable"
   | "narration.credentials_unavailable"
   | "narration.credentials_rejected"
   | "narration.calibration_unavailable"

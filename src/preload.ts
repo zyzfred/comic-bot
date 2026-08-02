@@ -179,6 +179,8 @@ const desktopApi: StaticComicDesktopApi = {
   putSecret: (request) => ipcRenderer.invoke(desktopChannels.putSecret, request),
   removeSecret: (request) =>
     ipcRenderer.invoke(desktopChannels.removeSecret, request),
+  updateMiniMaxApiRegion: (request) =>
+    ipcRenderer.invoke(desktopChannels.updateMiniMaxApiRegion, request),
   discoverCliCapabilities: () =>
     ipcRenderer.invoke(desktopChannels.discoverCliCapabilities),
   startAgentTerminal: (request) =>

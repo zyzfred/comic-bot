@@ -10,8 +10,11 @@ import type { FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
+  defaultMiniMaxApiRegion,
   isBuiltInSecretSlotId,
+  isMiniMaxApiRegion,
   type BuiltInSecretSlotId,
+  type MiniMaxApiRegion,
   type SecretStoreStatus
 } from "../shared/settings-contract";
 import {
@@ -40,6 +43,7 @@ export interface SecretStoreOptions {
 
 interface EncryptedSecretDocument {
   schemaVersion: 1;
+  minimaxApiRegion: MiniMaxApiRegion;
   slots: Record<string, { ciphertextBase64: string }>;
 }
 
@@ -47,6 +51,7 @@ export class SecretStore {
   // Only ciphertext is retained between calls. Plaintext exists solely while a
   // caller submits or resolves a point-in-time snapshot for an invocation.
   private readonly slots = new Map<BuiltInSecretSlotId, string>();
+  private minimaxApiRegion: MiniMaxApiRegion = defaultMiniMaxApiRegion;
   private loaded = false;
   private operationQueue: Promise<void> = Promise.resolve();
 
@@ -64,6 +69,7 @@ export class SecretStore {
       }
       return {
         available,
+        minimaxApiRegion: this.minimaxApiRegion,
         slots: [...this.slots.keys()]
           .sort()
           .map((id) => ({ id, configured: true as const }))
@@ -134,6 +140,36 @@ export class SecretStore {
         return plaintext;
       } catch (error) {
         throw asSecretProblem("secret.protection_failed", error);
+      }
+    });
+  }
+
+  getMiniMaxApiRegion(): Promise<MiniMaxApiRegion> {
+    return this.exclusive(async () => {
+      await this.load();
+      return this.minimaxApiRegion;
+    });
+  }
+
+  setMiniMaxApiRegion(region: MiniMaxApiRegion): Promise<void> {
+    if (!isMiniMaxApiRegion(region)) {
+      throw new SecretProblem(
+        "secret.minimax_region_invalid",
+        "The MiniMax API region is invalid."
+      );
+    }
+    return this.exclusive(async () => {
+      await this.load();
+      if (this.minimaxApiRegion === region) {
+        return;
+      }
+      const previousRegion = this.minimaxApiRegion;
+      this.minimaxApiRegion = region;
+      try {
+        await this.persist();
+      } catch (error) {
+        this.minimaxApiRegion = previousRegion;
+        throw error;
       }
     });
   }
@@ -236,6 +272,7 @@ export class SecretStore {
     try {
       const document = parseEncryptedDocument(serialized);
       this.slots.clear();
+      this.minimaxApiRegion = document.minimaxApiRegion;
       for (const [slotId, value] of Object.entries(document.slots)) {
         assertSecretSlotId(slotId);
         this.slots.set(slotId, value.ciphertextBase64);
@@ -249,6 +286,7 @@ export class SecretStore {
   private async persist(): Promise<void> {
     const document: EncryptedSecretDocument = {
       schemaVersion: 1,
+      minimaxApiRegion: this.minimaxApiRegion,
       slots: Object.fromEntries(
         [...this.slots.entries()]
           .sort(([left], [right]) => left.localeCompare(right))
@@ -332,7 +370,7 @@ function parseEncryptedDocument(serialized: string): EncryptedSecretDocument {
   if (
     typeof value !== "object" ||
     value === null ||
-    Object.keys(value).sort().join(",") !== "schemaVersion,slots" ||
+    !hasSupportedDocumentKeys(value) ||
     !("schemaVersion" in value) ||
     value.schemaVersion !== 1 ||
     !("slots" in value) ||
@@ -343,6 +381,16 @@ function parseEncryptedDocument(serialized: string): EncryptedSecretDocument {
     throw new SecretProblem(
       "secret.store_invalid",
       "The encrypted secret document is invalid."
+    );
+  }
+  const minimaxApiRegion =
+    "minimaxApiRegion" in value
+      ? value.minimaxApiRegion
+      : defaultMiniMaxApiRegion;
+  if (!isMiniMaxApiRegion(minimaxApiRegion)) {
+    throw new SecretProblem(
+      "secret.store_invalid",
+      "The encrypted secret document contains an invalid MiniMax region."
     );
   }
   for (const [slotId, slot] of Object.entries(value.slots)) {
@@ -362,7 +410,19 @@ function parseEncryptedDocument(serialized: string): EncryptedSecretDocument {
       );
     }
   }
-  return value as EncryptedSecretDocument;
+  return {
+    schemaVersion: 1,
+    minimaxApiRegion,
+    slots: value.slots as Record<string, { ciphertextBase64: string }>
+  };
+}
+
+function hasSupportedDocumentKeys(value: object): boolean {
+  const keys = Object.keys(value).sort().join(",");
+  return (
+    keys === "schemaVersion,slots" ||
+    keys === "minimaxApiRegion,schemaVersion,slots"
+  );
 }
 
 function isCanonicalBase64(value: string): boolean {

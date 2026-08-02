@@ -222,7 +222,7 @@ test("旁白状态过期但当前剧本分析有效时，仍可重新生成旁�
 
 test.each([
   {
-    label: "我已更新密钥，重新生成",
+    label: "我已更新服务设置，重新生成",
     snapshot: snapshot({
       status: "failed",
       credentialResubmissionAllowed: true,
@@ -641,7 +641,7 @@ test("a credential rejection requires an explicit confirmation and a safe state 
     }),
   });
 
-  expect(safeMarkup).toContain(">我已更新密钥，重新生成<");
+  expect(safeMarkup).toContain(">我已更新服务设置，重新生成<");
   expect(safeMarkup).not.toContain(">再试一次<");
   expect(safeMarkup).not.toContain(">生成旁白<");
   expect(safeMarkup).not.toContain(">我已确认，重新生成<");
@@ -654,7 +654,7 @@ test("a credential rejection requires an explicit confirmation and a safe state 
     }),
   });
 
-  expect(unsafeMarkup).not.toContain(">我已更新密钥，重新生成<");
+  expect(unsafeMarkup).not.toContain(">我已更新服务设置，重新生成<");
   expect(unsafeMarkup).not.toContain(">再试一次<");
   expect(unsafeMarkup).not.toContain(">生成旁白<");
 });
@@ -674,7 +674,7 @@ test("a safe credential resubmission invokes the formal retry action", async () 
       onRetry: retry,
     }),
   );
-  const action = findButton(safeWorkspace, "我已更新密钥，重新生成");
+  const action = findButton(safeWorkspace, "我已更新服务设置，重新生成");
   expect(action).not.toBeNull();
   action!.props.onClick?.();
   await vi.waitFor(() =>
@@ -696,7 +696,7 @@ test("a safe credential resubmission invokes the formal retry action", async () 
     }),
   );
   expect(
-    findButton(unsafeWorkspace, "我已更新密钥，重新生成"),
+    findButton(unsafeWorkspace, "我已更新服务设置，重新生成"),
   ).toBeNull();
 });
 
@@ -807,10 +807,31 @@ test("stable credential and output problems use specific Chinese recovery copy",
     onOpenSettings: vi.fn(),
   });
   expect(credentialMarkup).toContain("无法使用 MiniMax");
-  expect(credentialMarkup).toContain("请检查 MiniMax API 密钥，然后再试一次。");
+  expect(credentialMarkup).toContain(
+    "MiniMax 未接受当前 API Key 或服务区域。请在设置中确认 API Key 来源与服务区域一致，然后再试一次。"
+  );
   expect(credentialMarkup).toContain(">打开设置<");
   expect(credentialMarkup).not.toContain(">再试一次<");
   expect(credentialMarkup).not.toContain("narration.credentials_rejected");
+
+  const configurationMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: {
+        code: "narration.configuration_unavailable",
+        retryable: false,
+      },
+    }),
+    onOpenSettings: vi.fn(),
+  });
+  expect(configurationMarkup).toContain("无法使用 MiniMax");
+  expect(configurationMarkup).toContain(
+    "MiniMax 未接受当前 API Key 或服务区域。请在设置中确认 API Key 来源与服务区域一致，然后再试一次。",
+  );
+  expect(configurationMarkup).toContain(">打开设置<");
+  expect(configurationMarkup).not.toContain(
+    "narration.configuration_unavailable",
+  );
 
   const outputMarkup = renderWorkspace({
     snapshot: snapshot({

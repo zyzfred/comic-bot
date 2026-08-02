@@ -57,6 +57,7 @@ test("a configured secret stays outside the portable Project and every public sn
   const status = await store.status();
   expect(status).toEqual({
     available: true,
+    minimaxApiRegion: "international",
     slots: [{ id: "secret_slot_minimax_api_key", configured: true }]
   });
   expect(JSON.stringify(status)).not.toContain(sentinel);
@@ -73,6 +74,28 @@ test("a configured secret stays outside the portable Project and every public sn
   await engine.execute({
     type: "project.close",
     commandId: "command_close_secret_isolation_project"
+  });
+});
+
+test("MiniMax service region is a fixed local setting and legacy settings keep the international endpoint", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-minimax-region-"));
+  temporaryRoots.push(rootPath);
+  const settingsPath = join(rootPath, "settings");
+  const filePath = join(settingsPath, "secrets.v1.json");
+  await mkdir(settingsPath);
+  await writeFile(filePath, JSON.stringify({ schemaVersion: 1, slots: {} }));
+  const protection = new ReversibleTestProtection();
+  const store = new SecretStore({ filePath, protection });
+
+  await expect(store.getMiniMaxApiRegion()).resolves.toBe("international");
+  await store.setMiniMaxApiRegion("china");
+
+  const reopenedStore = new SecretStore({ filePath, protection });
+  await expect(reopenedStore.getMiniMaxApiRegion()).resolves.toBe("china");
+  expect(await reopenedStore.status()).toEqual({
+    available: true,
+    minimaxApiRegion: "china",
+    slots: []
   });
 });
 
@@ -97,7 +120,11 @@ test("replace and remove preserve the last durable secret when encryption fails"
     "replacement-value"
   );
   await reopenedStore.delete("secret_slot_codex_api_key");
-  expect(await reopenedStore.status()).toEqual({ available: true, slots: [] });
+  expect(await reopenedStore.status()).toEqual({
+    available: true,
+    minimaxApiRegion: "international",
+    slots: []
+  });
 });
 
 test("reading one slot durably re-encrypts only that slot after key rotation", async () => {
@@ -189,7 +216,11 @@ test("temporary protection unavailability preserves status and recovers in place
   const store = new SecretStore({ filePath, protection });
 
   protection.available = false;
-  expect(await store.status()).toEqual({ available: false, slots: [] });
+  expect(await store.status()).toEqual({
+    available: false,
+    minimaxApiRegion: "international",
+    slots: []
+  });
   await expect(
     store.put("secret_slot_minimax_api_key", "recoverable-value")
   ).rejects.toMatchObject({ code: "secret.protection_unavailable" });
@@ -199,6 +230,7 @@ test("temporary protection unavailability preserves status and recovers in place
   protection.available = false;
   expect(await store.status()).toEqual({
     available: false,
+    minimaxApiRegion: "international",
     slots: [{ id: "secret_slot_minimax_api_key", configured: true }]
   });
   await expect(

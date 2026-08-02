@@ -13,6 +13,11 @@ Workspace then continues to hide every formal-generation action. The domain
 already permits a new submission only for this pre-task failure; the renderer
 leaves the Project unable to recover.
 
+Current real-user QA also established that the packaged Adapter fixed every
+narration request to the international MiniMax endpoint. A Key verified on the
+China MiniMax platform is therefore rejected before a provider task exists,
+while the product copy misleadingly attributes the failure only to the Key.
+
 ## Acceptance
 
 - [x] A credential-failed Narration Workspace provides an explicit,
@@ -29,6 +34,12 @@ leaves the Project unable to recover.
       explains the prerequisite, disables preview and formal submission, and
       offers a user-initiated route back to Script. A failed desktop command
       retains its safe problem classification after its snapshot refresh.
+- [x] The local Settings surface accepts only the fixed 中国大陆 / 国际 MiniMax
+      regions, preserves the historic international route for an older local
+      settings document, and never accepts an arbitrary credential destination.
+- [x] Main resolves the selected fixed regional endpoint immediately before a
+      MiniMax request; product copy describes a safe Key-or-region mismatch
+      without retaining provider text, source content, or credential bytes.
 - [ ] The current real Source Script completes one user-authorized MiniMax
       Narration Master generation without starting Codex, JiMeng, or browser
       automation.
@@ -57,3 +68,29 @@ leaves the Project unable to recover.
   neither identifier; it is false by default. The credential resubmission
   action remains unavailable for submission uncertainty, an invalid checkpoint,
   recorded provider work, or non-retryable artifacts.
+- The service region is a fixed local enum. It is not a user-entered URL, is
+  not written into a Project, and a settings change does not submit or retry a
+  provider task by itself.
+
+## TDD evidence
+
+- Red: a configured China endpoint supplied through the Adapter options still
+  produced two international URLs; a legacy local settings document had no
+  region accessor. Both regressions failed without a provider call or secret.
+- Green: the Adapter resolves its base URL at the outbound boundary, the
+  encrypted local settings document carries only a fixed region enum alongside
+  ciphertext, and a reopened legacy document defaults to the historic
+  international route. IPC and Preload expose one exact region request; the
+  renderer keeps the user-confirmed resubmission boundary and no raw failure
+  text reaches product copy.
+
+## Verification
+
+- `pnpm exec vitest run tests/narration/minimax-narration-adapter.test.ts
+  tests/settings/secret-store.test.ts tests/main/settings-ipc.test.ts
+  tests/main/preload-settings.test.ts src/renderer/secret-settings.test.ts
+  src/renderer/narration-workspace.test.ts --maxWorkers=1` passed 6 files and
+  70 tests without an Electron launch or provider request.
+- `pnpm typecheck`, `pnpm copy:check`, and `git diff --check` passed. The full
+  desktop-safe suite and a separately authorized real MiniMax Narration Master
+  acceptance remain open.

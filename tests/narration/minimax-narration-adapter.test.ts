@@ -109,6 +109,44 @@ test("MiniMax narration uploads deterministic pause-marked text before submittin
   });
 });
 
+test("MiniMax resolves the selected China endpoint before creating a narration task", async () => {
+  const requests: string[] = [];
+  const adapter = new MiniMaxAsyncNarrationAdapter({
+    resolveApiKey: async () => "credential",
+    resolveProviderSpeed: async () => 1,
+    resolveBaseUrl: async () => "https://api.minimaxi.com",
+    fetch: async (url) => {
+      requests.push(String(url));
+      return requests.length === 1
+        ? jsonResponse({
+            file: {
+              file_id: "95157322514444",
+              bytes: 128,
+              purpose: "t2a_async_input"
+            },
+            base_resp: { status_code: 0, status_msg: "success" }
+          })
+        : jsonResponse({
+            task_id: "95157322514445",
+            file_id: "95157322514446",
+            base_resp: { status_code: 0, status_msg: "success" }
+          });
+    },
+    decodeDownloadedOutput: async () => {
+      throw new Error("download is not part of this test");
+    }
+  });
+
+  await expect(adapter.submit(narrationRequest())).resolves.toEqual({
+    taskId: "95157322514445"
+  });
+
+  expect(requests).toEqual([
+    "https://api.minimaxi.com/v1/files/upload",
+    "https://api.minimaxi.com/v1/t2a_async_v2"
+  ]);
+});
+
 test("a lost task-creation response is classified as an uncertain paid submission", async () => {
   let requestCount = 0;
   const adapter = new MiniMaxAsyncNarrationAdapter({
