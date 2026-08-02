@@ -52,6 +52,15 @@ while the product copy misleadingly attributes the failure only to the Key.
       current Script Analysis authority, and the fixed pre-task recovery state
       does the same; exhausted nodes with a retained provider checkpoint remain
       blocked even if the narration configuration hash changes.
+- [x] A pre-task `narration.provider_rejected` failure becomes resubmittable
+      only after the pending narration configuration hash changes. The same
+      configuration, or any checkpoint with a provider task or file ID,
+      remains blocked; the renderer classifies this as a configuration mismatch
+      rather than a network outage.
+- [x] The renderer exposes a configuration-correction confirmation only when a
+      fail-closed domain projection proves that a `provider_rejected` failure
+      happened before provider work existed, and then only after its local
+      narration settings differ from the failed settings.
 - [ ] The current real Source Script completes one user-authorized MiniMax
       Narration Master generation without starting Codex, JiMeng, or browser
       automation.
@@ -115,6 +124,23 @@ while the product copy misleadingly attributes the failure only to the Key.
   provider task stays bounded even when its narration configuration hash
   changes. The shared predicate keeps the Coordinator and DAG safety checks in
   agreement.
+- Red: a project whose persisted `speech-2.8-hd` model was rejected before a
+  provider task could not reach a corrected `speech-2.8-turbo` submission;
+  serialized checkpoint field ordering also falsely looked like a changed
+  configuration. The renderer described this provider rejection as a network
+  outage.
+- Green: new projects and missing-model fallbacks use `speech-2.8-turbo`.
+  A recovered configuration hash is rebuilt in the exact submission shape,
+  so only a real change enables the explicit action. The engine integration
+  proves the HD rejection, Turbo-only safe resubmission, and resulting draft
+  without a provider call. Product copy now asks the user to check model,
+  voice, and service region instead of blaming network connectivity.
+- Correction: a provider rejection may also be resolved by a changed local
+  voice, rate, pause, or pronunciation dictionary. The renderer now receives a
+  separate no-provider-task capability and only exposes confirmation when the
+  visible settings differ; a recorded task stays opaque and blocked. The shared
+  default model is a generic narration policy rather than a provider-branded
+  domain constant, and product copy remains provider-neutral.
 
 ## Verification
 
@@ -134,3 +160,12 @@ while the product copy misleadingly attributes the failure only to the Key.
   src/renderer/narration-workspace-controller.test.ts
   src/renderer/narration-workspace-controller.interaction.test.ts --maxWorkers=1`
   passed 7 files and 127 tests without an Electron launch or provider request.
+- `pnpm exec vitest run tests/project-store/narration-model-default.test.ts
+  tests/contracts/narration-production-contract.test.ts
+  tests/engine/narration-master.test.ts src/renderer/narration-workspace.test.ts
+  tests/narration/minimax-narration-adapter.test.ts --maxWorkers=1` passed
+  5 files and 108 tests. `pnpm typecheck`, `pnpm schema:check`,
+  `pnpm copy:check`, `pnpm secret:scan`, and `git diff --check` passed.
+- `pnpm test:desktop-safe` passed 185 files and 2054 tests, with 1 skipped
+  file and test; it made no provider request. The real MiniMax Narration
+  Master acceptance remains separately user-authorized.

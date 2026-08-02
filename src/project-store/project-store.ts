@@ -68,6 +68,7 @@ import type {
   ProductionStageStates,
 } from "../shared/production-contract";
 import { maximumWritableProjectSources } from "../shared/project-limits";
+import { DEFAULT_NARRATION_MODEL } from "../shared/narration-policy";
 import {
   assertNarrationMasterDocument,
   type NarrationMasterDocument,
@@ -9075,7 +9076,8 @@ export class ProjectStore {
       analysisSha256,
       spokenText,
       spokenTextSha256: sha256(spokenText),
-      model: openProject.manifest.narration.model ?? "speech-2.8-hd",
+      model:
+        openProject.manifest.narration.model ?? DEFAULT_NARRATION_MODEL,
       defaultVoice: {
         id: openProject.manifest.narration.voiceId,
         gender: openProject.manifest.narration.defaultGender,
@@ -13198,7 +13200,7 @@ function createProjectManifest(
     },
     narration: {
       provider: "minimax",
-      model: "speech-2.8-hd",
+      model: DEFAULT_NARRATION_MODEL,
       defaultGender: "male",
       voiceId: "Chinese (Mandarin)_Gentleman",
       secretSlotId: "secret_slot_minimax_api_key",

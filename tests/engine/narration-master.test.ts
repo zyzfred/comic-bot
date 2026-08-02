@@ -1415,6 +1415,112 @@ test.each([
   },
 );
 
+test("a corrected MiniMax model permits one explicit resubmission after a pre-task provider rejection", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-model-correction-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白模型更正.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const adapter = new ModelCorrectionNarrationAdapter();
+  const setup = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+  });
+  const source = await createAnalyzedSource(setup, packagePath, sourcePath);
+  await setup.execute({
+    type: "project.close",
+    commandId: "command_close_before_setting_legacy_narration_model",
+  });
+  await rewriteNarrationModel(packagePath, "speech-2.8-hd");
+
+  const firstAttempt = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 1,
+  });
+  await firstAttempt.execute({
+    type: "project.open",
+    commandId: "command_open_legacy_narration_model",
+    input: { packagePath },
+  });
+  const input = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+  await firstAttempt.execute({
+    type: "narration.generate",
+    commandId: "command_submit_legacy_narration_model",
+    input,
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      firstAttempt.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      preTaskResubmissionAllowed: false,
+      problem: { code: "narration.provider_rejected", retryable: false },
+    });
+  });
+  expect(adapter.submittedModels).toEqual(["speech-2.8-hd"]);
+
+  await firstAttempt.execute({
+    type: "project.close",
+    commandId: "command_close_before_correcting_narration_model",
+  });
+  await rewriteNarrationModel(packagePath, "speech-2.8-turbo");
+
+  const correctedAttempt = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 1,
+  });
+  await correctedAttempt.execute({
+    type: "project.open",
+    commandId: "command_open_corrected_narration_model",
+    input: { packagePath },
+  });
+  await expect(
+    correctedAttempt.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "failed",
+    preTaskResubmissionAllowed: true,
+    problem: { code: "narration.provider_rejected", retryable: false },
+  });
+
+  await correctedAttempt.execute({
+    type: "narration.generate",
+    commandId: "command_submit_corrected_narration_model",
+    input,
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      correctedAttempt.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  expect(adapter.submittedModels).toEqual([
+    "speech-2.8-hd",
+    "speech-2.8-turbo",
+  ]);
+});
+
 test("an interrupted submission blocks blind paid resubmission until its exact generation is confirmed", async () => {
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-narration-uncertain-"),
@@ -3385,6 +3491,48 @@ class PreTaskFailureNarrationAdapter implements NarrationAdapter {
   }
 }
 
+class ModelCorrectionNarrationAdapter implements NarrationAdapter {
+  readonly submittedModels: string[] = [];
+
+  async preview(): Promise<never> {
+    throw new Error("preview is not used by the model-correction fixture");
+  }
+
+  async submit(request: NarrationSynthesisRequest) {
+    this.submittedModels.push(request.model);
+    if (request.model !== "speech-2.8-turbo") {
+      throw new NarrationAdapterProblem("narration.provider_rejected", false);
+    }
+    return { taskId: "task_after_model_correction" };
+  }
+
+  async query(taskId: string) {
+    return {
+      taskId,
+      status: "succeeded" as const,
+      fileId: "file_after_model_correction",
+    };
+  }
+
+  async download(): Promise<NarrationDownloadedArtifact> {
+    return {
+      audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 301_000,
+      sampleRateHz: 32_000,
+      channels: 1,
+      sentenceTimings: [
+        {
+          id: "sentence_after_model_correction",
+          text: "山海重开。",
+          startMilliseconds: 0,
+          endMilliseconds: 300_000,
+        },
+      ],
+    };
+  }
+}
+
 class BlockingNarrationAdapter implements NarrationAdapter {
   submissions = 0;
   readonly generationSignals: AbortSignal[] = [];
@@ -3575,4 +3723,18 @@ function createTrackedProductionEngine(
   const engine = createProductionEngine(options);
   engines.push(engine);
   return engine;
+}
+
+async function rewriteNarrationModel(
+  packagePath: string,
+  model: "speech-2.8-hd" | "speech-2.8-turbo",
+): Promise<void> {
+  const projectPath = join(packagePath, "project.json");
+  const project = JSON.parse(await readFile(projectPath, "utf8")) as {
+    narration: { model?: string };
+    updatedAt: string;
+  };
+  project.narration.model = model;
+  project.updatedAt = "2026-08-02T11:45:00.000Z";
+  await writeFile(projectPath, `${JSON.stringify(project, null, 2)}\n`, "utf8");
 }

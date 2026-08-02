@@ -13,6 +13,7 @@ import {
   type PreparedNarrationInput,
 } from "../project-store/project-store";
 import {
+  DEFAULT_NARRATION_MODEL,
   DEFAULT_NARRATION_SETTINGS,
   calculateManualPaddingGap,
   countNarrationCharacters,
@@ -21,6 +22,7 @@ import {
 import {
   assertNarrationGenerationCheckpoint,
   canRestartNarrationBeforeProviderTask,
+  isNarrationPreTaskConfigurationCorrectionAllowed,
   isNarrationPreTaskRecoveryProblem,
   type NarrationGenerationCheckpoint,
   type NarrationProductionSettings,
@@ -290,11 +292,13 @@ export class NarrationCoordinator {
     const stored = await this.projectStore.inspectNarrationState(
       input.sourceId,
     );
+    const settings = narrationSettings(prepared, input);
+    const configurationSha256 = sha256Canonical(settings);
     const preTaskRecoveryProblemCode = stored.synthesis.problem?.code;
     if (
       stored.synthesis.status === "failed" &&
       isNarrationPreTaskRecoveryProblem(preTaskRecoveryProblemCode) &&
-      !canResubmitPreTaskFailureNarration(stored)
+      !canResubmitPreTaskFailureNarration(stored, configurationSha256)
     ) {
       throw new ProductionProblem(
         preTaskRecoveryProblemCode,
@@ -330,7 +334,6 @@ export class NarrationCoordinator {
         "The narration submission confirmation is stale.",
       );
     }
-    const settings = narrationSettings(prepared, input);
     const checkpoint = assertNarrationGenerationCheckpoint({
       schemaVersion: 1,
       generationId: `narration_generation_${randomUUID()}`,
@@ -338,7 +341,7 @@ export class NarrationCoordinator {
       sourceSha256: prepared.sourceSha256,
       analysisSha256: prepared.analysisSha256,
       spokenTextSha256: prepared.spokenTextSha256,
-      configurationSha256: sha256Canonical(settings),
+      configurationSha256,
       settings,
     });
     const inputHashes = narrationInputHashes(checkpoint);
@@ -495,7 +498,15 @@ export class NarrationCoordinator {
       ...(stored.checkpoint === null
         ? {}
         : { generationId: stored.checkpoint.generationId }),
-      preTaskResubmissionAllowed: canResubmitPreTaskFailureNarration(stored),
+      preTaskResubmissionAllowed: canResubmitPreTaskFailureNarration(
+        stored,
+        currentNarrationConfigurationSha256(prepared, stored.checkpoint),
+      ),
+      preTaskConfigurationCorrectionAllowed:
+        isNarrationPreTaskConfigurationCorrectionAllowed(
+          stored.synthesis.problem?.code,
+          stored.checkpoint,
+        ),
       pronunciationDictionary: pronunciationLexicon.entries,
       settings,
       estimatedDurationSeconds,
@@ -886,22 +897,14 @@ function narrationSettings(
     countNarrationCharacters(prepared.spokenText),
     input.preferredCharactersPerMinute,
   );
-  const settings = {
-    provider: "minimax",
+  const settings = createNarrationProductionSettings({
     model: prepared.model,
-    voice: { ...input.voice },
+    voice: input.voice,
     preferredCharactersPerMinute: input.preferredCharactersPerMinute,
     charactersPerMinute: ratePlan.charactersPerMinute,
-    pausesSeconds: { ...input.pausesSeconds },
-    ...(input.pronunciationDictionary === undefined
-      ? {}
-      : {
-          pronunciationDictionary: input.pronunciationDictionary.map(
-            ({ term, pronunciation }) => ({ term, pronunciation }),
-          ),
-        }),
-    audio: { ...defaultAudioSettings },
-  } as const;
+    pausesSeconds: input.pausesSeconds,
+    pronunciationDictionary: input.pronunciationDictionary,
+  });
   assertNarrationGenerationCheckpoint({
     schemaVersion: 1,
     generationId: "narration_generation_validation",
@@ -925,9 +928,8 @@ function defaultSettings(
           countNarrationCharacters(prepared.spokenText),
           DEFAULT_NARRATION_SETTINGS.charactersPerMinute,
         ).charactersPerMinute;
-  return {
-    provider: "minimax",
-    model: prepared?.model ?? "speech-2.8-hd",
+  return createNarrationProductionSettings({
+    model: prepared?.model ?? DEFAULT_NARRATION_MODEL,
     voice: prepared?.defaultVoice ?? {
       id: "Chinese (Mandarin)_Gentleman",
       gender: "male",
@@ -935,8 +937,49 @@ function defaultSettings(
     preferredCharactersPerMinute:
       DEFAULT_NARRATION_SETTINGS.charactersPerMinute,
     charactersPerMinute,
-    pausesSeconds: { ...DEFAULT_NARRATION_SETTINGS.pausesSeconds },
-    audio: { ...defaultAudioSettings },
+    pausesSeconds: DEFAULT_NARRATION_SETTINGS.pausesSeconds,
+  });
+}
+
+function createNarrationProductionSettings(input: {
+  model: string;
+  voice: NarrationProductionSettings["voice"];
+  preferredCharactersPerMinute: number;
+  charactersPerMinute: number;
+  pausesSeconds: NarrationProductionSettings["pausesSeconds"];
+  pronunciationDictionary?: NarrationProductionSettings["pronunciationDictionary"];
+  audio?: NarrationProductionSettings["audio"];
+}): NarrationProductionSettings {
+  return {
+    provider: "minimax",
+    model: input.model,
+    voice: {
+      id: input.voice.id,
+      gender: input.voice.gender,
+    },
+    preferredCharactersPerMinute: input.preferredCharactersPerMinute,
+    charactersPerMinute: input.charactersPerMinute,
+    pausesSeconds: {
+      intraSentence: input.pausesSeconds.intraSentence,
+      interSentence: input.pausesSeconds.interSentence,
+      paragraph: input.pausesSeconds.paragraph,
+    },
+    ...(input.pronunciationDictionary === undefined
+      ? {}
+      : {
+          pronunciationDictionary: input.pronunciationDictionary.map(
+            ({ term, pronunciation }) => ({ term, pronunciation }),
+          ),
+        }),
+    audio: {
+      format: input.audio?.format ?? defaultAudioSettings.format,
+      mediaType: input.audio?.mediaType ?? defaultAudioSettings.mediaType,
+      sampleRateHz: input.audio?.sampleRateHz ?? defaultAudioSettings.sampleRateHz,
+      bitrateBitsPerSecond:
+        input.audio?.bitrateBitsPerSecond ??
+        defaultAudioSettings.bitrateBitsPerSecond,
+      channels: input.audio?.channels ?? defaultAudioSettings.channels,
+    },
   };
 }
 
@@ -990,13 +1033,36 @@ function uncertainNarrationGenerationId(
 
 function canResubmitPreTaskFailureNarration(
   stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
+  nextConfigurationSha256?: string,
 ): boolean {
   return (
     stored.synthesis.status === "failed" &&
     canRestartNarrationBeforeProviderTask(
       stored.synthesis.problem?.code,
       stored.checkpoint,
+      nextConfigurationSha256,
     )
+  );
+}
+
+function currentNarrationConfigurationSha256(
+  prepared: PreparedNarrationInput | null,
+  checkpoint: NarrationGenerationCheckpoint | null,
+): string | undefined {
+  if (prepared === null || checkpoint === null) {
+    return undefined;
+  }
+  return sha256Canonical(
+    createNarrationProductionSettings({
+      model: prepared.model,
+      voice: checkpoint.settings.voice,
+      preferredCharactersPerMinute:
+        checkpoint.settings.preferredCharactersPerMinute,
+      charactersPerMinute: checkpoint.settings.charactersPerMinute,
+      pausesSeconds: checkpoint.settings.pausesSeconds,
+      pronunciationDictionary: checkpoint.settings.pronunciationDictionary,
+      audio: checkpoint.settings.audio,
+    }),
   );
 }
 

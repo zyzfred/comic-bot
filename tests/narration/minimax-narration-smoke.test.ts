@@ -26,7 +26,7 @@ test.skipIf(!smokeEnabled)(
     );
     const request = {
       text: "夜雨落在山门前，少年提灯归来。长风穿过松林，故事从此重新开始。",
-      model: "speech-2.8-hd",
+      model: "speech-2.8-turbo",
       voiceId: "Chinese (Mandarin)_Gentleman",
       language: "zh-CN" as const,
       charactersPerMinute: 320,

@@ -3,6 +3,8 @@ import { expect, test } from "vitest";
 import {
   assertNarrationDraftReviewProjection,
   assertNarrationGenerationCheckpoint,
+  canRestartNarrationBeforeProviderTask,
+  isNarrationPreTaskConfigurationCorrectionAllowed,
   type NarrationDraftReviewProjection,
   type NarrationGenerationCheckpoint,
 } from "../../src/shared/narration-production-contract";
@@ -79,6 +81,63 @@ test("a checkpoint keeps the preferred rate separate from its effective fallback
       settings: settingsWithoutPreference,
     }),
   ).toThrowError("narration.checkpoint_invalid");
+});
+
+test("a provider rejection can be resubmitted only after its pre-task configuration changes", () => {
+  const submittingWithoutProviderTask: NarrationGenerationCheckpoint = {
+    ...checkpoint,
+    phase: "submitting",
+  };
+  delete submittingWithoutProviderTask.providerTaskId;
+
+  expect(
+    canRestartNarrationBeforeProviderTask(
+      "narration.provider_rejected",
+      submittingWithoutProviderTask,
+      "e".repeat(64),
+    ),
+  ).toBe(true);
+  expect(
+    canRestartNarrationBeforeProviderTask(
+      "narration.provider_rejected",
+      submittingWithoutProviderTask,
+      submittingWithoutProviderTask.configurationSha256,
+    ),
+  ).toBe(false);
+  expect(
+    canRestartNarrationBeforeProviderTask(
+      "narration.provider_rejected",
+      checkpoint,
+      "e".repeat(64),
+    ),
+  ).toBe(false);
+});
+
+test("a provider rejection exposes a configuration-correction capability only before a provider task exists", () => {
+  const submittingWithoutProviderTask: NarrationGenerationCheckpoint = {
+    ...checkpoint,
+    phase: "submitting",
+  };
+  delete submittingWithoutProviderTask.providerTaskId;
+
+  expect(
+    isNarrationPreTaskConfigurationCorrectionAllowed(
+      "narration.provider_rejected",
+      submittingWithoutProviderTask,
+    ),
+  ).toBe(true);
+  expect(
+    isNarrationPreTaskConfigurationCorrectionAllowed(
+      "narration.provider_rejected",
+      checkpoint,
+    ),
+  ).toBe(false);
+  expect(
+    isNarrationPreTaskConfigurationCorrectionAllowed(
+      "narration.credentials_rejected",
+      submittingWithoutProviderTask,
+    ),
+  ).toBe(false);
 });
 
 test.each([

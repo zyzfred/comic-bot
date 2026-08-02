@@ -23,7 +23,7 @@
   },
   "narration": {
     "provider": "minimax",
-    "model": "speech-2.8-hd",
+    "model": "speech-2.8-turbo",
     "defaultGender": "male",
     "voiceId": "Chinese (Mandarin)_Gentleman",
     "secretSlotId": "secret_slot_minimax_api_key",

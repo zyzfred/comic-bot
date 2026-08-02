@@ -113,7 +113,7 @@ Configuration:
 - output format and sample rate;
 - characters-per-minute calibration.
 
-Shipped global-region defaults use `speech-2.8-hd`, male `Chinese (Mandarin)_Gentleman`, female `Chinese (Mandarin)_Mature_Woman`, MP3/32 kHz/mono, and the encrypted `secret_slot_minimax_api_key`. Voice IDs are provider configuration, while UI and domain contracts retain only opaque IDs plus male/female presentation metadata.
+Shipped narration defaults use `speech-2.8-turbo`, male `Chinese (Mandarin)_Gentleman`, female `Chinese (Mandarin)_Mature_Woman`, MP3/32 kHz/mono, and the encrypted `secret_slot_minimax_api_key`. Voice IDs are provider configuration, while UI and domain contracts retain only opaque IDs plus male/female presentation metadata.
 
 The narration-service setting accepts exactly two fixed regions, never an arbitrary base URL. The MiniMax Adapter maps the selected region internally:
 

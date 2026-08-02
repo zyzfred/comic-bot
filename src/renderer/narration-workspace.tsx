@@ -56,6 +56,7 @@ export interface NarrationWorkspaceSnapshot {
   status: NarrationWorkspaceStatus;
   generationId?: string;
   preTaskResubmissionAllowed: boolean;
+  preTaskConfigurationCorrectionAllowed: boolean;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: readonly NarrationPronunciationEntry[];
   settings: {
@@ -258,7 +259,7 @@ export function NarrationWorkspace({
   const draftSettingsChanged =
     status === "ready_to_lock" &&
     snapshot !== null &&
-    !settingsMatchGeneratedDraft(settings, snapshot);
+    !settingsMatchNarrationSnapshot(settings, snapshot);
   const presentedStatus: NarrationWorkspaceStatus = draftSettingsChanged
     ? "stale"
     : status;
@@ -302,6 +303,12 @@ export function NarrationWorkspace({
   const pronunciationDictionaryValid = isPronunciationDictionaryValid(
     pronunciationDictionary,
   );
+  const preTaskConfigurationCorrectionChanged =
+    snapshot?.preTaskConfigurationCorrectionAllowed === true &&
+    !settingsMatchNarrationSnapshot(settings, snapshot);
+  const preTaskResubmissionAvailable =
+    snapshot?.preTaskResubmissionAllowed === true ||
+    preTaskConfigurationCorrectionChanged;
   const canSynthesize =
     snapshot !== null &&
     status !== "not_ready" &&
@@ -901,8 +908,7 @@ export function NarrationWorkspace({
                 </button>
               )
             ) : status === "failed" || status === "cancelled" ? (
-              isNarrationPreTaskRecoveryProblem(activeProblem?.code) &&
-              snapshot?.preTaskResubmissionAllowed === true ? (
+              preTaskResubmissionAvailable ? (
                 <button
                   className="button button-primary"
                   type="button"
@@ -1180,14 +1186,6 @@ function resolveNarrationProblem(
   };
 }
 
-function isNarrationPreTaskRecoveryProblem(code: string | undefined): boolean {
-  return (
-    code === "narration.configuration_unavailable" ||
-    code === "narration.credentials_rejected" ||
-    code === "narration.credentials_unavailable"
-  );
-}
-
 function narrationProblemPresentation(
   code: string,
   retryable: boolean,
@@ -1270,6 +1268,13 @@ function narrationProblemPresentation(
       action: "open_settings",
     };
   }
+  if (code === "narration.provider_rejected") {
+    return {
+      title: "voice.problem.providerRejected.title",
+      body: "voice.problem.providerRejected.body",
+      action: retryable ? "retry" : null,
+    };
+  }
   if (
     code === "narration.settings_invalid" ||
     code === "narration.request_invalid" ||
@@ -1302,7 +1307,6 @@ function narrationProblemPresentation(
   }
   if (
     code === "narration.provider_unavailable" ||
-    code === "narration.provider_rejected" ||
     code === "narration.provider_task_expired" ||
     code === "narration.provider_task_failed" ||
     code === "narration.calibration_unavailable" ||
@@ -1346,7 +1350,7 @@ function narrationPreviewProblemPresentation(
   };
 }
 
-function settingsMatchGeneratedDraft(
+function settingsMatchNarrationSnapshot(
   local: NarrationWorkspaceSettings,
   snapshot: NarrationWorkspaceSnapshot,
 ): boolean {

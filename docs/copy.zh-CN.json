@@ -689,6 +689,8 @@
   "voice.problem.serviceConfiguration.title": "无法读取旁白服务设置",
   "voice.problem.serviceConfiguration.body": "服务区域未加载。请重新载入设置后再试一次。",
   "voice.credentials.confirmRetry": "我已更新服务设置，重新生成",
+  "voice.problem.providerRejected.title": "语音服务未接受当前旁白配置",
+  "voice.problem.providerRejected.body": "请确认旁白模型、声音和服务区域与当前账号可用资源一致后，再重新生成。",
   "voice.problem.settings.title": "旁白设置需要检查",
   "voice.problem.settings.body": "请检查声音、语速和停顿设置后重新生成。",
   "voice.problem.service.title": "MiniMax 暂时不可用",

@@ -63,7 +63,8 @@ export interface NarrationGenerationCheckpoint {
 export type NarrationPreTaskRecoveryProblemCode =
   | "narration.configuration_unavailable"
   | "narration.credentials_rejected"
-  | "narration.credentials_unavailable";
+  | "narration.credentials_unavailable"
+  | "narration.provider_rejected";
 
 export function isNarrationPreTaskRecoveryProblem(
   code: string | undefined,
@@ -71,16 +72,43 @@ export function isNarrationPreTaskRecoveryProblem(
   return (
     code === "narration.configuration_unavailable" ||
     code === "narration.credentials_rejected" ||
-    code === "narration.credentials_unavailable"
+    code === "narration.credentials_unavailable" ||
+    code === "narration.provider_rejected"
   );
 }
 
 export function canRestartNarrationBeforeProviderTask(
   problemCode: string | undefined,
   checkpoint: NarrationGenerationCheckpoint | null | undefined,
+  nextConfigurationSha256?: string,
+): boolean {
+  if (
+    !isNarrationPreTaskRecoveryProblem(problemCode) ||
+    !isNarrationSubmittingCheckpointWithoutProviderTask(checkpoint)
+  ) {
+    return false;
+  }
+  return (
+    problemCode !== "narration.provider_rejected" ||
+    (nextConfigurationSha256 !== undefined &&
+      nextConfigurationSha256 !== checkpoint.configurationSha256)
+  );
+}
+
+export function isNarrationPreTaskConfigurationCorrectionAllowed(
+  problemCode: string | undefined,
+  checkpoint: NarrationGenerationCheckpoint | null | undefined,
 ): boolean {
   return (
-    isNarrationPreTaskRecoveryProblem(problemCode) &&
+    problemCode === "narration.provider_rejected" &&
+    isNarrationSubmittingCheckpointWithoutProviderTask(checkpoint)
+  );
+}
+
+function isNarrationSubmittingCheckpointWithoutProviderTask(
+  checkpoint: NarrationGenerationCheckpoint | null | undefined,
+): checkpoint is NarrationGenerationCheckpoint {
+  return (
     checkpoint?.phase === "submitting" &&
     checkpoint.providerTaskId === undefined &&
     checkpoint.providerFileId === undefined
@@ -109,6 +137,12 @@ export interface SourceNarrationSnapshot {
    * Provider identifiers themselves never cross this boundary.
    */
   preTaskResubmissionAllowed: boolean;
+  /**
+   * A fail-closed projection for a provider rejection that occurred before any
+   * provider task was recorded. The renderer must still prove that the local
+   * narration settings have changed before it exposes resubmission.
+   */
+  preTaskConfigurationCorrectionAllowed: boolean;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: NarrationPronunciationEntry[];
   settings: NarrationProductionSettings;

@@ -8,6 +8,8 @@ export const DEFAULT_NARRATION_SETTINGS = {
   },
 } as const;
 
+export const DEFAULT_NARRATION_MODEL = "speech-2.8-turbo";
+
 const MINIMAX_PAUSE_MARKER = /<#[0-9]{1,2}(?:\.[0-9]{1,2})?#>/gu;
 const MINIMAX_INTERJECTION_MARKER = /\(([^()\r\n]+)\)/gu;
 const MINIMAX_INTERJECTIONS = new Set([

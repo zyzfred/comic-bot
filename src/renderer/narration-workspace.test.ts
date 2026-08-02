@@ -52,6 +52,7 @@ function snapshot(
     sourceId: "source_fixture",
     status: "ready",
     preTaskResubmissionAllowed: false,
+    preTaskConfigurationCorrectionAllowed: false,
     draftReview: null,
     pronunciationDictionary: [],
     settings: providerSettings,
@@ -657,6 +658,59 @@ test("a credential rejection requires an explicit confirmation and a safe state 
   expect(unsafeMarkup).not.toContain(">我已更新服务设置，重新生成<");
   expect(unsafeMarkup).not.toContain(">再试一次<");
   expect(unsafeMarkup).not.toContain(">生成旁白<");
+});
+
+test("a pre-task provider rejection explains the configuration issue and permits an explicit corrected submission", () => {
+  const blockedMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      problem: { code: "narration.provider_rejected", retryable: false },
+    }),
+  });
+
+  expect(blockedMarkup).toContain("语音服务未接受当前旁白配置");
+  expect(blockedMarkup).toContain(
+    "请确认旁白模型、声音和服务区域与当前账号可用资源一致后，再重新生成。",
+  );
+  expect(blockedMarkup).not.toContain("请检查网络连接");
+  expect(blockedMarkup).not.toContain(">我已更新服务设置，重新生成<");
+
+  const correctedMarkup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      preTaskResubmissionAllowed: true,
+      problem: { code: "narration.provider_rejected", retryable: false },
+    }),
+  });
+
+  expect(correctedMarkup).toContain(">我已更新服务设置，重新生成<");
+});
+
+test("a domain-proven pre-task configuration correction permits resubmission only after the local narration settings change", () => {
+  const configurationCorrectionSnapshot = {
+    ...snapshot({
+      status: "failed",
+      problem: { code: "narration.provider_rejected", retryable: false },
+    }),
+    preTaskConfigurationCorrectionAllowed: true,
+  } as SourceNarrationSnapshot & {
+    preTaskConfigurationCorrectionAllowed: true;
+  };
+
+  const unchangedMarkup = renderWorkspace({
+    snapshot: configurationCorrectionSnapshot,
+  });
+  expect(unchangedMarkup).not.toContain(">我已更新服务设置，重新生成<");
+
+  const correctedMarkup = renderWorkspace({
+    snapshot: configurationCorrectionSnapshot,
+    settings: {
+      ...settings,
+      voiceId: "Chinese (Mandarin)_Mature_Woman",
+      voiceGender: "female",
+    },
+  });
+  expect(correctedMarkup).toContain(">我已更新服务设置，重新生成<");
 });
 
 test("a local service-setting failure permits one explicit pre-task resubmission after settings change", () => {

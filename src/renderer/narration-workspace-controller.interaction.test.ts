@@ -18,6 +18,7 @@ const staleSnapshot: SourceNarrationSnapshot = {
   sourceId: "source_fixture",
   status: "stale",
   preTaskResubmissionAllowed: false,
+  preTaskConfigurationCorrectionAllowed: false,
   draftReview: null,
   pronunciationDictionary: [],
   settings: {

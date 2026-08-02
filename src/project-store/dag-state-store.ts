@@ -1596,7 +1596,10 @@ export class DagStateStore {
           inputHashes,
         );
         const restartsPreTaskFailure =
-          isRestartableNarrationPreTaskFailure(narration);
+          isRestartableNarrationPreTaskFailure(
+            narration,
+            inputHashes.narration_configuration_sha256,
+          );
         const startsNewAnalysisAuthority =
           narration.status === "ready" &&
           narration.checkpoint === undefined &&
@@ -6569,7 +6572,10 @@ function isUnsafeNarrationSubmissionState(node: DagStateNode): boolean {
   return true;
 }
 
-function isRestartableNarrationPreTaskFailure(node: DagStateNode): boolean {
+function isRestartableNarrationPreTaskFailure(
+  node: DagStateNode,
+  nextConfigurationSha256: string,
+): boolean {
   if (
     node.type !== "narration.synthesize" ||
     node.status !== "failed" ||
@@ -6581,6 +6587,7 @@ function isRestartableNarrationPreTaskFailure(node: DagStateNode): boolean {
   return canRestartNarrationBeforeProviderTask(
     node.problem?.code,
     checkpoint,
+    nextConfigurationSha256,
   );
 }
 
