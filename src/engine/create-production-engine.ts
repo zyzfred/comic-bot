@@ -577,7 +577,11 @@ class LocalProductionEngine implements ProductionEngine {
         await this.narrationCoordinator.preview(command.input);
         break;
       case "narration.generate":
-        await this.reconcileNarrationSourceAnalysisFreshness();
+        // NarrationCoordinator validates the persisted Source Script, Script
+        // Analysis, and DAG completion immediately before it records a
+        // submission checkpoint. A paid narration submission must not wait on
+        // a second Agent runtime resolution after the workspace has already
+        // established that the analysis is current.
         await this.narrationCoordinator.generate(
           command.input,
           command.input.confirmLockedMasterInvalidation,

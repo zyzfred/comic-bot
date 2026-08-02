@@ -615,6 +615,45 @@ test("opening an offline local engine retains a completed Script Analysis", asyn
   ).resolves.toMatchObject({ status: "complete" });
 });
 
+test("a current Script Analysis starts narration without another Agent runtime resolve", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-current-analysis-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "当前分析旁白.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const runner = new FixtureScriptAnalysisRunner();
+  const narrationAdapter = new BlockingNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: runner,
+    narrationAdapter,
+    narrationPollIntervalMs: 10,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const resolveCallsBeforeGeneration = runner.resolveCalls;
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_with_current_analysis",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+
+  await vi.waitFor(() => expect(narrationAdapter.submissions).toBe(1));
+  expect(runner.resolveCalls).toBe(resolveCallsBeforeGeneration);
+});
+
 test("reanalysis of a locked Narration Master requires confirmation before Agent work", async () => {
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-reanalysis-confirmation-"),
@@ -875,7 +914,7 @@ test("an explicit legacy analysis resume preserves a locked Narration Master", a
   });
 });
 
-test("a direct narration submission preflights a pending legacy resume before it reaches the provider", async () => {
+test("a refreshed Script Analysis state preflights a pending legacy resume before narration reaches the provider", async () => {
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-legacy-resume-narration-gate-"),
   );
@@ -921,6 +960,12 @@ test("a direct narration submission preflights a pending legacy resume before it
   runner.legacyArtifactResume = {
     priorAdapterVersions: ["staticcomic-batch/v7"],
   };
+
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    sources: [{ id: source.id, analysisStatus: "stale" }],
+  });
 
   await expect(
     engine.execute({
