@@ -105,6 +105,25 @@ export function isNarrationPreTaskConfigurationCorrectionAllowed(
   );
 }
 
+/**
+ * A completed provider task can be recovered without making a new paid
+ * submission only while its exact output file and the original narration
+ * configuration are still recorded. Provider identifiers never leave the
+ * production domain; callers receive only this capability projection.
+ */
+export function canRetryExistingNarrationDownload(
+  checkpoint: NarrationGenerationCheckpoint | null | undefined,
+  nextConfigurationSha256?: string,
+): boolean {
+  return (
+    checkpoint?.phase === "downloading" &&
+    checkpoint.providerTaskId !== undefined &&
+    checkpoint.providerFileId !== undefined &&
+    nextConfigurationSha256 !== undefined &&
+    nextConfigurationSha256 === checkpoint.configurationSha256
+  );
+}
+
 function isNarrationSubmittingCheckpointWithoutProviderTask(
   checkpoint: NarrationGenerationCheckpoint | null | undefined,
 ): checkpoint is NarrationGenerationCheckpoint {
@@ -143,6 +162,12 @@ export interface SourceNarrationSnapshot {
    * narration settings have changed before it exposes resubmission.
    */
   preTaskConfigurationCorrectionAllowed: boolean;
+  /**
+   * A fail-closed recovery capability projection. It is true only when a
+   * recorded provider output can be downloaded again with unchanged settings.
+   * Provider identifiers themselves never cross this boundary.
+   */
+  existingDownloadRetryAllowed: boolean;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: NarrationPronunciationEntry[];
   settings: NarrationProductionSettings;

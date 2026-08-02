@@ -10,13 +10,15 @@ import type { MiniMaxDownloadedOutput } from "./minimax-narration-adapter";
 
 const maximumSupportedBytes = 64 * 1024 * 1024;
 const maximumZipEntries = 16;
+const maximumTarEntries = 16;
 const maximumSidecarBytes = 16 * 1024 * 1024;
 const maximumSentenceCount = 50_000;
 const zipLocalHeaderSignature = 0x04034b50;
 const zipCentralHeaderSignature = 0x02014b50;
 const zipEndSignature = 0x06054b50;
+const tarBlockSize = 512;
 
-interface DecodedZipEntry {
+interface DecodedBundleEntry {
   name: string;
   bytes: Uint8Array;
   directory: boolean;
@@ -32,8 +34,8 @@ interface ParsedMp3 {
 interface MiniMaxExtraMetadata {
   audio_length: number;
   audio_sample_rate: number;
-  audio_channel: 1 | 2;
-  audio_format: "mp3";
+  audio_channel?: 1 | 2;
+  audio_format?: "mp3";
   audio_size: number;
 }
 
@@ -71,6 +73,12 @@ function decodeOutput(
     }
     return decodeZipBundle(output.bytes, output.maximumOutputBytes);
   }
+  if (isUstarTar(output.bytes)) {
+    if (!isAllowedTarContentType(contentType)) {
+      throw new Error("Unexpected TAR media type.");
+    }
+    return decodeTarBundle(output.bytes, output.maximumOutputBytes);
+  }
   if (!isAllowedMp3ContentType(contentType)) {
     throw new Error("Unexpected audio media type.");
   }
@@ -97,24 +105,40 @@ function decodeZipBundle(
   bytes: Uint8Array,
   maximumOutputBytes: number
 ): NarrationDownloadedArtifact {
-  const entries = extractZipEntries(bytes, maximumOutputBytes).filter(
-    ({ directory }) => !directory
+  return decodeBundleEntries(
+    extractZipEntries(bytes, maximumOutputBytes).filter(
+      ({ directory }) => !directory
+    ),
   );
+}
+
+function decodeTarBundle(
+  bytes: Uint8Array,
+  maximumOutputBytes: number,
+): NarrationDownloadedArtifact {
+  return decodeBundleEntries(
+    extractTarEntries(bytes, maximumOutputBytes).filter(
+      ({ directory }) => !directory,
+    ),
+  );
+}
+
+function decodeBundleEntries(
+  entries: readonly DecodedBundleEntry[],
+): NarrationDownloadedArtifact {
   if (entries.length !== 3) {
     throw new Error("Unexpected MiniMax bundle entry count.");
   }
-  // MiniMax documents the three output roles for one TXT input, but not a
-  // public archive manifest. Until the credential-gated smoke captures a real
-  // bundle, the checked-in fixture is the only accepted concrete layout:
-  // exactly one MP3, one SRT, and one extra-info JSON sidecar.
+  // MiniMax documents the three output roles for one TXT input. Its regional
+  // endpoints may deliver the same three-role bundle as ZIP or POSIX TAR.
   const audioEntries = entries.filter(({ name }) =>
     name.toLowerCase().endsWith(".mp3")
   );
   const subtitleEntries = entries.filter(({ name }) =>
-    name.toLowerCase().endsWith(".srt")
+    isMiniMaxSubtitleEntry(name),
   );
   const metadataEntries = entries.filter(({ name }) =>
-    name.toLowerCase().endsWith(".json")
+    isMiniMaxMetadataEntry(name),
   );
   if (
     audioEntries.length !== 1 ||
@@ -144,7 +168,7 @@ function decodeZipBundle(
   const audio = parseMp3(audioBytes);
   const metadata = parseExtraMetadata(metadataEntry.bytes);
   validateExtraMetadata(metadata, audio, audioBytes.byteLength);
-  const sentenceTimings = parseSrt(
+  const sentenceTimings = parseMiniMaxSubtitleSidecar(
     subtitleEntry.bytes,
     audio.durationMilliseconds
   );
@@ -161,10 +185,20 @@ function decodeZipBundle(
   );
 }
 
+function isMiniMaxSubtitleEntry(name: string): boolean {
+  const normalized = name.toLowerCase();
+  return normalized.endsWith(".srt") || normalized.endsWith(".titles");
+}
+
+function isMiniMaxMetadataEntry(name: string): boolean {
+  const normalized = name.toLowerCase();
+  return normalized.endsWith(".json") || normalized.endsWith(".extra");
+}
+
 function extractZipEntries(
   bytes: Uint8Array,
   maximumOutputBytes: number
-): DecodedZipEntry[] {
+): DecodedBundleEntry[] {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const endOffset = findZipEnd(buffer);
   requireRange(buffer, endOffset, 22);
@@ -188,7 +222,7 @@ function extractZipEntries(
     throw new Error("Unsupported ZIP structure.");
   }
 
-  const entries: DecodedZipEntry[] = [];
+  const entries: DecodedBundleEntry[] = [];
   const canonicalNames = new Set<string>();
   const occupiedLocalRanges: Array<{ start: number; end: number }> = [];
   let totalExpandedBytes = 0;
@@ -231,7 +265,7 @@ function extractZipEntries(
       flags
     );
     const directory = name.endsWith("/");
-    assertSafeZipPath(name, directory);
+    assertSafeArchivePath(name, directory);
     const canonicalName = name.normalize("NFC").toLowerCase();
     if (canonicalNames.has(canonicalName)) {
       throw new Error("Duplicate ZIP entry.");
@@ -265,6 +299,124 @@ function extractZipEntries(
     throw new Error("ZIP central directory length mismatch.");
   }
   return entries;
+}
+
+function extractTarEntries(
+  bytes: Uint8Array,
+  maximumOutputBytes: number,
+): DecodedBundleEntry[] {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (
+    buffer.byteLength < tarBlockSize * 2 ||
+    buffer.byteLength % tarBlockSize !== 0
+  ) {
+    throw new Error("TAR archive has an invalid length.");
+  }
+  const entries: DecodedBundleEntry[] = [];
+  const canonicalNames = new Set<string>();
+  let totalExpandedBytes = 0;
+  let cursor = 0;
+  while (cursor < buffer.byteLength) {
+    const header = buffer.subarray(cursor, cursor + tarBlockSize);
+    if (header.every((byte) => byte === 0)) {
+      const secondEnd = cursor + tarBlockSize * 2;
+      if (
+        secondEnd > buffer.byteLength ||
+        !buffer.subarray(cursor + tarBlockSize, secondEnd).every(
+          (byte) => byte === 0,
+        ) ||
+        !buffer.subarray(secondEnd).every((byte) => byte === 0)
+      ) {
+        throw new Error("TAR archive has an invalid end marker.");
+      }
+      return entries;
+    }
+    if (entries.length >= maximumTarEntries || !isUstarTarHeader(header)) {
+      throw new Error("Unsupported TAR entry.");
+    }
+    assertTarChecksum(header);
+    const name = tarEntryName(header);
+    const type = header[156]!;
+    const directory = type === 0x35;
+    if ((type !== 0 && type !== 0x30 && !directory) || (directory && !name.endsWith("/"))) {
+      throw new Error("Unsupported TAR entry type.");
+    }
+    const size = parseTarOctal(header.subarray(124, 136));
+    if (directory && size !== 0) {
+      throw new Error("TAR directory has data.");
+    }
+    assertSafeArchivePath(name, directory);
+    const canonicalName = name.normalize("NFC").toLowerCase();
+    if (canonicalNames.has(canonicalName)) {
+      throw new Error("Duplicate TAR entry.");
+    }
+    canonicalNames.add(canonicalName);
+    totalExpandedBytes += size;
+    if (
+      !Number.isSafeInteger(totalExpandedBytes) ||
+      totalExpandedBytes > maximumOutputBytes
+    ) {
+      throw new Error("TAR expansion exceeds its bound.");
+    }
+    const dataOffset = cursor + tarBlockSize;
+    const paddedSize = Math.ceil(size / tarBlockSize) * tarBlockSize;
+    requireRange(buffer, dataOffset, paddedSize);
+    entries.push({
+      name,
+      bytes: byteView(buffer.subarray(dataOffset, dataOffset + size)),
+      directory,
+    });
+    cursor = dataOffset + paddedSize;
+  }
+  throw new Error("TAR archive has no end marker.");
+}
+
+function tarEntryName(header: Buffer): string {
+  const name = readTarString(header.subarray(0, 100));
+  const prefix = readTarString(header.subarray(345, 500));
+  if (name.length === 0) {
+    throw new Error("TAR entry name is empty.");
+  }
+  return prefix.length === 0 ? name : `${prefix}/${name}`;
+}
+
+function readTarString(bytes: Uint8Array): string {
+  const terminator = bytes.indexOf(0);
+  const value = terminator < 0 ? bytes : bytes.subarray(0, terminator);
+  const remainder = terminator < 0 ? Uint8Array.of() : bytes.subarray(terminator + 1);
+  if (remainder.some((byte) => byte !== 0 && byte !== 0x20)) {
+    throw new Error("TAR text field is invalid.");
+  }
+  return value.byteLength === 0 ? "" : decodeUtf8(value);
+}
+
+function parseTarOctal(bytes: Uint8Array): number {
+  const end = bytes.findIndex((byte) => byte === 0 || byte === 0x20);
+  const value = end < 0 ? bytes : bytes.subarray(0, end);
+  const remainder = end < 0 ? Uint8Array.of() : bytes.subarray(end + 1);
+  if (
+    value.byteLength === 0 ||
+    !value.every((byte) => byte >= 0x30 && byte <= 0x37) ||
+    remainder.some((byte) => byte !== 0 && byte !== 0x20)
+  ) {
+    throw new Error("TAR octal field is invalid.");
+  }
+  const parsed = Number.parseInt(Buffer.from(value).toString("ascii"), 8);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error("TAR octal value is invalid.");
+  }
+  return parsed;
+}
+
+function assertTarChecksum(header: Buffer): void {
+  const expected = parseTarOctal(header.subarray(148, 156));
+  let actual = 0;
+  for (let index = 0; index < header.byteLength; index += 1) {
+    actual += index >= 148 && index < 156 ? 0x20 : header[index]!;
+  }
+  if (actual !== expected) {
+    throw new Error("TAR checksum is invalid.");
+  }
 }
 
 interface LocalEntryInput {
@@ -538,6 +690,7 @@ function parseExtraMetadata(bytes: Uint8Array): MiniMaxExtraMetadata {
     "audio_format",
     "audio_size",
     "bitrate",
+    "vol",
     "word_count",
     "invisible_character_ratio",
     "usage_characters"
@@ -548,10 +701,17 @@ function parseExtraMetadata(bytes: Uint8Array): MiniMaxExtraMetadata {
   if (
     !isPositiveSafeInteger(value.audio_length) ||
     !isPositiveSafeInteger(value.audio_sample_rate) ||
-    (value.audio_channel !== 1 && value.audio_channel !== 2) ||
-    value.audio_format !== "mp3" ||
+    (value.audio_channel !== undefined &&
+      value.audio_channel !== 1 &&
+      value.audio_channel !== 2) ||
+    (value.audio_format !== undefined && value.audio_format !== "mp3") ||
     !isPositiveSafeInteger(value.audio_size) ||
     (value.bitrate !== undefined && !isPositiveSafeInteger(value.bitrate)) ||
+    (value.vol !== undefined &&
+      (typeof value.vol !== "number" ||
+        !Number.isFinite(value.vol) ||
+        value.vol < 0 ||
+        value.vol > 10)) ||
     (value.word_count !== undefined && !isNonNegativeSafeInteger(value.word_count)) ||
     (value.usage_characters !== undefined &&
       !isNonNegativeSafeInteger(value.usage_characters)) ||
@@ -566,9 +726,13 @@ function parseExtraMetadata(bytes: Uint8Array): MiniMaxExtraMetadata {
   return {
     audio_length: value.audio_length,
     audio_sample_rate: value.audio_sample_rate,
-    audio_channel: value.audio_channel,
-    audio_format: value.audio_format,
-    audio_size: value.audio_size
+    audio_size: value.audio_size,
+    ...(value.audio_channel === undefined
+      ? {}
+      : { audio_channel: value.audio_channel }),
+    ...(value.audio_format === undefined
+      ? {}
+      : { audio_format: value.audio_format }),
   };
 }
 
@@ -578,10 +742,11 @@ function validateExtraMetadata(
   byteLength: number
 ): void {
   if (
-    metadata.audio_format !== "mp3" ||
+    (metadata.audio_format !== undefined && metadata.audio_format !== "mp3") ||
     metadata.audio_size !== byteLength ||
     metadata.audio_sample_rate !== audio.sampleRateHz ||
-    metadata.audio_channel !== audio.channels ||
+    (metadata.audio_channel !== undefined &&
+      metadata.audio_channel !== audio.channels) ||
     Math.abs(metadata.audio_length - audio.durationMilliseconds) >
       audio.maximumFrameDurationMilliseconds
   ) {
@@ -589,11 +754,22 @@ function validateExtraMetadata(
   }
 }
 
-function parseSrt(
+function parseMiniMaxSubtitleSidecar(
   bytes: Uint8Array,
+  durationMilliseconds: number,
+): NarrationSentenceTiming[] {
+  const text = decodeUtf8(bytes);
+  if (text.replace(/^\ufeff/u, "").trimStart().startsWith("[")) {
+    return parseMiniMaxTitlesJson(text, durationMilliseconds);
+  }
+  return parseSrtText(text, durationMilliseconds);
+}
+
+function parseSrtText(
+  decodedText: string,
   durationMilliseconds: number
 ): NarrationSentenceTiming[] {
-  let text = decodeUtf8(bytes);
+  let text = decodedText;
   if (text.startsWith("\ufeff")) {
     text = text.slice(1);
   }
@@ -646,6 +822,75 @@ function parseSrt(
   return timings;
 }
 
+function parseMiniMaxTitlesJson(
+  decodedText: string,
+  durationMilliseconds: number,
+): NarrationSentenceTiming[] {
+  const value: unknown = JSON.parse(decodedText.replace(/^\ufeff/u, ""));
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > maximumSentenceCount
+  ) {
+    throw new Error("MiniMax title count is invalid.");
+  }
+  const allowedKeys = new Set([
+    "pronounce_text",
+    "pronounce_text_begin",
+    "pronounce_text_end",
+    "text",
+    "text_begin",
+    "text_end",
+    "time_begin",
+    "time_end",
+  ]);
+  const timings: NarrationSentenceTiming[] = [];
+  let previousEnd = 0;
+  for (const [offset, entry] of value.entries()) {
+    if (
+      !isRecord(entry) ||
+      Object.keys(entry).some((key) => !allowedKeys.has(key)) ||
+      !isValidSubtitleText(entry.text) ||
+      !isFiniteSubtitleTime(entry.time_begin) ||
+      !isFiniteSubtitleTime(entry.time_end)
+    ) {
+      throw new Error("MiniMax title is invalid.");
+    }
+    const startMilliseconds = Math.round(entry.time_begin);
+    const endMilliseconds = Math.round(entry.time_end);
+    if (
+      !Number.isSafeInteger(startMilliseconds) ||
+      !Number.isSafeInteger(endMilliseconds) ||
+      startMilliseconds < previousEnd ||
+      endMilliseconds <= startMilliseconds ||
+      endMilliseconds > durationMilliseconds
+    ) {
+      throw new Error("MiniMax title timing is invalid.");
+    }
+    timings.push({
+      id: `sentence_${String(offset + 1).padStart(6, "0")}`,
+      text: entry.text,
+      startMilliseconds,
+      endMilliseconds,
+    });
+    previousEnd = endMilliseconds;
+  }
+  return timings;
+}
+
+function isFiniteSubtitleTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isValidSubtitleText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= 50_000 &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
+  );
+}
+
 function srtTimestampToMilliseconds(
   match: RegExpExecArray,
   offset: number
@@ -687,7 +932,7 @@ function decodeZipName(bytes: Uint8Array, flags: number): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-function assertSafeZipPath(name: string, directory: boolean): void {
+function assertSafeArchivePath(name: string, directory: boolean): void {
   if (
     name.length === 0 ||
     name !== name.normalize("NFC") ||
@@ -697,7 +942,7 @@ function assertSafeZipPath(name: string, directory: boolean): void {
     /[\u0000-\u001f\u007f]/u.test(name) ||
     /^[A-Za-z]:/u.test(name)
   ) {
-    throw new Error("Unsafe ZIP path.");
+    throw new Error("Unsafe archive path.");
   }
   const path = directory ? name.slice(0, -1) : name;
   const segments = path.split("/");
@@ -711,7 +956,7 @@ function assertSafeZipPath(name: string, directory: boolean): void {
         segment === ".."
     )
   ) {
-    throw new Error("Unsafe ZIP path segments.");
+    throw new Error("Unsafe archive path segments.");
   }
 }
 
@@ -760,6 +1005,23 @@ function startsWithUInt32(bytes: Uint8Array, value: number): boolean {
   );
 }
 
+function isUstarTar(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= tarBlockSize &&
+    isUstarTarHeader(
+      Buffer.from(bytes.buffer, bytes.byteOffset, tarBlockSize),
+    )
+  );
+}
+
+function isUstarTarHeader(header: Uint8Array): boolean {
+  return (
+    header.byteLength === tarBlockSize &&
+    (Buffer.from(header.subarray(257, 263)).equals(Buffer.from("ustar\0")) ||
+      Buffer.from(header.subarray(257, 263)).equals(Buffer.from("ustar ")))
+  );
+}
+
 function normalizeContentType(value: string | null): string | null {
   if (value === null) {
     return null;
@@ -776,6 +1038,16 @@ function isAllowedZipContentType(value: string | null): boolean {
     value === null ||
     value === "application/zip" ||
     value === "application/x-zip-compressed" ||
+    value === "application/octet-stream"
+  );
+}
+
+function isAllowedTarContentType(value: string | null): boolean {
+  return (
+    value === null ||
+    value === "application/x-tar" ||
+    value === "application/tar" ||
+    value === "application/x-gtar" ||
     value === "application/octet-stream"
   );
 }

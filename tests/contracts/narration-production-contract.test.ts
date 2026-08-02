@@ -4,6 +4,7 @@ import {
   assertNarrationDraftReviewProjection,
   assertNarrationGenerationCheckpoint,
   canRestartNarrationBeforeProviderTask,
+  canRetryExistingNarrationDownload,
   isNarrationPreTaskConfigurationCorrectionAllowed,
   type NarrationDraftReviewProjection,
   type NarrationGenerationCheckpoint,
@@ -136,6 +137,36 @@ test("a provider rejection exposes a configuration-correction capability only be
     isNarrationPreTaskConfigurationCorrectionAllowed(
       "narration.credentials_rejected",
       submittingWithoutProviderTask,
+    ),
+  ).toBe(false);
+});
+
+test("a recorded output can be downloaded again only with its exact configuration", () => {
+  const downloading: NarrationGenerationCheckpoint = {
+    ...checkpoint,
+    phase: "downloading",
+    providerFileId: "95157322514496",
+  };
+
+  expect(
+    canRetryExistingNarrationDownload(
+      downloading,
+      downloading.configurationSha256,
+    ),
+  ).toBe(true);
+  expect(
+    canRetryExistingNarrationDownload(downloading, "e".repeat(64)),
+  ).toBe(false);
+  expect(
+    canRetryExistingNarrationDownload(checkpoint, checkpoint.configurationSha256),
+  ).toBe(false);
+
+  const missingFile = { ...downloading };
+  delete missingFile.providerFileId;
+  expect(
+    canRetryExistingNarrationDownload(
+      missingFile,
+      downloading.configurationSha256,
     ),
   ).toBe(false);
 });

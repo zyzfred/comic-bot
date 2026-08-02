@@ -53,6 +53,7 @@ function snapshot(
     status: "ready",
     preTaskResubmissionAllowed: false,
     preTaskConfigurationCorrectionAllowed: false,
+    existingDownloadRetryAllowed: false,
     draftReview: null,
     pronunciationDictionary: [],
     settings: providerSettings,
@@ -931,9 +932,27 @@ test("remote credential, local settings, and output problems use distinct Chines
     }),
   });
   expect(outputMarkup).toContain("旁白文件无法使用");
-  expect(outputMarkup).toContain("MiniMax 返回的文件不完整。");
+  expect(outputMarkup).toContain("语音服务返回的文件暂时无法读取。");
   expect(outputMarkup).not.toContain(">再试一次<");
+  expect(outputMarkup).not.toContain(">重新下载已生成的旁白<");
   expect(outputMarkup).not.toContain("narration.artifact_invalid");
+});
+
+test("a recorded provider output exposes a download-only recovery action", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      existingDownloadRetryAllowed: true,
+      problem: { code: "narration.artifact_invalid", retryable: false },
+    }),
+    settings: {
+      ...settings,
+      preferredCharactersPerMinute: 360,
+    },
+  });
+
+  expect(markup).toContain(">重新下载已生成的旁白<");
+  expect(markup).not.toContain(">再试一次<");
 });
 
 test("a recoverable lock problem reloads the snapshot instead of exposing an internal code", () => {

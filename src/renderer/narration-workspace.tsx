@@ -57,6 +57,7 @@ export interface NarrationWorkspaceSnapshot {
   generationId?: string;
   preTaskResubmissionAllowed: boolean;
   preTaskConfigurationCorrectionAllowed: boolean;
+  existingDownloadRetryAllowed: boolean;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: readonly NarrationPronunciationEntry[];
   settings: {
@@ -309,6 +310,8 @@ export function NarrationWorkspace({
   const preTaskResubmissionAvailable =
     snapshot?.preTaskResubmissionAllowed === true ||
     preTaskConfigurationCorrectionChanged;
+  const existingDownloadRetryAvailable =
+    snapshot?.existingDownloadRetryAllowed === true;
   const canSynthesize =
     snapshot !== null &&
     status !== "not_ready" &&
@@ -908,7 +911,16 @@ export function NarrationWorkspace({
                 </button>
               )
             ) : status === "failed" || status === "cancelled" ? (
-              preTaskResubmissionAvailable ? (
+              existingDownloadRetryAvailable ? (
+                <button
+                  className="button button-primary"
+                  type="button"
+                  disabled={interactionDisabled || analysisRequired}
+                  onClick={requestRetry}
+                >
+                  {text("voice.output.retryDownload")}
+                </button>
+              ) : preTaskResubmissionAvailable ? (
                 <button
                   className="button button-primary"
                   type="button"

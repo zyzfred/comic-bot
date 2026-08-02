@@ -457,7 +457,10 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     const apiKey = await this.resolveApiKey(operation.signal);
     const requestInit: RequestInit = {
       method: "GET",
-      headers: { authorization: `Bearer ${apiKey}` },
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        range: "bytes=0-"
+      },
       redirect: "error"
     };
     if (operation.signal !== undefined) {

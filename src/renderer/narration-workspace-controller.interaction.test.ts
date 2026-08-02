@@ -19,6 +19,7 @@ const staleSnapshot: SourceNarrationSnapshot = {
   status: "stale",
   preTaskResubmissionAllowed: false,
   preTaskConfigurationCorrectionAllowed: false,
+  existingDownloadRetryAllowed: false,
   draftReview: null,
   pronunciationDictionary: [],
   settings: {

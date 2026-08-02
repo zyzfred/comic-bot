@@ -17,6 +17,7 @@ import {
 import {
   assertNarrationGenerationCheckpoint,
   canRestartNarrationBeforeProviderTask,
+  canRetryExistingNarrationDownload,
   type NarrationGenerationCheckpoint,
 } from "../shared/narration-production-contract";
 
@@ -1662,6 +1663,95 @@ export class DagStateStore {
           pendingInteractions: document.pendingInteractions.filter(
             ({ nodeId }) => nodeId !== lockId,
           ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  /**
+   * Reopens only a previously recorded provider-file download. This does not
+   * create a provider task, consume the narration attempt budget, or alter the
+   * recorded checkpoint identity.
+   */
+  async retryNarrationDownload(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: DagNarrationGenerationInputHashes,
+    checkpoint: NarrationGenerationCheckpoint,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertNarrationGenerationInputHashes(inputHashes);
+    assertNarrationCheckpointMatchesInput(checkpoint, inputHashes);
+    if (
+      !canRetryExistingNarrationDownload(
+        checkpoint,
+        inputHashes.narration_configuration_sha256,
+      )
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          (node) =>
+            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        );
+        const narration = narrationSynthesisNode(document, sourceId);
+        if (
+          analysis === undefined ||
+          narration.status !== "failed" && narration.status !== "cancelled" ||
+          analysis.status !== "succeeded" ||
+          analysis.inputHashes.source_sha256 !== inputHashes.source_sha256 ||
+          analysis.outputs.length !== 1 ||
+          analysis.outputs[0]!.sha256 !== inputHashes.analysis_sha256 ||
+          !equalJson(narration.inputHashes, inputHashes)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const recordedCheckpoint = assertNarrationGenerationCheckpoint(
+          narration.checkpoint,
+        );
+        if (
+          !equalJson(recordedCheckpoint, checkpoint) ||
+          !canRetryExistingNarrationDownload(
+            recordedCheckpoint,
+            inputHashes.narration_configuration_sha256,
+          )
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const startedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id !== narration.id) {
+            return node;
+          }
+          const base = withoutDerivedExecutionState(node);
+          return {
+            ...base,
+            status: "running",
+            inputHashes: { ...inputHashes },
+            cacheKey: hashCanonical(inputHashes),
+            outputs: [],
+            attempts: node.attempts,
+            startedAt,
+            checkpoint: structuredClone(checkpoint),
+          };
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: startedAt,
+          nodes,
         });
         await atomicReplaceFile(
           await stateDocumentPath(packagePath),

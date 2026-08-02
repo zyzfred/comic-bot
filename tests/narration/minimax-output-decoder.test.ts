@@ -57,6 +57,144 @@ describe("decodeMiniMaxDownloadedOutput", () => {
     });
   });
 
+  it("decodes the MiniMax TAR delivery shape into audio and ordered sentence timings", async () => {
+    const audioBytes = fixtureMp3(10);
+    const bundle = fixtureTarBundle({ audioBytes });
+
+    await expect(
+      decodeMiniMaxDownloadedOutput({
+        bytes: bundle,
+        contentType: "application/x-tar",
+        maximumOutputBytes: 64 * 1024,
+      }),
+    ).resolves.toEqual({
+      audioBytes,
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 360,
+      sampleRateHz: 32_000,
+      channels: 1,
+      sentenceTimings: [
+        {
+          id: "sentence_000001",
+          text: "山门夜雨。",
+          startMilliseconds: 0,
+          endMilliseconds: 144,
+        },
+        {
+          id: "sentence_000002",
+          text: "少年归来。",
+          startMilliseconds: 180,
+          endMilliseconds: 324,
+        },
+      ],
+    });
+  });
+
+  it("decodes the speech-2.8-turbo TAR shape", async () => {
+    const audioBytes = fixtureMp3(10);
+    const bundle = fixtureTarBundle({
+      audioBytes,
+      subtitles: JSON.stringify([
+        {
+          pronounce_text: "山门夜雨。",
+          pronounce_text_begin: 0,
+          pronounce_text_end: 5,
+          text: "山门夜雨。",
+          text_begin: 0,
+          text_end: 5,
+          time_begin: 0,
+          time_end: 144.4,
+        },
+        {
+          pronounce_text: "少年归来。",
+          pronounce_text_begin: 5,
+          pronounce_text_end: 10,
+          text: "少年归来。",
+          text_begin: 5,
+          text_end: 10,
+          time_begin: 180.2,
+          time_end: 324.4,
+        },
+      ]),
+      metadata: {
+        audio_length: 360,
+        audio_sample_rate: 32_000,
+        audio_size: audioBytes.byteLength,
+        bitrate: 128_000,
+        vol: 1,
+        word_count: 10,
+      },
+    });
+
+    await expect(
+      decodeMiniMaxDownloadedOutput({
+        bytes: bundle,
+        contentType: "application/x-tar",
+        maximumOutputBytes: 64 * 1024,
+      }),
+    ).resolves.toMatchObject({
+      audioBytes,
+      durationMilliseconds: 360,
+      sampleRateHz: 32_000,
+      channels: 1,
+      sentenceTimings: [
+        {
+          id: "sentence_000001",
+          text: "山门夜雨。",
+          startMilliseconds: 0,
+          endMilliseconds: 144,
+        },
+        {
+          id: "sentence_000002",
+          text: "少年归来。",
+          startMilliseconds: 180,
+          endMilliseconds: 324,
+        },
+      ],
+    });
+  });
+
+  it.each([
+    {
+      name: "a traversal entry",
+      build: () =>
+        buildTar([
+          { name: "../narration.mp3", bytes: fixtureMp3(10) },
+        ]),
+    },
+    {
+      name: "a checksum mismatch",
+      build: () => {
+        const bundle = Buffer.from(fixtureTarBundle({ audioBytes: fixtureMp3(10) }));
+        bundle[0] = bundle[0]! ^ 1;
+        return Uint8Array.from(bundle);
+      },
+    },
+    {
+      name: "an unrecognized JSON title field",
+      build: () =>
+        fixtureTarBundle({
+          audioBytes: fixtureMp3(10),
+          subtitles: JSON.stringify([
+            {
+              text: "山门夜雨。",
+              time_begin: 0,
+              time_end: 144,
+              provider_url: "https://provider.invalid",
+            },
+          ]),
+        }),
+    },
+  ])("fails closed for a TAR with $name", async ({ build }) => {
+    await expect(
+      decodeMiniMaxDownloadedOutput({
+        bytes: build(),
+        contentType: "application/x-tar",
+        maximumOutputBytes: 64 * 1024,
+      }),
+    ).rejects.toMatchObject({ code: "narration.artifact_invalid" });
+  });
+
   it.each([
     {
       name: "a traversal entry",
@@ -291,6 +429,75 @@ function buildZip(entries: Array<{ name: string; bytes: Uint8Array }>): Uint8Arr
   end.writeUInt32LE(central.byteLength, 12);
   end.writeUInt32LE(localOffset, 16);
   return Uint8Array.from(Buffer.concat([...localParts, central, end]));
+}
+
+function fixtureTarBundle(options: {
+  audioBytes: Uint8Array;
+  metadata?: Record<string, unknown>;
+  subtitles?: string;
+}): Uint8Array {
+  const subtitles = options.subtitles ??
+    "1\n00:00:00,000 --> 00:00:00,144\n山门夜雨。\n\n" +
+    "2\n00:00:00,180 --> 00:00:00,324\n少年归来。\n";
+  return buildTar([
+    { name: "narration.mp3", bytes: options.audioBytes },
+    {
+      name: "narration.titles",
+      bytes: new TextEncoder().encode(subtitles),
+    },
+    {
+      name: "narration.extra",
+      bytes: new TextEncoder().encode(
+        JSON.stringify(options.metadata ?? {
+          audio_length: 360,
+          audio_sample_rate: 32_000,
+          audio_channel: 1,
+          audio_format: "mp3",
+          audio_size: options.audioBytes.byteLength,
+          bitrate: 128_000,
+          usage_characters: 10,
+        }),
+      ),
+    },
+  ]);
+}
+
+function buildTar(entries: Array<{ name: string; bytes: Uint8Array }>): Uint8Array {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const header = Buffer.alloc(512);
+    Buffer.from(entry.name, "utf8").copy(header, 0);
+    writeTarOctal(header, 100, 8, 0o644);
+    writeTarOctal(header, 108, 8, 0);
+    writeTarOctal(header, 116, 8, 0);
+    writeTarOctal(header, 124, 12, entry.bytes.byteLength);
+    writeTarOctal(header, 136, 12, 0);
+    header.fill(0x20, 148, 156);
+    header[156] = 0x30;
+    header.write("ustar\0", 257, "ascii");
+    header.write("00", 263, "ascii");
+    writeTarChecksum(header);
+    const contents = Buffer.from(entry.bytes);
+    const padding = (512 - (contents.byteLength % 512)) % 512;
+    blocks.push(header, contents, Buffer.alloc(padding));
+  }
+  blocks.push(Buffer.alloc(1_024));
+  return Uint8Array.from(Buffer.concat(blocks));
+}
+
+function writeTarOctal(
+  target: Buffer,
+  offset: number,
+  length: number,
+  value: number,
+): void {
+  const encoded = value.toString(8).padStart(length - 1, "0");
+  target.write(`${encoded}\0`, offset, length, "ascii");
+}
+
+function writeTarChecksum(header: Buffer): void {
+  const checksum = header.reduce((total, byte) => total + byte, 0);
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
 }
 
 function crc32(bytes: Uint8Array): number {

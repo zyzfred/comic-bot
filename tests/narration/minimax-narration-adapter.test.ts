@@ -316,6 +316,7 @@ test("MiniMax output download is bounded and decoded into authoritative audio me
       expect(new Headers(init?.headers).get("authorization")).toBe(
         "Bearer credential"
       );
+      expect(new Headers(init?.headers).get("range")).toBe("bytes=0-");
       return new Response(providerBundle, {
         status: 200,
         headers: {

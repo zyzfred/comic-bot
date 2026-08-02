@@ -79,6 +79,7 @@ const snapshot: SourceNarrationSnapshot = {
   status: "ready_to_lock",
   preTaskResubmissionAllowed: false,
   preTaskConfigurationCorrectionAllowed: false,
+  existingDownloadRetryAllowed: false,
   draftReview: null,
   pronunciationDictionary: [
     { term: "掌天瓶", pronunciation: "zhang3 tian1 ping2" },

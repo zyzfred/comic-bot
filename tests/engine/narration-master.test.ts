@@ -1986,6 +1986,80 @@ test("a persisted checkpoint-invalid failure blocks the paid path through the pu
   expect(resumedAdapter.submissions).toBe(0);
 });
 
+test("a failed download retries the recorded output without submitting another narration task", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-download-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "已有旁白下载恢复.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const adapter = new FailOnceDownloadNarrationAdapter();
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const input = {
+    sourceId: source.id,
+    expectedSourceSha256: source.sha256,
+    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+    preferredCharactersPerMinute: 320,
+    pausesSeconds: {
+      intraSentence: 0.1,
+      interSentence: 0.1,
+      paragraph: 0.1,
+    },
+    confirmLockedMasterInvalidation: false,
+  };
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_download_failure",
+    input,
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({
+      status: "failed",
+      problem: { code: "narration.artifact_invalid", retryable: false },
+    });
+  });
+
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_retry_existing_download",
+    input: {
+      ...input,
+      voice: {
+        id: "Chinese (Mandarin)_Mature_Woman",
+        gender: "female",
+      },
+      preferredCharactersPerMinute: 360,
+      pausesSeconds: {
+        intraSentence: 0.2,
+        interSentence: 0.2,
+        paragraph: 0.2,
+      },
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock", problem: null });
+  });
+  expect(adapter.submissions).toBe(1);
+  expect(adapter.downloads).toBe(2);
+});
+
 test("a corrupt downloaded draft reopens as recoverable and can be regenerated", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-corrupt-draft-"));
   temporaryRoots.push(rootPath);
@@ -3404,6 +3478,50 @@ function narrationTaskFixture(id: string, durationMilliseconds: number) {
       ],
     },
   };
+}
+
+class FailOnceDownloadNarrationAdapter implements NarrationAdapter {
+  submissions = 0;
+  downloads = 0;
+
+  async preview(): Promise<never> {
+    throw new Error("preview is not used during download recovery");
+  }
+
+  async submit() {
+    this.submissions += 1;
+    return { taskId: "task_existing_narration_output" };
+  }
+
+  async query(taskId: string) {
+    return {
+      taskId,
+      status: "succeeded" as const,
+      fileId: "file_existing_narration_output",
+    };
+  }
+
+  async download(): Promise<NarrationDownloadedArtifact> {
+    this.downloads += 1;
+    if (this.downloads === 1) {
+      throw new NarrationAdapterProblem("narration.artifact_invalid", false);
+    }
+    return {
+      audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 301_000,
+      sampleRateHz: 32_000,
+      channels: 1,
+      sentenceTimings: [
+        {
+          id: "sentence_existing_narration_output",
+          text: "山河仍在。",
+          startMilliseconds: 0,
+          endMilliseconds: 300_000,
+        },
+      ],
+    };
+  }
 }
 
 class ResumeOnlyNarrationAdapter implements NarrationAdapter {

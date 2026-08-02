@@ -22,6 +22,7 @@ import {
 import {
   assertNarrationGenerationCheckpoint,
   canRestartNarrationBeforeProviderTask,
+  canRetryExistingNarrationDownload,
   isNarrationPreTaskConfigurationCorrectionAllowed,
   isNarrationPreTaskRecoveryProblem,
   type NarrationGenerationCheckpoint,
@@ -292,6 +293,23 @@ export class NarrationCoordinator {
     const stored = await this.projectStore.inspectNarrationState(
       input.sourceId,
     );
+    const existingDownloadCheckpoint = retryableExistingNarrationDownload(
+      stored,
+      prepared,
+      currentNarrationConfigurationSha256(prepared, stored.checkpoint),
+    );
+    if (existingDownloadCheckpoint !== null) {
+      const inputHashes = narrationInputHashes(existingDownloadCheckpoint);
+      await this.projectStore.retryNarrationDownload(
+        input.sourceId,
+        inputHashes,
+        existingDownloadCheckpoint,
+      );
+      await this.cancelPreview(input.sourceId, true);
+      this.emit("narration.generation.started", input.sourceId);
+      this.launch(input.sourceId, existingDownloadCheckpoint, inputHashes);
+      return;
+    }
     const settings = narrationSettings(prepared, input);
     const configurationSha256 = sha256Canonical(settings);
     const preTaskRecoveryProblemCode = stored.synthesis.problem?.code;
@@ -507,6 +525,11 @@ export class NarrationCoordinator {
           stored.synthesis.problem?.code,
           stored.checkpoint,
         ),
+      existingDownloadRetryAllowed: retryableExistingNarrationDownload(
+        stored,
+        prepared,
+        currentNarrationConfigurationSha256(prepared, stored.checkpoint),
+      ) !== null,
       pronunciationDictionary: pronunciationLexicon.entries,
       settings,
       estimatedDurationSeconds,
@@ -1042,6 +1065,44 @@ function canResubmitPreTaskFailureNarration(
       stored.checkpoint,
       nextConfigurationSha256,
     )
+  );
+}
+
+function retryableExistingNarrationDownload(
+  stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
+  prepared: PreparedNarrationInput | null,
+  nextConfigurationSha256: string | undefined,
+): NarrationGenerationCheckpoint | null {
+  const checkpoint = stored.checkpoint;
+  if (
+    stored.master !== null ||
+    !["failed", "cancelled"].includes(stored.synthesis.status) ||
+    prepared === null ||
+    checkpoint === null ||
+    !canRetryExistingNarrationDownload(
+      checkpoint,
+      nextConfigurationSha256,
+    ) ||
+    checkpoint.sourceSha256 !== prepared.sourceSha256 ||
+    checkpoint.analysisSha256 !== prepared.analysisSha256 ||
+    checkpoint.spokenTextSha256 !== prepared.spokenTextSha256
+  ) {
+    return null;
+  }
+  const inputHashes = narrationInputHashes(checkpoint);
+  return exactNarrationInputHashes(stored.synthesis.inputHashes, inputHashes)
+    ? checkpoint
+    : null;
+}
+
+function exactNarrationInputHashes(
+  actual: Readonly<Record<string, string>>,
+  expected: DagNarrationGenerationInputHashes,
+): boolean {
+  const expectedEntries = Object.entries(expected);
+  return (
+    Object.keys(actual).length === expectedEntries.length &&
+    expectedEntries.every(([key, value]) => actual[key] === value)
   );
 }
 

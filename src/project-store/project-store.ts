@@ -11317,6 +11317,37 @@ export class ProjectStore {
     );
   }
 
+  async retryNarrationDownload(
+    sourceId: string,
+    inputHashes: DagNarrationGenerationInputHashes,
+    checkpoint: NarrationGenerationCheckpoint,
+  ): Promise<void> {
+    const openProject = await this.inspectVerifiedProject();
+    const source = findSourceReference(openProject.manifest, sourceId);
+    if (
+      source.sha256 !== inputHashes.source_sha256 ||
+      checkpoint.sourceSha256 !== source.sha256
+    ) {
+      throw new ProductionProblem(
+        "source.changed",
+        "The Source Script changed before its recorded narration output could be downloaded.",
+      );
+    }
+    if (source.narrationMasterPath !== undefined) {
+      throw new ProductionProblem(
+        "narration.confirmation_required",
+        "A locked Narration Master prevents replacing the prior narration output.",
+      );
+    }
+    await this.dagStateStore.retryNarrationDownload(
+      openProject.packagePath,
+      openProject.manifest.id,
+      sourceId,
+      inputHashes,
+      checkpoint,
+    );
+  }
+
   async updateNarrationCheckpoint(
     sourceId: string,
     checkpoint: NarrationGenerationCheckpoint,
