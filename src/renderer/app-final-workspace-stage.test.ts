@@ -52,10 +52,11 @@ beforeEach(() => {
 
 test("只有成片阶段激活工作区，离开后停用并允许重新进入", () => {
   const renderStage = (
-    workspaceView: "stage" | "episodes" | "characters" | "settings",
+    workspaceView: "stage" | "characters" | "settings",
     selectedStage:
       | "stage.script"
       | "stage.voice"
+      | "stage.episodes"
       | "stage.rhythm"
       | "stage.storyboard"
       | "stage.images"

@@ -9076,8 +9076,7 @@ export class ProjectStore {
       analysisSha256,
       spokenText,
       spokenTextSha256: sha256(spokenText),
-      model:
-        openProject.manifest.narration.model ?? DEFAULT_NARRATION_MODEL,
+      model: openProject.manifest.narration.model ?? DEFAULT_NARRATION_MODEL,
       defaultVoice: {
         id: openProject.manifest.narration.voiceId,
         gender: openProject.manifest.narration.defaultGender,
@@ -14637,11 +14636,82 @@ function productionStageStates(
   return {
     "stage.script": script,
     "stage.voice": voice,
+    "stage.episodes": episodesStageState(nodes, sources, work),
     "stage.rhythm": rhythmStageState(nodes.episode, work),
     "stage.storyboard": storyboardStageState(nodes.episode, work),
     "stage.images": imageGenerationStageState(nodes.episode, work),
     "stage.final": finalStageState(nodes.episode, work),
   };
+}
+
+function episodesStageState(
+  nodes: DagSourceNodeIndex,
+  sources: readonly StoredSourceProjection[],
+  work: DagProjectionLookupWork,
+): ProductionStageState {
+  const sourceIds = new Set(sources.map(({ id }) => id));
+  const timelineStatesBySourceAndEpisodeSha256 = new Map<
+    string,
+    Map<string, ProductionStageState>
+  >();
+  for (const timeline of nodes.episode.baseTimeline.values()) {
+    const sourceId = timeline.scope.sourceId;
+    const episodeSha256 = timeline.inputHashes.episode_sha256;
+    if (sourceId === undefined || episodeSha256 === undefined) {
+      continue;
+    }
+    let statesByEpisodeSha256 =
+      timelineStatesBySourceAndEpisodeSha256.get(sourceId);
+    if (statesByEpisodeSha256 === undefined) {
+      statesByEpisodeSha256 = new Map();
+      timelineStatesBySourceAndEpisodeSha256.set(
+        sourceId,
+        statesByEpisodeSha256,
+      );
+    }
+    const previous = statesByEpisodeSha256.get(episodeSha256);
+    const state = dagNodeStageState(timeline);
+    statesByEpisodeSha256.set(
+      episodeSha256,
+      previous === undefined ? state : aggregateStageStates([previous, state]),
+    );
+  }
+  const states = [...nodes.narrationAlignment.entries()].flatMap(
+    ([sourceId, alignment]): ProductionStageState[] => {
+      if (!sourceIds.has(sourceId)) {
+        return [];
+      }
+      if (alignment.status !== "succeeded") {
+        return [dagNodeStageState(alignment)];
+      }
+      const finalization = indexedDagValue(
+        nodes.episodeFinalization,
+        sourceId,
+        work,
+        "source",
+      );
+      if (finalization === undefined || finalization.status !== "succeeded") {
+        return [
+          finalization === undefined
+            ? "ready"
+            : dagNodeStageState(finalization),
+        ];
+      }
+      const timelineStates =
+        timelineStatesBySourceAndEpisodeSha256.get(sourceId);
+      return [
+        aggregateStageStates(
+          finalization.outputs.map(
+            ({ sha256 }) => timelineStates?.get(sha256) ?? "ready",
+          ),
+        ),
+      ];
+    },
+  );
+  if (states.length < sources.length) {
+    states.push("notStarted");
+  }
+  return aggregateStageStates(states);
 }
 
 function finalStageState(
@@ -18589,7 +18659,9 @@ function episodeTimelineCompilationInputHashes(input: {
     analysis_sha256: input.analysisSha256,
     spoken_text_sha256: input.spokenTextSha256,
     narration_master_sha256: input.narrationMasterSha256,
-    alignment_contract_sha256: sha256("verified_narration_alignment_v1"),
+    alignment_contract_sha256: sha256(
+      "verified_narration_alignment_v1:punctuation_compatible",
+    ),
   };
 }
 

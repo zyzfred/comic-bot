@@ -107,6 +107,7 @@ test("the stage rail exposes persisted downstream staleness", () => {
     stageRailStateFor("stage.voice", "complete", {
       "stage.script": "stale",
       "stage.voice": "stale",
+      "stage.episodes": "notStarted",
       "stage.rhythm": "notStarted",
       "stage.storyboard": "notStarted",
       "stage.images": "notStarted",

@@ -2,7 +2,7 @@
 
 ## 1. Visual thesis
 
-**A near-black, xAI-inspired production console whose memorable element is a precisely aligned six-stage rail.**
+**A near-black, xAI-inspired production console whose memorable element is a precisely aligned seven-stage rail.**
 
 The product is dense because the work is dense, but it should never feel like an enterprise admin panel. Keep the accepted macOS layout and Chinese Apple-like copy, while using the engineered restraint documented in the [x.ai DESIGN.md reference](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/x.ai/DESIGN.md): near-black canvas, white primary actions, hairline separators, compact charcoal cards, pill buttons, and tracked monospace labels. The interface reveals detail only when the user selects an Episode, Storyboard Shot, run, or warning.
 
@@ -51,12 +51,12 @@ Detail disclosure: 查看详情
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ ● ● ●   静态漫工作台 · 凡人静态漫                       ▶ 继续   ···       │
 ├───────────────┬─────────────────────────────────────────┬────────────────────┤
-│ 项目/分集     │ 剧本  声音  节拍  分镜  生图  成片       │ 检查器             │
+│ 项目           │ 剧本  声音  分集  节拍  分镜  生图  成片  │ 检查器             │
 │               ├─────────────────────────────────────────┤                    │
 │ 凡人静态漫    │                                         │ 当前镜头           │
-│  EP 01  6:12  │              主工作区                   │ 时长  4.2 秒       │
-│  EP 02  5:31  │                                         │ 运镜  缓慢推近     │
-│  EP 03  需补时│                                         │ 画幅  3:4          │
+│               │              主工作区                   │ 时长  4.2 秒       │
+│               │                                         │ 运镜  缓慢推近     │
+│               │                                         │ 画幅  3:4          │
 │               │                                         │                    │
 │ 素材库        ├─────────────────────────────────────────┤                    │
 │ Agent         │ Agent 控制台（可收起）                  │                    │
@@ -64,8 +64,8 @@ Detail disclosure: 查看详情
 └───────────────┴─────────────────────────────────────────┴────────────────────┘
 ```
 
-- Left sidebar: Projects, Episodes, asset library, Agent, settings.
-- Center: stage rail followed by the current stage workspace.
+- Left sidebar: Projects, asset library, Agent, settings.
+- Center: seven-stage rail followed by the current stage workspace. Episodes is the stage between Voice and Rhythm, where the user selects its Source and Episode and reviews subtitles.
 - Right inspector: selected Episode, track, Storyboard Shot, candidate, or run.
 - Bottom drawer: Agent console, production log, or warnings. Closed by default unless attention is required.
 - Toolbar: current Project, current activity, primary action, overflow menu.

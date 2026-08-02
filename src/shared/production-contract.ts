@@ -5,6 +5,7 @@ export type PrimaryAspectRatio = ProjectShape["primaryAspectRatio"];
 export type ProductionStageKey =
   | "stage.script"
   | "stage.voice"
+  | "stage.episodes"
   | "stage.rhythm"
   | "stage.storyboard"
   | "stage.images"

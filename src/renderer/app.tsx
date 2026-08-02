@@ -100,6 +100,7 @@ import {
 const stages = [
   "stage.script",
   "stage.voice",
+  "stage.episodes",
   "stage.rhythm",
   "stage.storyboard",
   "stage.images",
@@ -303,7 +304,7 @@ export function finalSelectionAuthorityFor(
 }
 
 export interface FinalWorkspaceStageBoundaryProps {
-  workspaceView: "stage" | "episodes" | "characters" | "settings";
+  workspaceView: "stage" | "characters" | "settings";
   selectedStage: StageKey;
   episodeId: string | null;
   projectRevision: string;
@@ -3521,7 +3522,6 @@ function stageNavigationBlocked(input: {
 
 export type ProjectWorkspaceView =
   | "stage"
-  | "episodes"
   | "characters"
   | "settings";
 
@@ -3563,19 +3563,6 @@ export function ProjectNavigation({
             onClick={() => onNavigate("stage")}
           >
             {text("project.current")}
-          </button>
-        </li>
-        <li
-          className={`project-navigation-action${
-            workspaceView === "episodes" ? " is-current" : ""
-          }`}
-        >
-          <button
-            type="button"
-            aria-current={workspaceView === "episodes" ? "page" : undefined}
-            onClick={() => onNavigate("episodes")}
-          >
-            {text("project.episodes")}
           </button>
         </li>
         <li
@@ -3972,7 +3959,8 @@ function ProjectWorkspace({
               }
               onSelectIdentity={characterWorkspace.selectIdentity}
             />
-          ) : workspaceView === "episodes" ? (
+          ) : workspaceView === "stage" &&
+            selectedStage === "stage.episodes" ? (
             <EpisodeTimelineWorkspace
               sourceOptions={scriptWorkspace.sources.map((source) => ({
                 id: source.id,
@@ -4273,7 +4261,8 @@ function ProjectWorkspace({
                 {text(
                   workspaceView === "characters"
                     ? "characters.inspector.eyebrow"
-                    : workspaceView === "episodes"
+                    : workspaceView === "stage" &&
+                        selectedStage === "stage.episodes"
                       ? "episode.inspector.eyebrow"
                     : workspaceView === "stage" &&
                         selectedStage === "stage.script"
@@ -4293,7 +4282,8 @@ function ProjectWorkspace({
               <h2>
                 {workspaceView === "characters"
                   ? text("characters.inspector.title")
-                  : workspaceView === "episodes"
+                  : workspaceView === "stage" &&
+                      selectedStage === "stage.episodes"
                     ? text("episode.inspector.title")
                   : workspaceView === "stage" &&
                       selectedStage === "stage.script"
@@ -4354,7 +4344,8 @@ function ProjectWorkspace({
               selectedIdentity={characterWorkspace.selectedIdentity}
               invalidation={characterWorkspace.invalidation}
             />
-          ) : workspaceView === "episodes" ? (
+          ) : workspaceView === "stage" &&
+            selectedStage === "stage.episodes" ? (
             <EpisodeSubtitleInspector
               review={episodeWorkspace.review}
               selectedSubtitleId={episodeWorkspace.selectedSubtitleId}

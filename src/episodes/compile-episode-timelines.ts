@@ -16,6 +16,7 @@ import {
   assertEpisodeDocument,
   assertEpisodeTimelineDocument,
   assertVerifiedNarrationAlignmentAuthority,
+  narrationTimingTextMatchesSpokenText,
 } from "../shared/episode-timeline-contract";
 import { renderEpisodeSrt } from "./srt";
 
@@ -257,7 +258,10 @@ export function compileEpisodeTimelines(
         input.spokenText.slice(previousSpokenTextEnd, startCharacter),
       ) ||
       timing === undefined ||
-      input.spokenText.slice(startCharacter, endCharacter) !== timing.text
+      !narrationTimingTextMatchesSpokenText(
+        input.spokenText.slice(startCharacter, endCharacter),
+        timing.text,
+      )
     ) {
       throw new EpisodeTimelineContractProblem(
         "episode_timeline.alignment_invalid",
@@ -463,7 +467,10 @@ function compileEpisode(
         id: `narration_segment_${ordinal}_${sourceSequence + 1}`,
         timingSegmentId: timing.id,
         narrationUnitIds: [...alignedSegment.narrationUnitIds],
-        spokenText: timing.text,
+        spokenText: input.spokenText.slice(
+          alignedSegment.spokenTextSpan.startCharacter,
+          alignedSegment.spokenTextSpan.endCharacter,
+        ),
         startFrame: timing.startFrame - range.startFrame,
         endFrame: timing.endFrame - range.startFrame,
         spokenTextSpan: { ...alignedSegment.spokenTextSpan },

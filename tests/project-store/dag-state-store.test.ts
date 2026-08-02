@@ -2490,6 +2490,67 @@ test("P50 retry budget resets for a new Narration Master fingerprint", async () 
   });
 });
 
+test("P50 retry budget resets when the alignment contract changes after failure", async () => {
+  const fixture = await createLockedNarrationDag();
+  const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =
+    fixture;
+  const exhaustedInput: DagNarrationAlignmentInputHashes = {
+    source_sha256: sourceHash,
+    analysis_sha256: analysisHash,
+    spoken_text_sha256: "c".repeat(64),
+    narration_master_sha256: "9".repeat(64),
+    alignment_contract_sha256: "1".repeat(64),
+  };
+  const checkpoint = {
+    schemaVersion: 1 as const,
+    baselineProjectRevision: "2".repeat(64),
+    baselineAuthoritySha256: "3".repeat(64),
+  };
+  const problem = {
+    code: "episode_timeline.compile_failed",
+    messageKey: "episode_timeline.compile_failed",
+    severity: "error" as const,
+    retryable: true,
+  };
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await store.markEpisodeTimelineCompilationRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      exhaustedInput,
+      checkpoint,
+    );
+    await store.markEpisodeTimelineCompilationFailed(
+      packagePath,
+      projectId,
+      sourceId,
+      exhaustedInput,
+      problem,
+    );
+  }
+
+  const revisedInput = {
+    ...exhaustedInput,
+    alignment_contract_sha256: "6".repeat(64),
+  };
+  const restarted = await store.markEpisodeTimelineCompilationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    revisedInput,
+    checkpoint,
+  );
+
+  expect(
+    restarted.nodes.find(({ type }) => type === "narration.align"),
+  ).toMatchObject({
+    status: "running",
+    attempts: 1,
+    inputHashes: revisedInput,
+  });
+});
+
 test("reconciling a different locked Narration authority stales P50, P60, and P70 transitively", async () => {
   const fixture = await createLockedNarrationDag();
   const { packagePath, projectId, sourceId, sourceHash, analysisHash, store } =

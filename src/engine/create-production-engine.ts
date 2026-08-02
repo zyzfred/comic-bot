@@ -1994,6 +1994,7 @@ function withSourceStageStates(
   const base: ProductionStageStates = snapshot.stageStates ?? {
     "stage.script": "notStarted",
     "stage.voice": "notStarted",
+    "stage.episodes": "notStarted",
     "stage.rhythm": "notStarted",
     "stage.storyboard": "notStarted",
     "stage.images": "notStarted",

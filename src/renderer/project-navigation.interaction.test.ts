@@ -51,6 +51,16 @@ test("点击 Agent 会切换同一个底部控制台", async () => {
   expect(agentConsole().hidden).toBe(false);
 });
 
+test("分集由制作流程承载，不在左侧重复列出", async () => {
+  await renderNavigation();
+
+  expect(
+    Array.from(container.querySelectorAll("button")).map((control) =>
+      control.textContent?.trim(),
+    ),
+  ).not.toContain("分集");
+});
+
 function NavigationHarness() {
   const [workspaceView, setWorkspaceView] =
     useState<ProjectWorkspaceView>("settings");

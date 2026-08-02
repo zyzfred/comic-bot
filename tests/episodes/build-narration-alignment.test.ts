@@ -196,6 +196,70 @@ describe("Narration alignment builder", () => {
     ]);
   });
 
+  test("restores source punctuation when provider timestamps omit it", () => {
+    const input = oneToOneFixture();
+    input.spokenText = "甲。乙。";
+    input.narrationMaster.spokenTextSha256 = sha256(input.spokenText);
+    input.narrationMaster.timingSegments = [
+      {
+        id: "narration_timing_001",
+        text: "甲",
+        startFrame: 0,
+        endFrame: 300,
+      },
+      {
+        id: "narration_timing_002",
+        text: "乙",
+        startFrame: 300,
+        endFrame: 600,
+      },
+    ];
+
+    const alignment = buildNarrationAlignment(input);
+    const compiled = compileEpisodeTimelines({
+      ...input,
+      projectId: "project_alignment",
+      primaryAspectRatio: "9:16",
+      alignment,
+    });
+
+    expect(alignment.segments).toMatchObject([
+      { spokenTextSpan: { startCharacter: 0, endCharacter: 2 } },
+      { spokenTextSpan: { startCharacter: 2, endCharacter: 4 } },
+    ]);
+    expect(compiled.episodes[0]?.timeline.narrationSegments).toMatchObject([
+      { spokenText: "甲。" },
+      { spokenText: "乙。" },
+    ]);
+  });
+
+  test("rejects a substantive timestamp mismatch even when punctuation is omitted", () => {
+    const input = oneToOneFixture();
+    input.spokenText = "甲。乙。";
+    input.narrationMaster.spokenTextSha256 = sha256(input.spokenText);
+    input.narrationMaster.timingSegments = [
+      {
+        id: "narration_timing_001",
+        text: "甲",
+        startFrame: 0,
+        endFrame: 300,
+      },
+      {
+        id: "narration_timing_002",
+        text: "丙",
+        startFrame: 300,
+        endFrame: 600,
+      },
+    ];
+
+    expect(() => buildNarrationAlignment(input)).toThrowError(
+      expect.objectContaining({
+        code: "narration_alignment.input_invalid",
+        issues: ["narrationMaster.timingSegments.spokenTextCoverage"],
+      }),
+    );
+  });
+
   test("builds an effective-text-only single Episode after a narration override", () => {
     const input = oneToOneFixture();
     input.spokenText = "新的旁白。";

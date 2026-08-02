@@ -13,7 +13,10 @@ import type {
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import { ProductionProblem } from "../../src/engine/production-engine";
 import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
-import { DagStateStore } from "../../src/project-store/dag-state-store";
+import {
+  DagStateStore,
+  type DagStateNode,
+} from "../../src/project-store/dag-state-store";
 import { ProjectStore } from "../../src/project-store/project-store";
 
 const temporaryRoots: string[] = [];
@@ -152,6 +155,45 @@ test("locked narration compiles durable Source-local Episodes at the first eligi
   });
   const dagAfterInitialCompilation = await readFile(
     join(packagePath, "dag/state.json"),
+  );
+
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    stageStates: { "stage.episodes": "complete" },
+  });
+
+  const dagWithPendingTimeline = JSON.parse(
+    dagAfterInitialCompilation.toString("utf8"),
+  ) as { nodes: DagStateNode[] };
+  dagWithPendingTimeline.nodes = dagWithPendingTimeline.nodes.map((node) =>
+    node.type === "timeline.compile_base" && node.scope.sourceId === source.id
+      ? (() => {
+          const {
+            cacheKey: _cacheKey,
+            startedAt: _startedAt,
+            finishedAt: _finishedAt,
+            checkpoint: _checkpoint,
+            problem: _problem,
+            ...readyTimeline
+          } = node;
+          return { ...readyTimeline, status: "ready" as const, outputs: [] };
+        })()
+      : node,
+  );
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    `${JSON.stringify(sortJsonKeys(dagWithPendingTimeline), null, 2)}\n`,
+    "utf8",
+  );
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    stageStates: { "stage.episodes": "ready" },
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    dagAfterInitialCompilation,
   );
 
   const index = await engine.inspect({ type: "project.episode_index" });
@@ -945,9 +987,8 @@ test("reopen restores the previous concrete failure when its retry is interrupte
     expectedSpokenTextSha256: prepared.narrationMaster.spokenTextSha256,
     expectedNarrationMasterSha256: prepared.narrationMaster.sha256,
   };
-  const retryHashes = await projectStore.beginEpisodeTimelineCompilation(
-    retryInput,
-  );
+  const retryHashes =
+    await projectStore.beginEpisodeTimelineCompilation(retryInput);
   await expect(
     projectStore.beginEpisodeTimelineCompilation(retryInput),
   ).resolves.toEqual(retryHashes);
@@ -1050,7 +1091,11 @@ test("reopen lets a manifest published before P50 reconciliation win over its re
     readFile(join(fixture.packagePath, "dag/state.json")),
   ]);
   const crashWindowDag = JSON.parse(runningDagBytes.toString("utf8")) as {
-    nodes: Array<{ type: string; scope: { sourceId?: string }; status: string }>;
+    nodes: Array<{
+      type: string;
+      scope: { sourceId?: string };
+      status: string;
+    }>;
   };
   expect(
     crashWindowDag.nodes.find(
@@ -1069,7 +1114,10 @@ test("reopen lets a manifest published before P50 reconciliation win over its re
     commandId: "command_close_after_p50_reconciliation_failure",
   });
   await Promise.all([
-    writeFile(join(fixture.packagePath, "project.json"), publishedManifestBytes),
+    writeFile(
+      join(fixture.packagePath, "project.json"),
+      publishedManifestBytes,
+    ),
     writeFile(join(fixture.packagePath, "dag/state.json"), runningDagBytes),
   ]);
 
@@ -1265,7 +1313,9 @@ test("a stale old-Master Episode cannot save subtitles even when revisions match
     episode: { status: "draft" },
   });
   const subtitle = review.subtitles[0]!;
-  const projectBefore = await readFile(join(fixture.packagePath, "project.json"));
+  const projectBefore = await readFile(
+    join(fixture.packagePath, "project.json"),
+  );
   const dagBefore = await readFile(join(fixture.packagePath, "dag/state.json"));
 
   await expect(
@@ -1534,15 +1584,11 @@ test("concurrent missing-SRT reviews publish one recovery generation", async () 
   ) as typeof initialManifest;
   const repairedReference = repairedManifest.episodes[0]!;
   const recoveryFiles = (
-    await readdir(
-      join(fixture.packagePath, "episodes", initialReference.id),
-    )
+    await readdir(join(fixture.packagePath, "episodes", initialReference.id))
   )
     .filter((name) => name.includes(".recovery-"))
     .sort();
-  expect(recoveryFiles).toEqual([
-    repairedReference.srtPath.split("/").at(-1)!,
-  ]);
+  expect(recoveryFiles).toEqual([repairedReference.srtPath.split("/").at(-1)!]);
   expect(repairedReference.srtPath).not.toBe(initialReference.srtPath);
   expect(repairedReference.srtSha256).toBe(initialReference.srtSha256);
 
@@ -1565,9 +1611,7 @@ test("concurrent missing-SRT reviews publish one recovery generation", async () 
   });
 });
 
-async function rewriteFirstEpisodeAsStaleLineage(
-  packagePath: string,
-): Promise<{
+async function rewriteFirstEpisodeAsStaleLineage(packagePath: string): Promise<{
   episodeId: string;
   srtPath: string;
   staleNarrationMasterSha256: string;
@@ -1913,6 +1957,20 @@ function sentenceTiming(
     startMilliseconds,
     endMilliseconds,
   };
+}
+
+function sortJsonKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonKeys);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, child]) => [key, sortJsonKeys(child)]),
+    );
+  }
+  return value;
 }
 
 class EpisodeScriptAnalysisRunner implements BatchAgentRunner {

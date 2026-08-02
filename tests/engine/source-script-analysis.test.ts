@@ -160,6 +160,7 @@ test("one imported Source Script excludes structural headings while preserving n
     stageStates: {
       "stage.script": "complete",
       "stage.voice": "ready",
+      "stage.episodes": "notStarted",
       "stage.rhythm": "notStarted",
       "stage.storyboard": "notStarted",
       "stage.images": "notStarted",

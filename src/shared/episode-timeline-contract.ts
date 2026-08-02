@@ -324,9 +324,9 @@ export function deriveNarrationAlignmentSegments(
   >,
 ): VerifiedNarrationAlignmentSegment[] {
   const sourceMappedMode =
-    withoutUnicodeWhitespace(
+    canonicalNarrationText(
       input.analysis.narrationUnits.map(({ text }) => text).join(""),
-    ) === withoutUnicodeWhitespace(input.spokenText);
+    ) === canonicalNarrationText(input.spokenText);
   const unitRanges = [] as Array<{
     id: string;
     sourceSpan: CharacterSpan;
@@ -336,7 +336,7 @@ export function deriveNarrationAlignmentSegments(
   let canonicalUnitCursor = 0;
   for (const unit of input.analysis.narrationUnits) {
     const canonicalStart = canonicalUnitCursor;
-    canonicalUnitCursor += withoutUnicodeWhitespace(unit.text).length;
+    canonicalUnitCursor += canonicalNarrationText(unit.text).length;
     unitRanges.push({
       id: unit.id,
       sourceSpan: unit.sourceSpan,
@@ -345,29 +345,17 @@ export function deriveNarrationAlignmentSegments(
     });
   }
 
-  let spokenTextCursor = 0;
+  const timingSpans = deriveNarrationTimingSpans(
+    input.spokenText,
+    input.narrationMaster.timingSegments,
+  );
   let canonicalTimingCursor = 0;
   const segments = input.narrationMaster.timingSegments.map(
     (timing, timingIndex): VerifiedNarrationAlignmentSegment => {
-      while (
-        spokenTextCursor < input.spokenText.length &&
-        isUnicodeWhitespace(input.spokenText[spokenTextCursor]!)
-      ) {
-        spokenTextCursor += 1;
-      }
-      const startCharacter = spokenTextCursor;
-      spokenTextCursor += timing.text.length;
-      if (
-        input.spokenText.slice(startCharacter, spokenTextCursor) !== timing.text
-      ) {
-        throw new EpisodeTimelineContractProblem(
-          "episode_timeline.alignment_invalid",
-          ["narrationMaster.timingSegments.spokenTextCoverage"],
-        );
-      }
+      const { startCharacter, endCharacter } = timingSpans[timingIndex]!;
       const spokenTextSpan = {
         startCharacter,
-        endCharacter: spokenTextCursor,
+        endCharacter,
       };
       if (!sourceMappedMode) {
         return {
@@ -378,7 +366,7 @@ export function deriveNarrationAlignmentSegments(
       }
 
       const canonicalStart = canonicalTimingCursor;
-      canonicalTimingCursor += withoutUnicodeWhitespace(timing.text).length;
+      canonicalTimingCursor += canonicalNarrationText(timing.text).length;
       const canonicalEnd = canonicalTimingCursor;
       const mappedUnits = unitRanges.filter(
         (unit) =>
@@ -415,13 +403,78 @@ export function deriveNarrationAlignmentSegments(
       };
     },
   );
-  if (!isOnlyUnicodeWhitespace(input.spokenText.slice(spokenTextCursor))) {
+  return segments;
+}
+
+export function narrationTimingTextMatchesSpokenText(
+  spokenText: string,
+  timingText: string,
+): boolean {
+  if (spokenText === timingText) {
+    return true;
+  }
+  const canonicalSpokenText = canonicalNarrationText(spokenText);
+  return (
+    canonicalSpokenText.length > 0 &&
+    canonicalSpokenText === canonicalNarrationText(timingText)
+  );
+}
+
+function deriveNarrationTimingSpans(
+  spokenText: string,
+  timings: readonly SourceNarrationTimingSegment[],
+): CharacterSpan[] {
+  const canonicalTimings = timings.map(({ text }) =>
+    canonicalNarrationText(text),
+  );
+  if (
+    canonicalTimings.some((text) => text.length === 0) ||
+    canonicalTimings.join("") !== canonicalNarrationText(spokenText)
+  ) {
     throw new EpisodeTimelineContractProblem(
       "episode_timeline.alignment_invalid",
       ["narrationMaster.timingSegments.spokenTextCoverage"],
     );
   }
-  return segments;
+  let spokenTextCursor = 0;
+  const spans = canonicalTimings.map((timingText) => {
+    while (
+      spokenTextCursor < spokenText.length &&
+      isUnicodeWhitespace(spokenText[spokenTextCursor]!)
+    ) {
+      spokenTextCursor += 1;
+    }
+    const startCharacter = spokenTextCursor;
+    for (let offset = 0; offset < timingText.length; offset += 1) {
+      while (
+        spokenTextCursor < spokenText.length &&
+        isNarrationSeparator(spokenText[spokenTextCursor]!)
+      ) {
+        spokenTextCursor += 1;
+      }
+      if (spokenText[spokenTextCursor] !== timingText[offset]) {
+        throw new EpisodeTimelineContractProblem(
+          "episode_timeline.alignment_invalid",
+          ["narrationMaster.timingSegments.spokenTextCoverage"],
+        );
+      }
+      spokenTextCursor += 1;
+    }
+    while (
+      spokenTextCursor < spokenText.length &&
+      isUnicodePunctuation(spokenText[spokenTextCursor]!)
+    ) {
+      spokenTextCursor += 1;
+    }
+    return { startCharacter, endCharacter: spokenTextCursor };
+  });
+  if (!isOnlyUnicodeWhitespace(spokenText.slice(spokenTextCursor))) {
+    throw new EpisodeTimelineContractProblem(
+      "episode_timeline.alignment_invalid",
+      ["narrationMaster.timingSegments.spokenTextCoverage"],
+    );
+  }
+  return spans;
 }
 
 export function assertVerifiedNarrationAlignmentAuthority(
@@ -775,4 +828,16 @@ function isOnlyUnicodeWhitespace(value: string): boolean {
 
 function withoutUnicodeWhitespace(value: string): string {
   return value.replace(/\p{White_Space}/gu, "");
+}
+
+function canonicalNarrationText(value: string): string {
+  return value.replace(/[\p{White_Space}\p{P}]/gu, "");
+}
+
+function isNarrationSeparator(value: string): boolean {
+  return /^[\p{White_Space}\p{P}]$/u.test(value);
+}
+
+function isUnicodePunctuation(value: string): boolean {
+  return /^\p{P}$/u.test(value);
 }
