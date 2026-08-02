@@ -48,6 +48,7 @@ type NarrationOutboundMessage =
 
 const narrationProblemCodes = new Set<NarrationAdapterProblemCode>([
   "narration.request_invalid",
+  "narration.configuration_unavailable",
   "narration.credentials_unavailable",
   "narration.credentials_rejected",
   "narration.calibration_unavailable",

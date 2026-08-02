@@ -20,7 +20,7 @@ while the product copy misleadingly attributes the failure only to the Key.
 
 ## Acceptance
 
-- [x] A credential-failed Narration Workspace provides an explicit,
+- [x] A pre-task local-setup-failed Narration Workspace provides an explicit,
       user-confirmed resubmission action only when a fail-closed domain
       projection proves that failure occurred before any MiniMax task was
       recorded; it must not appear as an automatic retry.
@@ -65,7 +65,7 @@ while the product copy misleadingly attributes the failure only to the Key.
 - Never inspect, print, persist, or commit the MiniMax API key.
 - The renderer receives only a boolean capability, never a provider task or
   file ID. The capability is true only for a failed submitting checkpoint with
-  neither identifier; it is false by default. The credential resubmission
+  neither identifier; it is false by default. The pre-task recovery
   action remains unavailable for submission uncertainty, an invalid checkpoint,
   recorded provider work, or non-retryable artifacts.
 - The service region is a fixed local enum. It is not a user-entered URL, is
@@ -88,6 +88,12 @@ while the product copy misleadingly attributes the failure only to the Key.
   service setting. The shared/renderer contract is provider-neutral; only the
   MiniMax Adapter owns endpoint mapping. The interim provider-named local
   region field remains readable and migrates when the setting next changes.
+- Correction: `narration.configuration_unavailable` is now preserved across the
+  Main-to-Utility bridge. The Adapter resolves the fixed local region before
+  resolving the API key or issuing any request, so a malformed local setting is
+  classified as configuration rather than credentials. A pre-task recovery
+  capability includes that local configuration failure but remains false once
+  either provider identifier exists.
 
 ## Verification
 
@@ -100,3 +106,10 @@ while the product copy misleadingly attributes the failure only to the Key.
   passed. The full
   desktop-safe suite and a separately authorized real MiniMax Narration Master
   acceptance remain open.
+- `pnpm exec vitest run tests/engine/utility-production-narration-bridge.test.ts
+  tests/narration/remote-narration-adapter.test.ts
+  tests/narration/minimax-narration-adapter.test.ts
+  tests/engine/narration-master.test.ts src/renderer/narration-workspace.test.ts
+  src/renderer/narration-workspace-controller.test.ts
+  src/renderer/narration-workspace-controller.interaction.test.ts --maxWorkers=1`
+  passed 7 files and 127 tests without an Electron launch or provider request.

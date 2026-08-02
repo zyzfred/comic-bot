@@ -108,9 +108,11 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     assertNarrationRequest(request);
     const excerpt = codePointPrefix(request.text, 200);
     const previewText = applyPauseMarkup({ ...request, text: excerpt });
+    const baseUrl = await this.resolveBaseUrl(operation.signal);
     const speed = await this.resolveProviderSpeed(request, operation.signal);
     const apiKey = await this.resolveApiKey(operation.signal);
     const response = await this.requestJson(
+      baseUrl,
       "/v1/t2a_v2",
       {
         method: "POST",
@@ -197,6 +199,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
         false
       );
     }
+    const baseUrl = await this.resolveBaseUrl(operation.signal);
     const speed = await this.resolveProviderSpeed(request, operation.signal);
     const apiKey = await this.resolveApiKey(operation.signal);
 
@@ -209,6 +212,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
       })
     );
     const uploadResponse = await this.requestJson(
+      baseUrl,
       "/v1/files/upload",
       {
         method: "POST",
@@ -243,6 +247,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     let taskResponse: Record<string, unknown>;
     try {
       taskResponse = await this.requestJson(
+        baseUrl,
         "/v1/t2a_async_v2",
         {
           method: "POST",
@@ -311,8 +316,10 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     throwIfNarrationCancelled(operation.signal);
     assertNarrationTaskIdentifier(taskId);
     const providerTaskId = providerRequestId(taskId);
+    const baseUrl = await this.resolveBaseUrl(operation.signal);
     const apiKey = await this.resolveApiKey(operation.signal);
     const response = await this.requestJson(
+      baseUrl,
       `/v1/query/t2a_async_query_v2?task_id=${encodeURIComponent(providerTaskId)}`,
       {
         method: "GET",
@@ -446,6 +453,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     throwIfNarrationCancelled(operation.signal);
     assertNarrationTaskIdentifier(fileId);
     const providerFileId = providerRequestId(fileId);
+    const baseUrl = await this.resolveBaseUrl(operation.signal);
     const apiKey = await this.resolveApiKey(operation.signal);
     const requestInit: RequestInit = {
       method: "GET",
@@ -455,7 +463,6 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     if (operation.signal !== undefined) {
       requestInit.signal = operation.signal;
     }
-    const baseUrl = await this.resolveBaseUrl(operation.signal);
     let response: Response;
     try {
       response = await this.fetchImpl(
@@ -573,6 +580,7 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
   }
 
   private async requestJson(
+    baseUrl: string,
     path: string,
     init: RequestInit,
     signal?: AbortSignal,
@@ -582,7 +590,6 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
     if (signal !== undefined) {
       requestInit.signal = signal;
     }
-    const baseUrl = await this.resolveBaseUrl(signal);
     let response: Response;
     try {
       response = await this.fetchImpl(`${baseUrl}${path}`, requestInit);

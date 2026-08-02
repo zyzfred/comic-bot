@@ -78,10 +78,10 @@ export interface SourceNarrationSnapshot {
   generationId?: string;
   /**
    * A fail-closed recovery capability projection. It is true only when the
-   * failed credential check happened before any provider task was recorded.
+   * failed local setup happened before any provider task was recorded.
    * Provider identifiers themselves never cross this boundary.
    */
-  credentialResubmissionAllowed: boolean;
+  preTaskResubmissionAllowed: boolean;
   draftReview: NarrationDraftReviewProjection | null;
   pronunciationDictionary: NarrationPronunciationEntry[];
   settings: NarrationProductionSettings;

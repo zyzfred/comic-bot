@@ -288,14 +288,14 @@ export class NarrationCoordinator {
       input.expectedSourceSha256,
     );
     const stored = await this.projectStore.inspectNarrationState(input.sourceId);
-    const credentialProblemCode = stored.synthesis.problem?.code;
+    const preTaskRecoveryProblemCode = stored.synthesis.problem?.code;
     if (
       stored.synthesis.status === "failed" &&
-      isNarrationCredentialProblem(credentialProblemCode) &&
-      !canResubmitCredentialFailureNarration(stored)
+      isNarrationPreTaskRecoveryProblem(preTaskRecoveryProblemCode) &&
+      !canResubmitPreTaskFailureNarration(stored)
     ) {
       throw new ProductionProblem(
-        credentialProblemCode,
+        preTaskRecoveryProblemCode,
         "The previous narration task has a recorded provider checkpoint and cannot be resubmitted safely.",
         { retryable: false },
       );
@@ -493,8 +493,7 @@ export class NarrationCoordinator {
       ...(stored.checkpoint === null
         ? {}
         : { generationId: stored.checkpoint.generationId }),
-      credentialResubmissionAllowed:
-        canResubmitCredentialFailureNarration(stored),
+      preTaskResubmissionAllowed: canResubmitPreTaskFailureNarration(stored),
       pronunciationDictionary: pronunciationLexicon.entries,
       settings,
       estimatedDurationSeconds,
@@ -959,23 +958,27 @@ function uncertainNarrationGenerationId(
     : null;
 }
 
-function canResubmitCredentialFailureNarration(
+function canResubmitPreTaskFailureNarration(
   stored: Awaited<ReturnType<ProjectStore["inspectNarrationState"]>>,
 ): boolean {
   const checkpoint = stored.checkpoint;
   return (
     stored.synthesis.status === "failed" &&
-    isNarrationCredentialProblem(stored.synthesis.problem?.code) &&
+    isNarrationPreTaskRecoveryProblem(stored.synthesis.problem?.code) &&
     checkpoint?.phase === "submitting" &&
     checkpoint.providerTaskId === undefined &&
     checkpoint.providerFileId === undefined
   );
 }
 
-function isNarrationCredentialProblem(
+function isNarrationPreTaskRecoveryProblem(
   code: string | undefined,
-): code is "narration.credentials_rejected" | "narration.credentials_unavailable" {
+): code is
+  | "narration.configuration_unavailable"
+  | "narration.credentials_rejected"
+  | "narration.credentials_unavailable" {
   return (
+    code === "narration.configuration_unavailable" ||
     code === "narration.credentials_rejected" ||
     code === "narration.credentials_unavailable"
   );

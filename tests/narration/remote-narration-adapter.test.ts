@@ -84,6 +84,30 @@ describe("RemoteNarrationAdapter", () => {
     await expect(download).resolves.toEqual(fixtureArtifact());
   });
 
+  it("preserves a local narration-service configuration problem across the Utility boundary", async () => {
+    const postMessage = vi.fn();
+    const adapter = new RemoteNarrationAdapter(postMessage);
+    const submission = adapter.submit(fixtureRequest());
+    const request = lastRequest(postMessage);
+
+    adapter.receive({
+      kind: "narration-adapter-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: request.id,
+      ok: false,
+      problem: {
+        code: "narration.configuration_unavailable",
+        message: "narration.configuration_unavailable",
+        retryable: false,
+      },
+    });
+
+    await expect(submission).rejects.toMatchObject({
+      code: "narration.configuration_unavailable",
+      retryable: false,
+    });
+  });
+
   it("cancels an in-flight parent request through AbortSignal and ignores its late result", async () => {
     const postMessage = vi.fn();
     const adapter = new RemoteNarrationAdapter(postMessage);

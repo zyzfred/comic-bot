@@ -150,6 +150,30 @@ test("MiniMax uses the selected China endpoint for every narration request", asy
   );
 });
 
+test("MiniMax resolves the local service region before reading a key or sending a request", async () => {
+  const resolveApiKey = vi.fn(async () => {
+    throw new Error("key resolver must not run");
+  });
+  const fetch = vi.fn();
+  const adapter = new MiniMaxAsyncNarrationAdapter({
+    resolveApiKey,
+    resolveRegion: async () => {
+      throw new Error("region resolver failed");
+    },
+    resolveProviderSpeed: async () => 1,
+    fetch,
+    decodeDownloadedOutput: async () => {
+      throw new Error("download is not part of this test");
+    },
+  });
+
+  await expect(adapter.preview(narrationRequest())).rejects.toEqual(
+    new NarrationAdapterProblem("narration.configuration_unavailable", false),
+  );
+  expect(resolveApiKey).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 test("a lost task-creation response is classified as an uncertain paid submission", async () => {
   let requestCount = 0;
   const adapter = new MiniMaxAsyncNarrationAdapter({

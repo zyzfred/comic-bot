@@ -17,7 +17,7 @@ const reactActEnvironment = globalThis as typeof globalThis & {
 const staleSnapshot: SourceNarrationSnapshot = {
   sourceId: "source_fixture",
   status: "stale",
-  credentialResubmissionAllowed: false,
+  preTaskResubmissionAllowed: false,
   draftReview: null,
   pronunciationDictionary: [],
   settings: {

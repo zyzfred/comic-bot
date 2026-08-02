@@ -798,11 +798,12 @@ test("a persisted provider task resumes polling and downloads immediately after 
 });
 
 test.each([
+  "narration.configuration_unavailable",
   "narration.credentials_rejected",
   "narration.credentials_unavailable",
 ] as const)(
   "a recorded provider task blocks paid resubmission after %s",
-  async (credentialProblemCode) => {
+  async (preTaskRecoveryProblemCode) => {
     const rootPath = await mkdtemp(
       join(tmpdir(), "static-comic-narration-credential-recovery-"),
     );
@@ -810,8 +811,8 @@ test.each([
     const packagePath = join(rootPath, "已记录语音任务.staticcomic");
     const sourcePath = join(rootPath, "source.txt");
     await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
-    const adapter = new CredentialFailureOnQueryNarrationAdapter(
-      credentialProblemCode,
+    const adapter = new PreTaskRecoveryProblemOnQueryNarrationAdapter(
+      preTaskRecoveryProblemCode,
     );
     const engine = createTrackedProductionEngine({
       agentRunner: new FixtureScriptAnalysisRunner(),
@@ -845,9 +846,9 @@ test.each([
         }),
       ).resolves.toMatchObject({
         status: "failed",
-        credentialResubmissionAllowed: false,
+        preTaskResubmissionAllowed: false,
         problem: {
-          code: credentialProblemCode,
+          code: preTaskRecoveryProblemCode,
           retryable: false,
         },
       });
@@ -859,67 +860,73 @@ test.each([
         commandId: "command_block_recorded_task_credential_resubmission",
         input,
       }),
-    ).rejects.toMatchObject({ code: credentialProblemCode });
+    ).rejects.toMatchObject({ code: preTaskRecoveryProblemCode });
     expect(adapter.submissions).toBe(1);
   },
 );
 
-test("a credential rejection before provider submission exposes a safe resubmission capability", async () => {
-  const rootPath = await mkdtemp(
-    join(tmpdir(), "static-comic-narration-credential-before-task-"),
-  );
-  temporaryRoots.push(rootPath);
-  const packagePath = join(rootPath, "未创建语音任务.staticcomic");
-  const sourcePath = join(rootPath, "source.txt");
-  await writeFile(sourcePath, `【正文】：\n${"海".repeat(1_200)}。`, "utf8");
-  const adapter = new CredentialsRejectedBeforeSubmissionAdapter();
-  const engine = createTrackedProductionEngine({
-    agentRunner: new FixtureScriptAnalysisRunner(),
-    narrationAdapter: adapter,
-    narrationPollIntervalMs: 1,
-  });
-  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
-  const input = {
-    sourceId: source.id,
-    expectedSourceSha256: source.sha256,
-    voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
-    preferredCharactersPerMinute: 320,
-    pausesSeconds: {
-      intraSentence: 0.1,
-      interSentence: 0.1,
-      paragraph: 0.1,
-    },
-    confirmLockedMasterInvalidation: false,
-  };
-
-  await engine.execute({
-    type: "narration.generate",
-    commandId: "command_generate_before_submission_credential_rejection",
-    input,
-  });
-  await vi.waitFor(async () => {
-    await expect(
-      engine.inspect({
-        type: "source.narration",
-        input: { sourceId: source.id },
-      }),
-    ).resolves.toMatchObject({
-      status: "failed",
-      credentialResubmissionAllowed: true,
-      problem: {
-        code: "narration.credentials_rejected",
-        retryable: false,
-      },
+test.each([
+  "narration.configuration_unavailable",
+  "narration.credentials_rejected",
+] as const)(
+  "a pre-task %s exposes a safe resubmission capability",
+  async (problemCode) => {
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-narration-credential-before-task-"),
+    );
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "未创建语音任务.staticcomic");
+    const sourcePath = join(rootPath, "source.txt");
+    await writeFile(sourcePath, `【正文】：\n${"海".repeat(1_200)}。`, "utf8");
+    const adapter = new PreTaskFailureNarrationAdapter(problemCode);
+    const engine = createTrackedProductionEngine({
+      agentRunner: new FixtureScriptAnalysisRunner(),
+      narrationAdapter: adapter,
+      narrationPollIntervalMs: 1,
     });
-  });
+    const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+    const input = {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" as const },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    };
 
-  await engine.execute({
-    type: "narration.generate",
-    commandId: "command_resubmit_after_pre_submission_credential_rejection",
-    input,
-  });
-  await vi.waitFor(() => expect(adapter.submissions).toBe(2));
-});
+    await engine.execute({
+      type: "narration.generate",
+      commandId: "command_generate_before_pre_task_failure",
+      input,
+    });
+    await vi.waitFor(async () => {
+      await expect(
+        engine.inspect({
+          type: "source.narration",
+          input: { sourceId: source.id },
+        }),
+      ).resolves.toMatchObject({
+        status: "failed",
+        preTaskResubmissionAllowed: true,
+        problem: {
+          code: problemCode,
+          retryable: false,
+        },
+      });
+    });
+
+    await engine.execute({
+      type: "narration.generate",
+      commandId: "command_resubmit_after_pre_task_failure",
+      input,
+    });
+    await vi.waitFor(() => expect(adapter.submissions).toBe(2));
+  },
+);
 
 test("an interrupted submission blocks blind paid resubmission until its exact generation is confirmed", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-uncertain-"));
@@ -2722,17 +2729,18 @@ class ResumeOnlyNarrationAdapter implements NarrationAdapter {
   }
 }
 
-class CredentialFailureOnQueryNarrationAdapter implements NarrationAdapter {
+class PreTaskRecoveryProblemOnQueryNarrationAdapter implements NarrationAdapter {
   submissions = 0;
 
   constructor(
     private readonly problemCode:
+      | "narration.configuration_unavailable"
       | "narration.credentials_rejected"
       | "narration.credentials_unavailable",
   ) {}
 
   async preview(): Promise<never> {
-    throw new Error("preview is not used by the credential recovery fixture");
+    throw new Error("preview is not used by the pre-task recovery fixture");
   }
 
   async submit() {
@@ -2745,20 +2753,26 @@ class CredentialFailureOnQueryNarrationAdapter implements NarrationAdapter {
   }
 
   async download(): Promise<never> {
-    throw new Error("download is not used after the credential rejection");
+    throw new Error("download is not used after the pre-task recovery problem");
   }
 }
 
-class CredentialsRejectedBeforeSubmissionAdapter implements NarrationAdapter {
+class PreTaskFailureNarrationAdapter implements NarrationAdapter {
   submissions = 0;
 
+  constructor(
+    private readonly problemCode:
+      | "narration.configuration_unavailable"
+      | "narration.credentials_rejected",
+  ) {}
+
   async preview(): Promise<never> {
-    throw new Error("preview is not used by the credential submission fixture");
+    throw new Error("preview is not used by the pre-task submission fixture");
   }
 
   async submit(): Promise<never> {
     this.submissions += 1;
-    throw new NarrationAdapterProblem("narration.credentials_rejected", false);
+    throw new NarrationAdapterProblem(this.problemCode, false);
   }
 
   async query(): Promise<never> {

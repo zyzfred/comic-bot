@@ -77,7 +77,7 @@ test("a late narration operation cannot update a different Source or Project rev
 const snapshot: SourceNarrationSnapshot = {
   sourceId: "source_fixture",
   status: "ready_to_lock",
-  credentialResubmissionAllowed: false,
+  preTaskResubmissionAllowed: false,
   draftReview: null,
   pronunciationDictionary: [
     { term: "掌天瓶", pronunciation: "zhang3 tian1 ping2" },

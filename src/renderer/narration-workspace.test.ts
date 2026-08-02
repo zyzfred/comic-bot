@@ -51,7 +51,7 @@ function snapshot(
   return {
     sourceId: "source_fixture",
     status: "ready",
-    credentialResubmissionAllowed: false,
+    preTaskResubmissionAllowed: false,
     draftReview: null,
     pronunciationDictionary: [],
     settings: providerSettings,
@@ -225,7 +225,7 @@ test.each([
     label: "我已更新服务设置，重新生成",
     snapshot: snapshot({
       status: "failed",
-      credentialResubmissionAllowed: true,
+      preTaskResubmissionAllowed: true,
       problem: { code: "narration.credentials_rejected", retryable: false },
     }),
   },
@@ -637,7 +637,7 @@ test("a credential rejection requires an explicit confirmation and a safe state 
     snapshot: snapshot({
       status: "failed",
       problem: { code: "narration.credentials_rejected", retryable: false },
-      credentialResubmissionAllowed: true,
+      preTaskResubmissionAllowed: true,
     }),
   });
 
@@ -650,7 +650,7 @@ test("a credential rejection requires an explicit confirmation and a safe state 
     snapshot: snapshot({
       status: "failed",
       problem: { code: "narration.credentials_rejected", retryable: false },
-      credentialResubmissionAllowed: false,
+      preTaskResubmissionAllowed: false,
     }),
   });
 
@@ -659,13 +659,31 @@ test("a credential rejection requires an explicit confirmation and a safe state 
   expect(unsafeMarkup).not.toContain(">生成旁白<");
 });
 
+test("a local service-setting failure permits one explicit pre-task resubmission after settings change", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "failed",
+      preTaskResubmissionAllowed: true,
+      problem: {
+        code: "narration.configuration_unavailable",
+        retryable: false,
+      },
+    }),
+  });
+
+  expect(markup).toContain("无法读取旁白服务设置");
+  expect(markup).toContain(">打开设置<");
+  expect(markup).toContain(">我已更新服务设置，重新生成<");
+  expect(markup).not.toContain(">再试一次<");
+});
+
 test("a safe credential resubmission invokes the formal retry action", async () => {
   const retry = vi.fn();
   const safeWorkspace = NarrationWorkspace(
     workspaceProps({
       snapshot: snapshot({
         status: "failed",
-        credentialResubmissionAllowed: true,
+        preTaskResubmissionAllowed: true,
         problem: {
           code: "narration.credentials_rejected",
           retryable: false,
@@ -687,7 +705,7 @@ test("a safe credential resubmission invokes the formal retry action", async () 
     workspaceProps({
       snapshot: snapshot({
         status: "failed",
-        credentialResubmissionAllowed: false,
+        preTaskResubmissionAllowed: false,
         problem: {
           code: "narration.credentials_rejected",
           retryable: false,
@@ -843,9 +861,9 @@ test("remote credential, local settings, and output problems use distinct Chines
     }),
     onOpenSettings: vi.fn(),
   });
-  expect(unavailableCredentialMarkup).toContain("无法读取语音服务密钥");
+  expect(unavailableCredentialMarkup).toContain("无法使用语音服务密钥");
   expect(unavailableCredentialMarkup).toContain(
-    "本机无法读取已保存的 API 密钥。请打开设置并重新保存后再试一次。",
+    "未找到或无法读取 API 密钥。请打开设置并保存有效的 API 密钥后再试一次。",
   );
   expect(unavailableCredentialMarkup).toContain(">打开设置<");
   expect(unavailableCredentialMarkup).not.toContain(

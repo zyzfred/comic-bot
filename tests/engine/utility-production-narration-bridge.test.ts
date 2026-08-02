@@ -195,6 +195,47 @@ it("delegates all provider-neutral narration operations and sanitizes results be
   await engine.shutdown();
 });
 
+it("preserves a local narration-service configuration problem when Main responds to Utility", async () => {
+  const child = new FakeUtilityProcess();
+  mocks.fork.mockReturnValue(child);
+  const adapter: NarrationAdapter = {
+    preview: vi.fn(),
+    submit: vi
+      .fn()
+      .mockRejectedValue(
+        new NarrationAdapterProblem("narration.configuration_unavailable", false),
+      ),
+    query: vi.fn(),
+    download: vi.fn(),
+  };
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    undefined,
+    adapter,
+  );
+  await startAndAuthorize(engine, child);
+
+  child.emit(
+    "message",
+    narrationRequest("submit_configuration_failure", "submit", fixtureRequest()),
+  );
+  await vi.waitFor(() =>
+    expect(narrationResponse(child, "submit_configuration_failure")).toEqual({
+      kind: "narration-adapter-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: "submit_configuration_failure",
+      ok: false,
+      problem: {
+        code: "narration.configuration_unavailable",
+        message: "narration.configuration_unavailable",
+        retryable: false,
+      },
+    }),
+  );
+
+  await engine.shutdown();
+});
+
 it("moves a formal narration artifact across the Main to Utility boundary as a releasable verified staging file", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-staging-"));
   const stagingPath = join(rootPath, "narration.audio.mp3");
