@@ -342,11 +342,12 @@ test("Main sanitizes checkpoint phases before forwarding them to Utility", async
       payload: { request },
     });
     await vi.waitFor(() =>
-      expect(browserResponse(fixture.child, "browser_checkpoint_submitting"))
-        .toMatchObject({
-          ok: true,
-          value: { status: "submitting", checkpoint: submittingCheckpoint },
-        }),
+      expect(
+        browserResponse(fixture.child, "browser_checkpoint_submitting"),
+      ).toMatchObject({
+        ok: true,
+        value: { status: "submitting", checkpoint: submittingCheckpoint },
+      }),
     );
 
     automation.generationOutcome = {
@@ -361,14 +362,15 @@ test("Main sanitizes checkpoint phases before forwarding them to Utility", async
       payload: { request, checkpoint: submittingCheckpoint },
     });
     await vi.waitFor(() =>
-      expect(browserResponse(fixture.child, "browser_checkpoint_captcha"))
-        .toMatchObject({
-          ok: true,
-          value: {
-            status: "verification_required",
-            checkpoint: submittingCheckpoint,
-          },
-        }),
+      expect(
+        browserResponse(fixture.child, "browser_checkpoint_captcha"),
+      ).toMatchObject({
+        ok: true,
+        value: {
+          status: "verification_required",
+          checkpoint: submittingCheckpoint,
+        },
+      }),
     );
 
     automation.generationOutcome = {
@@ -389,8 +391,9 @@ test("Main sanitizes checkpoint phases before forwarding them to Utility", async
       payload: { request, checkpoint: submittingCheckpoint },
     });
     await vi.waitFor(() =>
-      expect(browserResponse(fixture.child, "browser_checkpoint_submitted"))
-        .toMatchObject({ ok: true, value: { status: "submitted" } }),
+      expect(
+        browserResponse(fixture.child, "browser_checkpoint_submitted"),
+      ).toMatchObject({ ok: true, value: { status: "submitted" } }),
     );
     expect(automation.generationCheckpoints).toEqual([
       null,
@@ -410,11 +413,12 @@ test("Main sanitizes checkpoint phases before forwarding them to Utility", async
       payload: { request },
     });
     await vi.waitFor(() =>
-      expect(browserResponse(fixture.child, "browser_checkpoint_extra_key"))
-        .toMatchObject({
-          ok: false,
-          problem: { code: "browser.result_invalid", retryable: false },
-        }),
+      expect(
+        browserResponse(fixture.child, "browser_checkpoint_extra_key"),
+      ).toMatchObject({
+        ok: false,
+        problem: { code: "browser.result_invalid", retryable: false },
+      }),
     );
   } finally {
     await engine.shutdown();
@@ -591,11 +595,7 @@ test("Main transports one exact revision-bound Candidate selection command", asy
       status: "accepted",
     });
 
-    const request = candidateTransportRequest(
-      child,
-      "execute",
-      command.type,
-    );
+    const request = candidateTransportRequest(child, "execute", command.type);
     expect(request).toEqual({
       kind: "request",
       protocolVersion: productionUtilityProtocolVersion,
@@ -629,37 +629,40 @@ test.each([
       },
     },
   },
-])("Candidate selection rejects an extra $label key before transport", async ({ command }) => {
-  const child = new CandidateTransportUtilityProcess(
-    fixtureRuntimeIdentity("selection_rejected"),
-    fixtureCandidateMediaReference(),
-  );
-  mocks.fork.mockReturnValue(child);
-  const engine = new UtilityProductionEngine("/app/production-utility.js");
+])(
+  "Candidate selection rejects an extra $label key before transport",
+  async ({ command }) => {
+    const child = new CandidateTransportUtilityProcess(
+      fixtureRuntimeIdentity("selection_rejected"),
+      fixtureCandidateMediaReference(),
+    );
+    mocks.fork.mockReturnValue(child);
+    const engine = new UtilityProductionEngine("/app/production-utility.js");
 
-  try {
-    await startEngine(engine, child);
+    try {
+      await startEngine(engine, child);
 
-    await expect(
-      engine.execute(command as unknown as ProductionCommand),
-    ).rejects.toMatchObject({
-      code: "engine.request_invalid",
-      retryable: false,
-    });
-    expect(
-      child.posted.filter(
-        (message) =>
-          isRecord(message) &&
-          message.kind === "request" &&
-          message.operation === "execute" &&
-          isRecord(message.payload) &&
-          message.payload.type === "episode.images.selection.set",
-      ),
-    ).toEqual([]);
-  } finally {
-    await engine.shutdown();
-  }
-});
+      await expect(
+        engine.execute(command as unknown as ProductionCommand),
+      ).rejects.toMatchObject({
+        code: "engine.request_invalid",
+        retryable: false,
+      });
+      expect(
+        child.posted.filter(
+          (message) =>
+            isRecord(message) &&
+            message.kind === "request" &&
+            message.operation === "execute" &&
+            isRecord(message.payload) &&
+            message.payload.type === "episode.images.selection.set",
+        ),
+      ).toEqual([]);
+    } finally {
+      await engine.shutdown();
+    }
+  },
+);
 
 test("Main-only Candidate media query is exact and returns a sanitized descriptor", async () => {
   const reference = fixtureCandidateMediaReference();
@@ -750,25 +753,30 @@ test.each([
       candidateId: "candidate_fixture_001_02",
     },
   },
-])("Candidate media rejects a descriptor with $label", async ({ reference }) => {
-  const child = new CandidateTransportUtilityProcess(
-    fixtureRuntimeIdentity("media_response_rejected"),
-    reference,
-  );
-  mocks.fork.mockReturnValue(child);
-  const engine = new UtilityProductionEngine("/app/production-utility.js");
+])(
+  "Candidate media rejects a descriptor with $label",
+  async ({ reference }) => {
+    const child = new CandidateTransportUtilityProcess(
+      fixtureRuntimeIdentity("media_response_rejected"),
+      reference,
+    );
+    mocks.fork.mockReturnValue(child);
+    const engine = new UtilityProductionEngine("/app/production-utility.js");
 
-  try {
-    await startEngine(engine, child);
+    try {
+      await startEngine(engine, child);
 
-    await expect(engine.inspect(fixtureCandidateMediaQuery())).rejects.toMatchObject({
-      code: "engine.response_invalid",
-      retryable: false,
-    });
-  } finally {
-    await engine.shutdown();
-  }
-});
+      await expect(
+        engine.inspect(fixtureCandidateMediaQuery()),
+      ).rejects.toMatchObject({
+        code: "engine.response_invalid",
+        retryable: false,
+      });
+    } finally {
+      await engine.shutdown();
+    }
+  },
+);
 
 test("closing the open Project immediately drains Main-owned browser leases", async () => {
   const rootPath = await mkdtemp(
@@ -881,7 +889,9 @@ test("Main rejects a mismatched portable Project identity before starting Chrome
     });
 
     await vi.waitFor(() =>
-      expect(browserResponse(child, "browser_generate_wrong_identity")).toMatchObject({
+      expect(
+        browserResponse(child, "browser_generate_wrong_identity"),
+      ).toMatchObject({
         ok: false,
         problem: {
           code: "browser.reference_invalid",
@@ -953,7 +963,7 @@ test.each([
         ? `characters/references/design_1/../../${declaredSha256}.png`
         : attack === "point-segment"
           ? `characters/references/../${declaredSha256}.png`
-        : `characters/references/design_1/${declaredSha256}.png`;
+          : `characters/references/design_1/${declaredSha256}.png`;
     const referencePath = join(packagePath, ...relativePath.split("/"));
     await mkdir(join(referencePath, ".."), { recursive: true });
     if (attack === "symlink") {
@@ -1014,7 +1024,9 @@ test.each([
       });
 
       await vi.waitFor(() =>
-        expect(browserResponse(child, `browser_generate_${attack}`)).toMatchObject({
+        expect(
+          browserResponse(child, `browser_generate_${attack}`),
+        ).toMatchObject({
           ok: false,
           problem: { code: "browser.reference_invalid", retryable: false },
         }),
@@ -1145,13 +1157,13 @@ test("Main expires an unacknowledged browser candidate lease", async () => {
       },
     });
     await vi.waitFor(() =>
-      expect(browserResponse(fixture.child, "browser_generate_expiring")).toBeDefined(),
+      expect(
+        browserResponse(fixture.child, "browser_generate_expiring"),
+      ).toBeDefined(),
     );
 
     await vi.advanceTimersByTimeAsync(10 * 60 * 1_000);
-    expect(automation.releasedCandidateTokens).toEqual([
-      "image_stage_fixture",
-    ]);
+    expect(automation.releasedCandidateTokens).toEqual(["image_stage_fixture"]);
   } finally {
     vi.useRealTimers();
     await engine.shutdown();
@@ -1196,6 +1208,7 @@ class FakeUtilityProcess extends EventEmitter {
       message.operation === "execute" &&
       isRecord(message.payload) &&
       (message.payload.type === "project.open" ||
+        message.payload.type === "project.resume" ||
         message.payload.type === "project.close")
     ) {
       const response: ProductionUtilityResponse = {
@@ -1293,7 +1306,8 @@ class CandidateTransportUtilityProcess extends FakeUtilityProcess {
 class FixtureJimengAutomation implements JimengBrowserAutomation {
   readonly adapterVersion = "jimeng-browser/v1" as const;
   readonly generationRequests: JimengBrowserAutomationGenerationRequest[] = [];
-  readonly generationCheckpoints: Array<BrowserImageGenerationCheckpoint | null> = [];
+  readonly generationCheckpoints: Array<BrowserImageGenerationCheckpoint | null> =
+    [];
   readonly releasedReferenceTokens: string[] = [];
   readonly releasedCandidateTokens: string[] = [];
   authorizedReferenceBytes: Buffer | null = null;
@@ -1348,8 +1362,7 @@ class FixtureJimengAutomation implements JimengBrowserAutomation {
 class BlockingJimengAutomation extends FixtureJimengAutomation {
   generationSignal: AbortSignal | undefined;
   private resolveGeneration:
-    | ((value: BrowserImageGenerationOutcome) => void)
-    | null = null;
+    ((value: BrowserImageGenerationOutcome) => void) | null = null;
 
   override async generate(
     request: JimengBrowserAutomationGenerationRequest,
@@ -1401,9 +1414,7 @@ async function startEngine(
 function candidateTransportRequest(
   child: FakeUtilityProcess,
   operation: "execute" | "inspect",
-  type:
-    | "episode.images.selection.set"
-    | "episode.candidate_image_media",
+  type: "episode.images.selection.set" | "episode.candidate_image_media",
 ): Record<string, unknown> {
   const request = child.posted.find(
     (message): message is Record<string, unknown> =>

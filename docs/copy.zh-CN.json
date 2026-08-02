@@ -462,6 +462,7 @@
   "script.analysis.reused.body": "剧本、分析设置和运行环境均未变化。",
   "script.analysis.resumed": "已继续恢复分析结果",
   "script.analysis.resumed.body": "本次使用本地已完成结果，没有再次调用 Agent。",
+  "script.analysis.restoring": "正在恢复本地分析结果…",
   "script.analysis.stale": "分析结果需要更新",
   "script.analysis.stale.body": "剧本、分析设置或运行环境已变化。请重新分析。",
   "script.analysis.failed": "剧本分析未完成",

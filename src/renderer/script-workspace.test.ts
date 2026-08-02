@@ -679,6 +679,40 @@ test("a resumed result states that no Agent call was repeated", () => {
   expect(markup).toContain("本次使用本地已完成结果，没有再次调用 Agent。");
 });
 
+test("a local resume reports recovery without false analysis progress", () => {
+  const markup = renderToStaticMarkup(
+    createElement(ScriptWorkspaceView, {
+      sources: [{ ...source, analysisStatus: "stale" }],
+      selectedSourceId: source.id,
+      analysis: {
+        ...completedAnalysis,
+        status: "stale",
+        agentRunAction: {
+          kind: "resume",
+          runId: completedAnalysis.analysis!.agentRunId,
+        },
+      },
+      draftNarration: completedAnalysis.analysis!.narrationText,
+      dirty: false,
+      loading: false,
+      importing: false,
+      running: true,
+      restoringLocally: true,
+      problemCode: null,
+      resultDisposition: null,
+      onImport: vi.fn(),
+      onReplace: vi.fn(),
+      onSelectSource: vi.fn(),
+      onAnalyze: vi.fn(),
+      onChangeNarration: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("正在恢复本地分析结果…");
+  expect(markup).not.toContain('role="progressbar"');
+  expect(markup).not.toContain("正在分析剧本…");
+});
+
 test("a cancelled run is reported calmly without a generic failure claim", () => {
   const onAnalyze = vi.fn();
   const cancelledSnapshot: SourceAnalysisSnapshot = {

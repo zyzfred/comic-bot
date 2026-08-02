@@ -34,7 +34,8 @@ test("resume classifies ten thousand interrupted submissions with two bounded pr
                 `narration_generation_submitting_${index + 1}`,
               )
             : null,
-      }))),
+      })),
+    ),
     markInterruptedNarrationSubmissions,
     markNarrationFailed,
   } as unknown as ProjectStore;
@@ -47,7 +48,9 @@ test("resume classifies ten thousand interrupted submissions with two bounded pr
   expect(markInterruptedNarrationSubmissions).toHaveBeenCalledTimes(2);
   const [uncertainSourceIds, uncertainProblem] =
     markInterruptedNarrationSubmissions.mock.calls[0]!;
-  expect(uncertainSourceIds).toEqual(sourceIds.filter((_, index) => index % 2 === 0));
+  expect(uncertainSourceIds).toEqual(
+    sourceIds.filter((_, index) => index % 2 === 0),
+  );
   expect(uncertainProblem).toEqual({
     code: "narration.submission_uncertain",
     retryable: false,
@@ -97,6 +100,11 @@ test("resumed formal narration honors the one global TTS slot and queued work is
       checkpoint: checkpoints.get(sourceId),
       master: null,
     }),
+    prepareNarrationInput: async () => ({
+      sourceSha256: "a".repeat(64),
+      analysisSha256: "b".repeat(64),
+      spokenTextSha256: "c".repeat(64),
+    }),
     inspectResumableNarrationTasks,
     markNarrationCancelled,
     markNarrationFailed: vi.fn(async (sourceId: string) => {
@@ -125,6 +133,46 @@ test("resumed formal narration honors the one global TTS slot and queued work is
   expect(adapter.queries).toEqual(["task_1"]);
   expect(adapter.active).toBe(0);
   expect(adapter.peakActive).toBe(1);
+});
+
+test("a source-scoped resume ignores an unrelated invalid narration checkpoint", async () => {
+  const sourceId = "source_resume_only";
+  const inspectResumableNarrationTasks = vi.fn(
+    async (requestedSourceIds?: readonly string[]) => {
+      if (
+        requestedSourceIds?.length !== 1 ||
+        requestedSourceIds[0] !== sourceId
+      ) {
+        throw new Error("The unrelated narration checkpoint is invalid.");
+      }
+      return [
+        {
+          sourceId,
+          checkpoint: checkpoint("narration_resume_only", "task_resume_only"),
+        },
+      ];
+    },
+  );
+  const projectStore = {
+    inspectResumableNarrationTasks,
+    prepareNarrationInput: vi.fn(async () => ({
+      sourceSha256: "a".repeat(64),
+      analysisSha256: "b".repeat(64),
+      spokenTextSha256: "c".repeat(64),
+    })),
+    markNarrationFailed: vi.fn(async () => undefined),
+  } as unknown as ProjectStore;
+  const adapter = new BlockingResumeNarrationAdapter();
+  const coordinator = new NarrationCoordinator(projectStore, {
+    adapter,
+    pollIntervalMs: 1,
+  });
+
+  await coordinator.resume([sourceId]);
+
+  await vi.waitFor(() => expect(adapter.queries).toEqual(["task_resume_only"]));
+  expect(inspectResumableNarrationTasks).toHaveBeenCalledWith([sourceId]);
+  await coordinator.stop();
 });
 
 class BlockingResumeNarrationAdapter implements NarrationAdapter {
@@ -174,10 +222,10 @@ class BlockingResumeNarrationAdapter implements NarrationAdapter {
 function submittingCheckpoint(
   generationId: string,
 ): NarrationGenerationCheckpoint {
-  const {
-    providerTaskId: _providerTaskId,
-    ...base
-  } = checkpoint(generationId, "temporary_task_id");
+  const { providerTaskId: _providerTaskId, ...base } = checkpoint(
+    generationId,
+    "temporary_task_id",
+  );
   return {
     ...base,
     phase: "submitting",

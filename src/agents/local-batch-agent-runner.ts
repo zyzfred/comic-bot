@@ -1093,6 +1093,7 @@ function equalEnvironment(
 function validIdentity(
   identity: unknown,
 ): identity is BatchAgentRuntimeIdentity {
+  const candidate = identity as Record<string, unknown>;
   return (
     typeof identity === "object" &&
     identity !== null &&
@@ -1114,7 +1115,28 @@ function validIdentity(
     validText(identity.adapterVersion, 128) &&
     "executionFingerprint" in identity &&
     typeof identity.executionFingerprint === "string" &&
-    /^[a-f0-9]{64}$/u.test(identity.executionFingerprint)
+    /^[a-f0-9]{64}$/u.test(identity.executionFingerprint) &&
+    (!Object.hasOwn(candidate, "legacyArtifactResume") ||
+      candidate.legacyArtifactResume === undefined ||
+      validLegacyArtifactResume(candidate.legacyArtifactResume))
+  );
+}
+
+function validLegacyArtifactResume(value: unknown): value is {
+  priorAdapterVersions: readonly string[];
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).length === 1 &&
+    "priorAdapterVersions" in value &&
+    Array.isArray(value.priorAdapterVersions) &&
+    value.priorAdapterVersions.length > 0 &&
+    value.priorAdapterVersions.length <= 16 &&
+    value.priorAdapterVersions.every(
+      (version) => typeof version === "string" && validText(version, 128),
+    ) &&
+    new Set(value.priorAdapterVersions).size === value.priorAdapterVersions.length
   );
 }
 

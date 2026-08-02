@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
@@ -26,7 +26,7 @@ import {
 const maximumProfilesBytes = 1024 * 1024;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
 const maximumOutputSchemaBytes = 8 * 1024 * 1024;
-const adapterVersion = "staticcomic-batch/v7";
+const adapterVersion = "staticcomic-batch/v8";
 const supportedProductionBatchRoles: ReadonlySet<AgentRole> =
   new Set<AgentRole>([
     "script_editor",
@@ -43,7 +43,6 @@ export interface ProjectBatchAgentRuntimeResolverOptions {
 }
 
 export class ProjectBatchAgentRuntimeResolver implements LocalBatchAgentRuntimeResolver {
-  private readonly providerDefaultSessionNonce = randomUUID();
   private installationSynchronization: Promise<void> | null = null;
 
   constructor(
@@ -100,16 +99,19 @@ export class ProjectBatchAgentRuntimeResolver implements LocalBatchAgentRuntimeR
       const runtime: LocalBatchAgentRuntime = {
         identity: {
           ...identityBase,
+          ...(profile.model.strategy === "provider_default"
+            ? {
+                legacyArtifactResume: {
+                  priorAdapterVersions: ["staticcomic-batch/v7"],
+                },
+              }
+            : {}),
           executionFingerprint: executionFingerprint({
             identity: identityBase,
             executableIdentity,
             capabilities: installation.capabilities,
             profile,
             outputSchemaBytes,
-            providerDefaultSessionNonce:
-              profile.model.strategy === "provider_default"
-                ? this.providerDefaultSessionNonce
-                : null,
           }),
         },
         protocol,
@@ -316,7 +318,6 @@ function executionFingerprint(input: {
   capabilities: readonly string[];
   profile: AgentProfile;
   outputSchemaBytes: Buffer;
-  providerDefaultSessionNonce: string | null;
 }): string {
   return createHash("sha256")
     .update(
@@ -326,7 +327,6 @@ function executionFingerprint(input: {
         executableIdentity: input.executableIdentity,
         capabilities: [...input.capabilities].sort(),
         profile: input.profile,
-        providerDefaultSessionNonce: input.providerDefaultSessionNonce,
         outputSchemaSha256: createHash("sha256")
           .update(input.outputSchemaBytes)
           .digest("hex"),

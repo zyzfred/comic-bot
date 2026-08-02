@@ -1337,6 +1337,7 @@ export interface ScriptWorkspaceViewProps {
   replacing?: boolean;
   saving?: boolean;
   running: boolean;
+  restoringLocally?: boolean;
   activeRunId?: string | null;
   stopping?: boolean;
   analysisPhase?: ScriptAnalysisProgressPhase | null;
@@ -1366,6 +1367,7 @@ export function ScriptWorkspaceView({
   replacing = false,
   saving = false,
   running,
+  restoringLocally = false,
   activeRunId = null,
   stopping = false,
   analysisPhase = null,
@@ -1592,7 +1594,12 @@ export function ScriptWorkspaceView({
                 ) : null}
               </div>
             </header>
-            {running ? (
+            {restoringLocally ? (
+              <p className="operation-status" role="status" aria-live="polite">
+                {text("script.analysis.restoring")}
+              </p>
+            ) : null}
+            {running && !restoringLocally ? (
               <div className="script-analysis-progress">
                 <div
                   className="script-progress-track"
@@ -1795,6 +1802,7 @@ export interface ScriptInspectorViewProps {
   analysis: SourceAnalysisSnapshot | null;
   loading: boolean;
   running: boolean;
+  restoringLocally?: boolean;
   problemCode: string | null;
   resultDisposition: "generated" | "reused" | "resumed" | null;
 }
@@ -1804,6 +1812,7 @@ export function ScriptInspectorView({
   analysis,
   loading,
   running,
+  restoringLocally = false,
   problemCode,
 }: ScriptInspectorViewProps) {
   const document = analysis?.analysis ?? null;
@@ -1869,8 +1878,10 @@ export function ScriptInspectorView({
       {document === null && problemCode === null ? (
         <p className="script-inspector-empty" role="status">
           {text(
-            running
-              ? "script.inspector.running"
+            restoringLocally
+              ? "script.analysis.restoring"
+              : running
+                ? "script.inspector.running"
               : loading
                 ? "script.inspector.loading"
                 : source === null
@@ -2671,6 +2682,7 @@ interface ScriptWorkspaceController {
   replacing: boolean;
   saving: boolean;
   running: boolean;
+  restoringLocally: boolean;
   activeRunId: string | null;
   stopping: boolean;
   analysisPhase: ScriptAnalysisProgressPhase | null;
@@ -2722,6 +2734,7 @@ function useScriptWorkspace(
     string | null
   >(null);
   const [running, setRunning] = useState(false);
+  const [restoringLocally, setRestoringLocally] = useState(false);
   const [activeAnalysisRun, setActiveAnalysisRun] =
     useState<ActiveScriptAnalysisRun | null>(null);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -2857,7 +2870,10 @@ function useScriptWorkspace(
   const baselineNarration =
     selectedSourceId === null ? "" : (baselines[selectedSourceId] ?? "");
   const scriptAnalysisOperationActive =
-    running || activeAnalysisRun !== null || stoppingRunId !== null;
+    running ||
+    restoringLocally ||
+    activeAnalysisRun !== null ||
+    stoppingRunId !== null;
 
   const refreshSources = async (
     reportProblem = true,
@@ -3059,6 +3075,7 @@ function useScriptWorkspace(
       problem: null,
       agentRunAction: null,
     };
+    const isLocalResume = intent.kind === "resume";
     const markSourceAnalysisFailed = (): void => {
       setSourcesSnapshot((current) =>
         current === null
@@ -3075,23 +3092,26 @@ function useScriptWorkspace(
     };
     analysisRequestRef.current += 1;
     setAnalysisLoading(false);
-    setRunning(true);
+    setRunning(!isLocalResume);
+    setRestoringLocally(isLocalResume);
     setSavedNarrationSourceId(null);
     setAnalysisPhase(null);
     setProblemCode(null);
     setResultDisposition(null);
-    setSourcesSnapshot((current) =>
-      current === null
-        ? current
-        : {
-            ...current,
-            sources: current.sources.map((source) =>
-              source.id === selectedSource.id
-                ? { ...source, analysisStatus: "running" }
-                : source,
-            ),
-          },
-    );
+    if (!isLocalResume) {
+      setSourcesSnapshot((current) =>
+        current === null
+          ? current
+          : {
+              ...current,
+              sources: current.sources.map((source) =>
+                source.id === selectedSource.id
+                  ? { ...source, analysisStatus: "running" }
+                  : source,
+              ),
+            },
+      );
+    }
     try {
       const outcome = await runDesktopCommandWithNarrationConfirmation(
         (confirmLockedMasterInvalidation) =>
@@ -3185,6 +3205,7 @@ function useScriptWorkspace(
       markSourceAnalysisFailed();
     } finally {
       setRunning(false);
+      setRestoringLocally(false);
       setAnalysisPhase(null);
     }
   };
@@ -3336,6 +3357,7 @@ function useScriptWorkspace(
     replacing,
     saving,
     running: scriptAnalysisOperationActive,
+    restoringLocally,
     activeRunId: activeAnalysisRun?.runId ?? null,
     stopping:
       activeAnalysisRun !== null &&
@@ -3987,6 +4009,7 @@ function ProjectWorkspace({
               replacing={scriptWorkspace.replacing}
               saving={scriptWorkspace.saving}
               running={scriptWorkspace.running}
+              restoringLocally={scriptWorkspace.restoringLocally}
               activeRunId={scriptWorkspace.activeRunId}
               stopping={scriptWorkspace.stopping}
               analysisPhase={scriptWorkspace.analysisPhase}
@@ -4362,6 +4385,7 @@ function ProjectWorkspace({
               analysis={scriptWorkspace.analysis}
               loading={scriptWorkspace.loading}
               running={scriptWorkspace.running}
+              restoringLocally={scriptWorkspace.restoringLocally}
               problemCode={scriptWorkspace.problemCode}
               resultDisposition={scriptWorkspace.resultDisposition}
             />

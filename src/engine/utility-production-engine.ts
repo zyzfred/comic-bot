@@ -152,8 +152,7 @@ type StagedBrowserImageReference = {
 };
 
 export type JimengBrowserAutomationFactory = () =>
-  | JimengBrowserAutomation
-  | Promise<JimengBrowserAutomation>;
+  JimengBrowserAutomation | Promise<JimengBrowserAutomation>;
 
 type PendingProjectAuthorization = {
   child: UtilityProcess;
@@ -194,7 +193,8 @@ export class UtilityProductionEngine implements ProductionEngine {
     null;
   private browserImageAutomationClosing: Promise<void> | null = null;
   private browserImageAutomationOwner: UtilityProcess | null = null;
-  private pendingProjectAuthorization: PendingProjectAuthorization | null = null;
+  private pendingProjectAuthorization: PendingProjectAuthorization | null =
+    null;
   private readonly subscriptions = new Map<string, EventSubscription>();
   private readonly problemListeners = new Set<
     (problem: ProductionProblem) => void
@@ -500,6 +500,18 @@ export class UtilityProductionEngine implements ProductionEngine {
         }
         throw error;
       }
+      if (
+        command.type === "project.open" &&
+        this.recoveryProjectIdentity?.schemaVersion ===
+          supportedProjectSchemaVersion
+      ) {
+        try {
+          await this.resumeDeferredProjectWork(null);
+        } catch (error) {
+          await this.rollbackDeferredProjectOpen();
+          throw error;
+        }
+      }
     } else if (command.type === "project.close") {
       this.recoveryProjectIdentity = null;
       const child = this.child;
@@ -673,6 +685,53 @@ export class UtilityProductionEngine implements ProductionEngine {
     return value;
   }
 
+  private async resumeDeferredProjectWork(
+    timeoutMs: number | null,
+  ): Promise<void> {
+    const command: Extract<ProductionCommand, { type: "project.resume" }> = {
+      type: "project.resume",
+      commandId: `command_resume_${randomUUID()}`,
+    };
+    const value = await this.send<unknown>(
+      {
+        kind: "request",
+        protocolVersion: productionUtilityProtocolVersion,
+        id: randomUUID(),
+        operation: "execute",
+        payload: command,
+      },
+      timeoutMs,
+    );
+    decodeCommandReceipt(value, command);
+  }
+
+  private async rollbackDeferredProjectOpen(): Promise<void> {
+    const child = this.child;
+    this.recoveryProjectIdentity = null;
+    if (child === null) {
+      return;
+    }
+    const command: Extract<ProductionCommand, { type: "project.close" }> = {
+      type: "project.close",
+      commandId: `command_rollback_${randomUUID()}`,
+    };
+    try {
+      const value = await this.send<unknown>(
+        {
+          kind: "request",
+          protocolVersion: productionUtilityProtocolVersion,
+          id: randomUUID(),
+          operation: "execute",
+          payload: command,
+        },
+        queryTimeoutMs,
+      );
+      decodeCommandReceipt(value, command);
+    } catch {
+      this.discardUnverifiedProjectProcess(child);
+    }
+  }
+
   private send<T>(
     request: ProductionUtilityRequest,
     timeoutMs: number | null,
@@ -831,6 +890,7 @@ export class UtilityProductionEngine implements ProductionEngine {
               "The restored Project does not match the open Project.",
             );
           }
+          await this.resumeDeferredProjectWork(queryTimeoutMs);
         } catch (error) {
           if (
             error instanceof ProductionProblem &&
@@ -1307,9 +1367,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     }
   }
 
-  private cancelDeliverySecretScanRequests(
-    child: UtilityProcess | null,
-  ): void {
+  private cancelDeliverySecretScanRequests(child: UtilityProcess | null): void {
     if (child === null) return;
     for (const [id, pending] of this.pendingDeliverySecretScanRequests) {
       if (pending.child === child) {
@@ -1343,10 +1401,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     const operation =
       this.narrationAdapter === undefined
         ? Promise.reject(
-            new NarrationAdapterProblem(
-              "narration.provider_unavailable",
-              true,
-            ),
+            new NarrationAdapterProblem("narration.provider_unavailable", true),
           )
         : this.waitForProjectAuthorization(child).then((authorized) => {
             if (!authorized) {
@@ -1553,35 +1608,50 @@ export class UtilityProductionEngine implements ProductionEngine {
           sanitized = sanitizeBrowserImageValue(request, value);
         } catch {
           this.releaseUntrackedBrowserImageCandidates(value, requestAutomation);
-          this.completeBrowserImageRequest(child, request.id, {
+          this.completeBrowserImageRequest(
+            child,
+            request.id,
+            {
+              kind: "browser-image-response",
+              protocolVersion: productionUtilityProtocolVersion,
+              id: request.id,
+              ok: false,
+              problem: {
+                code: "browser.result_invalid",
+                message: "browser.result_invalid",
+                retryable: false,
+              },
+            },
+            requestAutomation,
+          );
+          return;
+        }
+        this.completeBrowserImageRequest(
+          child,
+          request.id,
+          {
+            kind: "browser-image-response",
+            protocolVersion: productionUtilityProtocolVersion,
+            id: request.id,
+            ok: true,
+            value: sanitized,
+          },
+          requestAutomation,
+        );
+      },
+      (error: unknown) => {
+        this.completeBrowserImageRequest(
+          child,
+          request.id,
+          {
             kind: "browser-image-response",
             protocolVersion: productionUtilityProtocolVersion,
             id: request.id,
             ok: false,
-            problem: {
-              code: "browser.result_invalid",
-              message: "browser.result_invalid",
-              retryable: false,
-            },
-          }, requestAutomation);
-          return;
-        }
-        this.completeBrowserImageRequest(child, request.id, {
-          kind: "browser-image-response",
-          protocolVersion: productionUtilityProtocolVersion,
-          id: request.id,
-          ok: true,
-          value: sanitized,
-        }, requestAutomation);
-      },
-      (error: unknown) => {
-        this.completeBrowserImageRequest(child, request.id, {
-          kind: "browser-image-response",
-          protocolVersion: productionUtilityProtocolVersion,
-          id: request.id,
-          ok: false,
-          problem: asBrowserImageProblem(error),
-        }, requestAutomation);
+            problem: asBrowserImageProblem(error),
+          },
+          requestAutomation,
+        );
       },
     );
   }
@@ -1666,8 +1736,8 @@ export class UtilityProductionEngine implements ProductionEngine {
 
   private releaseUntrackedBrowserImageCandidates(
     value: unknown,
-    requestAutomation: JimengBrowserAutomation | null =
-      this.browserImageAutomation,
+    requestAutomation: JimengBrowserAutomation | null = this
+      .browserImageAutomation,
   ): void {
     const automation = requestAutomation;
     if (automation === null) {
@@ -1735,10 +1805,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     const starting = this.browserImageAutomationStarting;
     try {
       const automation = await starting;
-      if (
-        this.browserImageAutomationOwner !== child ||
-        this.child !== child
-      ) {
+      if (this.browserImageAutomationOwner !== child || this.child !== child) {
         await automation.close().catch(() => undefined);
         throw new BrowserImageGeneratorProblem("browser.aborted", true);
       }
@@ -1827,9 +1894,7 @@ export class UtilityProductionEngine implements ProductionEngine {
     pending.resolve(authorized);
   }
 
-  private waitForProjectAuthorization(
-    child: UtilityProcess,
-  ): Promise<boolean> {
+  private waitForProjectAuthorization(child: UtilityProcess): Promise<boolean> {
     const pending = this.pendingProjectAuthorization;
     if (pending?.child === child) {
       return pending.promise;
@@ -2255,12 +2320,7 @@ function isDeliverySecretScanRequest(
 ): value is ProductionUtilityDeliverySecretScanRequest {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, [
-      "kind",
-      "protocolVersion",
-      "id",
-      "files",
-    ]) ||
+    !hasExactKeys(value, ["kind", "protocolVersion", "id", "files"]) ||
     value.kind !== "delivery-secret-scan-request" ||
     value.protocolVersion !== productionUtilityProtocolVersion ||
     !isTransportIdentifier(value.id)
@@ -2349,12 +2409,7 @@ function isBrowserImageRequest(
     value.operation === "acknowledgeHumanTakeover" ||
     value.operation === "close"
   ) {
-    return hasExactKeys(value, [
-      "kind",
-      "protocolVersion",
-      "id",
-      "operation",
-    ]);
+    return hasExactKeys(value, ["kind", "protocolVersion", "id", "operation"]);
   }
   if (
     value.operation !== "generate" ||
@@ -2651,7 +2706,11 @@ function sanitizeNarrationAdapterValue(
   value: unknown,
 ): unknown {
   if (request.operation === "preview" || request.operation === "download") {
-    if (request.operation === "download" && isRecord(value) && "audioFile" in value) {
+    if (
+      request.operation === "download" &&
+      isRecord(value) &&
+      "audioFile" in value
+    ) {
       return validateNarrationStagedArtifact(value);
     }
     const artifact = validateNarrationArtifact(value, {
@@ -2738,7 +2797,12 @@ async function invokeBrowserImageAutomation(
   if (!("payload" in request)) {
     throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
   }
-  if (!samePortableProjectIdentity(request.payload.request.projectIdentity, projectIdentity)) {
+  if (
+    !samePortableProjectIdentity(
+      request.payload.request.projectIdentity,
+      projectIdentity,
+    )
+  ) {
     throw new BrowserImageGeneratorProblem("browser.reference_invalid", false);
   }
   const stagedReferences: StagedBrowserImageReference[] = [];
@@ -2988,7 +3052,10 @@ function sanitizeBrowserImageValue(
     }
     return null;
   }
-  if (request.operation === "open" || request.operation === "acknowledgeHumanTakeover") {
+  if (
+    request.operation === "open" ||
+    request.operation === "acknowledgeHumanTakeover"
+  ) {
     if (
       !isRecord(value) ||
       !hasExactKeys(value, ["status"]) ||
@@ -3031,14 +3098,16 @@ function sanitizeBrowserGenerationOutcome(
     ) {
       throw new Error("Invalid browser generation response.");
     }
-    const checkpoint = value.checkpoint.phase === "submitting"
-      ? {
-          ...value.checkpoint,
-          baselineSubmissionIds: [...value.checkpoint.baselineSubmissionIds],
-        }
-      : { ...value.checkpoint };
+    const checkpoint =
+      value.checkpoint.phase === "submitting"
+        ? {
+            ...value.checkpoint,
+            baselineSubmissionIds: [...value.checkpoint.baselineSubmissionIds],
+          }
+        : { ...value.checkpoint };
     if (
-      ((value.status === "submitting" || value.status === "recovery_required") &&
+      ((value.status === "submitting" ||
+        value.status === "recovery_required") &&
         checkpoint.phase !== "submitting") ||
       (value.status === "submitted" && checkpoint.phase !== "submitted")
     ) {
@@ -3056,9 +3125,7 @@ function sanitizeBrowserGenerationOutcome(
     ) {
       return { status: "recovery_required", checkpoint };
     }
-    if (
-      value.status === "verification_required"
-    ) {
+    if (value.status === "verification_required") {
       return { status: "verification_required", checkpoint };
     }
     throw new Error("Invalid browser generation response.");
@@ -3090,7 +3157,9 @@ function sanitizeBrowserGenerationOutcome(
     new Set(candidates.map(({ stagingToken }) => stagingToken)).size !==
       candidates.length ||
     new Set(ordinals).size !== 4 ||
-    ![1, 2, 3, 4].every((ordinal) => ordinals.includes(ordinal as 1 | 2 | 3 | 4))
+    ![1, 2, 3, 4].every((ordinal) =>
+      ordinals.includes(ordinal as 1 | 2 | 3 | 4),
+    )
   ) {
     throw new Error("Invalid browser generation response.");
   }
@@ -3152,7 +3221,9 @@ function sanitizeBrowserImageCandidate(
   };
 }
 
-function browserImageCandidates(value: unknown): BrowserImageCandidateDownload[] {
+function browserImageCandidates(
+  value: unknown,
+): BrowserImageCandidateDownload[] {
   if (
     !isRecord(value) ||
     value.status !== "completed" ||
@@ -3229,8 +3300,7 @@ function validBrowserSubmissionBaseline(value: unknown): value is string[] {
     value.length <= 256 &&
     value.every(
       (id) =>
-        typeof id === "string" &&
-        /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
+        typeof id === "string" && /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
     ) &&
     new Set(value).size === value.length &&
     value.every((id, index) => index === 0 || value[index - 1]! < id)
@@ -3248,7 +3318,9 @@ function validBrowserCheckpointTimestamp(value: unknown): value is string {
   return !Number.isNaN(parsed.valueOf()) && parsed.toISOString() === value;
 }
 
-function browserReferenceProblem(cause?: unknown): BrowserImageGeneratorProblem {
+function browserReferenceProblem(
+  cause?: unknown,
+): BrowserImageGeneratorProblem {
   return new BrowserImageGeneratorProblem(
     "browser.reference_invalid",
     false,
@@ -3261,11 +3333,9 @@ function asDeliverySecretScanProblem(
 ): DeliverySecretScanProblem {
   return error instanceof DeliverySecretScanProblem
     ? error
-    : new DeliverySecretScanProblem(
-        "delivery.secret_scan_failed",
-        true,
-        { cause: error },
-      );
+    : new DeliverySecretScanProblem("delivery.secret_scan_failed", true, {
+        cause: error,
+      });
 }
 
 function asBrowserImageProblem(error: unknown): {
@@ -3544,10 +3614,7 @@ function candidateOrdinalFor(
   return null;
 }
 
-function candidateIdentifier(
-  shotId: string,
-  ordinal: 1 | 2 | 3 | 4,
-): string {
+function candidateIdentifier(shotId: string, ordinal: 1 | 2 | 3 | 4): string {
   return (
     `candidate_${shotId.slice("shot_".length)}_` +
     String(ordinal).padStart(2, "0")
@@ -3556,8 +3623,7 @@ function candidateIdentifier(
 
 function isEpisodeIdentifier(value: unknown): value is string {
   return (
-    typeof value === "string" &&
-    /^episode_[A-Za-z0-9_-]{1,152}$/u.test(value)
+    typeof value === "string" && /^episode_[A-Za-z0-9_-]{1,152}$/u.test(value)
   );
 }
 
@@ -3700,14 +3766,9 @@ async function decodeCharacterDesignsSnapshot(
     !isRecord(value) ||
     !hasExactKeys(value, ["catalog", "problem", "sourceId", "status"]) ||
     value.sourceId !== expectedSourceId ||
-    ![
-      "empty",
-      "running",
-      "unapproved",
-      "ready",
-      "stale",
-      "failed",
-    ].includes(typeof value.status === "string" ? value.status : "")
+    !["empty", "running", "unapproved", "ready", "stale", "failed"].includes(
+      typeof value.status === "string" ? value.status : "",
+    )
   ) {
     throw invalidUtilityResponse();
   }
@@ -3882,6 +3943,15 @@ function sanitizeBatchAgentValue(
     ) {
       return null;
     }
+    const candidate = value as Record<string, unknown>;
+    const legacyArtifactResume =
+      Object.hasOwn(candidate, "legacyArtifactResume") &&
+      candidate.legacyArtifactResume !== undefined
+        ? sanitizeLegacyArtifactResume(candidate.legacyArtifactResume)
+        : undefined;
+    if (legacyArtifactResume === null) {
+      return null;
+    }
     return {
       kind: value.kind,
       installationId: value.installationId,
@@ -3889,6 +3959,7 @@ function sanitizeBatchAgentValue(
       model: value.model,
       adapterVersion: value.adapterVersion,
       executionFingerprint: value.executionFingerprint,
+      ...(legacyArtifactResume === undefined ? {} : { legacyArtifactResume }),
     };
   }
   if (
@@ -3902,6 +3973,28 @@ function sanitizeBatchAgentValue(
   return {
     structuredOutput: value.structuredOutput,
     ...(usage === null ? {} : { usage }),
+  };
+}
+
+function sanitizeLegacyArtifactResume(
+  value: unknown,
+): { priorAdapterVersions: readonly string[] } | null {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["priorAdapterVersions"]) ||
+    !Array.isArray(value.priorAdapterVersions) ||
+    value.priorAdapterVersions.length === 0 ||
+    value.priorAdapterVersions.length > 16 ||
+    !value.priorAdapterVersions.every((version) =>
+      isBatchRuntimeText(version),
+    ) ||
+    new Set(value.priorAdapterVersions).size !==
+      value.priorAdapterVersions.length
+  ) {
+    return null;
+  }
+  return {
+    priorAdapterVersions: [...value.priorAdapterVersions],
   };
 }
 

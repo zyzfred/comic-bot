@@ -63,9 +63,9 @@ it("strictly validates the maximum Source ID at the production cancel boundary",
       },
     }),
   ).toBe(false);
-  expect(
-    isProductionCancelCommand({ ...command, unexpected: true }),
-  ).toBe(false);
+  expect(isProductionCancelCommand({ ...command, unexpected: true })).toBe(
+    false,
+  );
 });
 
 class FakeUtilityProcess extends EventEmitter {
@@ -101,11 +101,13 @@ class FakeUtilityProcess extends EventEmitter {
       typeof message.id === "string"
     ) {
       const id = message.id;
-      queueMicrotask(() => this.emit("message", {
-        kind: "shutdown-complete",
-        protocolVersion: productionUtilityProtocolVersion,
-        id,
-      }));
+      queueMicrotask(() =>
+        this.emit("message", {
+          kind: "shutdown-complete",
+          protocolVersion: productionUtilityProtocolVersion,
+          id,
+        }),
+      );
       return;
     }
     if (
@@ -121,6 +123,7 @@ class FakeUtilityProcess extends EventEmitter {
       "type" in message.payload &&
       (message.payload.type === "project.create" ||
         message.payload.type === "project.open" ||
+        message.payload.type === "project.resume" ||
         message.payload.type === "project.close")
     ) {
       const requestId = message.id;
@@ -262,21 +265,24 @@ it.each([
       expectedRunId: "agent_run_valid",
     },
   },
-])("rejects production.cancel with $label before transport", async ({ input }) => {
-  const engine = new UtilityProductionEngine("/app/production-utility.js");
-  await expect(
-    engine.execute({
-      type: "production.cancel",
-      commandId: "command_cancel_invalid",
-      input,
-    } as unknown as ProductionCommand),
-  ).rejects.toMatchObject({
-    code: "engine.request_invalid",
-    retryable: false,
-  });
-  expect(mocks.fork).not.toHaveBeenCalled();
-  await engine.shutdown();
-});
+])(
+  "rejects production.cancel with $label before transport",
+  async ({ input }) => {
+    const engine = new UtilityProductionEngine("/app/production-utility.js");
+    await expect(
+      engine.execute({
+        type: "production.cancel",
+        commandId: "command_cancel_invalid",
+        input,
+      } as unknown as ProductionCommand),
+    ).rejects.toMatchObject({
+      code: "engine.request_invalid",
+      retryable: false,
+    });
+    expect(mocks.fork).not.toHaveBeenCalled();
+    await engine.shutdown();
+  },
+);
 
 it.each([true, false])(
   "waits for Utility exit when kill returns %s",
@@ -771,9 +777,7 @@ it("delegates a utility batch resolution to the injected main-process runner", a
   expect(runner.resolve).toHaveBeenCalledWith({
     profileId: "profile_script_editor",
     projectPath: "/tmp/story.staticcomic",
-    expectedProjectIdentity: fixtureProjectIdentity(
-      "/tmp/story.staticcomic",
-    ),
+    expectedProjectIdentity: fixtureProjectIdentity("/tmp/story.staticcomic"),
   });
   expect(child.posted).toContainEqual({
     kind: "batch-agent-response",
@@ -869,6 +873,88 @@ it.each(
       value: null,
     });
     expect(JSON.stringify(child.posted)).not.toContain(invalidValue);
+    await engine.shutdown();
+  },
+);
+
+it.each([
+  {
+    label: "an oversized historical Adapter version",
+    legacyArtifactResume: {
+      priorAdapterVersions: [`staticcomic-batch/${"x".repeat(129)}`],
+    },
+  },
+  {
+    label: "a C0 control character in a historical Adapter version",
+    legacyArtifactResume: {
+      priorAdapterVersions: ["staticcomic-batch/\u0001v7"],
+    },
+  },
+  {
+    label: "a C1 control character in a historical Adapter version",
+    legacyArtifactResume: {
+      priorAdapterVersions: ["staticcomic-batch/\u0085v7"],
+    },
+  },
+  {
+    label: "an unexpected historical-compatibility field",
+    legacyArtifactResume: {
+      priorAdapterVersions: ["staticcomic-batch/v7"],
+      unexpected: true,
+    },
+  },
+])(
+  "rejects $label before historical runtime compatibility crosses into the utility process",
+  async ({ legacyArtifactResume }) => {
+    const child = new FakeUtilityProcess();
+    mocks.fork.mockReturnValue(child);
+    const runner: BatchAgentRunner = {
+      resolve: vi.fn().mockResolvedValue({
+        kind: "codex",
+        installationId: "codex_default",
+        version: "1.0.0",
+        model: "gpt-5",
+        adapterVersion: "staticcomic-batch/v8",
+        executionFingerprint: "a".repeat(64),
+        legacyArtifactResume,
+      }),
+      run: vi.fn(),
+      cancel: vi.fn().mockResolvedValue(false),
+    };
+    const engine = new UtilityProductionEngine(
+      "/app/production-utility.js",
+      runner,
+    );
+    const starting = engine.start();
+    child.emit("message", {
+      kind: "ready",
+      protocolVersion: productionUtilityProtocolVersion,
+    });
+    await starting;
+    await authorizeProject(engine, "/tmp/story.staticcomic");
+
+    child.emit("message", {
+      kind: "batch-agent-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: "batch_resolve_invalid_legacy_compatibility",
+      operation: "resolve",
+      payload: {
+        profileId: "profile_script_editor",
+        projectPath: "/tmp/story.staticcomic",
+        expectedProjectIdentity: fixtureProjectIdentity(
+          "/tmp/story.staticcomic",
+        ),
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(child.posted).toContainEqual({
+      kind: "batch-agent-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: "batch_resolve_invalid_legacy_compatibility",
+      ok: true,
+      value: null,
+    });
     await engine.shutdown();
   },
 );

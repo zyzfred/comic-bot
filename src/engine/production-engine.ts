@@ -1,15 +1,15 @@
 import type {
   PrimaryAspectRatio,
-  ProjectSnapshot
+  ProjectSnapshot,
 } from "../shared/production-contract";
 import type {
   AgentProfile,
   AgentProfilesSnapshot,
-  ProjectSkill
+  ProjectSkill,
 } from "../shared/agent-profile-contract";
 import type {
   ProjectSourcesSnapshot,
-  SourceAnalysisSnapshot
+  SourceAnalysisSnapshot,
 } from "../shared/script-analysis-contract";
 import type {
   NarrationPausesSeconds,
@@ -60,19 +60,19 @@ export type { EpisodeDeliverySnapshot } from "../shared/delivery-api";
 export type {
   AgentProfilesSnapshot,
   AgentProfile,
-  ProjectSkill
+  ProjectSkill,
 } from "../shared/agent-profile-contract";
 
 export type {
   PrimaryAspectRatio,
   ProjectProjection,
-  ProjectSnapshot
+  ProjectSnapshot,
 } from "../shared/production-contract";
 
 export type {
   ProjectSourcesSnapshot,
   SourceAnalysisSnapshot,
-  SourceScriptProjection
+  SourceScriptProjection,
 } from "../shared/script-analysis-contract";
 
 export type ProductionRunInput =
@@ -125,6 +125,14 @@ export type ProductionCommand =
         packagePath: string;
         expectedRuntimeIdentity?: ProjectRuntimeIdentity;
       };
+    }
+  | {
+      /**
+       * Internal second phase for a Utility-hosted Project open. It is sent
+       * only after Main has verified and authorized the runtime identity.
+       */
+      type: "project.resume";
+      commandId: string;
     }
   | {
       type: "project.close";
@@ -417,9 +425,7 @@ export type ProductionQuery =
       type: "episode.bgm.audio";
       input: {
         episodeId: string;
-        target:
-          | { kind: "track"; artifactId: string }
-          | { kind: "rough_mix" };
+        target: { kind: "track"; artifactId: string } | { kind: "rough_mix" };
       };
     }
   | {
@@ -498,15 +504,15 @@ export type CharacterDesignMutationCommand = Extract<
   }
 >;
 
-export type CommandReceipt<
-  C extends ProductionCommand = ProductionCommand,
-> = C extends CharacterDesignMutationCommand
-  ? AcceptedCommandReceipt & {
-      characterDesignInvalidation: CharacterIdentityInvalidationImpact;
-    }
-  : AcceptedCommandReceipt & { characterDesignInvalidation?: never };
+export type CommandReceipt<C extends ProductionCommand = ProductionCommand> =
+  C extends CharacterDesignMutationCommand
+    ? AcceptedCommandReceipt & {
+        characterDesignInvalidation: CharacterIdentityInvalidationImpact;
+      }
+    : AcceptedCommandReceipt & { characterDesignInvalidation?: never };
 
-export type CharacterDesignCommandReceipt = CommandReceipt<CharacterDesignMutationCommand>;
+export type CharacterDesignCommandReceipt =
+  CommandReceipt<CharacterDesignMutationCommand>;
 
 export const supportedProjectSchemaVersion = 2 as const;
 
@@ -549,19 +555,19 @@ export type QueryResult<Q extends ProductionQuery> =
                               ? EpisodeBgmWorkspaceSnapshot
                               : Q["type"] extends "episode.storyboard"
                                 ? EpisodeStoryboardSnapshot
-                              : Q["type"] extends "episode.candidate_images"
-                                ? EpisodeCandidateImagesSnapshot
-                              : Q["type"] extends "episode.candidate_image_media"
-                                ? EpisodeCandidateImageMediaReference
-                              : Q["type"] extends "episode.render"
-                                ? EpisodeRenderSnapshot
-                              : Q["type"] extends "episode.render_media"
-                                ? EpisodeRenderMediaReference
-                              : Q["type"] extends "episode.delivery"
-                                ? EpisodeDeliverySnapshot
-                              : Q["type"] extends "episode.bgm.audio"
-                                ? EpisodeBgmAudioReference
-                      : never;
+                                : Q["type"] extends "episode.candidate_images"
+                                  ? EpisodeCandidateImagesSnapshot
+                                  : Q["type"] extends "episode.candidate_image_media"
+                                    ? EpisodeCandidateImageMediaReference
+                                    : Q["type"] extends "episode.render"
+                                      ? EpisodeRenderSnapshot
+                                      : Q["type"] extends "episode.render_media"
+                                        ? EpisodeRenderMediaReference
+                                        : Q["type"] extends "episode.delivery"
+                                          ? EpisodeDeliverySnapshot
+                                          : Q["type"] extends "episode.bgm.audio"
+                                            ? EpisodeBgmAudioReference
+                                            : never;
 
 export interface ProductionEvent {
   cursor: number;
@@ -593,7 +599,7 @@ export class ProductionProblem extends Error {
   constructor(
     readonly code: string,
     message: string,
-    options?: ErrorOptions & { retryable?: boolean }
+    options?: ErrorOptions & { retryable?: boolean },
   ) {
     super(message, options);
     this.name = "ProductionProblem";

@@ -89,7 +89,8 @@ test("Character Designer turns the current Script Analysis into a portable unapp
     commandId: "command_import_character_source",
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
   await engine.execute({
     type: "production.run",
     commandId: "command_analyze_character_source",
@@ -289,8 +290,8 @@ test("Character Designer turns the current Script Analysis into a portable unapp
       },
     ],
   });
-  const localReference = afterReference.catalog!.characterDesigns[0]!
-    .localReferences[0]!;
+  const localReference =
+    afterReference.catalog!.characterDesigns[0]!.localReferences[0]!;
   await expect(
     readFile(join(packagePath, localReference.relativePath)),
   ).resolves.toEqual(referenceBytes);
@@ -388,9 +389,9 @@ test("a successful Character Designer Run retains its validated raw output indep
   const rawOutputBytes = await readFile(
     join(fixture.packagePath, characterRun.output!.relativePath),
   );
-  expect(
-    createHash("sha256").update(rawOutputBytes).digest("hex"),
-  ).toBe(characterRun.output!.sha256);
+  expect(createHash("sha256").update(rawOutputBytes).digest("hex")).toBe(
+    characterRun.output!.sha256,
+  );
   expect(JSON.parse(rawOutputBytes.toString("utf8"))).toMatchObject({
     agentRunId: characterRun.id,
     protagonists: [
@@ -430,10 +431,7 @@ test("a successful Character Designer Run retains its validated raw output indep
   )!;
   await expect(
     readFile(
-      join(
-        fixture.packagePath,
-        reopenedCharacterRun.output!.relativePath,
-      ),
+      join(fixture.packagePath, reopenedCharacterRun.output!.relativePath),
     ),
   ).resolves.toEqual(rawOutputBytes);
   await expect(
@@ -502,9 +500,7 @@ test("reopen activates a succeeded Character Designer Run from raw audit output 
       input: { sourceId: fixture.source.id },
     }),
   ).resolves.toMatchObject({ status: "unapproved" });
-  const recoveredDag = JSON.parse(
-    await readFile(dagPath, "utf8"),
-  ) as {
+  const recoveredDag = JSON.parse(await readFile(dagPath, "utf8")) as {
     nodes: Array<{
       type: string;
       status: string;
@@ -546,7 +542,8 @@ test("reopen migrates the exact legacy bundled Character Designer schema, Skill,
     commandId: "command_import_legacy_character_source",
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
   await engine.execute({
     type: "production.run",
     commandId: "command_analyze_legacy_character_source",
@@ -627,8 +624,7 @@ test("reopen migrates the exact legacy bundled Character Designer schema, Skill,
   )!;
   const currentSkill = defaultProjectSkillFiles.find(
     ({ relativePath }) =>
-      relativePath ===
-      "agents/skills/staticcomic-character-designer/SKILL.md",
+      relativePath === "agents/skills/staticcomic-character-designer/SKILL.md",
   )!;
   await expect(readFile(schemaPath, "utf8")).resolves.toBe(
     currentSchema.contents,
@@ -669,9 +665,7 @@ test("reopen migrates the exact legacy bundled Character Designer schema, Skill,
     },
   ]);
   expect(
-    migratedProfiles.profiles.find(
-      ({ id }) => id === customProfile.id,
-    ),
+    migratedProfiles.profiles.find(({ id }) => id === customProfile.id),
   ).toEqual(customProfile);
 
   await engine.execute({
@@ -767,9 +761,8 @@ test("reopen preserves the whole legacy Character Designer bundle when its activ
 });
 
 test("legacy Character Designer migration never overwrites a Profile edited after its backup", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移期间保留用户配置",
-  );
+  const legacy =
+    await prepareExactLegacyCharacterBundle("迁移期间保留用户配置");
   let reportProfileWriteReady!: () => void;
   const profileWriteReady = new Promise<void>((resolve) => {
     reportProfileWriteReady = resolve;
@@ -810,17 +803,13 @@ test("legacy Character Designer migration never overwrites a Profile edited afte
     editedProfiles,
   );
   await expect(
-    readFile(
-      `${legacy.profilesPath}.backup-${legacy.profilesSha256}`,
-      "utf8",
-    ),
+    readFile(`${legacy.profilesPath}.backup-${legacy.profilesSha256}`, "utf8"),
   ).resolves.toBe(legacy.serializedProfiles);
 });
 
 test("legacy Character Designer migration preserves a Profile edited at the final publish boundary", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移最终发布保留用户配置",
-  );
+  const legacy =
+    await prepareExactLegacyCharacterBundle("迁移最终发布保留用户配置");
   const profiles = JSON.parse(
     legacy.serializedProfiles,
   ) as AgentProfilesDocument;
@@ -863,11 +852,12 @@ test("legacy Character Designer migration preserves a Profile edited at the fina
 });
 
 test("legacy Character Designer backup copy rejects an exchanged Schema parent without external residue", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移备份父目录交换",
-  );
+  const legacy = await prepareExactLegacyCharacterBundle("迁移备份父目录交换");
   const parentPath = dirname(legacy.schemaPath);
-  const outsideParent = join(dirname(legacy.packagePath), "outside-schema-backup");
+  const outsideParent = join(
+    dirname(legacy.packagePath),
+    "outside-schema-backup",
+  );
   const expectedEntries = (await readdir(parentPath)).sort();
   let swapped = false;
   const store = new ProjectStore({
@@ -900,8 +890,9 @@ test("legacy Character Designer backup copy rejects an exchanged Schema parent w
     ).rejects.toMatchObject({ code: expect.any(String) });
     expect(swapped).toBe(true);
     await expect(readdir(outsideParent)).resolves.toEqual(expectedEntries);
-    await expect(readFile(join(outsideParent, basename(legacy.schemaPath))))
-      .resolves.toEqual(Buffer.from(legacy.legacySchema, "utf8"));
+    await expect(
+      readFile(join(outsideParent, basename(legacy.schemaPath))),
+    ).resolves.toEqual(Buffer.from(legacy.legacySchema, "utf8"));
   } finally {
     if (swapped) {
       await unlink(parentPath);
@@ -911,9 +902,8 @@ test("legacy Character Designer backup copy rejects an exchanged Schema parent w
 });
 
 test("legacy Character Designer migration retains a recovery guard when the published Profile is edited in place", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移发布后保留用户配置",
-  );
+  const legacy =
+    await prepareExactLegacyCharacterBundle("迁移发布后保留用户配置");
   const profiles = JSON.parse(
     legacy.serializedProfiles,
   ) as AgentProfilesDocument;
@@ -963,9 +953,8 @@ test("legacy Character Designer migration retains a recovery guard when the publ
 });
 
 test("legacy Character Designer cleanup never deletes a concurrent file that wins after the final ownership check", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移清理保留并发文件",
-  );
+  const legacy =
+    await prepareExactLegacyCharacterBundle("迁移清理保留并发文件");
   const competitorBytes = Buffer.from("并发用户文件不得被清理。\n", "utf8");
   const competitorStagePath = join(
     dirname(legacy.packagePath),
@@ -1011,9 +1000,8 @@ test("legacy Character Designer cleanup never deletes a concurrent file that win
 });
 
 test("legacy Character Designer cleanup retains an authority edited through an already-open file handle", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移清理保留已打开文件",
-  );
+  const legacy =
+    await prepareExactLegacyCharacterBundle("迁移清理保留已打开文件");
   const editedBytes = Buffer.from("已打开文件描述符写入的用户内容。\n", "utf8");
   let authorityPath = "";
   let authorityHandle: Awaited<ReturnType<typeof open>> | null = null;
@@ -1065,16 +1053,13 @@ test("legacy Character Designer cleanup retains an authority edited through an a
     expect(authorityPath).not.toBe("");
     await expect(readFile(authorityPath)).resolves.toEqual(editedBytes);
   } finally {
-    await (
-      authorityHandle as Awaited<ReturnType<typeof open>> | null
-    )?.close();
+    await (authorityHandle as Awaited<ReturnType<typeof open>> | null)?.close();
   }
 });
 
 test("legacy Character Designer rollback preserves a Schema edited at the final restore boundary", async () => {
-  const legacy = await prepareExactLegacyCharacterBundle(
-    "迁移最终回滚保留用户模式",
-  );
+  const legacy =
+    await prepareExactLegacyCharacterBundle("迁移最终回滚保留用户模式");
   const editedSchema = '{"title":"回滚发布前保存的用户 Schema"}\n';
   let injected = false;
   const store = new ProjectStore({
@@ -1087,8 +1072,7 @@ test("legacy Character Designer rollback preserves a Schema edited at the final 
     }) => {
       if (
         phase === "upgrade" &&
-        relativePath ===
-          "agents/skills/staticcomic-character-designer/SKILL.md"
+        relativePath === "agents/skills/staticcomic-character-designer/SKILL.md"
       ) {
         throw new Error("fixture stops migration after the Schema upgrade");
       }
@@ -1131,21 +1115,23 @@ test.each([
   {
     label: "Schema",
     relativePath: "agents/schemas/character-designs.schema.json",
-    target: (legacy: Awaited<ReturnType<typeof prepareExactLegacyCharacterBundle>>) =>
-      legacy.schemaPath,
+    target: (
+      legacy: Awaited<ReturnType<typeof prepareExactLegacyCharacterBundle>>,
+    ) => legacy.schemaPath,
   },
   {
     label: "Skill",
-    relativePath:
-      "agents/skills/staticcomic-character-designer/SKILL.md",
-    target: (legacy: Awaited<ReturnType<typeof prepareExactLegacyCharacterBundle>>) =>
-      legacy.skillPath,
+    relativePath: "agents/skills/staticcomic-character-designer/SKILL.md",
+    target: (
+      legacy: Awaited<ReturnType<typeof prepareExactLegacyCharacterBundle>>,
+    ) => legacy.skillPath,
   },
   {
     label: "Profile",
     relativePath: "agents/profiles.json",
-    target: (legacy: Awaited<ReturnType<typeof prepareExactLegacyCharacterBundle>>) =>
-      legacy.profilesPath,
+    target: (
+      legacy: Awaited<ReturnType<typeof prepareExactLegacyCharacterBundle>>,
+    ) => legacy.profilesPath,
   },
 ])(
   "legacy Character Designer $label publication restores an exchanged parent without leaving external writes",
@@ -1187,13 +1173,12 @@ test.each([
         }),
       ).rejects.toMatchObject({ code: expect.any(String) });
       expect(swapped).toBe(true);
-      await expect(readFile(join(outsideParent, basename(targetPath)))).resolves
-        .toEqual(beforeBytes);
+      await expect(
+        readFile(join(outsideParent, basename(targetPath))),
+      ).resolves.toEqual(beforeBytes);
       await expect(readdir(outsideParent)).resolves.not.toEqual(
         expect.arrayContaining([
-          expect.stringMatching(
-            /^\..+\.migration-(?:recovery|stage)-/u,
-          ),
+          expect.stringMatching(/^\..+\.migration-(?:recovery|stage)-/u),
         ]),
       );
     } finally {
@@ -1300,7 +1285,8 @@ test("an invalid Character Designer result is sanitized, audited, and retryable"
     commandId: "command_import_retry_source",
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
   await engine.execute({
     type: "production.run",
     commandId: "command_analyze_retry_source",
@@ -1370,7 +1356,10 @@ test("an invalid Character Designer result is sanitized, audited, and retryable"
     attempt: 2,
     retryOfRunId: failedRuns[0]!.id,
   });
-  await engine.execute({ type: "project.close", commandId: "command_close_retry" });
+  await engine.execute({
+    type: "project.close",
+    commandId: "command_close_retry",
+  });
 });
 
 test("concurrent Character Design edits from one revision allow one winner without losing it", async () => {
@@ -1409,7 +1398,9 @@ test("concurrent Character Design edits from one revision allow one winner witho
     }),
   ]);
 
-  expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+  expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(
+    1,
+  );
   const rejected = settled.find(({ status }) => status === "rejected");
   expect(rejected).toMatchObject({
     status: "rejected",
@@ -1427,11 +1418,9 @@ test("concurrent Character Design edits from one revision allow one winner witho
   ).catalog!;
   expect(catalog.revision).toBe(2);
   const promptChanged =
-    catalog.characterDesigns[0]!.identityPrompt ===
-    "并发写入后的少年身份";
+    catalog.characterDesigns[0]!.identityPrompt === "并发写入后的少年身份";
   const identityChanged =
-    catalog.textIdentities[0]!.description ===
-    "并发写入后的守门人身份";
+    catalog.textIdentities[0]!.description === "并发写入后的守门人身份";
   expect([promptChanged, identityChanged].filter(Boolean)).toHaveLength(1);
 });
 
@@ -1598,19 +1587,19 @@ test("a Character Design edit and another Project manifest writer cannot overwri
   });
   await lexiconWriteStarted;
   const characterWrite = fixture.engine.execute({
-      type: "characters.catalog.change",
-      commandId: "command_cross_domain_character",
-      input: {
-        sourceId: fixture.source.id,
-        expectedProjectRevision: before.revision,
-        expectedCatalogRevision: 1,
-        change: {
-          type: "character_design.set",
-          characterDesignId: "character_design_young",
-          identityPrompt: "跨域并发后的角色身份",
-        },
+    type: "characters.catalog.change",
+    commandId: "command_cross_domain_character",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: before.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        identityPrompt: "跨域并发后的角色身份",
       },
-    });
+    },
+  });
   await expect(characterWrite).resolves.toMatchObject({ status: "accepted" });
   releaseLexiconWrite();
   const settled = await Promise.allSettled([lexiconWrite]);
@@ -1626,8 +1615,7 @@ test("a Character Design edit and another Project manifest writer cannot overwri
     type: "project.pronunciation_lexicon",
   });
   const characterWon =
-    catalog.characterDesigns[0]!.identityPrompt ===
-    "跨域并发后的角色身份";
+    catalog.characterDesigns[0]!.identityPrompt === "跨域并发后的角色身份";
   const lexiconWon = lexicon.entries.length === 1;
   expect([characterWon, lexiconWon].filter(Boolean)).toHaveLength(1);
 });
@@ -1657,8 +1645,9 @@ test("a failed downstream invalidation leaves the Character Design mutation retr
   await expect(fixture.engine.execute(command)).rejects.toThrow(
     "fixture downstream invalidation failed",
   );
-  await expect(fixture.engine.inspect({ type: "project.snapshot" })).resolves
-    .toMatchObject({ revision: before.revision });
+  await expect(
+    fixture.engine.inspect({ type: "project.snapshot" }),
+  ).resolves.toMatchObject({ revision: before.revision });
   await expect(
     fixture.engine.inspect({
       type: "source.character_designs",
@@ -1711,7 +1700,11 @@ test("reopen marks Character Designs stale when the active Character Designer pr
     ({ id }) => id === "agent_profile_character_designer",
   )!;
   characterDesigner.promptTemplate = `${characterDesigner.promptTemplate}\n只保留可观察的视觉特征。`;
-  await writeFile(profilesPath, `${JSON.stringify(profiles, null, 2)}\n`, "utf8");
+  await writeFile(
+    profilesPath,
+    `${JSON.stringify(profiles, null, 2)}\n`,
+    "utf8",
+  );
 
   const reopened = createProductionEngine({ agentRunner: fixture.runner });
   helperEngines.push(reopened);
@@ -1737,7 +1730,7 @@ test("reopen marks Character Designs stale when the active Character Designer pr
   expect(fixture.runner.characterRunCount).toBe(2);
 });
 
-test("reopen resolves the Character Designer runtime once and stales designs when its execution fingerprint changes", async () => {
+test("reopen resolves the Script Editor and Character Designer runtimes once each, then stales designs when the Character Designer fingerprint changes", async () => {
   const fixture = await createGeneratedCharacterProject("角色运行环境变化");
   await fixture.engine.execute({
     type: "project.close",
@@ -1754,7 +1747,9 @@ test("reopen resolves the Character Designer runtime once and stales designs whe
     input: { packagePath: fixture.packagePath },
   });
 
-  expect(fixture.runner.resolveCount - resolveCountBeforeReopen).toBe(1);
+  // ProjectStore checks the Character Designer authority; post-open recovery
+  // also checks Script Analysis before any resumable narration can continue.
+  expect(fixture.runner.resolveCount - resolveCountBeforeReopen).toBe(2);
   await expect(
     reopened.inspect({
       type: "source.character_designs",
@@ -1763,7 +1758,7 @@ test("reopen resolves the Character Designer runtime once and stales designs whe
   ).resolves.toMatchObject({ status: "stale" });
 });
 
-test("reopen remains available and stales Character Designs when the current runtime cannot resolve", async () => {
+test("reopen remains available and stales Character Designs when its runtime cannot resolve", async () => {
   const fixture = await createGeneratedCharacterProject("角色运行环境不可用");
   await fixture.engine.execute({
     type: "project.close",
@@ -1782,13 +1777,40 @@ test("reopen remains available and stales Character Designs when the current run
     }),
   ).resolves.toMatchObject({ status: "accepted" });
 
-  expect(fixture.runner.resolveCount - resolveCountBeforeReopen).toBe(1);
+  expect(fixture.runner.resolveCount - resolveCountBeforeReopen).toBe(2);
   await expect(
     reopened.inspect({
       type: "source.character_designs",
       input: { sourceId: fixture.source.id },
     }),
   ).resolves.toMatchObject({ status: "stale" });
+});
+
+test("a deferred Project open waits for explicit resume before resolving Agent runtime authorities", async () => {
+  const fixture = await createGeneratedCharacterProject("延后运行身份校验");
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_deferred_runtime_authority_open",
+  });
+  const resolveCountBeforeOpen = fixture.runner.resolveCount;
+  const reopened = createProductionEngine({
+    agentRunner: fixture.runner,
+    deferPostOpenRecovery: true,
+  });
+  helperEngines.push(reopened);
+
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_open_before_runtime_authority_resume",
+    input: { packagePath: fixture.packagePath },
+  });
+
+  expect(fixture.runner.resolveCount - resolveCountBeforeOpen).toBe(0);
+  await reopened.execute({
+    type: "project.resume",
+    commandId: "command_resume_runtime_authorities_after_identity",
+  });
+  expect(fixture.runner.resolveCount - resolveCountBeforeOpen).toBe(2);
 });
 
 test("reopen reconciles a user-edited catalog SHA back into the Character Designs DAG output", async () => {
@@ -1908,8 +1930,9 @@ test("a failed Local Reference invalidation keeps the catalog import retryable",
   await expect(fixture.engine.execute(command)).rejects.toMatchObject({
     code: "character_reference.import_failed",
   });
-  await expect(fixture.engine.inspect({ type: "project.snapshot" })).resolves
-    .toMatchObject({ revision: before.revision });
+  await expect(
+    fixture.engine.inspect({ type: "project.snapshot" }),
+  ).resolves.toMatchObject({ revision: before.revision });
   await expect(
     fixture.engine.inspect({
       type: "source.character_designs",
@@ -1923,10 +1946,7 @@ test("a failed Local Reference invalidation keeps the catalog import retryable",
   });
   await expect(
     readdir(
-      join(
-        fixture.packagePath,
-        "characters/references/character_design_young",
-      ),
+      join(fixture.packagePath, "characters/references/character_design_young"),
     ),
   ).resolves.toEqual([]);
   await expect(fixture.engine.execute(command)).resolves.toMatchObject({
@@ -2024,7 +2044,9 @@ test("a failed reference catalog commit rolls back only its own immutable file a
     }),
   ]);
 
-  expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+  expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(
+    1,
+  );
   expect(settled.filter(({ status }) => status === "rejected")).toHaveLength(1);
   const catalog = (
     await fixture.engine.inspect({
@@ -2035,10 +2057,7 @@ test("a failed reference catalog commit rolls back only its own immutable file a
   expect(catalog.revision).toBe(2);
   expect(catalog.characterDesigns[0]!.localReferences).toHaveLength(1);
   const referenceFiles = await readdir(
-    join(
-      fixture.packagePath,
-      "characters/references/character_design_young",
-    ),
+    join(fixture.packagePath, "characters/references/character_design_young"),
   );
   expect(referenceFiles).toEqual([
     `${catalog.characterDesigns[0]!.localReferences[0]!.sha256}.png`,
@@ -2080,7 +2099,8 @@ test("damaged Local Reference bytes stay lazy and never regenerate or discard an
     type: "source.character_designs",
     input: { sourceId: fixture.source.id },
   });
-  const reference = beforeDamage.catalog!.characterDesigns[0]!.localReferences[0]!;
+  const reference =
+    beforeDamage.catalog!.characterDesigns[0]!.localReferences[0]!;
   await writeFile(
     join(fixture.packagePath, reference.relativePath),
     Buffer.from("not-an-image", "utf8"),
@@ -2323,7 +2343,9 @@ async function readCharacterAgentRuns(packagePath: string) {
   );
   const runs = await Promise.all(
     names.map(async (name) =>
-      JSON.parse(await readFile(join(packagePath, "agents/runs", name), "utf8")),
+      JSON.parse(
+        await readFile(join(packagePath, "agents/runs", name), "utf8"),
+      ),
     ),
   );
   return runs.filter(
@@ -2332,11 +2354,10 @@ async function readCharacterAgentRuns(packagePath: string) {
   );
 }
 
-class FixtureCharacterInvalidationAdapter
-  implements CharacterDesignInvalidationAdapter
-{
-  invalidated: Parameters<CharacterDesignInvalidationAdapter["invalidate"]>[0][] =
-    [];
+class FixtureCharacterInvalidationAdapter implements CharacterDesignInvalidationAdapter {
+  invalidated: Parameters<
+    CharacterDesignInvalidationAdapter["invalidate"]
+  >[0][] = [];
 
   async dependencies() {
     return [
@@ -2359,7 +2380,9 @@ class FixtureCharacterInvalidationAdapter
     ];
   }
 
-  async invalidate(impact: Parameters<CharacterDesignInvalidationAdapter["invalidate"]>[0]) {
+  async invalidate(
+    impact: Parameters<CharacterDesignInvalidationAdapter["invalidate"]>[0],
+  ) {
     this.invalidated.push(structuredClone(impact));
   }
 }
@@ -2473,8 +2496,7 @@ async function prepareExactLegacyCharacterBundle(title: string) {
 
 async function createGeneratedCharacterProject(
   title: string,
-  invalidation: CharacterDesignInvalidationAdapter =
-    new FixtureCharacterInvalidationAdapter(),
+  invalidation: CharacterDesignInvalidationAdapter = new FixtureCharacterInvalidationAdapter(),
   projectStore?: ProjectStore,
 ) {
   const fixture = await createAnalyzedCharacterProject(
@@ -2496,8 +2518,7 @@ async function createGeneratedCharacterProject(
 async function createAnalyzedCharacterProject(
   title: string,
   projectStore?: ProjectStore,
-  invalidation: CharacterDesignInvalidationAdapter =
-    new FixtureCharacterInvalidationAdapter(),
+  invalidation: CharacterDesignInvalidationAdapter = new FixtureCharacterInvalidationAdapter(),
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-characters-"));
   temporaryRoots.push(rootPath);
@@ -2526,7 +2547,8 @@ async function createAnalyzedCharacterProject(
     commandId: `command_import_${title}`,
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
   await engine.execute({
     type: "production.run",
     commandId: `command_analyze_${title}`,

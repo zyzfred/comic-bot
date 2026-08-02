@@ -11,6 +11,11 @@ import type {
   BatchAgentRunner,
 } from "../../src/agents/batch-agent-runner";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
+import {
+  serializeAgentRunDocument,
+  serializeAgentRunEvent,
+  type AgentRunDocument,
+} from "../../src/shared/agent-run-contract";
 
 const temporaryRoots: string[] = [];
 
@@ -486,6 +491,117 @@ test("a runtime change immediately marks a completed Source analysis stale", asy
   });
 });
 
+test("a verified legacy provider-default analysis requires explicit local resume", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-provider-default-migration-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "默认模型迁移.staticcomic");
+  const sourcePath = join(
+    process.cwd(),
+    "tests/fixtures/fanren-script-sample.txt",
+  );
+  const runner = new FixtureScriptAnalysisRunner();
+  runner.model = "provider_default";
+  runner.adapterVersion = "staticcomic-batch/v7";
+  runner.executionFingerprint = "a".repeat(64);
+  const initial = createProductionEngine({ agentRunner: runner });
+
+  await initial.execute({
+    type: "project.create",
+    commandId: "command_create_provider_default_migration_project",
+    input: {
+      packagePath,
+      title: "默认模型迁移",
+      primaryAspectRatio: "9:16",
+    },
+  });
+  const project = await initial.inspect({ type: "project.snapshot" });
+  await initial.execute({
+    type: "source.import",
+    commandId: "command_import_provider_default_migration_source",
+    input: { sourcePath, expectedProjectRevision: project.revision },
+  });
+  const source = (await initial.inspect({ type: "project.sources" }))
+    .sources[0]!;
+  await initial.execute({
+    type: "production.run",
+    commandId: "command_analyze_provider_default_before_migration",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+    },
+  });
+  expect(runner.runCount).toBe(1);
+  const legacyRunId = (
+    await initial.inspect({
+      type: "source.analysis",
+      input: { sourceId: source.id },
+    })
+  ).analysis!.agentRunId;
+  await initial.execute({
+    type: "project.close",
+    commandId: "command_close_provider_default_migration_project",
+  });
+  await appendLaterFailedRetry(packagePath, legacyRunId);
+
+  runner.adapterVersion = "staticcomic-batch/v8";
+  runner.executionFingerprint = "b".repeat(64);
+  const reopened = createProductionEngine({ agentRunner: runner });
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_provider_default_migration_project",
+    input: { packagePath },
+  });
+
+  await expect(
+    reopened.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    sources: [{ id: source.id, analysisStatus: "stale" }],
+    stageStates: { "stage.voice": "stale" },
+  });
+  await expect(
+    reopened.inspect({ type: "source.analysis", input: { sourceId: source.id } }),
+  ).resolves.toMatchObject({
+    status: "stale",
+    analysis: { agentRunId: legacyRunId },
+    agentRunAction: null,
+  });
+
+  runner.legacyArtifactResume = {
+    priorAdapterVersions: ["staticcomic-batch/v7"],
+  };
+  await expect(
+    reopened.inspect({ type: "source.analysis", input: { sourceId: source.id } }),
+  ).resolves.toMatchObject({
+    status: "stale",
+    agentRunAction: { kind: "resume", runId: legacyRunId },
+  });
+  await reopened.execute({
+    type: "production.run",
+    commandId: "command_resume_provider_default_legacy_analysis",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+      intent: { kind: "resume", expectedRunId: legacyRunId },
+    },
+  });
+  await expect(
+    reopened.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    sources: [{ id: source.id, analysisStatus: "complete" }],
+    stageStates: { "stage.voice": "ready" },
+  });
+  await expect(
+    readScriptAnalysisDagNode(packagePath, source.id),
+  ).resolves.toMatchObject({ status: "succeeded", attempts: 1 });
+  expect(runner.runCount).toBe(1);
+  await reopened.execute({
+    type: "project.close",
+    commandId: "command_close_reopened_provider_default_migration_project",
+  });
+});
+
 test("a failed runtime-stale reanalysis keeps the previous valid result readable", async () => {
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-script-analysis-"),
@@ -664,7 +780,9 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
   omitCanonicalClaims = false;
   returnInferenceResult = false;
   model = "fixture-script-model";
+  adapterVersion = "fixture/v1";
   executionFingerprint = "a".repeat(64);
+  legacyArtifactResume?: { priorAdapterVersions: readonly string[] };
 
   async cancel(_runId: string): Promise<boolean> {
     return false;
@@ -676,8 +794,11 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
       installationId: "cli_installation_codex_fixture",
       version: "1.0.0",
       model: this.model,
-      adapterVersion: "fixture/v1",
+      adapterVersion: this.adapterVersion,
       executionFingerprint: this.executionFingerprint,
+      ...(this.legacyArtifactResume === undefined
+        ? {}
+        : { legacyArtifactResume: this.legacyArtifactResume }),
     };
   }
 
@@ -796,4 +917,65 @@ async function readScriptAnalysisDagNode(
     throw new Error("Expected the Source Script Analysis DAG node.");
   }
   return node;
+}
+
+async function appendLaterFailedRetry(
+  packagePath: string,
+  predecessorRunId: string,
+): Promise<void> {
+  const predecessor = JSON.parse(
+    await readFile(
+      join(packagePath, "agents/runs", `${predecessorRunId}.json`),
+      "utf8",
+    ),
+  ) as AgentRunDocument;
+  const retryId = "agent_run_legacy_later_failed";
+  const startedAt = new Date(
+    Date.parse(predecessor.finishedAt ?? predecessor.startedAt) + 1_000,
+  ).toISOString();
+  const finishedAt = new Date(Date.parse(startedAt) + 1_000).toISOString();
+  const problem = {
+    code: "agent.run_failed",
+    messageKey: "script.analysis.failed",
+    retryable: true,
+  } as const;
+  const { finishedAt: _finishedAt, output: _output, usage: _usage, ...base } =
+    predecessor;
+  const retry: AgentRunDocument = {
+    ...base,
+    id: retryId,
+    retryOfRunId: predecessor.id,
+    attempt: predecessor.attempt + 1,
+    status: "failed",
+    startedAt,
+    finishedAt,
+    problem,
+    eventsPath: `agents/runs/${retryId}.events.jsonl`,
+  };
+  await writeFile(
+    join(packagePath, "agents/runs", `${retryId}.json`),
+    serializeAgentRunDocument(retry),
+    "utf8",
+  );
+  await writeFile(
+    join(packagePath, "agents/runs", `${retryId}.events.jsonl`),
+    [
+      serializeAgentRunEvent({
+        schemaVersion: 2,
+        runId: retryId,
+        sequence: 1,
+        type: "started",
+        occurredAt: startedAt,
+      }),
+      serializeAgentRunEvent({
+        schemaVersion: 2,
+        runId: retryId,
+        sequence: 2,
+        type: "failed",
+        occurredAt: finishedAt,
+        problem,
+      }),
+    ].join(""),
+    "utf8",
+  );
 }

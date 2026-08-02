@@ -7,9 +7,7 @@ import {
   type NarrationDownloadedArtifact,
   type NarrationSynthesisRequest,
 } from "../narration/narration-adapter";
-import {
-  type DagNarrationGenerationInputHashes,
-} from "../project-store/dag-state-store";
+import { type DagNarrationGenerationInputHashes } from "../project-store/dag-state-store";
 import {
   ProjectStore,
   type PreparedNarrationInput,
@@ -287,7 +285,9 @@ export class NarrationCoordinator {
       input.sourceId,
       input.expectedSourceSha256,
     );
-    const stored = await this.projectStore.inspectNarrationState(input.sourceId);
+    const stored = await this.projectStore.inspectNarrationState(
+      input.sourceId,
+    );
     const preTaskRecoveryProblemCode = stored.synthesis.problem?.code;
     if (
       stored.synthesis.status === "failed" &&
@@ -535,11 +535,12 @@ export class NarrationCoordinator {
     };
   }
 
-  async resume(): Promise<void> {
+  async resume(sourceIds?: readonly string[]): Promise<void> {
     if (this.options.adapter === undefined) {
       return;
     }
-    const tasks = await this.projectStore.inspectResumableNarrationTasks();
+    const tasks =
+      await this.projectStore.inspectResumableNarrationTasks(sourceIds);
     const uncertainSourceIds = tasks
       .filter(({ checkpoint }) => checkpoint?.phase === "submitting")
       .map(({ sourceId }) => sourceId);
@@ -574,13 +575,39 @@ export class NarrationCoordinator {
       if (checkpoint === null || checkpoint.phase === "submitting") {
         continue;
       }
-      this.launch(
-        sourceId,
-        checkpoint,
-        narrationInputHashes(checkpoint),
-      );
+      if (!(await this.isResumableCheckpointCurrent(sourceId, checkpoint))) {
+        continue;
+      }
+      this.launch(sourceId, checkpoint, narrationInputHashes(checkpoint));
       this.emit("narration.generation.resumed", sourceId);
     }
+  }
+
+  private async isResumableCheckpointCurrent(
+    sourceId: string,
+    checkpoint: NarrationGenerationCheckpoint,
+  ): Promise<boolean> {
+    let prepared: PreparedNarrationInput;
+    try {
+      prepared = await this.projectStore.prepareNarrationInput(
+        sourceId,
+        checkpoint.sourceSha256,
+      );
+    } catch (error) {
+      if (
+        error instanceof ProductionProblem &&
+        (error.code === "source.analysis_required" ||
+          error.code === "source.changed")
+      ) {
+        return false;
+      }
+      throw error;
+    }
+    return (
+      prepared.sourceSha256 === checkpoint.sourceSha256 &&
+      prepared.analysisSha256 === checkpoint.analysisSha256 &&
+      prepared.spokenTextSha256 === checkpoint.spokenTextSha256
+    );
   }
 
   async stop(): Promise<void> {
@@ -652,9 +679,13 @@ export class NarrationCoordinator {
           providerTaskId: submission.taskId,
         });
         try {
-          await this.projectStore.updateNarrationCheckpoint(sourceId, checkpoint);
+          await this.projectStore.updateNarrationCheckpoint(
+            sourceId,
+            checkpoint,
+          );
         } catch (error) {
-          const persisted = await this.projectStore.inspectNarrationState(sourceId);
+          const persisted =
+            await this.projectStore.inspectNarrationState(sourceId);
           if (!isPersistedProviderTaskCheckpoint(persisted, checkpoint)) {
             throw error;
           }
@@ -894,14 +925,11 @@ function defaultSettings(
         ).charactersPerMinute;
   return {
     provider: "minimax",
-    model:
-      prepared?.model ??
-      "speech-2.8-hd",
-    voice:
-      prepared?.defaultVoice ?? {
-        id: "Chinese (Mandarin)_Gentleman",
-        gender: "male",
-      },
+    model: prepared?.model ?? "speech-2.8-hd",
+    voice: prepared?.defaultVoice ?? {
+      id: "Chinese (Mandarin)_Gentleman",
+      gender: "male",
+    },
     preferredCharactersPerMinute:
       DEFAULT_NARRATION_SETTINGS.charactersPerMinute,
     charactersPerMinute,

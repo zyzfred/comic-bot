@@ -75,10 +75,7 @@ test("create atomically persists one canonical empty DAG snapshot", async () => 
 
 test("inspection started after a mutation observes its committed authority", async () => {
   const packagePath = await createProjectPackage();
-  const timestamps = [
-    "2026-07-28T01:00:00.000Z",
-    "2026-07-28T01:01:00.000Z",
-  ];
+  const timestamps = ["2026-07-28T01:00:00.000Z", "2026-07-28T01:01:00.000Z"];
   const store = new DagStateStore({ now: () => timestamps.shift()! });
   const projectId = "project_dag_fixture";
   await store.create(packagePath, projectId);
@@ -98,10 +95,7 @@ test("inspection started after a mutation observes its committed authority", asy
 
 test("mutation started during an inspection waits for that reader", async () => {
   const packagePath = await createProjectPackage();
-  const timestamps = [
-    "2026-07-28T01:00:00.000Z",
-    "2026-07-28T01:01:00.000Z",
-  ];
+  const timestamps = ["2026-07-28T01:00:00.000Z", "2026-07-28T01:01:00.000Z"];
   let gateNextRead = false;
   let markReadStarted!: () => void;
   let releaseRead!: () => void;
@@ -139,7 +133,7 @@ test("mutation started during an inspection waits for that reader", async () => 
     )
     .finally(() => {
       mutationSettled = true;
-  });
+    });
   await new Promise<void>((resolve) => setImmediate(resolve));
 
   const inspectionSettledBeforeRelease = inspectionSettled;
@@ -272,7 +266,9 @@ test("registerSources registers one validated batch with one revision and one at
   expect(new Set(registered.nodes.map(({ id }) => id)).size).toBe(9);
   for (const source of sources) {
     expect(
-      registered.nodes.filter(({ scope }) => scope.sourceId === source.sourceId),
+      registered.nodes.filter(
+        ({ scope }) => scope.sourceId === source.sourceId,
+      ),
     ).toMatchObject([
       {
         id: `node_script_analyze_${source.sourceId}`,
@@ -282,9 +278,9 @@ test("registerSources registers one validated batch with one revision and one at
       { id: `node_narration_synthesize_${source.sourceId}` },
     ]);
   }
-  expect(
-    operations.filter(([operation]) => operation === "dag.write"),
-  ).toEqual([["dag.write", 1]]);
+  expect(operations.filter(([operation]) => operation === "dag.write")).toEqual(
+    [["dag.write", 1]],
+  );
   const statePath = join(packagePath, "dag/state.json");
   const bytesAfterBatch = await readFile(statePath);
 
@@ -292,9 +288,9 @@ test("registerSources registers one validated batch with one revision and one at
     store.registerSources(packagePath, projectId, sources),
   ).resolves.toEqual(registered);
   await expect(readFile(statePath)).resolves.toEqual(bytesAfterBatch);
-  expect(
-    operations.filter(([operation]) => operation === "dag.write"),
-  ).toEqual([["dag.write", 1]]);
+  expect(operations.filter(([operation]) => operation === "dag.write")).toEqual(
+    [["dag.write", 1]],
+  );
 });
 
 test("registerSources rejects duplicate or conflicting source hashes without partially persisting the batch", async () => {
@@ -1349,6 +1345,151 @@ test("invalidateScriptAnalyses writes nothing when any Source hash conflicts", a
     ]),
   ).rejects.toMatchObject({ code: "dag_state.conflict" });
   await expect(readFile(statePath)).resolves.toEqual(bytesBeforeConflict);
+});
+
+test("reconcileScriptAnalysisFreshness atomically preserves a local-resume lineage while staling another Source", async () => {
+  const packagePath = await createProjectPackage();
+  const timestamps = [
+    "2026-07-28T01:00:00.000Z",
+    "2026-07-28T01:01:00.000Z",
+    "2026-07-28T01:02:00.000Z",
+    "2026-07-28T01:03:00.000Z",
+    "2026-07-28T01:04:00.000Z",
+    "2026-07-28T01:05:00.000Z",
+  ];
+  const operations: Array<[string, number]> = [];
+  const store = new DagStateStore({
+    now: () => timestamps.shift()!,
+    onOperation: (operation, count) => operations.push([operation, count]),
+  });
+  const projectId = "project_dag_fixture";
+  const localSource = {
+    sourceId: "source_local_resume",
+    sourceHash: "a".repeat(64),
+    artifactSha256: "c".repeat(64),
+  };
+  const staleSource = {
+    sourceId: "source_ordinary_stale",
+    sourceHash: "b".repeat(64),
+  };
+  await store.create(packagePath, projectId);
+  await store.registerSource(
+    packagePath,
+    projectId,
+    localSource.sourceId,
+    localSource.sourceHash,
+  );
+  await store.registerSource(
+    packagePath,
+    projectId,
+    staleSource.sourceId,
+    staleSource.sourceHash,
+  );
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    localSource.sourceId,
+    scriptAnalysisInputHashes(localSource.sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: `artifact_script_analysis_${localSource.sourceId}`,
+      sha256: localSource.artifactSha256,
+    },
+  );
+  await store.markScriptAnalysisSucceeded(
+    packagePath,
+    projectId,
+    staleSource.sourceId,
+    scriptAnalysisInputHashes(staleSource.sourceHash),
+    {
+      name: "script_analysis",
+      artifactId: `artifact_script_analysis_${staleSource.sourceId}`,
+      sha256: "d".repeat(64),
+    },
+  );
+  const statePath = join(packagePath, "dag/state.json");
+  const seeded = await store.inspect(packagePath, projectId);
+  const localNarrationBefore = seeded.nodes.find(
+    (node) =>
+      node.type === "narration.synthesize" &&
+      node.scope.sourceId === localSource.sourceId,
+  );
+  const bytesBeforeInvalidPlan = await readFile(statePath);
+  operations.length = 0;
+
+  await expect(
+    store.reconcileScriptAnalysisFreshness(packagePath, projectId, {
+      staleSources: [staleSource],
+      localResumeSources: [{ ...localSource, artifactSha256: "9".repeat(64) }],
+    }),
+  ).rejects.toMatchObject({ code: "dag_state.conflict" });
+  await expect(readFile(statePath)).resolves.toEqual(bytesBeforeInvalidPlan);
+
+  operations.length = 0;
+  const reconciled = await store.reconcileScriptAnalysisFreshness(
+    packagePath,
+    projectId,
+    {
+      staleSources: [staleSource],
+      localResumeSources: [localSource],
+    },
+  );
+
+  expect(operations).toEqual([
+    ["dag.read", 1],
+    ["dag.node_indexed", 6],
+    ["dag.dependency_indexed", 4],
+    ["dag.source_lookup", 2],
+    ["dag.write", 1],
+  ]);
+  const localAnalysis = reconciled.nodes.find(
+    (node) =>
+      node.type === "script.analyze" &&
+      node.scope.sourceId === localSource.sourceId,
+  );
+  expect(localAnalysis).toMatchObject({
+    status: "succeeded",
+    inputHashes: {
+      ...scriptAnalysisInputHashes(localSource.sourceHash),
+      local_resume_artifact_sha256: localSource.artifactSha256,
+    },
+    outputs: [
+      {
+        name: "script_analysis",
+        artifactId: `artifact_script_analysis_${localSource.sourceId}`,
+        sha256: localSource.artifactSha256,
+      },
+    ],
+  });
+  expect(localAnalysis).not.toHaveProperty("localResumeRequired");
+  expect(Object.keys(localAnalysis ?? {}).sort()).toEqual([
+    "attempts",
+    "cacheKey",
+    "dependencies",
+    "executor",
+    "finishedAt",
+    "id",
+    "inputHashes",
+    "maxAttempts",
+    "outputs",
+    "resourceClass",
+    "scope",
+    "status",
+    "type",
+    "version",
+  ]);
+  expect(
+    reconciled.nodes.find(
+      (node) =>
+        node.type === "narration.synthesize" &&
+        node.scope.sourceId === localSource.sourceId,
+    ),
+  ).toEqual(localNarrationBefore);
+  expect(
+    reconciled.nodes
+      .filter((node) => node.scope.sourceId === staleSource.sourceId)
+      .every((node) => node.status === "stale"),
+  ).toBe(true);
 });
 
 test("invalidateNarration stores its strict provenance and only stales the narration lineage", async () => {
@@ -4919,42 +5060,42 @@ test("completing the rough mix promotes a pre-materialized pending Storyboard li
   ]);
 });
 
-test.each([
-  "a succeeded rough mix",
-  "succeeded Character Designs",
-] as const)("BGM reconciliation does not unlock Storyboard without %s", async (missing) => {
-  const packagePath = await createProjectPackage();
-  const projectId = `project_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
-  const sourceId = `source_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
-  const episodeId = `episode_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
-  const store = new DagStateStore({
-    now: () => "2026-07-29T02:45:00.000Z",
-  });
-  const initial = storyboardReadyDag(projectId, sourceId, episodeId);
-  initial.nodes = initial.nodes.filter(({ type }) =>
-    missing === "a succeeded rough mix"
-      ? type !== "bgm.rough_mix"
-      : type !== "characters.extract",
-  );
-  await writeFile(
-    join(packagePath, "dag/state.json"),
-    canonicalJson(initial),
-    "utf8",
-  );
+test.each(["a succeeded rough mix", "succeeded Character Designs"] as const)(
+  "BGM reconciliation does not unlock Storyboard without %s",
+  async (missing) => {
+    const packagePath = await createProjectPackage();
+    const projectId = `project_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
+    const sourceId = `source_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
+    const episodeId = `episode_storyboard_blocked_${missing === "a succeeded rough mix" ? "mix" : "characters"}`;
+    const store = new DagStateStore({
+      now: () => "2026-07-29T02:45:00.000Z",
+    });
+    const initial = storyboardReadyDag(projectId, sourceId, episodeId);
+    initial.nodes = initial.nodes.filter(({ type }) =>
+      missing === "a succeeded rough mix"
+        ? type !== "bgm.rough_mix"
+        : type !== "characters.extract",
+    );
+    await writeFile(
+      join(packagePath, "dag/state.json"),
+      canonicalJson(initial),
+      "utf8",
+    );
 
-  const reconciled = await store.reconcileEpisodeBgmAuthority(
-    packagePath,
-    projectId,
-    sourceId,
-    episodeId,
-    episodeBgmAuthorityFixture(
+    const reconciled = await store.reconcileEpisodeBgmAuthority(
+      packagePath,
+      projectId,
+      sourceId,
       episodeId,
-      missing !== "a succeeded rough mix",
-    ),
-  );
+      episodeBgmAuthorityFixture(
+        episodeId,
+        missing !== "a succeeded rough mix",
+      ),
+    );
 
-  expect(storyboardNodeProjection(reconciled, episodeId)).toEqual([]);
-});
+    expect(storyboardNodeProjection(reconciled, episodeId)).toEqual([]);
+  },
+);
 
 test("completing Character Designs after the rough mix unlocks Storyboard without reopening", async () => {
   const packagePath = await createProjectPackage();

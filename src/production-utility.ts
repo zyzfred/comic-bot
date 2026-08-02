@@ -15,7 +15,9 @@ import { RefreshableRenderAdapter } from "./render/refreshable-render-adapter";
 const parentPort = process.parentPort;
 
 if (parentPort === undefined) {
-  throw new Error("The Production Engine must run as an Electron utility process.");
+  throw new Error(
+    "The Production Engine must run as an Electron utility process.",
+  );
 }
 
 startProductionUtilityHost({
@@ -88,6 +90,7 @@ async function createReleaseProductionUtilityRuntime(
   return {
     engineOptions: {
       agentRunner: batchAgentRunner,
+      deferPostOpenRecovery: true,
       narrationAdapter,
       bgmAdapter,
       browserImageGenerator,

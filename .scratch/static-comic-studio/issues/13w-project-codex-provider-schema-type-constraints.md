@@ -71,7 +71,14 @@ spans, then validates the unchanged portable contract.
       rewritten.
 - [x] The changed temporary Provider contract advances the runtime Adapter
       version to `staticcomic-batch/v7`, so an older execution fingerprint
-      cannot reuse its result or continuation.
+      cannot silently reuse its result or continuation. The later v8 runtime
+      removes the process-session component from its execution fingerprint;
+      a v7 artifact remains stale until an explicit local resume validates the
+      exact active artifact and Run, Source, Profile/Schema, CLI
+      kind/installation/version, and Adapter-declared compatibility. Resume
+      performs no Agent call or attempt increment, preserves an unchanged
+      locked Narration Master, and is rendered as local recovery rather than
+      false Agent progress.
 - [x] Only a Script Analysis Schema structurally identical to the shipped
       contract receives the compact inference Schema. The Engine derives seven
       local structural fields and maps model section references before the

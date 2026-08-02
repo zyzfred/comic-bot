@@ -74,6 +74,15 @@ export interface BatchAgentRuntimeIdentity {
   model: string;
   adapterVersion: string;
   executionFingerprint: string;
+  /**
+   * Adapter-owned compatibility declaration for an explicitly requested local
+   * artifact resume. This is deliberately not part of the execution plan or
+   * cache identity: it only describes which older adapter artifacts the
+   * current adapter knows how to validate before an operator chooses resume.
+   */
+  legacyArtifactResume?: {
+    priorAdapterVersions: readonly string[];
+  };
 }
 
 export interface BatchAgentRunRequest extends BatchAgentResolveRequest {

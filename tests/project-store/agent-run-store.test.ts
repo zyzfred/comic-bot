@@ -140,6 +140,46 @@ test("finish persists a succeeded recovery event and terminal document", async (
   ).resolves.toBe(serializeAgentRunDocument(finished));
 });
 
+test("read returns the exact validated Agent Run instead of a retry-lineage candidate", async () => {
+  const packagePath = await createProjectPackage();
+  const store = new AgentRunStore();
+  const first = runningAgentRun("agent_run_exact_first");
+  await store.begin(packagePath, first.projectId, first);
+  const succeeded = await store.finish(packagePath, first.projectId, first.id, {
+    status: "succeeded",
+    finishedAt: "2026-07-28T00:01:00.000Z",
+    output: {
+      relativePath: `sources/analysis/source_agent_run_store.${"2".repeat(64)}.analysis.json`,
+      sha256: "2".repeat(64),
+      schemaId: "script-analysis/v2",
+      valid: true,
+    },
+  });
+  const second = {
+    ...runningAgentRun("agent_run_exact_later_failure"),
+    attempt: 2,
+    retryOfRunId: first.id,
+    startedAt: "2026-07-28T00:02:00.000Z",
+  };
+  await store.begin(packagePath, second.projectId, second);
+  await store.finish(packagePath, second.projectId, second.id, {
+    status: "failed",
+    finishedAt: "2026-07-28T00:03:00.000Z",
+    problem: {
+      code: "agent.run_failed",
+      messageKey: "script.analysis.failed",
+      retryable: true,
+    },
+  });
+
+  await expect(
+    store.read(packagePath, first.projectId, first.id),
+  ).resolves.toEqual(succeeded);
+  await expect(
+    store.read(packagePath, first.projectId, "agent_run_missing"),
+  ).resolves.toBeNull();
+});
+
 test("recovery rebuilds a succeeded document from its durable terminal event", async () => {
   const packagePath = await createProjectPackage();
   const running = runningAgentRun("agent_run_rebuild_succeeded");

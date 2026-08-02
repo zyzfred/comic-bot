@@ -87,7 +87,10 @@ test("the Project batch resolver produces an allowlisted local runtime without p
       installationId: "cli_installation_codex_default",
       version: "1.2.3",
       model: "provider_default",
-      adapterVersion: "staticcomic-batch/v7",
+      adapterVersion: "staticcomic-batch/v8",
+      legacyArtifactResume: {
+        priorAdapterVersions: ["staticcomic-batch/v7"],
+      },
     },
     filesystem: "stage_workspace_write",
     secretValues: [],
@@ -160,6 +163,43 @@ test("the Project batch resolver produces an allowlisted local runtime without p
     runtime.identity.executionFingerprint,
   );
   expect(synchronized).toBe(3);
+
+  await projectStore.close();
+});
+
+test("a provider-default runtime keeps its identity across application restarts", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-provider-default-reopen-"),
+  );
+  temporaryRoots.push(rootPath);
+  const projectStore = new ProjectStore();
+  const openProject = await projectStore.create({
+    packagePath: join(rootPath, "provider-default-reopen.staticcomic"),
+    title: "默认模型重开",
+    primaryAspectRatio: "9:16",
+  });
+  const request = {
+    profileId: "agent_profile_script_editor",
+    projectPath: openProject.packagePath,
+    expectedProjectIdentity: await readProjectIdentity(openProject.packagePath),
+  };
+
+  const beforeRestart = await productionResolver(
+    rootPath,
+    process.execPath,
+  ).resolve(request);
+  const afterRestart = await productionResolver(
+    rootPath,
+    process.execPath,
+  ).resolve(request);
+
+  expect(afterRestart).toMatchObject({
+    identity: {
+      kind: "codex",
+      model: "provider_default",
+      executionFingerprint: beforeRestart.identity.executionFingerprint,
+    },
+  });
 
   await projectStore.close();
 });

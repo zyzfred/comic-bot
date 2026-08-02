@@ -5,13 +5,13 @@ import type {
   BatchAgentRunRequest,
   BatchAgentRunner,
   BatchAgentRunResult,
-  BatchAgentRuntimeIdentity
+  BatchAgentRuntimeIdentity,
 } from "../agents/batch-agent-runner";
 import { ProductionProblem } from "./production-engine";
 import type {
   ProductionUtilityBatchAgentCancel,
   ProductionUtilityBatchAgentRequest,
-  ProductionUtilityBatchAgentResponse
+  ProductionUtilityBatchAgentResponse,
 } from "./utility-transport";
 import { productionUtilityProtocolVersion } from "./utility-transport";
 
@@ -23,19 +23,18 @@ type PendingBatchAgentRequest = {
 };
 
 type BatchAgentOutboundMessage =
-  | ProductionUtilityBatchAgentRequest
-  | ProductionUtilityBatchAgentCancel;
+  ProductionUtilityBatchAgentRequest | ProductionUtilityBatchAgentCancel;
 
 export class RemoteBatchAgentRunner implements BatchAgentRunner {
   private readonly pending = new Map<string, PendingBatchAgentRequest>();
   private closed = false;
 
   constructor(
-    private readonly postMessage: (message: BatchAgentOutboundMessage) => void
+    private readonly postMessage: (message: BatchAgentOutboundMessage) => void,
   ) {}
 
   resolve(
-    request: BatchAgentResolveRequest
+    request: BatchAgentResolveRequest,
   ): Promise<BatchAgentRuntimeIdentity> {
     return this.send("resolve", request);
   }
@@ -82,8 +81,8 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
     if (!message.ok) {
       pending.reject(
         new ProductionProblem(message.problem.code, message.problem.message, {
-          retryable: message.problem.retryable
-        })
+          retryable: message.problem.retryable,
+        }),
       );
       return;
     }
@@ -95,8 +94,8 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
       pending.reject(
         new ProductionProblem(
           "agent.batch_response_invalid",
-          "The batch Agent returned an invalid response."
-        )
+          "The batch Agent returned an invalid response.",
+        ),
       );
       return;
     }
@@ -110,14 +109,14 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
     this.closed = true;
     const problem = new ProductionProblem(
       "agent.batch_parent_unavailable",
-      "The main process is no longer available for batch Agent work."
+      "The main process is no longer available for batch Agent work.",
     );
     for (const [id, pending] of this.pending) {
       try {
         this.postMessage({
           kind: "batch-agent-cancel",
           protocolVersion: productionUtilityProtocolVersion,
-          id
+          id,
         });
       } catch {
         // Closing the parent boundary is already the cancellation signal.
@@ -129,14 +128,14 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
 
   private send<T>(
     operation: "resolve" | "run",
-    payload: BatchAgentResolveRequest | BatchAgentRunRequest
+    payload: BatchAgentResolveRequest | BatchAgentRunRequest,
   ): Promise<T> {
     if (this.closed) {
       return Promise.reject(
         new ProductionProblem(
           "agent.batch_parent_unavailable",
-          "The main process is no longer available for batch Agent work."
-        )
+          "The main process is no longer available for batch Agent work.",
+        ),
       );
     }
     const id = randomUUID();
@@ -147,7 +146,7 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
           ? { runId: (payload as BatchAgentRunRequest).runId }
           : {}),
         resolve: (value) => resolve(value as T),
-        reject
+        reject,
       });
       try {
         this.postMessage({
@@ -155,7 +154,7 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
           protocolVersion: productionUtilityProtocolVersion,
           id,
           operation,
-          payload
+          payload,
         } as ProductionUtilityBatchAgentRequest);
       } catch (error) {
         this.pending.delete(id);
@@ -163,8 +162,8 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
           new ProductionProblem(
             "agent.batch_parent_unavailable",
             "The batch Agent request could not be sent to the main process.",
-            { cause: error }
-          )
+            { cause: error },
+          ),
         );
       }
     });
@@ -172,7 +171,7 @@ export class RemoteBatchAgentRunner implements BatchAgentRunner {
 }
 
 function isBatchAgentResponse(
-  value: unknown
+  value: unknown,
 ): value is ProductionUtilityBatchAgentResponse {
   return (
     typeof value === "object" &&
@@ -200,24 +199,49 @@ function isBatchAgentResponse(
 }
 
 function isBatchAgentRuntimeIdentity(
-  value: unknown
+  value: unknown,
 ): value is BatchAgentRuntimeIdentity {
+  const candidate = value as Record<string, unknown>;
   return (
     typeof value === "object" &&
     value !== null &&
     "kind" in value &&
-    (value.kind === "codex" || value.kind === "kimi" || value.kind === "custom") &&
+    (value.kind === "codex" ||
+      value.kind === "kimi" ||
+      value.kind === "custom") &&
     "installationId" in value &&
-    typeof value.installationId === "string" &&
+    isBatchRuntimeText(value.installationId) &&
     "version" in value &&
-    typeof value.version === "string" &&
+    isBatchRuntimeText(value.version) &&
     "model" in value &&
-    typeof value.model === "string" &&
+    isBatchRuntimeText(value.model) &&
     "adapterVersion" in value &&
-    typeof value.adapterVersion === "string" &&
+    isBatchRuntimeText(value.adapterVersion) &&
     "executionFingerprint" in value &&
     typeof value.executionFingerprint === "string" &&
-    /^[a-f0-9]{64}$/u.test(value.executionFingerprint)
+    /^[a-f0-9]{64}$/u.test(value.executionFingerprint) &&
+    (!Object.hasOwn(candidate, "legacyArtifactResume") ||
+      candidate.legacyArtifactResume === undefined ||
+      isLegacyArtifactResume(candidate.legacyArtifactResume))
+  );
+}
+
+function isLegacyArtifactResume(value: unknown): value is {
+  priorAdapterVersions: readonly string[];
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).length === 1 &&
+    "priorAdapterVersions" in value &&
+    Array.isArray(value.priorAdapterVersions) &&
+    value.priorAdapterVersions.length > 0 &&
+    value.priorAdapterVersions.length <= 16 &&
+    value.priorAdapterVersions.every((version) =>
+      isBatchRuntimeText(version),
+    ) &&
+    new Set(value.priorAdapterVersions).size ===
+      value.priorAdapterVersions.length
   );
 }
 
@@ -229,5 +253,14 @@ function isBatchAgentRunResult(value: unknown): value is BatchAgentRunResult {
     (!("usage" in value) ||
       value.usage === undefined ||
       (typeof value.usage === "object" && value.usage !== null))
+  );
+}
+
+function isBatchRuntimeText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
   );
 }

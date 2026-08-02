@@ -199,6 +199,47 @@ describe("RemoteBatchAgentRunner", () => {
       retryable: true,
     });
   });
+
+  it.each([
+    "staticcomic-batch/\u0001v7",
+    "staticcomic-batch/\u0085v7",
+  ])(
+    "rejects a malformed historical Adapter compatibility value from Main",
+    async (priorAdapterVersion) => {
+      const postMessage = vi.fn();
+      const runner = new RemoteBatchAgentRunner(postMessage);
+      const resolution = runner.resolve({
+        profileId: "agent_profile_script_editor",
+        projectPath: "/tmp/story.staticcomic",
+        expectedProjectIdentity: fixtureProjectIdentity(
+          "/tmp/story.staticcomic",
+        ),
+      });
+      const request = postMessage.mock.calls[0]?.[0];
+
+      runner.receive({
+        kind: "batch-agent-response",
+        protocolVersion: productionUtilityProtocolVersion,
+        id: request.id,
+        ok: true,
+        value: {
+          kind: "codex",
+          installationId: "codex_default",
+          version: "1.0.0",
+          model: "gpt-5",
+          adapterVersion: "staticcomic-batch/v8",
+          executionFingerprint: "a".repeat(64),
+          legacyArtifactResume: {
+            priorAdapterVersions: [priorAdapterVersion],
+          },
+        },
+      });
+
+      await expect(resolution).rejects.toMatchObject({
+        code: "agent.batch_response_invalid",
+      });
+    },
+  );
 });
 
 async function tick(): Promise<"pending"> {

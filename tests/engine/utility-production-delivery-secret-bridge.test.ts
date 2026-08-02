@@ -33,6 +33,17 @@ class FakeUtilityProcess extends EventEmitter {
       return;
     }
     if (
+      message.operation === "execute" &&
+      isRecord(message.payload) &&
+      message.payload.type === "project.resume"
+    ) {
+      this.respond(message.id, {
+        commandId: message.payload.commandId,
+        status: "accepted",
+      });
+      return;
+    }
+    if (
       message.operation === "inspect" &&
       isRecord(message.payload) &&
       message.payload.type === "project.runtime_identity"
@@ -139,10 +150,7 @@ test("an unavailable Main scanner fails closed without transporting a secret", a
   });
   const scanner = {
     scan: vi.fn(async () => {
-      throw new DeliverySecretScanProblem(
-        "delivery.secret_scan_failed",
-        true,
-      );
+      throw new DeliverySecretScanProblem("delivery.secret_scan_failed", true);
     }),
   };
   const engine = new UtilityProductionEngine(

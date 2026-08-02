@@ -30,6 +30,23 @@ export interface DagScriptAnalysisInvalidationSource {
   sourceHash: string;
 }
 
+export interface DagScriptAnalysisLocalResumeSource extends DagScriptAnalysisInvalidationSource {
+  artifactSha256: string;
+}
+
+export interface DagScriptAnalysisFreshnessReconciliation {
+  staleSources: readonly DagScriptAnalysisInvalidationSource[];
+  localResumeSources: readonly DagScriptAnalysisLocalResumeSource[];
+}
+
+/**
+ * A v1-compatible input-hash marker. Older builds accept unknown input-hash
+ * names, retain the succeeded analysis, and can therefore reopen the Project
+ * safely; newer builds interpret the marker as an explicit local-recovery
+ * gate instead of treating the analysis as current authority.
+ */
+export const localResumeArtifactSha256InputKey = "local_resume_artifact_sha256";
+
 export interface DagNarrationInvalidationInputHashes extends Record<
   string,
   string
@@ -359,6 +376,18 @@ export interface DagStateNode {
   problem?: DagStateProblem;
 }
 
+export function isScriptAnalysisLocalResumePending(
+  node: DagStateNode,
+): boolean {
+  return (
+    node.type === "script.analyze" &&
+    node.status === "succeeded" &&
+    node.outputs.length === 1 &&
+    node.inputHashes[localResumeArtifactSha256InputKey] ===
+      node.outputs[0]?.sha256
+  );
+}
+
 export interface DagPendingInteraction {
   id: string;
   nodeId: string;
@@ -630,7 +659,10 @@ export class DagStateStore {
     return withDagStateMutation(packagePath, async () => {
       try {
         const statePath = await stateDocumentPath(packagePath);
-        const serialized = await readStoredUtf8(statePath, maximumDagStateBytes);
+        const serialized = await readStoredUtf8(
+          statePath,
+          maximumDagStateBytes,
+        );
         let value: unknown;
         try {
           value = JSON.parse(serialized) as unknown;
@@ -1021,6 +1053,96 @@ export class DagStateStore {
     });
   }
 
+  async rebaseScriptAnalysisCache(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    inputHashes: Record<string, string>,
+    output: DagArtifactOutput,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertScriptAnalysisInputHashes(inputHashes);
+    assertArtifactOutput(output);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const analysis = document.nodes.find(
+          (node) =>
+            node.type === "script.analyze" && node.scope.sourceId === sourceId,
+        );
+        if (analysis === undefined) {
+          throw new DagStateStoreProblem("dag_state.not_found");
+        }
+        if (analysis.inputHashes.source_sha256 !== inputHashes.source_sha256) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (!["succeeded", "stale"].includes(analysis.status)) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        if (
+          analysis.status === "succeeded" &&
+          (analysis.outputs.length !== 1 ||
+            analysis.outputs[0]?.sha256 !== output.sha256)
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const preservesEquivalentDependants =
+          isScriptAnalysisLocalResumePending(analysis);
+        const observedAt = this.now();
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === analysis.id) {
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "succeeded",
+              inputHashes: { ...inputHashes },
+              cacheKey: hashCanonical(inputHashes),
+              outputs: [{ ...output }],
+              attempts: analysis.attempts,
+              ...(analysis.startedAt === undefined
+                ? {}
+                : { startedAt: analysis.startedAt }),
+              finishedAt: analysis.finishedAt ?? observedAt,
+            };
+          }
+          if (
+            node.scope.sourceId === sourceId &&
+            node.dependencies.includes(analysis.id) &&
+            node.status === "stale" &&
+            !preservesEquivalentDependants
+          ) {
+            if (isUnsafeNarrationSubmissionState(node)) {
+              return node;
+            }
+            const base = withoutDerivedExecutionState(node);
+            return {
+              ...base,
+              status: "ready",
+              inputHashes: { analysis: output.sha256 },
+              outputs: [],
+            };
+          }
+          return node;
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: observedAt,
+          nodes,
+        });
+        const statePath = await stateDocumentPath(packagePath);
+        await atomicReplaceFile(
+          statePath,
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async markScriptAnalysisRunning(
     packagePath: string,
     projectId: string,
@@ -1335,11 +1457,7 @@ export class DagStateStore {
             finishedAt,
           };
         });
-        nodes = materializeReadyStoryboardLifecycles(
-          document,
-          nodes,
-          sourceId,
-        );
+        nodes = materializeReadyStoryboardLifecycles(document, nodes, sourceId);
         const next = assertDagStateDocument({
           ...document,
           revision: nextRevision(document.revision),
@@ -2788,11 +2906,7 @@ export class DagStateStore {
         }
         const projectedDocument = { ...document, nodes: projectedNodes };
         if (
-          storyboardUpstreamIsSucceeded(
-            projectedDocument,
-            sourceId,
-            episodeId,
-          )
+          storyboardUpstreamIsSucceeded(projectedDocument, sourceId, episodeId)
         ) {
           const storyboardLifecycleIds = new Set([
             storyboardGenerationNodeId(episodeId),
@@ -5824,6 +5938,159 @@ export class DagStateStore {
     ]);
   }
 
+  async markScriptAnalysisAwaitingLocalResume(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    sourceHash: string,
+    artifactSha256: string,
+  ): Promise<DagStateDocument> {
+    return this.reconcileScriptAnalysisFreshness(packagePath, projectId, {
+      staleSources: [],
+      localResumeSources: [{ sourceId, sourceHash, artifactSha256 }],
+    });
+  }
+
+  async reconcileScriptAnalysisFreshness(
+    packagePath: string,
+    projectId: string,
+    reconciliation: DagScriptAnalysisFreshnessReconciliation,
+  ): Promise<DagStateDocument> {
+    assertScriptAnalysisFreshnessReconciliation(reconciliation);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const nodeIndex = indexDagNodes(document.nodes);
+        this.options.onOperation?.("dag.node_indexed", document.nodes.length);
+        this.options.onOperation?.(
+          "dag.dependency_indexed",
+          nodeIndex.dependencyCount,
+        );
+        const sourceCount =
+          reconciliation.staleSources.length +
+          reconciliation.localResumeSources.length;
+        this.options.onOperation?.("dag.source_lookup", sourceCount);
+        const staleAnalyses = reconciliation.staleSources.map(
+          ({ sourceId, sourceHash }) => {
+            const analysis = nodeIndex.nodeById.get(analysisNodeId(sourceId));
+            if (
+              analysis?.type !== "script.analyze" ||
+              analysis.scope.sourceId !== sourceId
+            ) {
+              throw new DagStateStoreProblem("dag_state.not_found");
+            }
+            if (analysis.inputHashes.source_sha256 !== sourceHash) {
+              throw new DagStateStoreProblem("dag_state.conflict");
+            }
+            return { analysis, sourceHash };
+          },
+        );
+        const localResumeAnalyses = reconciliation.localResumeSources.map(
+          ({ sourceId, sourceHash, artifactSha256 }) => {
+            const analysis = nodeIndex.nodeById.get(analysisNodeId(sourceId));
+            if (
+              analysis?.type !== "script.analyze" ||
+              analysis.scope.sourceId !== sourceId ||
+              analysis.inputHashes.source_sha256 !== sourceHash
+            ) {
+              throw new DagStateStoreProblem("dag_state.conflict");
+            }
+            if (
+              isScriptAnalysisLocalResumePending(analysis) &&
+              analysis.inputHashes.source_sha256 === sourceHash &&
+              analysis.inputHashes[localResumeArtifactSha256InputKey] ===
+                artifactSha256
+            ) {
+              return { analysis, sourceHash, alreadyMarked: true };
+            }
+            if (
+              analysis.status !== "succeeded" ||
+              analysis.outputs.length !== 1 ||
+              analysis.outputs[0]?.sha256 !== artifactSha256
+            ) {
+              throw new DagStateStoreProblem("dag_state.conflict");
+            }
+            return { analysis, sourceHash, alreadyMarked: false };
+          },
+        );
+        const rootSourceHashes = new Map(
+          staleAnalyses.map(({ analysis, sourceHash }) => [
+            analysis.id,
+            sourceHash,
+          ]),
+        );
+        const affectedNodeIds = transitiveDependantsFromRoots(
+          nodeIndex.dependantsById,
+          staleAnalyses.map(({ analysis }) => analysis.id),
+        );
+        const localResumeByNodeId = new Map(
+          localResumeAnalyses.map((resume) => [resume.analysis.id, resume]),
+        );
+        for (const nodeId of localResumeByNodeId.keys()) {
+          if (affectedNodeIds.has(nodeId)) {
+            throw new DagStateStoreProblem("dag_state.conflict");
+          }
+        }
+        const nodes = document.nodes.map((node): DagStateNode => {
+          const localResume = localResumeByNodeId.get(node.id);
+          if (localResume !== undefined) {
+            if (localResume.alreadyMarked) {
+              return node;
+            }
+            return {
+              ...node,
+              inputHashes: {
+                ...node.inputHashes,
+                [localResumeArtifactSha256InputKey]:
+                  localResume.analysis.outputs[0]!.sha256,
+              },
+            };
+          }
+          if (
+            !affectedNodeIds.has(node.id) ||
+            isUnsafeNarrationSubmissionState(node)
+          ) {
+            return node;
+          }
+          const base = withoutDerivedExecutionState(node);
+          return {
+            ...base,
+            status: "stale",
+            inputHashes: rootSourceHashes.has(node.id)
+              ? { source_sha256: rootSourceHashes.get(node.id)! }
+              : {},
+            outputs: [],
+          };
+        });
+        const pendingInteractions = document.pendingInteractions.filter(
+          (interaction) => !affectedNodeIds.has(interaction.nodeId),
+        );
+        if (
+          equalJson(nodes, document.nodes) &&
+          equalJson(pendingInteractions, document.pendingInteractions)
+        ) {
+          return document;
+        }
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt: this.now(),
+          nodes,
+          pendingInteractions,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        this.options.onOperation?.("dag.write", 1);
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async invalidateCharacterDesigns(
     packagePath: string,
     projectId: string,
@@ -6082,82 +6349,9 @@ export class DagStateStore {
     projectId: string,
     sources: readonly DagScriptAnalysisInvalidationSource[],
   ): Promise<DagStateDocument> {
-    assertScriptAnalysisInvalidationSources(sources);
-    return withDagStateMutation(packagePath, async () => {
-      try {
-        const document = await this.inspect(packagePath, projectId);
-        const nodeIndex = indexDagNodes(document.nodes);
-        this.options.onOperation?.("dag.node_indexed", document.nodes.length);
-        this.options.onOperation?.(
-          "dag.dependency_indexed",
-          nodeIndex.dependencyCount,
-        );
-        this.options.onOperation?.("dag.source_lookup", sources.length);
-        const analyses = sources.map(({ sourceId, sourceHash }) => {
-          const analysis = nodeIndex.nodeById.get(analysisNodeId(sourceId));
-          if (
-            analysis?.type !== "script.analyze" ||
-            analysis.scope.sourceId !== sourceId
-          ) {
-            throw new DagStateStoreProblem("dag_state.not_found");
-          }
-          if (analysis.inputHashes.source_sha256 !== sourceHash) {
-            throw new DagStateStoreProblem("dag_state.conflict");
-          }
-          return { analysis, sourceHash };
-        });
-        const rootSourceHashes = new Map(
-          analyses.map(({ analysis, sourceHash }) => [analysis.id, sourceHash]),
-        );
-        const affectedNodeIds = transitiveDependantsFromRoots(
-          nodeIndex.dependantsById,
-          analyses.map(({ analysis }) => analysis.id),
-        );
-        const nodes = document.nodes.map((node): DagStateNode => {
-          if (!affectedNodeIds.has(node.id)) {
-            return node;
-          }
-          if (isUnsafeNarrationSubmissionState(node)) {
-            return node;
-          }
-          const base = withoutDerivedExecutionState(node);
-          return {
-            ...base,
-            status: "stale",
-            inputHashes: rootSourceHashes.has(node.id)
-              ? { source_sha256: rootSourceHashes.get(node.id)! }
-              : {},
-            outputs: [],
-          };
-        });
-        const pendingInteractions = document.pendingInteractions.filter(
-          (interaction) => !affectedNodeIds.has(interaction.nodeId),
-        );
-        if (
-          equalJson(nodes, document.nodes) &&
-          equalJson(pendingInteractions, document.pendingInteractions)
-        ) {
-          return document;
-        }
-        const updatedAt = this.now();
-        const next = assertDagStateDocument({
-          ...document,
-          revision: nextRevision(document.revision),
-          updatedAt,
-          nodes,
-          pendingInteractions,
-        });
-        const statePath = await stateDocumentPath(packagePath);
-        await atomicReplaceFile(
-          statePath,
-          serializeDagState(next),
-          serializeDagState(document),
-        );
-        this.options.onOperation?.("dag.write", 1);
-        return next;
-      } catch (error) {
-        throw asDagStateProblem(error);
-      }
+    return this.reconcileScriptAnalysisFreshness(packagePath, projectId, {
+      staleSources: sources,
+      localResumeSources: [],
     });
   }
 
@@ -6200,7 +6394,10 @@ export class DagStateStore {
           if (!affectedNodeIds.has(node.id)) {
             return node;
           }
-          if (node.id === narration.id && isUnsafeNarrationSubmissionState(node)) {
+          if (
+            node.id === narration.id &&
+            isUnsafeNarrationSubmissionState(node)
+          ) {
             return node;
           }
           const base = withoutDerivedExecutionState(node);
@@ -6343,10 +6540,7 @@ export class DagStateStore {
 }
 
 function isUnsafeNarrationSubmissionState(node: DagStateNode): boolean {
-  if (
-    node.type !== "narration.synthesize" ||
-    node.status !== "failed"
-  ) {
+  if (node.type !== "narration.synthesize" || node.status !== "failed") {
     return false;
   }
   if (node.problem?.code === "narration.checkpoint_invalid") {
@@ -6410,6 +6604,12 @@ function assertDagStateDocument(value: unknown): DagStateDocument {
 }
 
 function assertNodeExecutionState(node: DagStateNode): void {
+  if (
+    Object.hasOwn(node.inputHashes, localResumeArtifactSha256InputKey) &&
+    !isScriptAnalysisLocalResumePending(node)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
   if (
     node.startedAt !== undefined &&
     node.finishedAt !== undefined &&
@@ -7842,7 +8042,9 @@ function materializeReadyStoryboardLifecycles(
   const replacements = new Map<string, DagStateNode>();
   const additions: DagStateNode[] = [];
   for (const episodeId of episodeIds) {
-    if (!storyboardUpstreamIsSucceeded(projectedDocument, sourceId, episodeId)) {
+    if (
+      !storyboardUpstreamIsSucceeded(projectedDocument, sourceId, episodeId)
+    ) {
       continue;
     }
     for (const lifecycleNode of [
@@ -8113,6 +8315,39 @@ function assertScriptAnalysisInvalidationSources(
   }
 }
 
+function assertScriptAnalysisFreshnessReconciliation(
+  value: DagScriptAnalysisFreshnessReconciliation,
+): void {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertScriptAnalysisInvalidationSources(value.staleSources);
+  if (!Array.isArray(value.localResumeSources)) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  const sourceIds = new Set(value.staleSources.map(({ sourceId }) => sourceId));
+  for (const source of value.localResumeSources) {
+    if (
+      source === null ||
+      typeof source !== "object" ||
+      Array.isArray(source) ||
+      Object.getPrototypeOf(source) !== Object.prototype ||
+      sourceIds.has(source.sourceId)
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    assertSourceId(source.sourceId);
+    assertSha256(source.sourceHash);
+    assertSha256(source.artifactSha256);
+    sourceIds.add(source.sourceId);
+  }
+}
+
 function assertNarrationInvalidationInputHashes(
   value: DagNarrationInvalidationInputHashes,
 ): void {
@@ -8379,7 +8614,11 @@ function withoutDerivedExecutionState(node: DagStateNode): DagStateNode {
     problem: _problem,
     ...base
   } = node;
-  return base;
+  const {
+    [localResumeArtifactSha256InputKey]: _localResumeArtifactSha256,
+    ...inputHashes
+  } = base.inputHashes;
+  return { ...base, inputHashes };
 }
 
 function resetReconciledNode(
@@ -8452,10 +8691,9 @@ function transitiveDependants(
   nodes: readonly DagStateNode[],
   rootNodeId: string,
 ): Set<string> {
-  return transitiveDependantsFromRoots(
-    indexDagNodes(nodes).dependantsById,
-    [rootNodeId],
-  );
+  return transitiveDependantsFromRoots(indexDagNodes(nodes).dependantsById, [
+    rootNodeId,
+  ]);
 }
 
 function transitiveDependantsFromRoots(

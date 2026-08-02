@@ -78,7 +78,9 @@ test("a downloaded narration draft becomes the locked temporal authority only af
     narrationPollIntervalMs: 1,
   });
   const source = await createAnalyzedSource(engine, packagePath, sourcePath);
-  const projectBeforeLexicon = await engine.inspect({ type: "project.snapshot" });
+  const projectBeforeLexicon = await engine.inspect({
+    type: "project.snapshot",
+  });
   const pronunciationDictionary = [
     { term: "山海", pronunciation: "shan1 hai3" },
   ];
@@ -204,7 +206,9 @@ test("a downloaded narration draft becomes the locked temporal authority only af
       .update(Uint8Array.from([0x49, 0x44, 0x33, 0x04]))
       .digest("hex"),
   });
-  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
     stageStates: { "stage.voice": "waiting" },
   });
 
@@ -240,7 +244,9 @@ test("a downloaded narration draft becomes the locked temporal authority only af
       },
     },
   });
-  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
     stageStates: { "stage.voice": "complete" },
   });
   const manifest = JSON.parse(
@@ -554,7 +560,9 @@ test("a custom preferred rate keeps its fallback decision before and after reope
     type: "project.close",
     commandId: "command_close_custom_rate_project",
   });
-  const reopened = createTrackedProductionEngine({});
+  const reopened = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+  });
   await reopened.execute({
     type: "project.open",
     commandId: "command_reopen_custom_rate_project",
@@ -575,8 +583,42 @@ test("a custom preferred rate keeps its fallback decision before and after reope
   });
 });
 
+test("opening an offline local engine retains a completed Script Analysis", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-offline-analysis-reopen-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "离线重开分析.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const setup = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+  });
+  const source = await createAnalyzedSource(setup, packagePath, sourcePath);
+  await setup.execute({
+    type: "project.close",
+    commandId: "command_close_before_offline_analysis_reopen",
+  });
+
+  const offline = createTrackedProductionEngine({});
+  await offline.execute({
+    type: "project.open",
+    commandId: "command_open_without_agent_runner",
+    input: { packagePath },
+  });
+
+  await expect(
+    offline.inspect({
+      type: "source.analysis",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ status: "complete" });
+});
+
 test("reanalysis of a locked Narration Master requires confirmation before Agent work", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-reanalysis-confirmation-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-reanalysis-confirmation-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "重分析确认.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -683,13 +725,412 @@ test("reanalysis of a locked Narration Master requires confirmation before Agent
       input: { sourceId: source.id },
     }),
   ).resolves.toMatchObject({ status: "stale", master: null });
-  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
     stageStates: { "stage.voice": "stale" },
   });
 });
 
+test("an explicit legacy analysis resume preserves a locked Narration Master", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-legacy-resume-master-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "本地恢复主文件.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_600)}。`, "utf8");
+  const runner = new FixtureScriptAnalysisRunner();
+  runner.model = "provider_default";
+  runner.adapterVersion = "staticcomic-batch/v7";
+  runner.executionFingerprint = "a".repeat(64);
+  const adapter = new FakeAsyncNarrationAdapter([
+    {
+      taskId: "task_legacy_resume_master",
+      fileId: "file_legacy_resume_master",
+      processingQueries: 0,
+      artifact: {
+        audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 300_000,
+        sampleRateHz: 32_000,
+        channels: 1,
+        sentenceTimings: [
+          {
+            id: "sentence_legacy_resume_master",
+            text: "山河入梦。",
+            startMilliseconds: 0,
+            endMilliseconds: 299_000,
+          },
+        ],
+      },
+    },
+  ]);
+  const engine = createTrackedProductionEngine({
+    agentRunner: runner,
+    narrationAdapter: adapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  const legacyRunId = (
+    await engine.inspect({
+      type: "source.analysis",
+      input: { sourceId: source.id },
+    })
+  ).analysis!.agentRunId;
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_legacy_resume",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  const draft = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+  await engine.execute({
+    type: "narration.lock",
+    commandId: "command_lock_before_legacy_resume",
+    input: {
+      sourceId: source.id,
+      expectedGenerationId: draft.generationId!,
+    },
+  });
+  const lockedBeforeResume = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+
+  runner.adapterVersion = "staticcomic-batch/v8";
+  runner.executionFingerprint = "b".repeat(64);
+  runner.legacyArtifactResume = {
+    priorAdapterVersions: ["staticcomic-batch/v7"],
+  };
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    sources: [{ id: source.id, analysisStatus: "stale" }],
+  });
+  await expect(
+    engine.inspect({ type: "source.analysis", input: { sourceId: source.id } }),
+  ).resolves.toMatchObject({
+    agentRunAction: { kind: "resume", runId: legacyRunId },
+  });
+  await expect(
+    engine.execute({
+      type: "narration.generate",
+      commandId: "command_block_narration_until_legacy_resume",
+      input: {
+        sourceId: source.id,
+        expectedSourceSha256: source.sha256,
+        voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+        preferredCharactersPerMinute: 320,
+        pausesSeconds: {
+          intraSentence: 0.1,
+          interSentence: 0.1,
+          paragraph: 0.1,
+        },
+        confirmLockedMasterInvalidation: false,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "source.analysis_required" });
+  const callsBeforeResume = runner.runCalls;
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_resume_legacy_analysis_without_confirmation",
+    input: {
+      target: { kind: "script_analysis", sourceId: source.id },
+      expectedSourceSha256: source.sha256,
+      intent: { kind: "resume", expectedRunId: legacyRunId },
+    },
+  });
+
+  expect(runner.runCalls).toBe(callsBeforeResume);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "locked",
+    master: lockedBeforeResume.master,
+  });
+});
+
+test("a direct narration submission preflights a pending legacy resume before it reaches the provider", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-legacy-resume-narration-gate-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "旁白恢复门控.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_600)}。`, "utf8");
+  const runner = new FixtureScriptAnalysisRunner();
+  runner.model = "provider_default";
+  runner.adapterVersion = "staticcomic-batch/v7";
+  runner.executionFingerprint = "a".repeat(64);
+  const narrationAdapter = new FakeAsyncNarrationAdapter([
+    {
+      taskId: "task_direct_legacy_resume_gate",
+      fileId: "file_direct_legacy_resume_gate",
+      processingQueries: 0,
+      artifact: {
+        audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 300_000,
+        sampleRateHz: 32_000,
+        channels: 1,
+        sentenceTimings: [
+          {
+            id: "sentence_direct_legacy_resume_gate",
+            text: "山河相连。",
+            startMilliseconds: 0,
+            endMilliseconds: 299_000,
+          },
+        ],
+      },
+    },
+  ]);
+  const engine = createTrackedProductionEngine({
+    agentRunner: runner,
+    narrationAdapter,
+    narrationPollIntervalMs: 1,
+  });
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+
+  runner.adapterVersion = "staticcomic-batch/v8";
+  runner.executionFingerprint = "b".repeat(64);
+  runner.legacyArtifactResume = {
+    priorAdapterVersions: ["staticcomic-batch/v7"],
+  };
+
+  await expect(
+    engine.execute({
+      type: "narration.generate",
+      commandId: "command_direct_narration_before_legacy_resume",
+      input: {
+        sourceId: source.id,
+        expectedSourceSha256: source.sha256,
+        voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+        preferredCharactersPerMinute: 320,
+        pausesSeconds: {
+          intraSentence: 0.1,
+          interSentence: 0.1,
+          paragraph: 0.1,
+        },
+        confirmLockedMasterInvalidation: false,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "source.analysis_required" });
+  expect(narrationAdapter.submittedRequests()).toEqual([]);
+});
+
+test("a failed earlier scan does not invalidate another Source's pending local resume or locked Master", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-legacy-resume-multiple-sources-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "多剧本本地恢复.staticcomic");
+  const resumableSourcePath = join(rootPath, "first-source.txt");
+  const failingSourcePath = join(rootPath, "second-source.txt");
+  await writeFile(
+    resumableSourcePath,
+    `【正文】：\n${"山".repeat(1_600)}。`,
+    "utf8",
+  );
+  await writeFile(
+    failingSourcePath,
+    `【正文】：\n${"海".repeat(1_200)}。`,
+    "utf8",
+  );
+  const runner = new FixtureScriptAnalysisRunner();
+  runner.model = "provider_default";
+  runner.adapterVersion = "staticcomic-batch/v7";
+  runner.executionFingerprint = "a".repeat(64);
+  const projectStore = new FailNextSourceLoadProjectStore();
+  const engine = createTrackedProductionEngine({
+    projectStore,
+    agentRunner: runner,
+    narrationAdapter: new FakeAsyncNarrationAdapter([
+      {
+        taskId: "task_multi_source_legacy_resume",
+        fileId: "file_multi_source_legacy_resume",
+        processingQueries: 0,
+        artifact: {
+          audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
+          mediaType: "audio/mpeg",
+          durationMilliseconds: 300_000,
+          sampleRateHz: 32_000,
+          channels: 1,
+          sentenceTimings: [
+            {
+              id: "sentence_multi_source_legacy_resume",
+              text: "山海相连。",
+              startMilliseconds: 0,
+              endMilliseconds: 299_000,
+            },
+          ],
+        },
+      },
+    ]),
+    narrationPollIntervalMs: 1,
+  });
+  const resumableSource = await createAnalyzedSource(
+    engine,
+    packagePath,
+    resumableSourcePath,
+  );
+  const project = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "source.import",
+    commandId: "command_import_second_legacy_resume_source",
+    input: {
+      sourcePath: failingSourcePath,
+      expectedProjectRevision: project.revision,
+    },
+  });
+  const failingSource = (
+    await engine.inspect({ type: "project.sources" })
+  ).sources.find((source) => source.id !== resumableSource.id)!;
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_analyze_failing_legacy_resume_source",
+    input: {
+      target: { kind: "script_analysis", sourceId: failingSource.id },
+      expectedSourceSha256: failingSource.sha256,
+    },
+  });
+  const legacyRunId = (
+    await engine.inspect({
+      type: "source.analysis",
+      input: { sourceId: resumableSource.id },
+    })
+  ).analysis!.agentRunId;
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_multi_source_master",
+    input: {
+      sourceId: resumableSource.id,
+      expectedSourceSha256: resumableSource.sha256,
+      voice: { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: resumableSource.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  const draft = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: resumableSource.id },
+  });
+  await engine.execute({
+    type: "narration.lock",
+    commandId: "command_lock_multi_source_master",
+    input: {
+      sourceId: resumableSource.id,
+      expectedGenerationId: draft.generationId!,
+    },
+  });
+  const lockedBeforeInspection = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: resumableSource.id },
+  });
+
+  const storedSnapshot = await projectStore.inspectSources();
+  projectStore.scheduleNextSourceLoadFailure(failingSource.id, storedSnapshot);
+  runner.adapterVersion = "staticcomic-batch/v8";
+  runner.executionFingerprint = "b".repeat(64);
+  runner.legacyArtifactResume = {
+    priorAdapterVersions: ["staticcomic-batch/v7"],
+  };
+
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    sources: expect.arrayContaining([
+      expect.objectContaining({
+        id: failingSource.id,
+        analysisStatus: "stale",
+      }),
+      expect.objectContaining({
+        id: resumableSource.id,
+        analysisStatus: "stale",
+      }),
+    ]),
+  });
+  await expect(
+    engine.inspect({
+      type: "source.analysis",
+      input: { sourceId: resumableSource.id },
+    }),
+  ).resolves.toMatchObject({
+    agentRunAction: { kind: "resume", runId: legacyRunId },
+  });
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: resumableSource.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "locked",
+    master: lockedBeforeInspection.master,
+  });
+
+  const callsBeforeResume = runner.runCalls;
+  await engine.execute({
+    type: "production.run",
+    commandId: "command_resume_later_source_after_earlier_source_failure",
+    input: {
+      target: { kind: "script_analysis", sourceId: resumableSource.id },
+      expectedSourceSha256: resumableSource.sha256,
+      intent: { kind: "resume", expectedRunId: legacyRunId },
+    },
+  });
+  expect(runner.runCalls).toBe(callsBeforeResume);
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: resumableSource.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "locked",
+    master: lockedBeforeInspection.master,
+  });
+});
+
 test("a persisted provider task resumes polling and downloads immediately after restart", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-resume-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-resume-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "恢复旁白.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -777,6 +1218,7 @@ test("a persisted provider task resumes polling and downloads immediately after 
     ],
   });
   const resumedEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
     narrationAdapter: resumedAdapter,
     narrationPollIntervalMs: 1,
   });
@@ -929,7 +1371,9 @@ test.each([
 );
 
 test("an interrupted submission blocks blind paid resubmission until its exact generation is confirmed", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-uncertain-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-uncertain-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "旁白提交待核对.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1152,7 +1596,9 @@ test("an interrupted submission blocks blind paid resubmission until its exact g
 });
 
 test("a provider task accepted before its checkpoint write fails closed as uncertain", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-checkpoint-gap-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-checkpoint-gap-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "旁白任务编号待落盘.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1204,7 +1650,9 @@ test("a provider task accepted before its checkpoint write fails closed as uncer
 });
 
 test("a checkpoint commit whose acknowledgement is lost resumes the known provider task", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-checkpoint-ack-gap-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-checkpoint-ack-gap-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "旁白任务编号已落盘.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1251,7 +1699,9 @@ test("a checkpoint commit whose acknowledgement is lost resumes the known provid
 });
 
 test("a persisted checkpoint-invalid failure blocks the paid path through the public engine", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-missing-checkpoint-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-missing-checkpoint-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "旁白检查点缺失.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1262,7 +1712,11 @@ test("a persisted checkpoint-invalid failure blocks the paid path through the pu
     narrationAdapter: firstAdapter,
     narrationPollIntervalMs: 1,
   });
-  const source = await createAnalyzedSource(firstEngine, packagePath, sourcePath);
+  const source = await createAnalyzedSource(
+    firstEngine,
+    packagePath,
+    sourcePath,
+  );
   const generationInput = {
     sourceId: source.id,
     expectedSourceSha256: source.sha256,
@@ -1308,8 +1762,7 @@ test("a persisted checkpoint-invalid failure blocks the paid path through the pu
   };
   const narration = document.nodes.find(
     (node) =>
-      node.type === "narration.synthesize" &&
-      node.scope.sourceId === source.id,
+      node.type === "narration.synthesize" && node.scope.sourceId === source.id,
   );
   expect(narration?.checkpoint).toBeDefined();
   Object.assign(narration!, {
@@ -1332,6 +1785,7 @@ test("a persisted checkpoint-invalid failure blocks the paid path through the pu
 
   const resumedAdapter = new BlockingNarrationAdapter();
   const resumedEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
     narrationAdapter: resumedAdapter,
     narrationPollIntervalMs: 1,
   });
@@ -1436,8 +1890,7 @@ test("a corrupt downloaded draft reopens as recoverable and can be regenerated",
   };
   const audioPath = dag.nodes.find(
     (node) =>
-      node.type === "narration.synthesize" &&
-      node.scope.sourceId === source.id,
+      node.type === "narration.synthesize" && node.scope.sourceId === source.id,
   )!.checkpoint!.draft!.audio.path;
   await firstEngine.execute({
     type: "project.close",
@@ -1452,6 +1905,7 @@ test("a corrupt downloaded draft reopens as recoverable and can be regenerated",
     narrationTaskFixture("corrupt_draft_replacement", 301_000),
   ]);
   const reopened = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
     narrationAdapter: replacementAdapter,
     narrationPollIntervalMs: 1,
   });
@@ -1488,7 +1942,9 @@ test("a corrupt downloaded draft reopens as recoverable and can be regenerated",
 });
 
 test("a running narration can be cancelled and retried without losing its source", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-cancel-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-cancel-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "取消重试.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1548,7 +2004,9 @@ test("a running narration can be cancelled and retried without losing its source
 });
 
 test("cancellation wins while a downloaded draft is still before its atomic DAG commit", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-persist-cancel-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-persist-cancel-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "落盘前取消.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1651,20 +2109,15 @@ test("cancellation wins while a downloaded draft is still before its atomic DAG 
     problem: { code: "narration.request_cancelled", retryable: true },
   });
   await expect(
-    stat(
-      join(
-        packagePath,
-        `sources/narration/${generationId}.audio.mp3`,
-      ),
-    ),
+    stat(join(packagePath, `sources/narration/${generationId}.audio.mp3`)),
   ).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(
-    stat(timestampPath),
-  ).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(timestampPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("cancelling a Source aborts its active narration preview", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-cancel-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-preview-cancel-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "取消试听.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1720,7 +2173,9 @@ test("cancelling a Source aborts its active narration preview", async () => {
 });
 
 test("a blocked narration preview reaches a bounded retryable timeout", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-timeout-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-preview-timeout-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "试听超时.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -1832,7 +2287,9 @@ test("changing spoken text aborts its preview and ignores a late provider result
 });
 
 test("starting full generation aborts and clears an active preview", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-preview-generate-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-preview-generate-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "试听转生成.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -2067,7 +2524,9 @@ test("an unchanged narration save leaves active paid generation running", async 
       type: "source.narration",
       input: { sourceId: source.id },
     }),
-  ).resolves.toMatchObject({ status: expect.stringMatching(/submitting|processing/u) });
+  ).resolves.toMatchObject({
+    status: expect.stringMatching(/submitting|processing/u),
+  });
   await engine.execute({
     type: "narration.cancel",
     commandId: "command_cleanup_unchanged_text_save",
@@ -2124,7 +2583,9 @@ test("an identical Source replacement leaves active paid generation running", as
   });
 
   expect(adapter.generationSignals[0]?.aborted).toBe(false);
-  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
     sources: [{ id: source.id, analysisStatus: "complete" }],
   });
   await engine.execute({
@@ -2135,7 +2596,9 @@ test("an identical Source replacement leaves active paid generation running", as
 });
 
 test("changing spoken text drains active generation before invalidation and permits an immediate restart", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-generation-text-change-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-generation-text-change-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "生成中修改旁白.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -2195,13 +2658,19 @@ test("changing spoken text drains active generation before invalidation and perm
 });
 
 test("replacing a Source drains active generation before the production graph becomes stale", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-generation-source-change-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-generation-source-change-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "生成中替换源稿.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
   const replacementPath = join(rootPath, "replacement.txt");
   await writeFile(sourcePath, `【正文】：\n${"云".repeat(1_200)}。`, "utf8");
-  await writeFile(replacementPath, `【正文】：\n${"风".repeat(1_200)}。`, "utf8");
+  await writeFile(
+    replacementPath,
+    `【正文】：\n${"风".repeat(1_200)}。`,
+    "utf8",
+  );
   const adapter = new BlockingNarrationAdapter();
   const engine = createTrackedProductionEngine({
     agentRunner: new FixtureScriptAnalysisRunner(),
@@ -2239,7 +2708,9 @@ test("replacing a Source drains active generation before the production graph be
   });
 
   expect(adapter.generationSignals[0]?.aborted).toBe(true);
-  await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+  await expect(
+    engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
     sources: [{ id: source.id, analysisStatus: "stale" }],
     stageStates: {
       "stage.script": "stale",
@@ -2249,7 +2720,9 @@ test("replacing a Source drains active generation before the production graph be
 });
 
 test("successful reanalysis drains the previous generation and immediately permits generation from the new analysis", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-generation-reanalysis-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-generation-reanalysis-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "生成中重新分析.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -2365,7 +2838,9 @@ test("failed analysis activation leaves the previous paid generation running", a
 });
 
 test("closing the application suspends a provider task so the next process can resume it", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-suspend-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-narration-suspend-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "重启续传.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -2376,7 +2851,11 @@ test("closing the application suspends a provider task so the next process can r
     narrationAdapter: firstAdapter,
     narrationPollIntervalMs: 10,
   });
-  const source = await createAnalyzedSource(firstEngine, packagePath, sourcePath);
+  const source = await createAnalyzedSource(
+    firstEngine,
+    packagePath,
+    sourcePath,
+  );
   await firstEngine.execute({
     type: "narration.generate",
     commandId: "command_generate_before_application_restart",
@@ -2415,6 +2894,7 @@ test("closing the application suspends a provider task so the next process can r
     ],
   });
   const resumedEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
     narrationAdapter: resumedAdapter,
     narrationPollIntervalMs: 1,
   });
@@ -2435,7 +2915,9 @@ test("closing the application suspends a provider task so the next process can r
 });
 
 test("closing during a formal download preserves its checkpoint for restart instead of cancelling it", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-download-suspend-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-download-suspend-"),
+  );
   temporaryRoots.push(rootPath);
   const packagePath = join(rootPath, "下载期续传.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -2446,7 +2928,11 @@ test("closing during a formal download preserves its checkpoint for restart inst
     narrationAdapter: firstAdapter,
     narrationPollIntervalMs: 1,
   });
-  const source = await createAnalyzedSource(firstEngine, packagePath, sourcePath);
+  const source = await createAnalyzedSource(
+    firstEngine,
+    packagePath,
+    sourcePath,
+  );
   await firstEngine.execute({
     type: "narration.generate",
     commandId: "command_generate_before_download_restart",
@@ -2486,6 +2972,7 @@ test("closing during a formal download preserves its checkpoint for restart inst
     ],
   });
   const resumedEngine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
     narrationAdapter: resumedAdapter,
     narrationPollIntervalMs: 1,
   });
@@ -2526,7 +3013,8 @@ async function createAnalyzedSource(
     commandId: "command_import_narration_source",
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
   await engine.execute({
     type: "production.run",
     commandId: "command_analyze_narration_source",
@@ -2553,8 +3041,7 @@ async function readNarrationConfigurationSha256(
   };
   const checkpoint = document.nodes.find(
     (node) =>
-      node.type === "narration.synthesize" &&
-      node.scope.sourceId === sourceId,
+      node.type === "narration.synthesize" && node.scope.sourceId === sourceId,
   )?.checkpoint;
   expect(checkpoint?.configurationSha256).toMatch(/^[a-f0-9]{64}$/u);
   return checkpoint!.configurationSha256!;
@@ -2564,6 +3051,9 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
   resolveCalls = 0;
   runCalls = 0;
   executionFingerprint = "7".repeat(64);
+  model = "gpt-fixture";
+  adapterVersion = "narration-fixture-v1";
+  legacyArtifactResume?: { priorAdapterVersions: readonly string[] };
 
   async cancel(_runId: string): Promise<boolean> {
     return false;
@@ -2575,9 +3065,12 @@ class FixtureScriptAnalysisRunner implements BatchAgentRunner {
       kind: "codex" as const,
       installationId: "cli_installation_codex_narration_fixture",
       version: "1.0.0",
-      model: "gpt-fixture",
-      adapterVersion: "narration-fixture-v1",
+      model: this.model,
+      adapterVersion: this.adapterVersion,
       executionFingerprint: this.executionFingerprint,
+      ...(this.legacyArtifactResume === undefined
+        ? {}
+        : { legacyArtifactResume: this.legacyArtifactResume }),
       executablePath: "/fixture/codex",
     };
   }
@@ -2632,6 +3125,68 @@ class FailingAnalysisActivationProjectStore extends ProjectStore {
       throw new Error("fixture activation failure");
     }
     await super.activateSourceAnalysis(...args);
+  }
+}
+
+class FailNextSourceLoadProjectStore extends ProjectStore {
+  failNextSourceLoadId: string | null = null;
+  private nextInspection: {
+    sourceId: string;
+    snapshot: Awaited<ReturnType<ProjectStore["inspectSources"]>>;
+  } | null = null;
+
+  scheduleNextSourceLoadFailure(
+    sourceId: string,
+    snapshot: Awaited<ReturnType<ProjectStore["inspectSources"]>>,
+  ): void {
+    this.nextInspection = { sourceId, snapshot };
+  }
+
+  override async inspectSources(): Promise<
+    Awaited<ReturnType<ProjectStore["inspectSources"]>>
+  > {
+    const scheduled = this.nextInspection;
+    const snapshot =
+      scheduled === null ? await super.inspectSources() : scheduled.snapshot;
+    if (scheduled !== null) {
+      const { sourceId } = scheduled;
+      this.failNextSourceLoadId = sourceId;
+      this.nextInspection = null;
+      const source = snapshot.sources.find(({ id }) => id === sourceId);
+      if (source === undefined) {
+        throw new Error(
+          "fixture source is unavailable for reordered inspection",
+        );
+      }
+      const sources = [
+        source,
+        ...snapshot.sources.filter(({ id }) => id !== sourceId),
+      ];
+      const revalidationBySourceId = new Map(
+        snapshot.analysisRevalidation.map((revalidation) => [
+          revalidation.sourceId,
+          revalidation,
+        ]),
+      );
+      return {
+        ...snapshot,
+        sources,
+        analysisRevalidation: sources.map(({ id }) =>
+          revalidationBySourceId.get(id)!,
+        ),
+      };
+    }
+    return snapshot;
+  }
+
+  override async loadSourceScript(
+    ...args: Parameters<ProjectStore["loadSourceScript"]>
+  ): Promise<Awaited<ReturnType<ProjectStore["loadSourceScript"]>>> {
+    if (args[0] === this.failNextSourceLoadId) {
+      this.failNextSourceLoadId = null;
+      throw new Error("fixture source load failure");
+    }
+    return super.loadSourceScript(...args);
   }
 }
 
@@ -2745,7 +3300,9 @@ class PreTaskRecoveryProblemOnQueryNarrationAdapter implements NarrationAdapter 
 
   async submit() {
     this.submissions += 1;
-    return { taskId: `task_recorded_before_credential_rejection_${this.submissions}` };
+    return {
+      taskId: `task_recorded_before_credential_rejection_${this.submissions}`,
+    };
   }
 
   async query(): Promise<never> {
@@ -2762,8 +3319,7 @@ class PreTaskFailureNarrationAdapter implements NarrationAdapter {
 
   constructor(
     private readonly problemCode:
-      | "narration.configuration_unavailable"
-      | "narration.credentials_rejected",
+      "narration.configuration_unavailable" | "narration.credentials_rejected",
   ) {}
 
   async preview(): Promise<never> {
@@ -2927,7 +3483,8 @@ class BlockingPreviewAdapter implements NarrationAdapter {
 class DeferredPreviewAdapter implements NarrationAdapter {
   previewStarted = false;
   previewSignal: AbortSignal | undefined;
-  private resolvePreview: ((artifact: NarrationDownloadedArtifact) => void) | undefined;
+  private resolvePreview:
+    ((artifact: NarrationDownloadedArtifact) => void) | undefined;
 
   async preview(
     _request: Parameters<NarrationAdapter["preview"]>[0],

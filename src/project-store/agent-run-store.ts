@@ -269,6 +269,34 @@ export class AgentRunStore {
     }
   }
 
+  async read(
+    packagePath: string,
+    projectId: string,
+    runId: string,
+  ): Promise<AgentRunDocument | null> {
+    try {
+      assertRunId(runId);
+      const runsPath = await assertRunsDirectory(packagePath);
+      const document = await readRunDocument(
+        join(runsPath, `${runId}.json`),
+        projectId,
+        runId,
+      );
+      const events = await readRunEvents(
+        join(runsPath, `${runId}.events.jsonl`),
+        runId,
+      );
+      assertDocumentMatchesEvents(document, events);
+      return document;
+    } catch (error) {
+      const problem = asStoreProblem(error);
+      if (problem.code === "agent_run.not_found") {
+        return null;
+      }
+      throw problem;
+    }
+  }
+
   async inspectAll(
     packagePath: string,
     projectId: string,

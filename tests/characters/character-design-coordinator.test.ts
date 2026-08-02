@@ -435,7 +435,8 @@ async function createGeneratedProject() {
     commandId: nextCommandId("import_source"),
     input: { sourcePath, expectedProjectRevision: project.revision },
   });
-  const source = (await engine.inspect({ type: "project.sources" })).sources[0]!;
+  const source = (await engine.inspect({ type: "project.sources" }))
+    .sources[0]!;
   await engine.execute({
     type: "production.run",
     commandId: nextCommandId("analyze"),
@@ -456,26 +457,35 @@ async function createGeneratedProject() {
 }
 
 class RefreshingCharacterRunner implements BatchAgentRunner {
-  executionFingerprint = "a".repeat(64);
+  private readonly scriptExecutionFingerprint = "a".repeat(64);
+  private characterExecutionFingerprint = "a".repeat(64);
   characterVariant:
-    | "initial"
-    | "refreshed"
-    | "metadata_refreshed"
-    | "conflicting" = "initial";
+    "initial" | "refreshed" | "metadata_refreshed" | "conflicting" = "initial";
   characterRunCount = 0;
+
+  get executionFingerprint(): string {
+    return this.characterExecutionFingerprint;
+  }
+
+  set executionFingerprint(value: string) {
+    this.characterExecutionFingerprint = value;
+  }
 
   async cancel(_runId: string): Promise<boolean> {
     return false;
   }
 
-  async resolve(_request: BatchAgentResolveRequest) {
+  async resolve(request: BatchAgentResolveRequest) {
     return {
       kind: "codex" as const,
       installationId: "cli_installation_character_merge_fixture",
       version: "1.0.0",
       model: "fixture-model",
       adapterVersion: "fixture/v1",
-      executionFingerprint: this.executionFingerprint,
+      executionFingerprint:
+        request.profileId === "agent_profile_character_designer"
+          ? this.characterExecutionFingerprint
+          : this.scriptExecutionFingerprint,
     };
   }
 
