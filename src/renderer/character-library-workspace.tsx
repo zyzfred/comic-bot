@@ -100,6 +100,9 @@ export function CharacterLibraryWorkspace({
   const problemBody =
     problemCode === "character_library.approval_required"
       ? "characterLibrary.problem.approval"
+      : problemCode === "character_library.unavailable" ||
+          problemCode === "character_library.load_failed"
+        ? "characterLibrary.problem.unavailable"
       : "characterLibrary.problem.body";
 
   return (
@@ -174,19 +177,27 @@ export function CharacterLibraryWorkspace({
         {loading && snapshot === null ? (
           <p className="character-library-loading">{text("characterLibrary.loading")}</p>
         ) : !configured ? (
-          <section className="character-library-empty-state">
-            <p className="eyebrow">{text("characterLibrary.unconfigured.eyebrow")}</p>
-            <h3>{text("characterLibrary.unconfigured.title")}</h3>
-            <p>{text("characterLibrary.unconfigured.body")}</p>
-            <button
-              className="button primary"
-              type="button"
-              disabled={busy}
-              onClick={onChooseDirectory}
-            >
-              {text("characterLibrary.choose")}
-            </button>
-          </section>
+          <>
+            {problemCode === null ? null : (
+              <section className="character-library-problem" role="alert">
+                <strong>{text("characterLibrary.problem.title")}</strong>
+                <span>{text(problemBody)}</span>
+              </section>
+            )}
+            <section className="character-library-empty-state">
+              <p className="eyebrow">{text("characterLibrary.unconfigured.eyebrow")}</p>
+              <h3>{text("characterLibrary.unconfigured.title")}</h3>
+              <p>{text("characterLibrary.unconfigured.body")}</p>
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy}
+                onClick={onChooseDirectory}
+              >
+                {text("characterLibrary.choose")}
+              </button>
+            </section>
+          </>
         ) : (
           <div className="character-library-content">
             {problemCode === null ? null : (

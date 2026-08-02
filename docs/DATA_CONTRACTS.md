@@ -166,6 +166,7 @@ flowchart LR
 - `episode.schema.json` — one finalized Source-local Episode slice bound to its Narration Master.
 - `character-designs.schema.json` — protagonists, protagonist states, Text Identities, an optional Agent Run provenance ID, and an optional role-reference prompt that is never a Storyboard input.
 - `character-designer-output.schema.json` — validated Character Designer evidence, 2D Chinese-xianxia visual profiles, and draft identities before product derivation or user edits.
+- `character-library-entry.schema.json` — an app-local file-based Character Library Entry. Its optional `libraryEntryId` provenance copied into a Project Character Design is an opaque reusable-entry identity only; it never carries a Library path or creates a live external dependency.
 - `timeline.schema.json` — authoritative edit.
 - `storyboard.schema.json` — frame-covering visual Shot plan and deterministic motion inputs.
 - `prompt-manifest.schema.json` — JiMeng-ready Prompt items bound to Storyboard and Character Design authority.

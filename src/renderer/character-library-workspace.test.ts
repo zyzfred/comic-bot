@@ -105,12 +105,14 @@ test("本地角色库展示文件夹条目，并将导入说明为项目内复�
   expect(markup).toContain("将保存 1 张项目内参考图");
 });
 
-test("未配置角色库时只提供选择文件夹入口", () => {
+test("未配置角色库时显示错误并提供重新选择文件夹入口", () => {
   const markup = renderWorkspace({
     snapshot: { configured: false, libraryName: null, entries: [] },
+    problemCode: "character_library.unavailable",
   });
 
   expect(markup).toContain("建立本地角色库");
+  expect(markup).toContain("无法更新本地角色库");
   expect(markup).toContain("选择角色库文件夹…");
   expect(markup).not.toContain("导入到当前项目");
 });

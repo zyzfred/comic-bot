@@ -94,3 +94,19 @@ test("a file-based Character Library gives roles stable default names and materi
     ]),
   );
 });
+
+test("a configured Character Library reports an unavailable folder instead of an empty library", async () => {
+  const root = await mkdtemp(join(tmpdir(), "static-comic-character-library-"));
+  temporaryRoots.push(root);
+  const libraryRoot = join(root, "角色库");
+  const library = new CharacterLibraryService({
+    settingsPath: join(root, "character-library-settings.json"),
+  });
+
+  await library.configure(libraryRoot);
+  await rm(libraryRoot, { recursive: true, force: true });
+
+  await expect(library.snapshot()).rejects.toMatchObject({
+    code: "character_library.unavailable",
+  });
+});

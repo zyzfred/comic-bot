@@ -662,6 +662,7 @@
   "characterLibrary.publish.noReferences": "将保存角色提示词；可稍后补充参考图。",
   "characterLibrary.problem.title": "无法更新本地角色库",
   "characterLibrary.problem.body": "更改尚未保存。请检查所选文件夹后再试一次。",
+  "characterLibrary.problem.unavailable": "无法访问所选文件夹。请检查它是否仍可用，然后刷新或重新选择。",
   "characterLibrary.problem.approval": "请先在角色阶段确认该角色设计。",
   "characterLibrary.inspector.eyebrow": "本地角色库",
   "characterLibrary.inspector.title": "库概览",

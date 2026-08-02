@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   realpath,
@@ -119,14 +120,8 @@ export class CharacterLibraryService {
         libraryName: basename(rootPath),
         entries,
       };
-    } catch {
-      // Keep the selection visible so the creator can choose another folder,
-      // but never leak a filesystem error into product copy.
-      return {
-        configured: true,
-        libraryName: basename(configuredRootPath),
-        entries: [],
-      };
+    } catch (error) {
+      throw asCharacterLibraryProblem(error, "character_library.unavailable");
     }
   }
 
@@ -412,19 +407,32 @@ async function writeEntryDocument(
 
 async function writeJsonAtomically(path: string, value: unknown): Promise<void> {
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-    });
+    handle = await open(temporaryPath, "wx", 0o600);
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
     await rename(temporaryPath, path);
+    await syncDirectory(dirname(path));
   } catch (error) {
+    await handle?.close();
     try {
       await rm(temporaryPath, { force: true });
     } catch {
       // The original problem remains the useful classification.
     }
     throw error;
+  }
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
   }
 }
 
