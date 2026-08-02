@@ -19,6 +19,7 @@ import { serializeProject } from "../../src/project-store/project-document";
 import type { RenderIntermediate, RenderOutput } from "../../src/render/render-adapter";
 import type { CandidateManifestDocument } from "../../src/shared/candidate-image-contract";
 import type { SelectionManifestDocument } from "../../src/shared/candidate-selection-contract";
+import type { BgmBeatMapDocument } from "../../src/shared/bgm-contract";
 import type { EpisodeTimelineDocument } from "../../src/shared/episode-timeline-contract";
 import {
   renderInputSha256,
@@ -595,13 +596,63 @@ async function createRenderAuthorityFixture(
     markers: [],
   };
   const timelineSha256 = sha256(`${JSON.stringify(timeline, null, 2)}\n`);
+  const beatMap: BgmBeatMapDocument = {
+    schemaVersion: 1,
+    episodeId,
+    fps: 30,
+    timelineSha256,
+    narrationMasterSha256: timeline.narrationMaster.sha256,
+    analysisVersion: "fixture-bgm-analysis/v1",
+    tracks: [
+      {
+        artifactId: `artifact_bgm_${"b".repeat(64)}`,
+        originalFilename: "fixture.mp3",
+        relativePath:
+          `episodes/${episodeId}/bgm/assets/` +
+          `artifact_bgm_${"b".repeat(64)}.mp3`,
+        sha256: "b".repeat(64),
+        mediaType: "audio/mpeg",
+        durationFrames: 30,
+        sampleRateHz: 48_000,
+        channels: 2,
+        bpm: 120,
+        integratedLoudnessLufs: -18,
+        waveform: [0, 0],
+        beats: [{ frame: 0, strength: 1, kind: "downbeat" }],
+        sections: [{ startFrame: 0, endFrame: 30, energy: 0.5, label: "稳定" }],
+      },
+    ],
+    mixPlan: {
+      snapToleranceFrames: 6,
+      ducking: {
+        enabled: true,
+        targetGainDb: -18,
+        attackFrames: 3,
+        releaseFrames: 9,
+      },
+      clips: [
+        {
+          id: "bgm_clip_render_authority",
+          artifactId: `artifact_bgm_${"b".repeat(64)}`,
+          timelineStartFrame: 0,
+          timelineEndFrame: 30,
+          sourceStartFrame: 0,
+          sourceEndFrame: 30,
+          gainDb: -18,
+          loop: false,
+        },
+      ],
+    },
+  };
+  const beatMapSerialized = `${JSON.stringify(beatMap, null, 2)}\n`;
+  const beatMapSha256 = sha256(beatMapSerialized);
   const storyboard: StoryboardDocument = {
     schemaVersion: 1,
     projectId,
     sourceId,
     episodeId,
     timelineSha256,
-    beatMapSha256: "4".repeat(64),
+    beatMapSha256,
     characterDesignsSha256: "5".repeat(64),
     agentRunId: "agent_run_render_authority",
     revision: 1,
@@ -733,6 +784,14 @@ async function createRenderAuthorityFixture(
       alternateImageBytes,
     ),
     writeFile(join(packagePath, roughMixRelativePath), roughMixBytes),
+    writeFile(
+      join(
+        packagePath,
+        `episodes/${episodeId}/bgm/beat-map.${beatMapSha256}.json`,
+      ),
+      beatMapSerialized,
+      "utf8",
+    ),
     writeFile(join(packagePath, srtRelativePath), srtBytes),
   ]);
   open.manifest.sources.push({
@@ -761,8 +820,8 @@ async function createRenderAuthorityFixture(
     sourceEndFrame: 30,
     timelineRevision: 1,
     bgm: {
-      beatMapPath: `episodes/${episodeId}/bgm/beat-map.${"4".repeat(64)}.json`,
-      beatMapSha256: "4".repeat(64),
+      beatMapPath: `episodes/${episodeId}/bgm/beat-map.${beatMapSha256}.json`,
+      beatMapSha256,
       roughMix: {
         relativePath: roughMixRelativePath,
         sha256: roughMixSha256,
@@ -779,7 +838,7 @@ async function createRenderAuthorityFixture(
       sha256: storyboardSha256,
       revision: 1,
       timelineSha256,
-      beatMapSha256: "4".repeat(64),
+      beatMapSha256,
       characterDesignsSha256: "5".repeat(64),
       approvalStatus: "approved",
     },
@@ -821,6 +880,7 @@ async function createRenderAuthorityFixture(
       episode: { id: episodeId },
       timeline,
       timelineSha256,
+      beatMap,
       roughMixSha256,
       storyboard: { document: storyboard, sha256: storyboardSha256 },
     }) as Awaited<ReturnType<ProjectStore["prepareEpisodeStoryboardGeneration"]>>;
@@ -843,6 +903,23 @@ async function createRenderAuthorityFixture(
   store.prepareEpisodeCandidateSelection = async () => preparedSelection;
   store.inspectEpisodeCandidateSelectionAuthority = async () =>
     preparedSelection;
+  (
+    store as unknown as {
+      currentEpisodeFinalTimelineAudioBinding(): Promise<{
+        relativePath: string;
+        sha256: string;
+        durationFrames: number;
+        sampleRateHz: number;
+        channels: number;
+      }>;
+    }
+  ).currentEpisodeFinalTimelineAudioBinding = async () => ({
+    relativePath: roughMixRelativePath,
+    sha256: roughMixSha256,
+    durationFrames: 30,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
   let finalTimelineDagOutput: unknown;
   let dagNodes: Array<Record<string, unknown>> = [];
   let failNextVideoCompletion = false;
@@ -1066,6 +1143,7 @@ async function createRenderAuthorityFixture(
         ({
           timeline,
           timelineSha256,
+          beatMap,
           roughMixSha256,
           storyboard: {
             document: storyboard,

@@ -4143,7 +4143,7 @@ test("P80 and P90 expose durable running attempts before publishing artifacts", 
   expect(completedAnalysis.inputHashes).toEqual(runningAnalysis.inputHashes);
   expect(completedAnalysis).not.toHaveProperty("checkpoint");
   await expect(engine.inspect({ type: "project.sources" })).resolves.toMatchObject(
-    { stageStates: { "stage.rhythm": "complete" } },
+    { stageStates: { "stage.rhythm": "ready" } },
   );
   const generating = engine.execute({
     type: "episode.bgm.rough_mix.generate",
