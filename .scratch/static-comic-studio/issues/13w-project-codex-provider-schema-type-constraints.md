@@ -91,6 +91,8 @@ spans, then validates the unchanged portable contract.
 - [x] A freshly built candidate completes one current real Script Analysis
       after explicit user authorization.
 
+## Verification
+
 ## v7 real acceptance — 2026-08-01
 
 - Read-only DMG candidate `217c955` completed exactly one authorized Codex
