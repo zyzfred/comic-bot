@@ -177,6 +177,34 @@ test("the narration workspace exposes the default voice, target rate, pauses, pr
   expect(markup).toContain(">生成旁白<");
 });
 
+test.each(["not_ready", "stale"] as const)(
+  "%s 剧本分析会明确阻止旁白生成并引导回到剧本",
+  (status) => {
+    const openScript = vi.fn();
+    const staleWorkspace = NarrationWorkspace(
+      workspaceProps({
+        snapshot: snapshot({ status }),
+        onOpenScript: openScript,
+      }),
+    );
+    const markup = renderToStaticMarkup(staleWorkspace);
+
+    expect(markup).toContain("请先完成剧本分析");
+    expect(markup).toContain("旁白依赖当前剧本分析。更新后即可生成。");
+    expect(markup).toMatch(
+      /<button class="button button-secondary" type="button" disabled="">生成试听<\/button>/u,
+    );
+    expect(markup).toMatch(
+      /<button class="button button-primary" type="button" disabled="">生成旁白<\/button>/u,
+    );
+
+    const action = findButton(staleWorkspace, "前往剧本");
+    expect(action).not.toBeNull();
+    action!.props.onClick?.();
+    expect(openScript).toHaveBeenCalledOnce();
+  },
+);
+
 test("formal audio replaces the estimate with duration derived from its 30 fps authority", () => {
   const draftMarkup = renderWorkspace({
     snapshot: snapshot({

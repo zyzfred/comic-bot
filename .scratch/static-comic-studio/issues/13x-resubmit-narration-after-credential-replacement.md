@@ -25,6 +25,10 @@ leaves the Project unable to recover.
 - [x] A focused renderer regression and engine integration tests cover both
       pre-submission credential failure and a recorded provider task; type
       checking and secret scanning pass.
+- [x] When current Script Analysis is unavailable or stale, Narration Workspace
+      explains the prerequisite, disables preview and formal submission, and
+      offers a user-initiated route back to Script. A failed desktop command
+      retains its safe problem classification after its snapshot refresh.
 - [ ] The current real Source Script completes one user-authorized MiniMax
       Narration Master generation without starting Codex, JiMeng, or browser
       automation.

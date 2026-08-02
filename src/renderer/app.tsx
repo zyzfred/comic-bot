@@ -4017,6 +4017,9 @@ function ProjectWorkspace({
                 scriptWorkspace.selectedSource === null
               }
               onSelectSource={selectSourceWithDraftProtection}
+              onOpenScript={() =>
+                selectStageWithDraftProtection("stage.script")
+              }
               onOpenSettings={() =>
                 navigateWorkspaceWithDraftProtection("settings")
               }

@@ -101,6 +101,7 @@ export interface NarrationWorkspaceProps {
     options: NarrationSettingsChangeOptions,
   ) => void | Promise<void>;
   onSelectSource?: (sourceId: string) => void;
+  onOpenScript?: () => void;
   onOpenSettings?: () => void;
   onSavePronunciationDictionary?: () => void;
   onPreview: () => void;
@@ -157,6 +158,7 @@ type NarrationRecoveryAction =
   | "reload"
   | "retry"
   | "preview"
+  | "open_script"
   | "open_settings"
   | null;
 
@@ -238,6 +240,7 @@ export function NarrationWorkspace({
   recoveryOnly = false,
   onChangeSettings,
   onSelectSource = () => {},
+  onOpenScript = () => {},
   onOpenSettings = () => {},
   onSavePronunciationDictionary = () => {},
   onPreview,
@@ -267,14 +270,25 @@ export function NarrationWorkspace({
   const uncertainGenerationId = submissionUncertain
     ? snapshot?.generationId
     : undefined;
-  const problemPresentation =
-    activeProblem === null
-      ? null
-      : narrationProblemPresentation(
-          activeProblem.code,
-          activeProblem.retryable,
-          snapshot === null,
-        );
+  const analysisRequired = status === "not_ready" || status === "stale";
+  const showAnalysisRequiredGuidance =
+    analysisRequired &&
+    (activeProblem === null ||
+      activeProblem.code === "source.analysis_required");
+  const problemPresentation: NarrationProblemPresentation | null =
+    showAnalysisRequiredGuidance
+      ? {
+          title: "voice.problem.analysisRequired.title",
+          body: "voice.problem.analysisRequired.body",
+          action: "open_script",
+        }
+      : activeProblem === null
+        ? null
+        : narrationProblemPresentation(
+            activeProblem.code,
+            activeProblem.retryable,
+            snapshot === null,
+          );
   const previewProblemPresentation =
     snapshot?.preview.status === "failed"
       ? narrationPreviewProblemPresentation(snapshot.preview.problem?.code)
@@ -291,7 +305,7 @@ export function NarrationWorkspace({
   );
   const canSynthesize =
     snapshot !== null &&
-    status !== "not_ready" &&
+    !analysisRequired &&
     pronunciationDictionaryValid;
   const timingReview = narrationTimingReviewFor(snapshot);
   const presentedStatusCopy = submissionUncertain
@@ -352,6 +366,8 @@ export function NarrationWorkspace({
       requestRetry();
     } else if (action === "preview") {
       onPreview();
+    } else if (action === "open_script") {
+      onOpenScript();
     } else if (action === "open_settings") {
       onOpenSettings();
     }
@@ -791,6 +807,8 @@ export function NarrationWorkspace({
                   {text(
                     problemPresentation.action === "reload"
                       ? "action.reload"
+                      : problemPresentation.action === "open_script"
+                        ? "action.openScript"
                       : problemPresentation.action === "open_settings"
                         ? "action.openSettings"
                         : "action.tryAgain",

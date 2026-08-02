@@ -661,6 +661,16 @@ export function useNarrationWorkspace({
   const operationIsCurrent = (started: NarrationOperationContext): boolean =>
     isNarrationOperationContextCurrent(started, operationContextRef.current);
 
+  const refreshAfterCommandProblem = async (
+    commandProblemCode: string,
+    operationContext: NarrationOperationContext,
+  ): Promise<void> => {
+    await refresh(false);
+    if (operationIsCurrent(operationContext)) {
+      setProblemCode(commandProblemCode);
+    }
+  };
+
   const baseGenerationRequest = () =>
     revisionSyncRequiredRef.current
       ? null
@@ -831,8 +841,10 @@ export function useNarrationWorkspace({
       return;
     }
     if (!outcome.result.ok) {
-      setProblemCode(outcome.result.problem.code);
-      await refresh(false);
+      await refreshAfterCommandProblem(
+        outcome.result.problem.code,
+        outcome.context,
+      );
       return;
     }
     acceptSnapshot(outcome.result.value, false);
@@ -935,7 +947,11 @@ export function useNarrationWorkspace({
     }
     if (!outcome.result.ok) {
       if (outcome.result.problem.code !== "narration.confirmation_required") {
-        setProblemCode(outcome.result.problem.code);
+        await refreshAfterCommandProblem(
+          outcome.result.problem.code,
+          prepared.context,
+        );
+        return;
       }
       await refresh(false);
       return;
