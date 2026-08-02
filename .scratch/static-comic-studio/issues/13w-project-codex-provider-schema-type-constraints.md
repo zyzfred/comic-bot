@@ -93,6 +93,11 @@ spans, then validates the unchanged portable contract.
 
 ## Verification
 
+- `pnpm exec vitest run tests/agents/batch-provider-results.test.ts tests/main/project-batch-agent-runtime-resolver.test.ts`
+- `pnpm typecheck`
+- `pnpm secret:scan`
+- `pnpm test:desktop-safe`
+
 ## v7 real acceptance — 2026-08-01
 
 - Read-only DMG candidate `217c955` completed exactly one authorized Codex
