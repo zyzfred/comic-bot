@@ -72,3 +72,11 @@ export type CliCapability =
       status: "unsupported" | "needs_check";
       version: string | null;
     };
+
+/**
+ * Public state for the application-owned image-generation browser. It never
+ * contains credentials, cookies, or the browser's URL.
+ */
+export interface ImageGenerationBrowserSession {
+  status: "login_required" | "verification_required" | "ready";
+}

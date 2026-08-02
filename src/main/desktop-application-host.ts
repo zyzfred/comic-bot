@@ -194,6 +194,8 @@ export function startDesktopApplication(
     registerSettingsIpc({
       secretStore,
       discoverCliCapabilities: synchronizeCliInstallations,
+      openImageGenerationBrowserSession: () =>
+        utilityEngine.openImageGenerationBrowserSession(),
     });
     const agentSettingsService = new AgentSettingsService({
       loadProfiles: () => utilityEngine.inspect({ type: "agent.profiles" }),

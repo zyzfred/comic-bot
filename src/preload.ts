@@ -181,6 +181,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.removeSecret, request),
   updateNarrationServiceRegion: (request) =>
     ipcRenderer.invoke(desktopChannels.updateNarrationServiceRegion, request),
+  openImageGenerationBrowserSession: () =>
+    ipcRenderer.invoke(desktopChannels.imageGenerationBrowserOpen),
   discoverCliCapabilities: () =>
     ipcRenderer.invoke(desktopChannels.discoverCliCapabilities),
   startAgentTerminal: (request) =>

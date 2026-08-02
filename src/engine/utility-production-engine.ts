@@ -63,6 +63,7 @@ import {
   ProductionProblem,
   supportedProjectSchemaVersion,
 } from "./production-engine";
+import type { ImageGenerationBrowserSession } from "../shared/settings-contract";
 import {
   assertValidDeliverySecretScanFiles,
   DeliverySecretScanProblem,
@@ -217,6 +218,33 @@ export class UtilityProductionEngine implements ProductionEngine {
 
   async start(): Promise<void> {
     await this.ensureProcess();
+  }
+
+  /**
+   * Opens the app-owned image-generation Profile before a Project has prompts
+   * to submit. This deliberately bypasses Project authorization because it
+   * neither reads Project data nor submits any image generation.
+   */
+  async openImageGenerationBrowserSession(): Promise<ImageGenerationBrowserSession> {
+    try {
+      await this.ensureProcess();
+      const child = this.child;
+      if (child === null || this.pendingBrowserImageRequests.size > 0) {
+        throw new BrowserImageGeneratorProblem(
+          "browser.operation_in_progress",
+          true,
+        );
+      }
+      const automation = await this.getBrowserImageAutomation(child);
+      const session = await automation.open();
+      return { status: session.status };
+    } catch (error) {
+      throw new ProductionProblem(
+        "images.login_unavailable",
+        "The dedicated image-generation browser could not be opened.",
+        { cause: error, retryable: true },
+      );
+    }
   }
 
   onProblem(listener: (problem: ProductionProblem) => void): () => void {

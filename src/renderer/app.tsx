@@ -44,6 +44,7 @@ import type {
 } from "../shared/desktop-api";
 import type {
   CliCapability,
+  ImageGenerationBrowserSession,
   NarrationServiceRegion,
   SecretStoreStatus,
 } from "../shared/settings-contract";
@@ -167,6 +168,43 @@ export interface CliCapabilityPresentation {
   statusCopy: CopyKey;
   detailCopy: CopyKey;
   version: string | null;
+}
+
+export interface ImageGenerationLoginPresentation {
+  status: "unchecked" | ImageGenerationBrowserSession["status"];
+  title: CopyKey;
+  body: CopyKey;
+}
+
+export function imageGenerationLoginPresentation(
+  session: ImageGenerationBrowserSession | null,
+): ImageGenerationLoginPresentation {
+  if (session === null) {
+    return {
+      status: "unchecked",
+      title: "settings.imageGenerationLogin.status.unchecked",
+      body: "settings.imageGenerationLogin.status.unchecked.hint",
+    };
+  }
+  if (session.status === "login_required") {
+    return {
+      status: session.status,
+      title: "settings.imageGenerationLogin.status.loginRequired",
+      body: "settings.imageGenerationLogin.status.loginRequired.hint",
+    };
+  }
+  if (session.status === "verification_required") {
+    return {
+      status: session.status,
+      title: "settings.imageGenerationLogin.status.verificationRequired",
+      body: "settings.imageGenerationLogin.status.verificationRequired.hint",
+    };
+  }
+  return {
+    status: session.status,
+    title: "settings.imageGenerationLogin.status.ready",
+    body: "settings.imageGenerationLogin.status.ready.hint",
+  };
 }
 
 export type AgentTerminalProblemContext =
@@ -5185,6 +5223,13 @@ function SecretSettings({
     useState(false);
   const [narrationServiceRegionProblem, setNarrationServiceRegionProblem] =
     useState(false);
+  const [imageGenerationSession, setImageGenerationSession] = useState<
+    ImageGenerationBrowserSession | null
+  >(null);
+  const [imageGenerationBrowserOpening, setImageGenerationBrowserOpening] =
+    useState(false);
+  const [imageGenerationBrowserProblem, setImageGenerationBrowserProblem] =
+    useState(false);
   const [cliCapabilities, setCliCapabilities] = useState<
     CliCapability[] | null
   >(null);
@@ -5329,6 +5374,27 @@ function SecretSettings({
     }
   };
 
+  const openImageGenerationBrowserSession = async () => {
+    if (imageGenerationBrowserOpening) {
+      return;
+    }
+    setImageGenerationBrowserOpening(true);
+    setImageGenerationBrowserProblem(false);
+    try {
+      const result =
+        await window.staticComic.openImageGenerationBrowserSession();
+      if (!result.ok) {
+        setImageGenerationBrowserProblem(true);
+        return;
+      }
+      setImageGenerationSession(result.value);
+    } catch {
+      setImageGenerationBrowserProblem(true);
+    } finally {
+      setImageGenerationBrowserOpening(false);
+    }
+  };
+
   const retryProblem = () => {
     if (problem?.context === "remove" && problem.slotId !== undefined) {
       void removeSecret(problem.slotId);
@@ -5338,6 +5404,9 @@ function SecretSettings({
   };
 
   const storeAvailable = status?.available === true;
+  const imageGenerationLogin = imageGenerationLoginPresentation(
+    imageGenerationSession,
+  );
 
   return (
     <section
@@ -5451,6 +5520,55 @@ function SecretSettings({
           );
         })}
       </div>
+
+      <section
+        className="image-generation-login-settings"
+        aria-labelledby="image-generation-login-title"
+        aria-busy={imageGenerationBrowserOpening}
+      >
+        <header className="image-generation-login-heading">
+          <h3 id="image-generation-login-title">
+            {text("settings.imageGenerationLogin.title")}
+          </h3>
+          <p>{text("settings.imageGenerationLogin.hint")}</p>
+        </header>
+
+        {imageGenerationBrowserProblem ? (
+          <div className="problem-alert" role="alert">
+            <h2>{text("settings.imageGenerationLogin.problem.title")}</h2>
+            <span>{text("settings.imageGenerationLogin.problem.body")}</span>
+          </div>
+        ) : null}
+
+        <div className="image-generation-login-card">
+          <div>
+            <strong
+              className="image-generation-login-state"
+              data-state={imageGenerationLogin.status}
+              role="status"
+            >
+              {text(
+                imageGenerationBrowserOpening
+                  ? "settings.imageGenerationLogin.opening"
+                  : imageGenerationLogin.title,
+              )}
+            </strong>
+            <p>{text(imageGenerationLogin.body)}</p>
+          </div>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={imageGenerationBrowserOpening}
+            onClick={() => void openImageGenerationBrowserSession()}
+          >
+            {text(
+              imageGenerationSession === null
+                ? "settings.imageGenerationLogin.open"
+                : "settings.imageGenerationLogin.check",
+            )}
+          </button>
+        </div>
+      </section>
 
       <section
         className="narration-service-region-settings"

@@ -35,3 +35,16 @@ test("the preload exposes narration-service region updates through one narrow IP
     request,
   );
 });
+
+test("the preload opens the dedicated image-generation browser with no credential payload", async () => {
+  const api = electronBoundary.exposeInMainWorld.mock.calls[0]?.[1] as
+    | StaticComicDesktopApi
+    | undefined;
+  expect(api).toBeDefined();
+
+  await api!.openImageGenerationBrowserSession();
+
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.imageGenerationBrowserOpen,
+  );
+});

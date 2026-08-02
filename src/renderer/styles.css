@@ -1150,6 +1150,67 @@ button.stage[aria-current="step"] .stage-node {
   padding-top: 28px;
 }
 
+.image-generation-login-settings {
+  max-width: 720px;
+  margin-top: 34px;
+  border-top: 1px solid var(--line);
+  padding-top: 28px;
+}
+
+.image-generation-login-heading h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.image-generation-login-heading p,
+.image-generation-login-card p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.image-generation-login-settings > .problem-alert {
+  margin-top: 16px;
+}
+
+.image-generation-login-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.image-generation-login-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 570;
+}
+
+.image-generation-login-state::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.image-generation-login-state[data-state="ready"] {
+  color: var(--text);
+}
+
+.image-generation-login-state[data-state="verification_required"] {
+  color: var(--warning);
+}
+
 .narration-service-region-heading h3 {
   margin: 0;
   font-size: 15px;

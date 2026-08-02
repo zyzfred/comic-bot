@@ -35,7 +35,8 @@ import type {
   PutSecretRequest,
   RemoveSecretRequest,
   SecretStoreStatus,
-  UpdateNarrationServiceRegionRequest
+  UpdateNarrationServiceRegionRequest,
+  ImageGenerationBrowserSession
 } from "./settings-contract";
 import type {
   EpisodeTimelineReviewSnapshot,
@@ -141,6 +142,7 @@ export const desktopChannels = {
   putSecret: "settings.secret-put",
   removeSecret: "settings.secret-remove",
   updateNarrationServiceRegion: "settings.narration-service-region-update",
+  imageGenerationBrowserOpen: "settings.image-generation-browser-open",
   discoverCliCapabilities: "settings.cli-discover",
   agentTerminalStart: "agent.terminal-start",
   agentTerminalInput: "agent.terminal-input",
@@ -707,6 +709,9 @@ export interface StaticComicDesktopApi {
   updateNarrationServiceRegion(
     request: UpdateNarrationServiceRegionRequest
   ): Promise<DesktopResult<SecretStoreStatus>>;
+  openImageGenerationBrowserSession(): Promise<
+    DesktopResult<ImageGenerationBrowserSession>
+  >;
   discoverCliCapabilities(): Promise<DesktopResult<CliCapability[]>>;
   startAgentTerminal(
     request: StartAgentTerminalRequest

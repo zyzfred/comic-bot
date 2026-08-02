@@ -2,7 +2,11 @@ import { describe, expect, test } from "vitest";
 
 import copy from "../../docs/copy.zh-CN.json";
 import type { SecretStoreStatus } from "../shared/settings-contract";
-import { secretProblemCopyFor, secretSlotState } from "./app";
+import {
+  imageGenerationLoginPresentation,
+  secretProblemCopyFor,
+  secretSlotState,
+} from "./app";
 
 describe("Secret settings presentation", () => {
   test("unavailable operating-system protection has stable recovery copy", () => {
@@ -52,6 +56,17 @@ describe("Secret settings presentation", () => {
 
     expect(secretSlotState(status, "secret_slot_minimax_api_key")).toBe(
       "unavailable"
+    );
+  });
+
+  test("image-generation login status tells the user to complete verification in the dedicated browser", () => {
+    const presentation = imageGenerationLoginPresentation({
+      status: "verification_required",
+    });
+
+    expect(copy[presentation.title]).toBe("需要完成验证");
+    expect(copy[presentation.body]).toBe(
+      "请在即梦专用 Chrome 中完成验证，然后回到这里再次检查。",
     );
   });
 });

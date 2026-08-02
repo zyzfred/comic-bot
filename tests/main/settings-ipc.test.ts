@@ -50,6 +50,9 @@ test("the narration-service region IPC accepts only a fixed region and returns n
   registerSettingsIpc({
     secretStore: store,
     discoverCliCapabilities: vi.fn().mockResolvedValue([]),
+    openImageGenerationBrowserSession: vi.fn().mockResolvedValue({
+      status: "login_required",
+    }),
   });
   const handler = electronBoundary.handlers.get(
     desktopChannels.updateNarrationServiceRegion,
@@ -74,6 +77,32 @@ test("the narration-service region IPC accepts only a fixed region and returns n
     problem: { code: "secret.request_rejected" },
   });
   await expect(store.getNarrationServiceRegion()).resolves.toBe("china");
+});
+
+test("the image-generation login IPC opens only the dedicated browser session", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-settings-ipc-"));
+  temporaryRoots.push(rootPath);
+  const openImageGenerationBrowserSession = vi.fn().mockResolvedValue({
+    status: "login_required",
+  });
+  const store = new SecretStore({
+    filePath: join(rootPath, "settings", "secrets.v1.json"),
+    protection: new ReversibleTestProtection(),
+  });
+  registerSettingsIpc({
+    secretStore: store,
+    discoverCliCapabilities: vi.fn().mockResolvedValue([]),
+    openImageGenerationBrowserSession,
+  });
+  const handler = electronBoundary.handlers.get(
+    desktopChannels.imageGenerationBrowserOpen,
+  );
+
+  await expect(handler!({ sender: {} })).resolves.toEqual({
+    ok: true,
+    value: { status: "login_required" },
+  });
+  expect(openImageGenerationBrowserSession).toHaveBeenCalledWith();
 });
 
 class ReversibleTestProtection implements SecretProtection {

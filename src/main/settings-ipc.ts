@@ -9,6 +9,7 @@ import type {
 import { desktopChannels } from "../shared/desktop-api";
 import type {
   CliCapability,
+  ImageGenerationBrowserSession,
   PutSecretRequest,
   RemoveSecretRequest,
   SecretStoreStatus,
@@ -23,11 +24,13 @@ import { isTrustedMainFrame } from "./trusted-ipc";
 interface SettingsIpcDependencies {
   secretStore: SecretStore;
   discoverCliCapabilities(): Promise<DiscoveredCliCapability[]>;
+  openImageGenerationBrowserSession(): Promise<ImageGenerationBrowserSession>;
 }
 
 export function registerSettingsIpc({
   secretStore,
-  discoverCliCapabilities
+  discoverCliCapabilities,
+  openImageGenerationBrowserSession,
 }: SettingsIpcDependencies): void {
   ipcMain.handle(
     desktopChannels.secretStatus,
@@ -98,6 +101,25 @@ export function registerSettingsIpc({
         return problemResult(error);
       }
     }
+  );
+
+  ipcMain.handle(
+    desktopChannels.imageGenerationBrowserOpen,
+    async (
+      event,
+    ): Promise<DesktopResult<ImageGenerationBrowserSession>> => {
+      if (!isTrustedMainFrame(event)) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await openImageGenerationBrowserSession() };
+      } catch {
+        return {
+          ok: false,
+          problem: { code: "images.login_unavailable", retryable: true },
+        };
+      }
+    },
   );
 
   ipcMain.handle(
