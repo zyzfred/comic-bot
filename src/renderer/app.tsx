@@ -4000,6 +4000,9 @@ function ProjectWorkspace({
                 label: source.originalFilename,
               }))}
               selectedSourceId={scriptWorkspace.selectedSourceId}
+              scriptAnalysisCurrent={
+                scriptWorkspace.selectedSource?.analysisStatus === "complete"
+              }
               previewUrl={narrationWorkspace.previewUrl}
               draftAudioUrl={narrationWorkspace.draftAudioUrl}
               draftAudioEnvelope={narrationWorkspace.draftAudioEnvelope}

@@ -87,6 +87,7 @@ export interface NarrationWorkspaceProps {
   settings: NarrationWorkspaceSettings;
   sourceOptions?: readonly { id: string; label: string }[];
   selectedSourceId?: string | null;
+  scriptAnalysisCurrent: boolean;
   voiceOptions?: readonly NarrationVoiceOption[];
   previewUrl?: string | null;
   draftAudioUrl?: string | null;
@@ -229,6 +230,7 @@ export function NarrationWorkspace({
   settings,
   sourceOptions = [],
   selectedSourceId = null,
+  scriptAnalysisCurrent,
   voiceOptions = defaultNarrationVoiceOptions,
   previewUrl = null,
   draftAudioUrl = null,
@@ -270,7 +272,7 @@ export function NarrationWorkspace({
   const uncertainGenerationId = submissionUncertain
     ? snapshot?.generationId
     : undefined;
-  const analysisRequired = status === "not_ready" || status === "stale";
+  const analysisRequired = !scriptAnalysisCurrent;
   const showAnalysisRequiredGuidance =
     analysisRequired &&
     (activeProblem === null ||
@@ -305,6 +307,7 @@ export function NarrationWorkspace({
   );
   const canSynthesize =
     snapshot !== null &&
+    status !== "not_ready" &&
     !analysisRequired &&
     pronunciationDictionaryValid;
   const timingReview = narrationTimingReviewFor(snapshot);

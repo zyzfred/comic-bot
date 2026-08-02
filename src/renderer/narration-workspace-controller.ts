@@ -682,7 +682,11 @@ export function useNarrationWorkspace({
   ): Promise<
     | { status: "completed"; result: T; context: NarrationOperationContext }
     | { status: "blocked" | "stale" }
-    | { status: "failed"; phase: "lexicon" | "action" }
+    | {
+        status: "failed";
+        phase: "lexicon" | "action";
+        context: NarrationOperationContext;
+      }
   > => {
     const currentSnapshot =
       snapshot?.sourceId === request.sourceId ? snapshot : null;
@@ -798,6 +802,7 @@ export function useNarrationWorkspace({
       return {
         status: "failed",
         phase: actionStarted ? "action" : "lexicon",
+        context,
       };
     } finally {
       if (sourceIdRef.current === request.sourceId) {
@@ -826,13 +831,17 @@ export function useNarrationWorkspace({
     });
     if (outcome.status !== "completed") {
       if (outcome.status === "failed") {
-        setProblemCode(
+        const commandProblemCode =
           outcome.phase === "lexicon"
             ? "pronunciation_lexicon.save_failed"
-            : "narration.preview_failed",
-        );
+            : "narration.preview_failed";
         if (outcome.phase === "action") {
-          await refresh(false);
+          await refreshAfterCommandProblem(
+            commandProblemCode,
+            outcome.context,
+          );
+        } else if (operationIsCurrent(outcome.context)) {
+          setProblemCode(commandProblemCode);
         }
       }
       return;
@@ -927,13 +936,17 @@ export function useNarrationWorkspace({
         if (prepared.phase === "action") {
           consumeLockedMasterConfirmation();
         }
-        setProblemCode(
+        const commandProblemCode =
           prepared.phase === "lexicon"
             ? "pronunciation_lexicon.save_failed"
-            : "narration.generate_failed",
-        );
+            : "narration.generate_failed";
         if (prepared.phase === "action") {
-          await refresh(false);
+          await refreshAfterCommandProblem(
+            commandProblemCode,
+            prepared.context,
+          );
+        } else if (operationIsCurrent(prepared.context)) {
+          setProblemCode(commandProblemCode);
         }
       }
       return;

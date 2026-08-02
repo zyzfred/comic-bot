@@ -1,48 +1,18 @@
-import type { Dispatch, SetStateAction } from "react";
-import { beforeEach, expect, test, vi } from "vitest";
+/** @vitest-environment happy-dom */
+
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { StaticComicDesktopApi } from "../shared/desktop-api";
 import type { SourceNarrationSnapshot } from "../shared/narration-production-contract";
-
-const hookHarness = vi.hoisted(() => ({
-  stateCursor: 0,
-  refCursor: 0,
-  states: [] as unknown[],
-  refs: [] as Array<{ current: unknown }>,
-}));
-
-vi.mock("react", () => ({
-  useState: <T,>(initialState: T | (() => T)) => {
-    const index = hookHarness.stateCursor;
-    hookHarness.stateCursor += 1;
-    if (!(index in hookHarness.states)) {
-      hookHarness.states[index] =
-        typeof initialState === "function"
-          ? (initialState as () => T)()
-          : initialState;
-    }
-    const setState: Dispatch<SetStateAction<T>> = (next) => {
-      const current = hookHarness.states[index] as T;
-      hookHarness.states[index] =
-        typeof next === "function"
-          ? (next as (value: T) => T)(current)
-          : next;
-    };
-    return [hookHarness.states[index] as T, setState] as const;
-  },
-  useRef: <T,>(initialValue: T) => {
-    const index = hookHarness.refCursor;
-    hookHarness.refCursor += 1;
-    if (!(index in hookHarness.refs)) {
-      hookHarness.refs[index] = { current: initialValue };
-    }
-    return hookHarness.refs[index] as { current: T };
-  },
-  useCallback: <T,>(callback: T) => callback,
-  useEffect: () => undefined,
-}));
-
 import { useNarrationWorkspace } from "./narration-workspace-controller";
+
+let container: HTMLDivElement;
+let root: Root;
+const reactActEnvironment = globalThis as typeof globalThis & {
+  IS_REACT_ACT_ENVIRONMENT: boolean;
+};
 
 const staleSnapshot: SourceNarrationSnapshot = {
   sourceId: "source_fixture",
@@ -78,10 +48,16 @@ const staleSnapshot: SourceNarrationSnapshot = {
 };
 
 beforeEach(() => {
-  hookHarness.stateCursor = 0;
-  hookHarness.refCursor = 0;
-  hookHarness.states.length = 0;
-  hookHarness.refs.length = 0;
+  reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
   vi.unstubAllGlobals();
 });
 
@@ -97,25 +73,72 @@ test("生成命令被剧本分析前置条件拦截后，仍保留可见的问�
   const boundary = {
     getSourceNarration,
     generateNarration,
+    onProductionEvent: vi.fn(() => () => {}),
   } as unknown as StaticComicDesktopApi;
   vi.stubGlobal("window", { staticComic: boundary });
 
-  let controller = renderController();
-  await controller.reload();
-  controller = renderController();
+  await act(async () =>
+    root.render(createElement(NarrationWorkspaceControllerHarness)),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.status).toBe("stale"),
+  );
 
-  await controller.generate(false);
-  controller = renderController();
+  await act(async () => narrationButton("生成旁白").click());
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.problem).toBe("source.analysis_required"),
+  );
 
   expect(generateNarration).toHaveBeenCalledOnce();
   expect(getSourceNarration).toHaveBeenCalledTimes(2);
-  expect(controller.problemCode).toBe("source.analysis_required");
 });
 
-function renderController() {
-  hookHarness.stateCursor = 0;
-  hookHarness.refCursor = 0;
-  return useNarrationWorkspace({
+test.each([
+  {
+    label: "生成试听",
+    problemCode: "narration.preview_failed",
+    command: "previewNarration",
+  },
+  {
+    label: "生成旁白",
+    problemCode: "narration.generate_failed",
+    command: "generateNarration",
+  },
+] as const)("%s 抛出异常后仍保留安全问题提示", async ({
+  label,
+  problemCode,
+  command,
+}) => {
+  const getSourceNarration = vi.fn().mockResolvedValue({
+    ok: true,
+    value: staleSnapshot,
+  });
+  const rejectedCommand = vi.fn().mockRejectedValue(new Error());
+  const boundary = {
+    getSourceNarration,
+    onProductionEvent: vi.fn(() => () => {}),
+    [command]: rejectedCommand,
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () =>
+    root.render(createElement(NarrationWorkspaceControllerHarness)),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.status).toBe("stale"),
+  );
+
+  await act(async () => narrationButton(label).click());
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.problem).toBe(problemCode),
+  );
+
+  expect(rejectedCommand).toHaveBeenCalledOnce();
+  expect(getSourceNarration).toHaveBeenCalledTimes(2);
+});
+
+function NarrationWorkspaceControllerHarness() {
+  const controller = useNarrationWorkspace({
     projectId: "project_fixture",
     projectRevision: "a".repeat(64),
     selectedSource: {
@@ -127,7 +150,48 @@ function renderController() {
       analysisStatus: "stale",
     },
     confirmLockedMasterInvalidation: () => true,
-    consumeLockedMasterConfirmation: vi.fn(),
-    onProjectStateChanged: vi.fn(),
+    consumeLockedMasterConfirmation: () => {},
+    onProjectStateChanged: async () => null,
   });
+  return createElement(
+    "div",
+    null,
+    createElement(
+      "button",
+      {
+        type: "button",
+        onClick: () => void controller.preview(),
+      },
+      "生成试听",
+    ),
+    createElement(
+      "button",
+      {
+        type: "button",
+        onClick: () => void controller.generate(false),
+      },
+      "生成旁白",
+    ),
+    createElement("output", {
+      "data-testid": "narration-controller-state",
+      "data-status": controller.snapshot?.status ?? "not_ready",
+      "data-problem": controller.problemCode ?? "",
+    }),
+  );
+}
+
+function narrationButton(label: string): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+  expect(button, `missing ${label} control`).toBeDefined();
+  return button!;
+}
+
+function controllerState(): HTMLOutputElement {
+  const state = container.querySelector<HTMLOutputElement>(
+    '[data-testid="narration-controller-state"]',
+  );
+  expect(state).not.toBeNull();
+  return state!;
 }

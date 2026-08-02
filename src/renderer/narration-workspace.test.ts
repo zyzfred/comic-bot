@@ -101,6 +101,7 @@ function workspaceProps(
   return {
     snapshot: snapshot(),
     settings,
+    scriptAnalysisCurrent: true,
     onChangeSettings: noop,
     onPreview: noop,
     onGenerate: noop,
@@ -184,6 +185,7 @@ test.each(["not_ready", "stale"] as const)(
     const staleWorkspace = NarrationWorkspace(
       workspaceProps({
         snapshot: snapshot({ status }),
+        scriptAnalysisCurrent: false,
         onOpenScript: openScript,
       }),
     );
@@ -204,6 +206,19 @@ test.each(["not_ready", "stale"] as const)(
     expect(openScript).toHaveBeenCalledOnce();
   },
 );
+
+test("旁白状态过期但当前剧本分析有效时，仍可重新生成旁白", () => {
+  const markup = renderWorkspace({
+    snapshot: snapshot({ status: "stale" }),
+    scriptAnalysisCurrent: true,
+  });
+
+  expect(markup).not.toContain("旁白依赖当前剧本分析。更新后即可生成。");
+  expect(markup).not.toContain(">前往剧本<");
+  expect(markup).toMatch(
+    /<button class="button button-primary" type="button">生成旁白<\/button>/u,
+  );
+});
 
 test("formal audio replaces the estimate with duration derived from its 30 fps authority", () => {
   const draftMarkup = renderWorkspace({
