@@ -9,6 +9,7 @@ import type {
   LocalReference,
 } from "../shared/character-design-contract";
 import {
+  abandonCharacterReference as abandonCharacterReferenceRequest,
   characterReferencePreviewContextKey,
   characterReferencePreviewRequests,
   commitCharacterDesignChange,
@@ -179,7 +180,7 @@ test("a manual Character Design reads the latest Project revision before crossin
   });
 });
 
-test("a Character Reference generation and browser continuation both read the latest Project revision", async () => {
+test("a Character Reference generation, continuation, and explicit recovery end read the latest Project revision", async () => {
   const snapshot: CharacterDesignsSnapshot = {
     sourceId: "source_fixture",
     status: "unapproved",
@@ -198,6 +199,10 @@ test("a Character Reference generation and browser continuation both read the la
     ok: true,
     value: snapshot,
   });
+  const abandonCharacterReference = vi.fn().mockResolvedValue({
+    ok: true,
+    value: snapshot,
+  });
   const request = {
     sourceId: "source_fixture",
     characterDesignId: "character_design_young",
@@ -207,6 +212,7 @@ test("a Character Reference generation and browser continuation both read the la
     getProjectSources,
     generateCharacterReference,
     continueCharacterReference,
+    abandonCharacterReference,
   };
 
   await expect(
@@ -215,11 +221,18 @@ test("a Character Reference generation and browser continuation both read the la
   await expect(
     continueCharacterReferenceRequest(boundary, request),
   ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    abandonCharacterReferenceRequest(boundary, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
   expect(generateCharacterReference).toHaveBeenCalledWith({
     ...request,
     expectedProjectRevision: "f".repeat(64),
   });
   expect(continueCharacterReference).toHaveBeenCalledWith({
+    ...request,
+    expectedProjectRevision: "f".repeat(64),
+  });
+  expect(abandonCharacterReference).toHaveBeenCalledWith({
     ...request,
     expectedProjectRevision: "f".repeat(64),
   });

@@ -173,6 +173,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.sourceCharacterReferenceGenerate, request),
   continueCharacterReference: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceCharacterReferenceContinue, request),
+  abandonCharacterReference: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceCharacterReferenceAbandon, request),
   getCharacterReferenceImage: (request) =>
     ipcRenderer.invoke(desktopChannels.characterReferenceImage, request),
   onProductionEvent: (listener) => {

@@ -423,6 +423,9 @@ class LocalProductionEngine implements ProductionEngine {
       case "characters.reference.continue":
         await this.characterReferenceGenerationCoordinator.continue(command.input);
         break;
+      case "characters.reference.abandon":
+        await this.characterReferenceGenerationCoordinator.abandon(command.input);
+        break;
       case "episode.subtitle.save":
         await this.episodeTimelineCoordinator.saveSubtitle(command.input);
         break;

@@ -2331,6 +2331,36 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.sourceCharacterReferenceAbandon,
+    async (
+      event,
+      request: CharacterReferenceGenerationRequest,
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>
+    > => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCharacterReferenceGenerationRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "characters.reference.abandon",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectCharacterDesigns(engine, request.sourceId),
+        };
+      } catch (error) {
+        return problemResult(error, "character_reference.abandon_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.chooseAndImportCharacterReference,
     async (
       event,

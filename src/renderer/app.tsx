@@ -4403,6 +4403,9 @@ function ProjectWorkspace({
               onContinueReference={(characterDesignId) =>
                 void characterWorkspace.continueReference(characterDesignId)
               }
+              onAbandonReference={(characterDesignId) =>
+                void characterWorkspace.abandonReference(characterDesignId)
+              }
               onRetryReferencePreviews={
                 characterWorkspace.retryReferencePreviews
               }

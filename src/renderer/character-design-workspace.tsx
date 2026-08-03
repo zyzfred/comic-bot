@@ -128,6 +128,7 @@ export interface CharacterDesignWorkspaceProps {
   onImportReference(characterDesignId: string): void;
   onGenerateReference(characterDesignId: string): void;
   onContinueReference(characterDesignId: string): void;
+  onAbandonReference(characterDesignId: string): void;
   onRetryReferencePreviews(): void;
   onSelectIdentity(selection: CharacterIdentitySelection): void;
 }
@@ -444,6 +445,7 @@ interface CharacterStateCardProps {
   onImportReference(characterDesignId: string): void;
   onGenerateReference(characterDesignId: string): void;
   onContinueReference(characterDesignId: string): void;
+  onAbandonReference(characterDesignId: string): void;
   onRetryReferencePreviews(): void;
   onSelectIdentity(selection: CharacterIdentitySelection): void;
 }
@@ -460,6 +462,7 @@ function CharacterStateCard({
   onImportReference,
   onGenerateReference,
   onContinueReference,
+  onAbandonReference,
   onRetryReferencePreviews,
   onSelectIdentity,
 }: CharacterStateCardProps) {
@@ -523,8 +526,12 @@ function CharacterStateCard({
         : "characters.referenceGeneration.waitingVerification";
   const continueReferenceLabel: CopyKey =
     referenceGeneration?.interaction === "recovery_required"
-      ? "characters.referenceGeneration.continueRecovery"
-      : "characters.referenceGeneration.continue";
+        ? "characters.referenceGeneration.continueRecovery"
+        : "characters.referenceGeneration.continue";
+  const canAbandonReferenceRecovery =
+    referenceGeneration?.status === "waiting_for_user" &&
+    referenceGeneration.interaction === "recovery_required" &&
+    referenceGeneration.inputMatchesCurrent;
   const canRegenerateReference =
     referenceGeneration?.status === "failed" &&
     isKnownPreSubmissionCharacterReferenceProblem(
@@ -804,6 +811,24 @@ function CharacterStateCard({
               >
                 {text(continueReferenceLabel)}
               </button>
+              {canAbandonReferenceRecovery ? (
+                <>
+                  <p
+                    className="character-reference-generation-status"
+                    role="status"
+                  >
+                    {text("characters.referenceGeneration.abandonHint")}
+                  </p>
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    disabled={mutating}
+                    onClick={() => onAbandonReference(design.id)}
+                  >
+                    {text("characters.referenceGeneration.abandon")}
+                  </button>
+                </>
+              ) : null}
             </div>
           ) : referenceGeneration?.status === "running" ? (
             <p className="character-reference-generation-status" role="status">
@@ -1496,6 +1521,7 @@ export function CharacterDesignWorkspace({
   onImportReference,
   onGenerateReference,
   onContinueReference,
+  onAbandonReference,
   onRetryReferencePreviews,
   onSelectIdentity,
 }: CharacterDesignWorkspaceProps) {
@@ -1530,6 +1556,11 @@ export function CharacterDesignWorkspace({
   const submitReferenceContinuation = (characterDesignId: string) => {
     if (catalogAllowsMutation) {
       onContinueReference(characterDesignId);
+    }
+  };
+  const submitReferenceAbandonment = (characterDesignId: string) => {
+    if (catalogAllowsMutation) {
+      onAbandonReference(characterDesignId);
     }
   };
   return (
@@ -1709,6 +1740,7 @@ export function CharacterDesignWorkspace({
                           onImportReference={submitReferenceImport}
                           onGenerateReference={submitReferenceGeneration}
                           onContinueReference={submitReferenceContinuation}
+                          onAbandonReference={submitReferenceAbandonment}
                           onRetryReferencePreviews={onRetryReferencePreviews}
                           onSelectIdentity={onSelectIdentity}
                         />

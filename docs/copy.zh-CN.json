@@ -603,6 +603,8 @@
   "characters.referenceGeneration.waitingRecovery": "请在应用专属浏览器检查角色图任务状态后继续。",
   "characters.referenceGeneration.continue": "继续浏览器验证",
   "characters.referenceGeneration.continueRecovery": "检查即梦任务",
+  "characters.referenceGeneration.abandonHint": "未找到可安全认领的旧任务。结束后可重新编辑角色，且不会再次提交即梦任务。",
+  "characters.referenceGeneration.abandon": "结束旧任务并重新编辑",
   "characters.referenceGeneration.inputChanged": "角色提示词已变更。请恢复原提示词后检查已有任务。",
   "characters.referenceGeneration.saveRestoredPrompt": "请先保存恢复后的角色提示词，再检查已有任务。",
   "characters.referenceGeneration.completed": "已保存 {count} 张项目内参考图。检查后可确认设计并发布到本地角色库。",

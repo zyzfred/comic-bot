@@ -117,6 +117,7 @@ function renderWorkspace(
       onImportReference: vi.fn(),
       onGenerateReference: vi.fn(),
       onContinueReference: vi.fn(),
+      onAbandonReference: vi.fn(),
       onRetryReferencePreviews: vi.fn(),
       onSelectIdentity: vi.fn(),
       ...overrides,

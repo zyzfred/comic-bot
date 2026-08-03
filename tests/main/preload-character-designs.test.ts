@@ -92,6 +92,7 @@ test("the preload forwards Character Designs and reference previews through prov
   await api!.chooseAndImportCharacterReference(importRequest);
   await api!.generateCharacterReference(importRequest);
   await api!.continueCharacterReference(importRequest);
+  await api!.abandonCharacterReference(importRequest);
   await api!.getCharacterReferenceImage(previewRequest);
 
   expect(electronBoundary.invoke.mock.calls).toEqual([
@@ -108,6 +109,7 @@ test("the preload forwards Character Designs and reference previews through prov
     [desktopChannels.chooseAndImportCharacterReference, importRequest],
     [desktopChannels.sourceCharacterReferenceGenerate, importRequest],
     [desktopChannels.sourceCharacterReferenceContinue, importRequest],
+    [desktopChannels.sourceCharacterReferenceAbandon, importRequest],
     [desktopChannels.characterReferenceImage, previewRequest],
   ]);
 });

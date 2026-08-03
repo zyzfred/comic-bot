@@ -290,6 +290,16 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "characters.reference.abandon";
+      commandId: string;
+      input: {
+        sourceId: string;
+        characterDesignId: string;
+        expectedProjectRevision: string;
+        expectedCatalogRevision: number;
+      };
+    }
+  | {
       type: "episode.subtitle.save";
       commandId: string;
       input: SaveEpisodeSubtitleInput;

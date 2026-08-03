@@ -190,6 +190,58 @@ export class CharacterReferenceGenerationCoordinator {
     }
   }
 
+  /**
+   * Ends a user-acknowledged recovery state without touching JiMeng. The
+   * checkpoint stays in the portable history so a later inspection can never
+   * mistake this for a task that was never prepared.
+   */
+  async abandon(input: GenerateCharacterReferenceInput): Promise<void> {
+    const prepared = await this.prepare(input, false);
+    const history =
+      await this.projectStore.readCharacterReferenceGenerationHistory({
+        sourceId: prepared.sourceId,
+        characterDesignId: prepared.design.id,
+      });
+    const current = history.find(
+      ({ generationInputSha256 }) =>
+        generationInputSha256 === prepared.generationInputSha256,
+    );
+    const unresolved = history.find(isUnresolvedGeneration);
+    if (
+      unresolved !== undefined &&
+      unresolved.generationInputSha256 !== prepared.generationInputSha256
+    ) {
+      throw new ProductionProblem(
+        "character_reference.recovery_input_changed",
+        "Restore the prompt bound to the existing Character Reference browser task before ending it.",
+        { retryable: false },
+      );
+    }
+    if (
+      current?.status !== "waiting_for_user" ||
+      current.interaction !== "recovery_required"
+    ) {
+      throw new ProductionProblem(
+        "character_reference.takeover_not_required",
+        "Character Reference generation is not waiting for recovery.",
+        { retryable: false },
+      );
+    }
+    const failed: CharacterReferenceGenerationDocument = {
+      ...current,
+      status: "failed",
+      finishedAt: new Date().toISOString(),
+      problem: {
+        code: "character_reference.interrupted",
+        retryable: false,
+      },
+    };
+    delete failed.interaction;
+    delete failed.generatedReferenceIds;
+    await this.projectStore.writeCharacterReferenceGeneration(failed);
+    this.emit("character_reference.abandoned", prepared.sourceId);
+  }
+
   async resume(): Promise<void> {
     const project = this.projectStore.inspect();
     for (const source of project.manifest.sources) {

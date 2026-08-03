@@ -47,6 +47,7 @@ type CharacterReferenceGenerationBoundary = Pick<
   | "getProjectSources"
   | "generateCharacterReference"
   | "continueCharacterReference"
+  | "abandonCharacterReference"
 >;
 
 type CharacterReferencePreviewBoundary = Pick<
@@ -137,6 +138,24 @@ export async function continueCharacterReference(
     return sources;
   }
   return boundary.continueCharacterReference({
+    ...request,
+    expectedProjectRevision: sources.value.revision,
+  });
+}
+
+export async function abandonCharacterReference(
+  boundary: CharacterReferenceGenerationBoundary,
+  request: {
+    sourceId: string;
+    characterDesignId: string;
+    expectedCatalogRevision: number;
+  },
+): Promise<DesktopResult<CharacterDesignsSnapshot>> {
+  const sources = await boundary.getProjectSources();
+  if (!sources.ok) {
+    return sources;
+  }
+  return boundary.abandonCharacterReference({
     ...request,
     expectedProjectRevision: sources.value.revision,
   });
@@ -319,6 +338,7 @@ export interface CharacterDesignWorkspaceController {
   importReference(characterDesignId: string): Promise<void>;
   generateReference(characterDesignId: string): Promise<void>;
   continueReference(characterDesignId: string): Promise<void>;
+  abandonReference(characterDesignId: string): Promise<void>;
   retryReferencePreviews(): void;
   selectIdentity(selection: CharacterIdentitySelection): void;
 }
@@ -814,7 +834,7 @@ export function useCharacterDesignWorkspace({
   const runReferenceGeneration = useCallback(
     async (
       characterDesignId: string,
-      action: "generate" | "continue",
+      action: "generate" | "continue" | "abandon",
     ) => {
       const catalog = visibleSnapshot?.catalog;
       if (
@@ -841,7 +861,9 @@ export function useCharacterDesignWorkspace({
         const result =
           action === "generate"
             ? await generateCharacterReference(window.staticComic, request)
-            : await continueCharacterReference(window.staticComic, request);
+            : action === "continue"
+              ? await continueCharacterReference(window.staticComic, request)
+              : await abandonCharacterReference(window.staticComic, request);
         if (
           (await refreshIfOperationStale(operationContext)) ||
           !operationIsCurrent(operationContext)
@@ -862,7 +884,9 @@ export function useCharacterDesignWorkspace({
           setProblemCode(
             action === "generate"
               ? "character_reference.generate_failed"
-              : "character_reference.continue_failed",
+              : action === "continue"
+                ? "character_reference.continue_failed"
+                : "character_reference.abandon_failed",
           );
         }
       } finally {
@@ -893,6 +917,12 @@ export function useCharacterDesignWorkspace({
     [runReferenceGeneration],
   );
 
+  const abandonReference = useCallback(
+    (characterDesignId: string) =>
+      runReferenceGeneration(characterDesignId, "abandon"),
+    [runReferenceGeneration],
+  );
+
   return {
     snapshot: visibleSnapshot,
     loading,
@@ -909,6 +939,7 @@ export function useCharacterDesignWorkspace({
     importReference,
     generateReference,
     continueReference,
+    abandonReference,
     retryReferencePreviews: () =>
       setPreviewRetryRevision((current) => current + 1),
     selectIdentity: setSelectedIdentity,

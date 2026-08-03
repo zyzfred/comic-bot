@@ -597,6 +597,7 @@ test("角色参考图等待浏览器验证时只提供显式继续操作", () =>
   });
 
   expect(textContent(tree)).toContain("请在应用专属浏览器完成验证后继续。");
+  expect(textContent(tree)).not.toContain("结束旧任务并重新编辑");
   clickButton(tree, "继续浏览器验证");
   expect(continueReference).toHaveBeenCalledWith("character_design_young");
 });
@@ -634,6 +635,46 @@ test("角色参考图恢复时明确检查已有任务，不把检查说成再�
   expect(textContent(tree)).not.toContain("生成角色参考图");
   clickButton(tree, "检查即梦任务");
   expect(continueReference).toHaveBeenCalledWith("character_design_young");
+});
+
+test("未认领的角色图任务只能由用户明确结束，随后才可重新编辑", () => {
+  const abandonReference = vi.fn();
+  const continueReference = vi.fn();
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "waiting_for_user",
+        prompt: "已确认角色提示词",
+        negativePrompt: "排除项",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: "recovery_required",
+        problem: null,
+      },
+    ],
+  };
+  const tree = renderWorkspace(snapshot, [], {
+    onContinueReference: continueReference,
+    onAbandonReference: abandonReference,
+  });
+
+  expect(textContent(tree)).toContain(
+    "未找到可安全认领的旧任务。结束后可重新编辑角色，且不会再次提交即梦任务。",
+  );
+  expect(control(tree, "identity-prompt").props.disabled).toBe(true);
+  clickButton(tree, "结束旧任务并重新编辑");
+  expect(abandonReference).toHaveBeenCalledWith("character_design_young");
+  expect(continueReference).not.toHaveBeenCalled();
 });
 
 test("已有角色图任务与当前提示词不一致时允许恢复原提示词，但不提供继续提交", () => {
@@ -739,6 +780,7 @@ function renderWorkspace(
     onImportReference: vi.fn(),
     onGenerateReference: vi.fn(),
     onContinueReference: vi.fn(),
+    onAbandonReference: vi.fn(),
     onRetryReferencePreviews: vi.fn(),
     onSelectIdentity: vi.fn(),
     ...overrides,

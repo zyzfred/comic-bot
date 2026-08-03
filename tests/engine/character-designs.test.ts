@@ -757,6 +757,171 @@ test("a Character Reference failure that may have reached JiMeng never submits a
   expect(submissions).toBe(1);
 });
 
+test("an unclaimed Character Reference recovery can be explicitly ended without submitting again", async () => {
+  let browserCalls = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => ({ status: "ready" }),
+    generate: async (request, checkpoint) => {
+      browserCalls += 1;
+      if (checkpoint === undefined) {
+        return {
+          status: "submitting",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitting",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            baselineSubmissionIds: [],
+            startedAt: "2026-08-03T00:00:00.000Z",
+          },
+        };
+      }
+      if (checkpoint.phase !== "submitting") {
+        throw new Error("expected the pre-click recovery checkpoint");
+      }
+      return { status: "recovery_required", checkpoint };
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "结束未认领角色图任务",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_before_abandon",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const input = {
+    sourceId: fixture.source.id,
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: project.revision,
+    expectedCatalogRevision: 2,
+  };
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_unclaimed_character_reference",
+    input,
+  });
+  expect(browserCalls).toBe(2);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "waiting_for_user",
+        interaction: "recovery_required",
+      },
+    ],
+  });
+
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const abandonCommand = {
+    type: "characters.reference.abandon" as const,
+    commandId: "command_abandon_unclaimed_character_reference",
+    input: {
+      ...input,
+      expectedProjectRevision: project.revision,
+    },
+  };
+  await fixture.engine.execute(abandonCommand);
+
+  expect(browserCalls).toBe(2);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "failed",
+        interaction: null,
+        problem: {
+          code: "character_reference.interrupted",
+          retryable: false,
+        },
+      },
+    ],
+  });
+  const generationDirectory = join(
+    fixture.packagePath,
+    "characters/reference-generations",
+    fixture.source.id,
+  );
+  const stateName = (await readdir(generationDirectory))[0]!;
+  const abandonedState = JSON.parse(
+    await readFile(join(generationDirectory, stateName), "utf8"),
+  ) as Record<string, unknown>;
+  expect(abandonedState).toMatchObject({
+    status: "failed",
+    checkpoint: { phase: "submitting" },
+    problem: {
+      code: "character_reference.interrupted",
+      retryable: false,
+    },
+  });
+  expect(abandonedState).not.toHaveProperty("interaction");
+
+  await expect(fixture.engine.execute(abandonCommand)).rejects.toMatchObject({
+    code: "character_reference.takeover_not_required",
+  });
+  expect(browserCalls).toBe(2);
+
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_change_character_after_abandon",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 2,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        referencePrompt: "新的角色图提示词，保留白色背景与全身站姿。",
+      },
+    },
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        inputMatchesCurrent: true,
+        status: "not_started",
+        attempts: 0,
+      },
+    ],
+  });
+});
+
 test("a Character Reference waits for explicit dedicated-browser takeover before and after verification", async () => {
   const receivedCheckpoints: Array<string | null> = [];
   let browserReady = false;

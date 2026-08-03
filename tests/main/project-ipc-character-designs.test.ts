@@ -528,7 +528,7 @@ test("Character Designs IPC owns the image picker and never sends an unvalidated
   expect(execute).not.toHaveBeenCalled();
 });
 
-test("Character Reference generation crosses IPC as one bounded role command without a provider payload", async () => {
+test("Character Reference actions cross IPC as bounded role commands without a provider payload", async () => {
   const snapshot = characterSnapshot(5);
   const execute = vi.fn().mockResolvedValue({
     commandId: "reference-generation",
@@ -549,6 +549,9 @@ test("Character Reference generation crosses IPC as one bounded role command wit
   await expect(
     handler(desktopChannels.sourceCharacterReferenceContinue)({}, request),
   ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.sourceCharacterReferenceAbandon)({}, request),
+  ).resolves.toEqual({ ok: true, value: snapshot });
   expect(execute.mock.calls.map(([command]) => command)).toEqual([
     {
       type: "characters.reference.generate",
@@ -557,6 +560,11 @@ test("Character Reference generation crosses IPC as one bounded role command wit
     },
     {
       type: "characters.reference.continue",
+      commandId: expect.stringMatching(/^command_/u),
+      input: request,
+    },
+    {
+      type: "characters.reference.abandon",
       commandId: expect.stringMatching(/^command_/u),
       input: request,
     },

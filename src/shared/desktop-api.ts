@@ -149,6 +149,7 @@ export const desktopChannels = {
   chooseAndImportCharacterReference: "source.character-reference-import",
   sourceCharacterReferenceGenerate: "source.character-reference-generate",
   sourceCharacterReferenceContinue: "source.character-reference-continue",
+  sourceCharacterReferenceAbandon: "source.character-reference-abandon",
   characterReferenceImage: "source.character-reference-image",
   productionEvent: "engine.production-event",
   engineProblem: "engine.problem",
@@ -769,6 +770,9 @@ export interface StaticComicDesktopApi {
     request: CharacterReferenceGenerationRequest
   ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
   continueCharacterReference(
+    request: CharacterReferenceGenerationRequest
+  ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
+  abandonCharacterReference(
     request: CharacterReferenceGenerationRequest
   ): Promise<DesktopResult<CharacterDesignsSnapshot>>;
   getCharacterReferenceImage(
