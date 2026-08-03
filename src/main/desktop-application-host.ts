@@ -96,7 +96,7 @@ export function startDesktopApplication(
       minHeight: 720,
       title: copy["app.name"],
       titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 16, y: 18 },
+      trafficLightPosition: { x: 16, y: 10 },
       backgroundColor: "#0A0A0A",
       webPreferences: {
         preload: join(__dirname, "preload.js"),

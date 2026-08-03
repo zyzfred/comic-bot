@@ -3,6 +3,8 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { FitAddon } from "@xterm/addon-fit";
@@ -423,6 +425,25 @@ const inspectorWidths = {
   maximum: 420,
   step: 24,
 } as const;
+
+const sidebarWidths = {
+  minimum: 196,
+  initial: 224,
+  maximum: 300,
+  step: 24,
+} as const;
+
+const collapsedPanelWidth = 42;
+
+type ResizablePanel = "sidebar" | "inspector";
+
+export function clampPanelWidth(
+  width: number,
+  minimum: number,
+  maximum: number,
+): number {
+  return Math.min(maximum, Math.max(minimum, Math.round(width)));
+}
 
 function text(key: CopyKey): string {
   return copy[key];
@@ -3574,8 +3595,13 @@ interface ProjectNavigationProps {
   ratioLabel: string;
   workspaceView: ProjectWorkspaceView;
   consoleOpen: boolean;
+  collapsed?: boolean;
+  width?: number;
   onNavigate(view: ProjectWorkspaceView): void;
   onToggleAgentConsole(): void;
+  onToggleCollapsed?(): void;
+  onResizeStart?(event: ReactPointerEvent<HTMLDivElement>): void;
+  onResizeKeyDown?(event: ReactKeyboardEvent<HTMLDivElement>): void;
 }
 
 export function ProjectNavigation({
@@ -3583,69 +3609,121 @@ export function ProjectNavigation({
   ratioLabel,
   workspaceView,
   consoleOpen,
+  collapsed = false,
+  width,
   onNavigate,
   onToggleAgentConsole,
+  onToggleCollapsed = () => undefined,
+  onResizeStart,
+  onResizeKeyDown,
 }: ProjectNavigationProps) {
   return (
     <aside
-      className="project-sidebar"
+      className={`project-sidebar${collapsed ? " is-collapsed" : ""}`}
+      data-drawer="project-navigation"
       role="navigation"
       aria-label={text("project.navigation")}
+      style={width === undefined ? undefined : { width }}
     >
-      <p className="eyebrow">{text("project.overview")}</p>
-      <h1>{projectTitle}</h1>
-      <p className="project-ratio-label">{ratioLabel}</p>
-      <ul className="project-navigation-list">
-        <li
-          className={`project-navigation-action${
-            workspaceView === "stage" ? " is-current" : ""
-          }`}
+      {collapsed ? (
+        <button
+          className="drawer-rail-toggle"
+          type="button"
+          aria-label={text("project.sidebarExpand")}
+          aria-expanded="false"
+          onClick={onToggleCollapsed}
         >
-          <button
-            type="button"
-            aria-current={workspaceView === "stage" ? "page" : undefined}
-            onClick={() => onNavigate("stage")}
-          >
-            {text("project.current")}
-          </button>
-        </li>
-        <li
-          className={`project-navigation-action${
-            workspaceView === "library" ? " is-current" : ""
-          }`}
-        >
-          <button
-            type="button"
-            aria-current={workspaceView === "library" ? "page" : undefined}
-            onClick={() => onNavigate("library")}
-          >
-            {text("project.characterLibrary")}
-          </button>
-        </li>
-        <li className="project-navigation-action">
-          <button
-            type="button"
-            aria-expanded={consoleOpen}
-            aria-controls="agent-console"
-            onClick={onToggleAgentConsole}
-          >
-            {text("settings.agents")}
-          </button>
-        </li>
-        <li
-          className={`project-navigation-action${
-            workspaceView === "settings" ? " is-current" : ""
-          }`}
-        >
-          <button
-            type="button"
-            aria-current={workspaceView === "settings" ? "page" : undefined}
-            onClick={() => onNavigate("settings")}
-          >
-            {text("project.settings")}
-          </button>
-        </li>
-      </ul>
+          <span aria-hidden="true">›</span>
+        </button>
+      ) : (
+        <div className="project-sidebar-content">
+          <header className="project-sidebar-heading">
+            <div>
+              <p className="eyebrow">{text("project.overview")}</p>
+              <h1>{projectTitle}</h1>
+              <p className="project-ratio-label">{ratioLabel}</p>
+            </div>
+            <button
+              className="drawer-toggle"
+              type="button"
+              aria-label={text("project.sidebarCollapse")}
+              aria-expanded="true"
+              onClick={onToggleCollapsed}
+            >
+              <span aria-hidden="true">‹</span>
+            </button>
+          </header>
+          <ul className="project-navigation-list">
+            <li
+              className={`project-navigation-action${
+                workspaceView === "stage" ? " is-current" : ""
+              }`}
+            >
+              <button
+                type="button"
+                aria-current={workspaceView === "stage" ? "page" : undefined}
+                onClick={() => onNavigate("stage")}
+              >
+                {text("project.current")}
+              </button>
+            </li>
+            <li
+              className={`project-navigation-action${
+                workspaceView === "library" ? " is-current" : ""
+              }`}
+            >
+              <button
+                type="button"
+                aria-current={
+                  workspaceView === "library" ? "page" : undefined
+                }
+                onClick={() => onNavigate("library")}
+              >
+                {text("project.characterLibrary")}
+              </button>
+            </li>
+            <li className="project-navigation-action">
+              <button
+                type="button"
+                aria-expanded={consoleOpen}
+                aria-controls="agent-console"
+                onClick={onToggleAgentConsole}
+              >
+                {text("settings.agents")}
+              </button>
+            </li>
+            <li
+              className={`project-navigation-action${
+                workspaceView === "settings" ? " is-current" : ""
+              }`}
+            >
+              <button
+                type="button"
+                aria-current={
+                  workspaceView === "settings" ? "page" : undefined
+                }
+                onClick={() => onNavigate("settings")}
+              >
+                {text("project.settings")}
+              </button>
+            </li>
+          </ul>
+          {onResizeStart === undefined ? null : (
+            <div
+              className="panel-resize-handle panel-resize-handle-sidebar"
+              role="separator"
+              aria-label={text("project.sidebarResize")}
+              aria-orientation="vertical"
+              aria-valuemin={sidebarWidths.minimum}
+              aria-valuemax={sidebarWidths.maximum}
+              aria-valuenow={width ?? sidebarWidths.initial}
+              tabIndex={0}
+              onPointerDown={onResizeStart}
+              onKeyDown={onResizeKeyDown}
+            />
+          )}
+        </div>
+      )}
     </aside>
   );
 }
@@ -3664,9 +3742,104 @@ function ProjectWorkspace({
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [agentInstallationRevision, setAgentInstallationRevision] =
     useState(0);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(
+    sidebarWidths.initial,
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState<number>(
     inspectorWidths.initial,
   );
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const panelResizeRef = useRef<{
+    panel: ResizablePanel;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  const beginPanelResize = useCallback(
+    (panel: ResizablePanel, event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      panelResizeRef.current = {
+        panel,
+        startX: event.clientX,
+        startWidth: panel === "sidebar" ? sidebarWidth : inspectorWidth,
+      };
+      document.body.dataset.panelResizing = panel;
+    },
+    [inspectorWidth, sidebarWidth],
+  );
+
+  const onPanelResizeKeyDown = useCallback(
+    (panel: ResizablePanel, event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const widths = panel === "sidebar" ? sidebarWidths : inspectorWidths;
+      const currentWidth = panel === "sidebar" ? sidebarWidth : inspectorWidth;
+      const direction =
+        event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+      const nextWidth =
+        direction === 0
+          ? event.key === "Home"
+            ? widths.minimum
+            : event.key === "End"
+              ? widths.maximum
+              : null
+          : clampPanelWidth(
+              currentWidth + direction * widths.step,
+              widths.minimum,
+              widths.maximum,
+            );
+      if (nextWidth === null) {
+        return;
+      }
+      event.preventDefault();
+      if (panel === "sidebar") {
+        setSidebarWidth(nextWidth);
+      } else {
+        setInspectorWidth(nextWidth);
+      }
+    },
+    [inspectorWidth, sidebarWidth],
+  );
+
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => {
+      const resize = panelResizeRef.current;
+      if (resize === null) {
+        return;
+      }
+      const widths =
+        resize.panel === "sidebar" ? sidebarWidths : inspectorWidths;
+      const delta =
+        resize.panel === "sidebar"
+          ? event.clientX - resize.startX
+          : resize.startX - event.clientX;
+      const nextWidth = clampPanelWidth(
+        resize.startWidth + delta,
+        widths.minimum,
+        widths.maximum,
+      );
+      if (resize.panel === "sidebar") {
+        setSidebarWidth(nextWidth);
+      } else {
+        setInspectorWidth(nextWidth);
+      }
+    };
+    const endResize = () => {
+      panelResizeRef.current = null;
+      delete document.body.dataset.panelResizing;
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", endResize);
+    window.addEventListener("pointercancel", endResize);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", endResize);
+      window.removeEventListener("pointercancel", endResize);
+      endResize();
+    };
+  }, []);
   const narrationInvalidation = useNarrationInvalidationConfirmation();
   const narrationSubmissionUncertain =
     useNarrationSubmissionUncertainConfirmation();
@@ -3942,8 +4115,17 @@ function ProjectWorkspace({
           ratioLabel={ratioLabel}
           workspaceView={workspaceView}
           consoleOpen={consoleOpen}
+          collapsed={sidebarCollapsed}
+          width={sidebarCollapsed ? collapsedPanelWidth : sidebarWidth}
           onNavigate={navigateWorkspaceWithDraftProtection}
           onToggleAgentConsole={() => setConsoleOpen((open) => !open)}
+          onToggleCollapsed={() =>
+            setSidebarCollapsed((collapsed) => !collapsed)
+          }
+          onResizeStart={(event) => beginPanelResize("sidebar", event)}
+          onResizeKeyDown={(event) =>
+            onPanelResizeKeyDown("sidebar", event)
+          }
         />
         <section className="project-main">
           <StageRail
@@ -3974,7 +4156,14 @@ function ProjectWorkspace({
               />
             ) : null}
           </div>
-          {workspaceView === "settings" ? (
+          <div
+            className="project-workspace-surface"
+            key={`${workspaceView}:${selectedStage}`}
+            data-stage={
+              workspaceView === "stage" ? selectedStage : workspaceView
+            }
+          >
+            {workspaceView === "settings" ? (
             <SecretSettings
               onAgentProfileChanged={reloadAfterAgentProfileChange}
               onAgentInstallationChanged={() =>
@@ -4347,7 +4536,8 @@ function ProjectWorkspace({
                 <p>{text("project.stageUnavailable")}</p>
               </div>
             </section>
-          )}
+            )}
+          </div>
           <AgentConsole
             open={consoleOpen}
             installationRevision={agentInstallationRevision}
@@ -4355,10 +4545,44 @@ function ProjectWorkspace({
           />
         </section>
         <aside
-          className="project-inspector"
+          className={`project-inspector${
+            inspectorCollapsed ? " is-collapsed" : ""
+          }`}
+          data-drawer="project-inspector"
           aria-label={text("project.inspector")}
-          style={{ width: inspectorWidth, flexBasis: inspectorWidth }}
+          style={{
+            width: inspectorCollapsed ? collapsedPanelWidth : inspectorWidth,
+            flexBasis: inspectorCollapsed ? collapsedPanelWidth : inspectorWidth,
+          }}
         >
+          {inspectorCollapsed ? (
+            <button
+              className="drawer-rail-toggle"
+              type="button"
+              aria-label={text("project.inspectorExpand")}
+              aria-expanded="false"
+              onClick={() => setInspectorCollapsed(false)}
+            >
+              <span aria-hidden="true">‹</span>
+            </button>
+          ) : (
+            <>
+              <div
+                className="panel-resize-handle panel-resize-handle-inspector"
+                role="separator"
+                aria-label={text("project.inspectorResize")}
+                aria-orientation="vertical"
+                aria-valuemin={inspectorWidths.minimum}
+                aria-valuemax={inspectorWidths.maximum}
+                aria-valuenow={inspectorWidth}
+                tabIndex={0}
+                onPointerDown={(event) =>
+                  beginPanelResize("inspector", event)
+                }
+                onKeyDown={(event) =>
+                  onPanelResizeKeyDown("inspector", event)
+                }
+              />
           <header className="inspector-heading">
             <div>
               <p className="eyebrow">
@@ -4443,6 +4667,15 @@ function ProjectWorkspace({
                 }
               >
                 <span aria-hidden="true">+</span>
+              </button>
+              <button
+                className="drawer-toggle"
+                type="button"
+                aria-label={text("project.inspectorCollapse")}
+                aria-expanded="true"
+                onClick={() => setInspectorCollapsed(true)}
+              >
+                <span aria-hidden="true">›</span>
               </button>
             </div>
           </header>
@@ -4567,6 +4800,8 @@ function ProjectWorkspace({
                 <dd>{snapshot.project.packagePath}</dd>
               </div>
             </dl>
+          )}
+            </>
           )}
         </aside>
       </main>

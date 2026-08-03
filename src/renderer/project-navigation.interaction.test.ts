@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import {
+  clampPanelWidth,
   ProjectNavigation,
   type ProjectWorkspaceView,
 } from "./app";
@@ -75,10 +76,44 @@ test("分集由制作流程承载，不在左侧重复列出", async () => {
   ).not.toContain("分集");
 });
 
+test("项目总览可以收起为窄柱并从窄柱弹出", async () => {
+  await renderNavigation();
+
+  const collapse = container.querySelector<HTMLButtonElement>(
+    '[aria-label="收起项目总览"]',
+  );
+  expect(collapse).not.toBeNull();
+  await act(async () => collapse?.click());
+
+  expect(
+    container.querySelector<HTMLElement>('[data-drawer="project-navigation"]')
+      ?.classList.contains("is-collapsed"),
+  ).toBe(true);
+  const expand = container.querySelector<HTMLButtonElement>(
+    '[aria-label="展开项目总览"]',
+  );
+  expect(expand).not.toBeNull();
+
+  await act(async () => expand?.click());
+  expect(
+    container.querySelector<HTMLElement>('[data-drawer="project-navigation"]')
+      ?.classList.contains("is-collapsed"),
+  ).toBe(false);
+});
+
+test.each([
+  [-20, 196, 300, 196],
+  [224.4, 196, 300, 224],
+  [420, 196, 300, 300],
+])("面板宽度始终落在可用范围内: %s", (width, minimum, maximum, expected) => {
+  expect(clampPanelWidth(width, minimum, maximum)).toBe(expected);
+});
+
 function NavigationHarness() {
   const [workspaceView, setWorkspaceView] =
     useState<ProjectWorkspaceView>("settings");
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [navigationCollapsed, setNavigationCollapsed] = useState(false);
 
   return createElement(
     "div",
@@ -88,8 +123,11 @@ function NavigationHarness() {
       ratioLabel: "横屏 16:9",
       workspaceView,
       consoleOpen,
+      collapsed: navigationCollapsed,
       onNavigate: setWorkspaceView,
       onToggleAgentConsole: () => setConsoleOpen((open) => !open),
+      onToggleCollapsed: () =>
+        setNavigationCollapsed((collapsed) => !collapsed),
     }),
     createElement("output", {
       "data-testid": "navigation-state",

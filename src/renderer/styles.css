@@ -7,9 +7,13 @@
   --muted: #a6a6a0;
   --line: rgba(255, 255, 255, 0.1);
   --line-strong: rgba(255, 255, 255, 0.24);
+  --line-soft: rgba(255, 255, 255, 0.06);
   --active: #a0c3ec;
   --warning: #ff7a17;
   --danger: #ff5f57;
+  --drawer-rail-width: 42px;
+  --motion-standard: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-quick: 120ms cubic-bezier(0.22, 1, 0.36, 1);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
     "Helvetica Neue", sans-serif;
   font-synthesis: none;
@@ -27,6 +31,7 @@
     --muted: #5f5f5a;
     --line: rgba(0, 0, 0, 0.1);
     --line-strong: rgba(0, 0, 0, 0.24);
+    --line-soft: rgba(0, 0, 0, 0.055);
     --active: #365f82;
     --warning: #c45100;
     --danger: #bd2c23;
@@ -42,6 +47,7 @@ body,
 #root {
   width: 100%;
   height: 100%;
+  min-height: 100%;
 }
 
 body {
@@ -68,21 +74,25 @@ textarea:focus-visible {
 }
 
 .app-shell {
+  position: relative;
+  isolation: isolate;
   min-width: 1180px;
   min-height: 720px;
-  height: 100%;
+  height: 100dvh;
   display: grid;
   grid-template-rows: 52px minmax(0, 1fr);
   background: var(--canvas);
 }
 
 .titlebar {
+  position: relative;
+  z-index: 10;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   padding: 0 18px 0 78px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--canvas) 92%, transparent);
+  background: color-mix(in srgb, var(--canvas) 96%, transparent);
   backdrop-filter: blur(24px) saturate(130%);
   -webkit-app-region: drag;
 }
@@ -92,17 +102,21 @@ textarea:focus-visible {
   align-items: center;
   gap: 10px;
   justify-self: start;
+  min-width: 0;
+  transform: translateY(-1px);
 }
 
 .brand-mark {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-radius: 9px;
   color: var(--canvas);
   background: var(--text);
   font-weight: 650;
+  letter-spacing: -0.04em;
 }
 
 .brand strong,
@@ -122,10 +136,15 @@ textarea:focus-visible {
 }
 
 .window-context {
+  min-width: 0;
+  max-width: min(36vw, 480px);
+  overflow: hidden;
   grid-column: 2;
   color: var(--muted);
   font: 10px ui-monospace, "SFMono-Regular", Menlo, monospace;
   letter-spacing: 0.12em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .welcome-layout {
@@ -196,18 +215,28 @@ textarea:focus-visible {
 }
 
 .stage-rail {
+  --stage-rail-inset: 28px;
   position: relative;
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
-  padding: 18px 28px 16px;
+  min-height: 96px;
+  align-items: start;
+  padding: 16px var(--stage-rail-inset) 14px;
   border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 42%, transparent);
 }
 
 .stage-track {
   position: absolute;
   top: 28px;
-  left: calc(28px + (100% - 56px) / 16);
-  right: calc(28px + (100% - 56px) / 16);
+  left: calc(
+    var(--stage-rail-inset) +
+      (100% - (var(--stage-rail-inset) * 2)) / 16
+  );
+  right: calc(
+    var(--stage-rail-inset) +
+      (100% - (var(--stage-rail-inset) * 2)) / 16
+  );
   height: 1px;
   background: var(--line-strong);
 }
@@ -221,11 +250,17 @@ textarea:focus-visible {
   gap: 8px;
   color: var(--muted);
   font-size: 11px;
+  transition:
+    color var(--motion-quick),
+    transform var(--motion-quick);
 }
 
 button.stage {
+  min-width: 0;
+  min-height: 66px;
   border: 0;
-  padding: 0;
+  border-radius: 10px;
+  padding: 2px 4px 0;
   background: transparent;
   cursor: pointer;
 }
@@ -235,14 +270,26 @@ button.stage[aria-current="step"] {
   color: var(--text);
 }
 
+button.stage:not(:disabled):hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+button.stage[aria-current="step"] {
+  background: color-mix(in srgb, var(--active) 8%, transparent);
+}
+
+button.stage:not(:disabled):active {
+  transform: translateY(1px);
+}
+
 button.stage:disabled {
   cursor: default;
   opacity: 0.5;
 }
 
 .stage-node {
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line-strong);
@@ -294,6 +341,7 @@ button.stage[aria-current="step"] .stage-node {
   color: inherit;
   font-size: 9px;
   font-weight: 400;
+  letter-spacing: 0.02em;
 }
 
 .welcome-copy {
@@ -607,39 +655,136 @@ button.stage[aria-current="step"] .stage-node {
 
 .project-layout {
   min-height: 0;
+  height: 100%;
   display: flex;
   overflow: hidden;
+  background: var(--canvas);
 }
 
 .project-sidebar {
+  position: relative;
+  height: 100%;
   width: 224px;
   min-width: 196px;
   max-width: 300px;
   flex: 0 0 auto;
-  overflow: auto;
-  resize: horizontal;
-  padding: 34px 24px;
+  min-height: 0;
+  overflow: hidden;
+  padding: 28px 18px 22px;
   border-right: 1px solid var(--line);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, var(--canvas));
+  transition: width var(--motion-standard);
+  will-change: width;
+}
+
+.project-sidebar-content {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.project-sidebar-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-sidebar-heading > div {
+  min-width: 0;
 }
 
 .project-sidebar h1 {
   margin: 0;
-  font-size: 24px;
-  line-height: 1.1;
-  letter-spacing: -0.035em;
+  overflow: hidden;
+  font-size: 23px;
+  line-height: 1.08;
+  letter-spacing: -0.045em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .project-ratio-label {
-  margin: 10px 0 0;
+  margin: 9px 0 0;
   color: var(--muted);
-  font-size: 11px;
+  font: 10px ui-monospace, "SFMono-Regular", Menlo, monospace;
+  letter-spacing: 0.04em;
+}
+
+.project-sidebar-heading .eyebrow {
+  margin-bottom: 14px;
+}
+
+.project-sidebar.is-collapsed,
+.project-inspector.is-collapsed {
+  min-width: var(--drawer-rail-width, 42px);
+  max-width: var(--drawer-rail-width, 42px);
+  padding: 0;
+  background: color-mix(in srgb, var(--surface) 86%, var(--canvas));
+}
+
+.project-sidebar.is-collapsed .drawer-rail-toggle,
+.project-inspector.is-collapsed .drawer-rail-toggle {
+  width: 100%;
+  height: 100%;
+}
+
+.drawer-toggle,
+.drawer-rail-toggle {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    color var(--motion-quick),
+    background-color var(--motion-quick),
+    border-color var(--motion-quick),
+    transform var(--motion-quick);
+}
+
+.drawer-toggle {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+}
+
+.drawer-toggle span,
+.drawer-rail-toggle span {
+  display: block;
+  font-size: 19px;
+  font-weight: 300;
+  line-height: 1;
+}
+
+.drawer-rail-toggle {
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface-secondary) 42%, transparent);
+}
+
+.drawer-toggle:hover,
+.drawer-rail-toggle:hover {
+  border-color: var(--text);
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.drawer-toggle:active,
+.drawer-rail-toggle:active {
+  transform: scale(0.96);
 }
 
 .project-navigation-list {
   display: grid;
   gap: 3px;
-  margin: 34px 0 0;
+  margin: 30px 0 0;
   padding: 0;
   list-style: none;
   color: var(--muted);
@@ -651,8 +796,20 @@ button.stage[aria-current="step"] .stage-node {
 }
 
 .project-navigation-list .is-current {
+  position: relative;
   color: var(--text);
-  background: var(--surface-secondary);
+  background: color-mix(in srgb, var(--surface-secondary) 82%, transparent);
+}
+
+.project-navigation-list .is-current::before {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 0;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--text);
+  content: "";
 }
 
 .project-navigation-list .project-navigation-action {
@@ -673,6 +830,17 @@ button.stage[aria-current="step"] .stage-node {
 .project-navigation-action button:hover {
   color: var(--text);
   background: var(--surface-secondary);
+}
+
+.project-navigation-action button {
+  transition:
+    color var(--motion-quick),
+    background-color var(--motion-quick),
+    transform var(--motion-quick);
+}
+
+.project-navigation-action button:active {
+  transform: translateX(1px);
 }
 
 .project-facts {
@@ -698,9 +866,13 @@ button.stage[aria-current="step"] .stage-node {
 
 .project-main {
   flex: 1 1 auto;
+  height: 100%;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
+  background: var(--canvas);
 }
 
 .engine-notice-slot {
@@ -713,6 +885,48 @@ button.stage[aria-current="step"] .stage-node {
 
 .engine-notice-slot .problem-alert {
   margin-top: 0;
+}
+
+.project-workspace-surface {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  animation: workspace-reveal 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.project-workspace-surface > * {
+  min-width: 0;
+  min-height: 0;
+}
+
+.project-workspace-surface >
+  :is(
+    .settings-workspace,
+    .script-workspace,
+    .character-workspace,
+    .character-library-workspace,
+    .episode-workspace,
+    .narration-workspace,
+    .rhythm-workspace,
+    .storyboard-workspace,
+    .candidate-images-workspace,
+    .final-workspace,
+    .project-stage
+  ) {
+  height: 100%;
+}
+
+@keyframes workspace-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 .project-stage {
@@ -1988,14 +2202,21 @@ button.stage[aria-current="step"] .stage-node {
 }
 
 .project-inspector {
+  position: relative;
+  height: 100%;
   width: 304px;
   min-width: 280px;
   max-width: 420px;
   flex: 0 0 auto;
+  min-height: 0;
   overflow: auto;
   border-left: 1px solid var(--line);
-  padding: 34px 24px;
-  background: var(--surface);
+  padding: 28px 20px 24px;
+  background: color-mix(in srgb, var(--surface) 92%, var(--canvas));
+  transition:
+    width var(--motion-standard),
+    flex-basis var(--motion-standard);
+  will-change: width;
 }
 
 .project-inspector h2 {
@@ -2008,9 +2229,23 @@ button.stage[aria-current="step"] .stage-node {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.inspector-heading > div:first-child {
+  min-width: 0;
+}
+
+.inspector-heading h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inspector-controls {
+  flex: 0 0 auto;
   display: flex;
   gap: 4px;
 }
@@ -2030,6 +2265,62 @@ button.stage[aria-current="step"] .stage-node {
 .inspector-controls button:disabled {
   cursor: default;
   opacity: 0.35;
+}
+
+.panel-resize-handle {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+  outline: 0;
+  touch-action: none;
+}
+
+.panel-resize-handle::before {
+  position: absolute;
+  top: 14%;
+  bottom: 14%;
+  width: 1px;
+  border-radius: 999px;
+  background: var(--active);
+  content: "";
+  opacity: 0;
+  transition: opacity var(--motion-quick);
+}
+
+.panel-resize-handle:hover::before,
+.panel-resize-handle:focus-visible::before,
+body[data-panel-resizing] .panel-resize-handle::before {
+  opacity: 0.72;
+}
+
+.panel-resize-handle-sidebar {
+  right: -1px;
+}
+
+.panel-resize-handle-sidebar::before {
+  right: 4px;
+}
+
+.panel-resize-handle-inspector {
+  left: -1px;
+}
+
+.panel-resize-handle-inspector::before {
+  left: 4px;
+}
+
+body[data-panel-resizing="sidebar"],
+body[data-panel-resizing="inspector"] {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+body[data-panel-resizing="sidebar"] *,
+body[data-panel-resizing="inspector"] * {
+  cursor: col-resize !important;
 }
 
 @media (prefers-contrast: more) {
@@ -2063,5 +2354,14 @@ button.stage[aria-current="step"] .stage-node {
     width: 100%;
     animation: none;
     transform: none;
+  }
+
+  .project-workspace-surface {
+    animation: none;
+  }
+
+  .project-sidebar,
+  .project-inspector {
+    transition: none;
   }
 }
