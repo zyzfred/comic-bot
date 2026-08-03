@@ -2252,6 +2252,63 @@ test("an invalid Character Designer result is sanitized, audited, and retryable"
   });
 });
 
+test("a Codex-style Character Designer inference result is hydrated before project persistence", async () => {
+  const fixture = await createAnalyzedCharacterProject("角色推理本地补全");
+  fixture.runner.returnInferenceCharacter = true;
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_hydrate_character_inference",
+    input: {
+      target: { kind: "character_designs", sourceId: fixture.source.id },
+      expectedSourceSha256: fixture.source.sha256,
+    },
+  });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "unapproved",
+    catalog: {
+      protagonists: [
+        {
+          id: "character_1",
+          name: "阿青",
+          aliases: ["青崽"],
+          states: [
+            {
+              id: "character_state_1_1",
+              label: "少年",
+              ageDescription: "十五岁",
+              characterDesignId: "character_design_1_1",
+            },
+          ],
+        },
+      ],
+      characterDesigns: [
+        {
+          id: "character_design_1_1",
+          stateId: "character_state_1_1",
+          identityPrompt: "清瘦少年，束发，青布短衫",
+        },
+      ],
+      textIdentities: [
+        {
+          id: "identity_1",
+          kind: "supporting_character",
+          name: "守门人",
+          aliases: ["老守卫"],
+          description: "年长守卫，左眉有疏。",
+        },
+      ],
+    },
+  });
+  expect(fixture.runner.characterRunCount).toBe(1);
+});
+
 test("concurrent Character Design edits from one revision allow one winner without losing it", async () => {
   const fixture = await createGeneratedCharacterProject("角色并发写入");
   const before = await fixture.engine.inspect({ type: "project.snapshot" });
@@ -3100,6 +3157,7 @@ test("the same image imported for two protagonist states receives design-bound r
 class CharacterFixtureRunner implements BatchAgentRunner {
   characterRunCount = 0;
   lastCharacterRequest: BatchAgentRunRequest | null = null;
+  returnInferenceCharacter = false;
   returnInvalidCharacter = false;
   resolveCount = 0;
   executionFingerprint = "a".repeat(64);
@@ -3136,6 +3194,48 @@ class CharacterFixtureRunner implements BatchAgentRunner {
         return {
           structuredOutput: {
             raw: "SECRET_CHARACTER_MARKER invalid provider result",
+          },
+        };
+      }
+      if (this.returnInferenceCharacter) {
+        return {
+          structuredOutput: {
+            protagonists: [
+              {
+                name: "阿青",
+                aliases: ["青崽"],
+                evidenceSectionIds: ["section_1"],
+                states: [
+                  {
+                    label: "少年",
+                    stateBasis: "age",
+                    stateDescription: "十五岁",
+                    evidenceSectionIds: ["section_1"],
+                    identityPrompt: "清瘦少年，束发，青布短衫",
+                    negativePrompt: null,
+                    visualProfile: {
+                      height: "一米七五",
+                      occupation: "外门剑修",
+                      temperament: "清冷坚韧",
+                      personality: "克制果决",
+                      age: "十五岁",
+                      facialFeatures: "左眉浅痣、眉眼清朗",
+                      costumeAndProps: "青布短衫、旧木剑",
+                    },
+                  },
+                ],
+              },
+            ],
+            textIdentities: [
+              {
+                kind: "supporting_character",
+                name: "守门人",
+                aliases: ["老守卫"],
+                description: "年长守卫，左眉有疏。",
+                negativeDescription: null,
+                evidenceSectionIds: ["section_1"],
+              },
+            ],
           },
         };
       }

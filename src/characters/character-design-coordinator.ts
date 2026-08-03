@@ -28,6 +28,7 @@ import {
   CHARACTER_DESIGN_LIMITS,
   characterDesignCatalogStatus,
   createCharacterDesignCatalog,
+  hydrateCharacterDesignerCanonicalFields,
   type CharacterDesign,
   type CharacterDesignCatalogDocument,
   type CharacterDesignsSnapshot,
@@ -323,7 +324,13 @@ export class CharacterDesignCoordinator {
       const result = await this.agentRunner.run(runRequest);
       usage = sanitizeUsage(result.usage);
       const output = assertValidCharacterDesignerOutput(
-        result.structuredOutput,
+        hydrateCharacterDesignerCanonicalFields(result.structuredOutput, {
+          sourceId: prepared.source.id,
+          sourceSha256: prepared.source.sha256,
+          analysisSha256: prepared.analysisSha256,
+          agentRunId: runId,
+          structure,
+        }),
         {
           sourceId: prepared.source.id,
           sourceSha256: prepared.source.sha256,

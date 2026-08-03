@@ -6,7 +6,7 @@ export {
   characterReferenceGenerationNegativePrompt,
   characterReferenceGenerationPrompt,
 } from "./character-reference-prompt";
-import type { SourceSpan } from "./script-analysis-contract";
+import type { ScriptStructure, SourceSpan } from "./script-analysis-contract";
 
 export type CharacterDesignApprovalStatus = "unapproved" | "approved";
 
@@ -84,6 +84,13 @@ export interface CharacterDesignerOutputExpectations {
   sourceTextLength: number;
 }
 
+export interface CharacterDesignerCanonicalFields extends Pick<
+  CharacterDesignerOutputExpectations,
+  "sourceId" | "sourceSha256" | "analysisSha256" | "agentRunId"
+> {
+  structure: ScriptStructure;
+}
+
 export interface CharacterDesignCatalogExpectations {
   projectId: string;
   sourceId: string;
@@ -159,6 +166,405 @@ export function assertValidCharacterDesignCatalog(
     );
   }
   return value;
+}
+
+/**
+ * Codex receives a deliberately smaller inference Schema: it classifies
+ * visual identities and cites canonical section IDs, while the application
+ * owns provenance, stable IDs, and source-text offsets. The returned value is
+ * always checked against the unchanged portable contract before persistence.
+ */
+export function hydrateCharacterDesignerCanonicalFields(
+  value: unknown,
+  canonical: CharacterDesignerCanonicalFields,
+): unknown {
+  const deterministic = {
+    schemaVersion: 1,
+    sourceId: canonical.sourceId,
+    sourceSha256: canonical.sourceSha256,
+    analysisSha256: canonical.analysisSha256,
+    agentRunId: canonical.agentRunId,
+  } as const;
+  const inference = readCharacterDesignerInference(value, canonical.structure);
+  if (inference !== null) {
+    return {
+      ...deterministic,
+      protagonists: inference.protagonists.map(
+        (protagonist, protagonistIndex) => {
+          const protagonistNumber = protagonistIndex + 1;
+          return {
+            id: `character_${protagonistNumber}`,
+            name: normalizeCharacterDesignerText(protagonist.name, 256),
+            aliases: normalizeCharacterDesignerAliases(protagonist.aliases),
+            evidence: characterDesignerInferenceEvidence(
+              protagonist.evidenceSectionIds,
+              inference.sectionsById,
+            ),
+            states: protagonist.states.map((state, stateIndex) => {
+              const stateNumber = stateIndex + 1;
+              const stateDescription = normalizeCharacterDesignerText(
+                state.stateDescription,
+                256,
+              );
+              return {
+                id: `character_state_${protagonistNumber}_${stateNumber}`,
+                label: normalizeCharacterDesignerText(state.label, 256),
+                triggerDescription: stateDescription,
+                ...characterDesignerStateDescription(state, stateDescription),
+                evidence: characterDesignerInferenceEvidence(
+                  state.evidenceSectionIds,
+                  inference.sectionsById,
+                ),
+                characterDesign: {
+                  id: `character_design_${protagonistNumber}_${stateNumber}`,
+                  identityPrompt: normalizeCharacterDesignerText(
+                    state.identityPrompt,
+                    4_096,
+                  ),
+                  ...(normalizeNullableCharacterDesignerText(
+                    state.negativePrompt,
+                    4_096,
+                  ) === undefined
+                    ? {}
+                    : {
+                        negativePrompt: normalizeNullableCharacterDesignerText(
+                          state.negativePrompt,
+                          4_096,
+                        ),
+                      }),
+                  visualProfile: normalizeCharacterVisualProfile(
+                    state.visualProfile,
+                  ),
+                },
+              };
+            }),
+          };
+        },
+      ),
+      textIdentities: inference.textIdentities.map((identity, index) => ({
+        id: `identity_${index + 1}`,
+        kind: identity.kind,
+        name: normalizeCharacterDesignerText(identity.name, 256),
+        aliases: normalizeCharacterDesignerAliases(identity.aliases),
+        description: normalizeCharacterDesignerText(
+          identity.description,
+          4_096,
+        ),
+        ...(normalizeNullableCharacterDesignerText(
+          identity.negativeDescription,
+          4_096,
+        ) === undefined
+          ? {}
+          : {
+              negativeDescription: normalizeNullableCharacterDesignerText(
+                identity.negativeDescription,
+                4_096,
+              ),
+            }),
+        evidence: characterDesignerInferenceEvidence(
+          identity.evidenceSectionIds,
+          inference.sectionsById,
+        ),
+      })),
+    };
+  }
+  if (!isRecord(value)) {
+    return value;
+  }
+  return { ...value, ...deterministic };
+}
+
+interface CharacterDesignerInference {
+  protagonists: Array<{
+    name: string;
+    aliases: string[];
+    evidenceSectionIds: string[];
+    states: Array<{
+      label: string;
+      stateBasis: "age" | "clothing" | "form";
+      stateDescription: string;
+      evidenceSectionIds: string[];
+      identityPrompt: string;
+      negativePrompt: string | null;
+      visualProfile: CharacterVisualProfile;
+    }>;
+  }>;
+  textIdentities: Array<{
+    kind: CharacterDesignerTextIdentityDraft["kind"];
+    name: string;
+    aliases: string[];
+    description: string;
+    negativeDescription: string | null;
+    evidenceSectionIds: string[];
+  }>;
+  sectionsById: Map<string, ScriptStructure["sections"][number]>;
+}
+
+const characterDesignerInferenceStateBases = new Set<
+  CharacterDesignerInference["protagonists"][number]["states"][number]["stateBasis"]
+>(["age", "clothing", "form"]);
+const characterDesignerInferenceTextIdentityKinds = new Set<
+  CharacterDesignerTextIdentityDraft["kind"]
+>(["supporting_character", "setting", "prop"]);
+
+function readCharacterDesignerInference(
+  value: unknown,
+  structure: ScriptStructure,
+): CharacterDesignerInference | null {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.protagonists) ||
+    !Array.isArray(value.textIdentities)
+  ) {
+    return null;
+  }
+  const sectionsById = new Map(
+    structure.sections.map((section) => [section.id, section]),
+  );
+  const protagonists = value.protagonists
+    .slice(0, CHARACTER_DESIGN_LIMITS.protagonists)
+    .map(readCharacterDesignerInferenceProtagonist);
+  const textIdentities = value.textIdentities
+    .slice(0, CHARACTER_DESIGN_LIMITS.textIdentities)
+    .map(readCharacterDesignerInferenceTextIdentity);
+  if (
+    protagonists.some((protagonist) => protagonist === null) ||
+    textIdentities.some((identity) => identity === null)
+  ) {
+    return null;
+  }
+  const safeProtagonists =
+    protagonists as CharacterDesignerInference["protagonists"];
+  const safeTextIdentities =
+    textIdentities as CharacterDesignerInference["textIdentities"];
+  if (
+    safeProtagonists.some((protagonist) =>
+      protagonist.evidenceSectionIds.some(
+        (sectionId) => !sectionsById.has(sectionId),
+      ),
+    ) ||
+    safeProtagonists.some((protagonist) =>
+      protagonist.states.some((state) =>
+        state.evidenceSectionIds.some(
+          (sectionId) => !sectionsById.has(sectionId),
+        ),
+      ),
+    ) ||
+    safeTextIdentities.some((identity) =>
+      identity.evidenceSectionIds.some(
+        (sectionId) => !sectionsById.has(sectionId),
+      ),
+    )
+  ) {
+    return null;
+  }
+  return {
+    protagonists: safeProtagonists,
+    textIdentities: safeTextIdentities,
+    sectionsById,
+  };
+}
+
+function readCharacterDesignerInferenceProtagonist(
+  value: unknown,
+): CharacterDesignerInference["protagonists"][number] | null {
+  if (
+    !isRecord(value) ||
+    typeof value.name !== "string" ||
+    !Array.isArray(value.aliases) ||
+    !value.aliases.every((alias) => typeof alias === "string") ||
+    !Array.isArray(value.evidenceSectionIds) ||
+    !value.evidenceSectionIds.every(
+      (sectionId) => typeof sectionId === "string",
+    ) ||
+    !Array.isArray(value.states)
+  ) {
+    return null;
+  }
+  const states = value.states
+    .slice(0, CHARACTER_DESIGN_LIMITS.statesPerProtagonist)
+    .map(readCharacterDesignerInferenceState);
+  if (states.some((state) => state === null)) {
+    return null;
+  }
+  return {
+    name: value.name,
+    aliases: value.aliases.slice(0, 32),
+    evidenceSectionIds: value.evidenceSectionIds.slice(0, 64),
+    states:
+      states as CharacterDesignerInference["protagonists"][number]["states"],
+  };
+}
+
+function readCharacterDesignerInferenceState(
+  value: unknown,
+): CharacterDesignerInference["protagonists"][number]["states"][number] | null {
+  if (
+    !isRecord(value) ||
+    typeof value.label !== "string" ||
+    typeof value.stateBasis !== "string" ||
+    !characterDesignerInferenceStateBases.has(
+      value.stateBasis as CharacterDesignerInference["protagonists"][number]["states"][number]["stateBasis"],
+    ) ||
+    typeof value.stateDescription !== "string" ||
+    !Array.isArray(value.evidenceSectionIds) ||
+    !value.evidenceSectionIds.every(
+      (sectionId) => typeof sectionId === "string",
+    ) ||
+    typeof value.identityPrompt !== "string" ||
+    (value.negativePrompt !== null && typeof value.negativePrompt !== "string")
+  ) {
+    return null;
+  }
+  const visualProfile = readCharacterVisualProfile(value.visualProfile);
+  if (visualProfile === null) {
+    return null;
+  }
+  return {
+    label: value.label,
+    stateBasis:
+      value.stateBasis as CharacterDesignerInference["protagonists"][number]["states"][number]["stateBasis"],
+    stateDescription: value.stateDescription,
+    evidenceSectionIds: value.evidenceSectionIds.slice(0, 64),
+    identityPrompt: value.identityPrompt,
+    negativePrompt: value.negativePrompt as string | null,
+    visualProfile,
+  };
+}
+
+function readCharacterDesignerInferenceTextIdentity(
+  value: unknown,
+): CharacterDesignerInference["textIdentities"][number] | null {
+  if (
+    !isRecord(value) ||
+    typeof value.kind !== "string" ||
+    !characterDesignerInferenceTextIdentityKinds.has(
+      value.kind as CharacterDesignerTextIdentityDraft["kind"],
+    ) ||
+    typeof value.name !== "string" ||
+    !Array.isArray(value.aliases) ||
+    !value.aliases.every((alias) => typeof alias === "string") ||
+    typeof value.description !== "string" ||
+    (value.negativeDescription !== null &&
+      typeof value.negativeDescription !== "string") ||
+    !Array.isArray(value.evidenceSectionIds) ||
+    !value.evidenceSectionIds.every(
+      (sectionId) => typeof sectionId === "string",
+    )
+  ) {
+    return null;
+  }
+  return {
+    kind: value.kind as CharacterDesignerTextIdentityDraft["kind"],
+    name: value.name,
+    aliases: value.aliases.slice(0, 32),
+    description: value.description,
+    negativeDescription: value.negativeDescription as string | null,
+    evidenceSectionIds: value.evidenceSectionIds.slice(0, 64),
+  };
+}
+
+function readCharacterVisualProfile(
+  value: unknown,
+): CharacterVisualProfile | null {
+  if (
+    !isRecord(value) ||
+    typeof value.height !== "string" ||
+    typeof value.occupation !== "string" ||
+    typeof value.temperament !== "string" ||
+    typeof value.personality !== "string" ||
+    typeof value.age !== "string" ||
+    typeof value.facialFeatures !== "string" ||
+    typeof value.costumeAndProps !== "string"
+  ) {
+    return null;
+  }
+  return {
+    height: value.height,
+    occupation: value.occupation,
+    temperament: value.temperament,
+    personality: value.personality,
+    age: value.age,
+    facialFeatures: value.facialFeatures,
+    costumeAndProps: value.costumeAndProps,
+  };
+}
+
+function characterDesignerStateDescription(
+  state: CharacterDesignerInference["protagonists"][number]["states"][number],
+  description: string,
+): Pick<
+  CharacterDesignerStateDraft,
+  "ageDescription" | "clothingDescription" | "formDescription"
+> {
+  switch (state.stateBasis) {
+    case "age":
+      return { ageDescription: description };
+    case "clothing":
+      return { clothingDescription: description };
+    case "form":
+      return { formDescription: description };
+  }
+}
+
+function characterDesignerInferenceEvidence(
+  sectionIds: readonly string[],
+  sectionsById: ReadonlyMap<string, ScriptStructure["sections"][number]>,
+): SourceSpan[] {
+  return sectionIds.map((sectionId) => ({
+    ...sectionsById.get(sectionId)!.sourceSpan,
+  }));
+}
+
+function normalizeCharacterDesignerAliases(
+  values: readonly string[],
+): string[] {
+  return [
+    ...new Set(
+      values
+        .map((value) => normalizeCharacterDesignerText(value, 256))
+        .filter((value) => value.length > 0),
+    ),
+  ];
+}
+
+function normalizeCharacterDesignerText(
+  value: string,
+  maximum: number,
+): string {
+  return value.slice(0, maximum).trim();
+}
+
+function normalizeNullableCharacterDesignerText(
+  value: string | null,
+  maximum: number,
+): string | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const normalized = normalizeCharacterDesignerText(value, maximum);
+  return normalized.length === 0 ? undefined : normalized;
+}
+
+function normalizeCharacterVisualProfile(
+  profile: CharacterVisualProfile,
+): CharacterVisualProfile {
+  return {
+    height: normalizeCharacterDesignerText(profile.height, 256),
+    occupation: normalizeCharacterDesignerText(profile.occupation, 256),
+    temperament: normalizeCharacterDesignerText(profile.temperament, 256),
+    personality: normalizeCharacterDesignerText(profile.personality, 256),
+    age: normalizeCharacterDesignerText(profile.age, 256),
+    facialFeatures: normalizeCharacterDesignerText(profile.facialFeatures, 256),
+    costumeAndProps: normalizeCharacterDesignerText(
+      profile.costumeAndProps,
+      256,
+    ),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export interface LocalReference {
@@ -241,12 +647,7 @@ export interface ManualCharacterDesignDraft {
 }
 
 export type CharacterDesignCatalogStatus =
-  | "empty"
-  | "running"
-  | "unapproved"
-  | "ready"
-  | "stale"
-  | "failed";
+  "empty" | "running" | "unapproved" | "ready" | "stale" | "failed";
 
 export interface CharacterDesignProblemProjection {
   code: string;
@@ -341,10 +742,16 @@ export function createCharacterReferencePrompt(
     `面部特征：${visualProfile.facialFeatures}`,
     `服化道：${visualProfile.costumeAndProps}`,
   ].join("；");
-  const suffix = "；白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印";
-  const maximumDetailLength = Math.max(0, 4_096 - prefix.length - suffix.length - 1);
+  const suffix =
+    "；白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印";
+  const maximumDetailLength = Math.max(
+    0,
+    4_096 - prefix.length - suffix.length - 1,
+  );
   const detail = identityPrompt.slice(0, maximumDetailLength).trim();
-  return detail.length === 0 ? `${prefix}${suffix}` : `${prefix}；${detail}${suffix}`;
+  return detail.length === 0
+    ? `${prefix}${suffix}`
+    : `${prefix}；${detail}${suffix}`;
 }
 
 export function characterDesignCatalogStatus(
@@ -529,7 +936,10 @@ export function applyCharacterDesignCatalogChange(
       next.characterDesigns.push(structuredClone(change.characterDesign));
       invalidation = characterIdentityInvalidationImpact(
         next,
-        { kind: "character_design", characterDesignId: change.characterDesign.id },
+        {
+          kind: "character_design",
+          characterDesignId: change.characterDesign.id,
+        },
         dependencies,
       );
       break;
@@ -545,17 +955,9 @@ export function applyCharacterDesignCatalogChange(
       }
       const serializedStateBefore = JSON.stringify(state);
       setOptionalText(state, "label", change.label);
-      setOptionalText(
-        state,
-        "triggerDescription",
-        change.triggerDescription,
-      );
+      setOptionalText(state, "triggerDescription", change.triggerDescription);
       setNullableText(state, "ageDescription", change.ageDescription);
-      setNullableText(
-        state,
-        "clothingDescription",
-        change.clothingDescription,
-      );
+      setNullableText(state, "clothingDescription", change.clothingDescription);
       setNullableText(state, "formDescription", change.formDescription);
       if (JSON.stringify(state) !== serializedStateBefore) {
         const design = next.characterDesigns.find(
@@ -659,10 +1061,18 @@ export function applyCharacterDesignCatalogChange(
   const serializedBefore = JSON.stringify(catalog);
   const serializedAfter = JSON.stringify(next);
   if (serializedAfter === serializedBefore) {
-    return { catalog, invalidation: emptyCharacterIdentityInvalidationImpact() };
+    return {
+      catalog,
+      invalidation: emptyCharacterIdentityInvalidationImpact(),
+    };
   }
-  if (!Number.isSafeInteger(catalog.revision) || catalog.revision >= Number.MAX_SAFE_INTEGER) {
-    throw new CharacterDesignMutationProblem("character_designs.change_invalid");
+  if (
+    !Number.isSafeInteger(catalog.revision) ||
+    catalog.revision >= Number.MAX_SAFE_INTEGER
+  ) {
+    throw new CharacterDesignMutationProblem(
+      "character_designs.change_invalid",
+    );
   }
   next.revision = catalog.revision + 1;
   try {
@@ -673,7 +1083,9 @@ export function applyCharacterDesignCatalogChange(
       analysisSha256: catalog.analysisSha256,
     });
   } catch {
-    throw new CharacterDesignMutationProblem("character_designs.change_invalid");
+    throw new CharacterDesignMutationProblem(
+      "character_designs.change_invalid",
+    );
   }
   return { catalog: next, invalidation };
 }

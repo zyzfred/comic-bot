@@ -173,6 +173,77 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
+} else if (scenario === "strict-character-designer-inference-projection") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  const canonicalFields = [
+    "schemaVersion",
+    "sourceId",
+    "sourceSha256",
+    "analysisSha256",
+    "agentRunId",
+  ];
+  const retainedFields = ["protagonists", "textIdentities"];
+  const protagonistProperties =
+    schema.properties?.protagonists?.items?.properties;
+  const stateProperties = protagonistProperties?.states?.items?.properties;
+  const visualProfileProperties = stateProperties?.visualProfile?.properties;
+  const identityProperties =
+    schema.properties?.textIdentities?.items?.properties;
+  if (
+    !isCodexCompatibleStrictOutputSchema(schema) ||
+    schema.$id !==
+      "https://staticcomic.local/schemas/character-designer-inference.schema.json" ||
+    schema.title !== "Character Designer Inference" ||
+    canonicalFields.some(
+      (field) =>
+        schema.properties?.[field] !== undefined ||
+        schema.required?.includes(field),
+    ) ||
+    !hasExactFieldSet(Object.keys(schema.properties ?? {}), retainedFields) ||
+    !hasExactFieldSet(schema.required, retainedFields) ||
+    !hasExactFieldSet(Object.keys(protagonistProperties ?? {}), [
+      "name",
+      "aliases",
+      "evidenceSectionIds",
+      "states",
+    ]) ||
+    !hasExactFieldSet(Object.keys(stateProperties ?? {}), [
+      "label",
+      "stateBasis",
+      "stateDescription",
+      "evidenceSectionIds",
+      "identityPrompt",
+      "negativePrompt",
+      "visualProfile",
+    ]) ||
+    !hasExactFieldSet(Object.keys(visualProfileProperties ?? {}), [
+      "height",
+      "occupation",
+      "temperament",
+      "personality",
+      "age",
+      "facialFeatures",
+      "costumeAndProps",
+    ]) ||
+    !hasExactFieldSet(Object.keys(identityProperties ?? {}), [
+      "kind",
+      "name",
+      "aliases",
+      "description",
+      "negativeDescription",
+      "evidenceSectionIds",
+    ]) ||
+    JSON.stringify(protagonistProperties?.evidenceSectionIds?.items?.enum) !==
+      JSON.stringify(["section_1"]) ||
+    JSON.stringify(stateProperties?.stateBasis?.enum) !==
+      JSON.stringify(["age", "clothing", "form"]) ||
+    JSON.stringify(stateProperties?.negativePrompt?.type) !==
+      JSON.stringify(["string", "null"])
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "strict-script-analysis-same-id-not-projected") {
   const schema = JSON.parse(readCodexOutputSchema());
   const canonicalFields = [

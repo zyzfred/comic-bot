@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
+import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
 import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
 
 import type { ScriptStructure } from "../shared/script-analysis-contract";
@@ -573,6 +574,10 @@ function compileCodexOutputSchema(
 ): Record<string, unknown> {
   const providerSchema =
     compileCodexScriptAnalysisInferenceSchema(value, context.scriptStructure) ??
+    compileCodexCharacterDesignerInferenceSchema(
+      value,
+      context.scriptStructure,
+    ) ??
     value;
   if (!isRecord(providerSchema) || providerSchema.anyOf !== undefined) {
     throw new Error("Codex output Schema root must be an object Schema");
@@ -680,6 +685,130 @@ function compileCodexScriptAnalysisInferenceSchema(
         },
       },
       warnings: { type: "array", items: { type: "string" } },
+    },
+  };
+}
+
+function compileCodexCharacterDesignerInferenceSchema(
+  value: unknown,
+  structure: ScriptStructure | undefined,
+): Record<string, unknown> | null {
+  if (
+    !isDeepStrictEqual(value, characterDesignerOutputSchema) ||
+    structure === undefined ||
+    structure.sections.length === 0
+  ) {
+    return null;
+  }
+  const sectionIds = structure.sections.map(({ id }) => id);
+  const sectionIdSchema = () => ({ type: "string", enum: sectionIds });
+  const nullableTextSchema = () => ({ type: ["string", "null"] });
+  const visualProfile = {
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "height",
+      "occupation",
+      "temperament",
+      "personality",
+      "age",
+      "facialFeatures",
+      "costumeAndProps",
+    ],
+    properties: {
+      height: { type: "string" },
+      occupation: { type: "string" },
+      temperament: { type: "string" },
+      personality: { type: "string" },
+      age: { type: "string" },
+      facialFeatures: { type: "string" },
+      costumeAndProps: { type: "string" },
+    },
+  };
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    $id: "https://staticcomic.local/schemas/character-designer-inference.schema.json",
+    title: "Character Designer Inference",
+    type: "object",
+    additionalProperties: false,
+    required: ["protagonists", "textIdentities"],
+    properties: {
+      protagonists: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "aliases", "evidenceSectionIds", "states"],
+          properties: {
+            name: { type: "string" },
+            aliases: { type: "array", items: { type: "string" } },
+            evidenceSectionIds: {
+              type: "array",
+              items: sectionIdSchema(),
+            },
+            states: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: [
+                  "label",
+                  "stateBasis",
+                  "stateDescription",
+                  "evidenceSectionIds",
+                  "identityPrompt",
+                  "negativePrompt",
+                  "visualProfile",
+                ],
+                properties: {
+                  label: { type: "string" },
+                  stateBasis: {
+                    type: "string",
+                    enum: ["age", "clothing", "form"],
+                  },
+                  stateDescription: { type: "string" },
+                  evidenceSectionIds: {
+                    type: "array",
+                    items: sectionIdSchema(),
+                  },
+                  identityPrompt: { type: "string" },
+                  negativePrompt: nullableTextSchema(),
+                  visualProfile,
+                },
+              },
+            },
+          },
+        },
+      },
+      textIdentities: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: [
+            "kind",
+            "name",
+            "aliases",
+            "description",
+            "negativeDescription",
+            "evidenceSectionIds",
+          ],
+          properties: {
+            kind: {
+              type: "string",
+              enum: ["supporting_character", "setting", "prop"],
+            },
+            name: { type: "string" },
+            aliases: { type: "array", items: { type: "string" } },
+            description: { type: "string" },
+            negativeDescription: nullableTextSchema(),
+            evidenceSectionIds: {
+              type: "array",
+              items: sectionIdSchema(),
+            },
+          },
+        },
+      },
     },
   };
 }
