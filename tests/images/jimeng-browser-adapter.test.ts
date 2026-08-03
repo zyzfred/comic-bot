@@ -491,6 +491,49 @@ test("a missing current JiMeng workspace never reloads the start page during sub
   }
 }, 30_000);
 
+test("production selectors recover a submitted workspace from its matching recent-task link", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    recentWorkspaceLinks: ["workspace-unrelated-1", "workspace-current-1"],
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-history-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await adapter.generate(generationRequest(), {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitted",
+      shotId: "shot_fixture_001",
+      generationInputSha256: "a".repeat(64),
+      submissionId: `submission_raw_${createHash("sha256")
+        .update("workspace-current-1")
+        .digest("hex")}`,
+    });
+
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected recovered current workspace images");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3, 4,
+    ]);
+    expect(fixture.startPageLoads).toBe(1);
+    expect(fixture.workspaceLoads).toBe(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors hash a long opaque native task ID in the pre-click baseline", async () => {
   const legacyTaskId = `task-history-${"x".repeat(256)}`;
   const fixture = await startJimengFixture({
@@ -1814,6 +1857,7 @@ async function startCurrentWorkspaceFixture(
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
+    recentWorkspaceLinks?: readonly string[];
   } = {},
 ): Promise<CurrentWorkspaceFixture> {
   let startPageLoads = 0;
@@ -1829,7 +1873,7 @@ async function startCurrentWorkspaceFixture(
     if (request.method === "GET" && request.url === "/current-workspace") {
       startPageLoads += 1;
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(currentWorkspaceStartHtml());
+      response.end(currentWorkspaceStartHtml(options));
       return;
     }
     if (
@@ -2417,7 +2461,9 @@ function currentToolbarFixtureHtml(state: {
   </body></html>`;
 }
 
-function currentWorkspaceStartHtml(): string {
+function currentWorkspaceStartHtml(
+  options: { recentWorkspaceLinks?: readonly string[] } = {},
+): string {
   return `<!doctype html><html><body>
     <div class="dimension-layout-production-fixture default-layout-production-fixture">
       <div class="prompt-editor-container-production-fixture">
@@ -2446,6 +2492,12 @@ function currentWorkspaceStartHtml(): string {
       <div class="toolbar-actions-production-fixture">
         <button type="button" class="lv-btn-primary submit-button-production-fixture"></button>
       </div>
+      ${(options.recentWorkspaceLinks ?? [])
+        .map(
+          (workspace) =>
+            `<a href="/ai-tool/generate?workspace=${workspace}">最近任务</a>`,
+        )
+        .join("")}
     </div>
     <script>
       document.querySelector('.submit-button-production-fixture').addEventListener('click', async () => {

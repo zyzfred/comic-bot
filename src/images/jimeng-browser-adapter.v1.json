@@ -31,6 +31,7 @@
     "idParameter": "workspace",
     "completedMarker": "button:has-text(\"重新编辑\")",
     "completedContainer": "xpath=ancestor::*[.//img[@src]][1]",
-    "candidateItem": "img[src]"
+    "candidateItem": "img[src]",
+    "recoveryLink": "[href*='/ai-tool/generate?workspace=']"
   }
 }

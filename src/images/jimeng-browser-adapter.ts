@@ -48,6 +48,7 @@ const maximumCandidateBytes = 32 * 1024 * 1024;
 const maximumReferenceImages = 16;
 const maximumReferenceCapabilityBytes = 128 * 1024 * 1024;
 const maximumSubmissionBaselineIds = 256;
+const maximumWorkspaceRecoveryLinks = 256;
 // JiMeng task identifiers are provider-owned opaque strings.  Keep their raw
 // value out of our portable checkpoint, but allow a reasonably sized value so
 // a longer current UI task ID cannot stop the flow before configuration.
@@ -98,6 +99,7 @@ export interface JimengBrowserSelectorPack {
     completedMarker: string;
     completedContainer: string;
     candidateItem: string;
+    recoveryLink: string;
   };
 }
 
@@ -702,11 +704,31 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         return submittedOutcome(request, newSubmissionIds[0]!);
       }
 
-      const activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+      let activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
         page.url(),
         this.options.selectorPack,
         workspaceOrigin,
       );
+      if (
+        activeWorkspaceSubmissionId === null &&
+        checkpoint.submissionId.startsWith("submission_raw_")
+      ) {
+        const recoveredWorkspace = await navigateToMatchingWorkspace(
+          page,
+          checkpoint.submissionId,
+          this.options.selectorPack,
+          workspaceOrigin,
+          this.timeoutMs,
+          signal,
+        );
+        if (recoveredWorkspace) {
+          activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+            page.url(),
+            this.options.selectorPack,
+            workspaceOrigin,
+          );
+        }
+      }
       if (
         activeWorkspaceSubmissionId !== checkpoint.submissionId &&
         (activeWorkspaceSubmissionId !== null ||
@@ -2194,6 +2216,77 @@ function currentWorkspaceSubmissionId(
     throw invalidPageState();
   }
   return assertSubmissionId(values[0]!);
+}
+
+/**
+ * Re-enter a submitted current-workspace task only when a recent-task link's
+ * provider-owned workspace value hashes to its already-persisted checkpoint.
+ * The raw value stays inside the browser adapter and never reaches Project
+ * storage, diagnostics, or its callers.
+ */
+async function navigateToMatchingWorkspace(
+  page: Page,
+  expectedSubmissionId: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const workspace = selectors.workspaceResult;
+  if (workspace === undefined) {
+    return false;
+  }
+  let pageOrigin: string;
+  try {
+    pageOrigin = normalizedHttpOrigin(page.url());
+  } catch {
+    return false;
+  }
+  if (pageOrigin !== workspaceOrigin) {
+    return false;
+  }
+  const links = page.locator(workspace.recoveryLink);
+  const count = await links.count();
+  if (count > maximumWorkspaceRecoveryLinks) {
+    return false;
+  }
+  let matchingHref: string | null = null;
+  for (let index = 0; index < count; index += 1) {
+    const href = await links.nth(index).getAttribute("href");
+    if (href === null || href.length === 0) {
+      continue;
+    }
+    let candidate: URL;
+    let submissionId: string | null;
+    try {
+      candidate = new URL(href, page.url());
+      submissionId = currentWorkspaceSubmissionId(
+        candidate.href,
+        selectors,
+        workspaceOrigin,
+      );
+    } catch {
+      continue;
+    }
+    if (submissionId !== expectedSubmissionId) {
+      continue;
+    }
+    if (matchingHref !== null && matchingHref !== candidate.href) {
+      return false;
+    }
+    matchingHref = candidate.href;
+  }
+  if (matchingHref === null) {
+    return false;
+  }
+  await abortable(
+    page.goto(matchingHref, { timeout: timeoutMs, waitUntil: "domcontentloaded" }),
+    signal,
+  );
+  return (
+    currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
+    expectedSubmissionId
+  );
 }
 
 function verificationOutcome(
