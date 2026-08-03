@@ -9,8 +9,8 @@
   },
   "controls": {
     "model": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > [role=\"combobox\"]:not(:has-text(\"图片生成\"))",
-    "quality": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button:has-text(\"智能比例\")",
-    "sourceRatio": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button:has-text(\"智能比例\")",
+    "quality": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button",
+    "sourceRatio": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button",
     "prompt": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [contenteditable=\"true\"]:visible",
     "negativePrompt": "textarea[placeholder*=\"反向\"]",
     "references": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) input[type=\"file\"][accept*=\"image\"]"

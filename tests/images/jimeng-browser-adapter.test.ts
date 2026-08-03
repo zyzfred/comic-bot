@@ -137,6 +137,50 @@ test("production selectors configure the current JiMeng toolbar before one paid 
   }
 }, 30_000);
 
+test("production selectors accept the current preconfigured JiMeng image toolbar", async () => {
+  const fixture = await startJimengFixture({
+    currentToolbarControls: true,
+    currentToolbarAlreadyConfigured: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-toolbar-preconfigured-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = { ...generationRequest(), model: "jimeng-4.0" as const };
+    const submitting = await adapter.generate(request);
+    expect(submitting.status).toBe("submitting");
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await expect(
+      adapter.generate(request, submitting.checkpoint),
+    ).resolves.toMatchObject({ status: "submitted" });
+    expect(fixture.submissions).toEqual([
+      {
+        model: "图片 4.0",
+        quality: "高清 2K",
+        sourceRatio: "9:16",
+        requestedCandidates: "4",
+        prompt: "玄衣剑客立于雪夜城楼。避免：模糊，水印",
+      },
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors dismiss a current JiMeng promotion before configuring the toolbar", async () => {
   const fixture = await startJimengFixture({
     currentToolbarControls: true,
@@ -1866,6 +1910,7 @@ interface JimengFixture {
 async function startJimengFixture(
   options: {
     currentToolbarControls?: boolean;
+    currentToolbarAlreadyConfigured?: boolean;
     currentToolbarLegacyTask?: string;
     currentToolbarModelOptionOverlay?: boolean;
     currentToolbarPromotionOverlay?: boolean;
@@ -2091,6 +2136,8 @@ async function startJimengFixture(
               legacyTask: options.currentToolbarLegacyTask ?? null,
               modelOptionOverlay:
                 options.currentToolbarModelOptionOverlay === true,
+              alreadyConfigured:
+                options.currentToolbarAlreadyConfigured === true,
               promotionOverlay: options.currentToolbarPromotionOverlay === true,
               verificationRequired,
             }),
@@ -2274,11 +2321,15 @@ function fixtureHtml(state: {
 
 function currentToolbarFixtureHtml(state: {
   attempt: number;
+  alreadyConfigured: boolean;
   legacyTask: string | null;
   modelOptionOverlay: boolean;
   promotionOverlay: boolean;
   verificationRequired: boolean;
 }): string {
+  const model = state.alreadyConfigured ? "图片 4.0" : "图片 5.0 Pro";
+  const modelOption = state.alreadyConfigured ? "图片 4.0" : "图片 4.6";
+  const settings = state.alreadyConfigured ? "9:16 2K 4" : "智能比例 2K 2";
   return `<!doctype html><html><body>
     <div class="dimension-layout-production-fixture default-layout-production-fixture">
       <div class="prompt-editor-container-production-fixture">
@@ -2287,13 +2338,13 @@ function currentToolbarFixtureHtml(state: {
       <div class="toolbar-settings-production-fixture">
         <div class="toolbar-settings-content-production-fixture">
           <div role="combobox" data-current-control="mode">图片生成</div>
-          <div role="combobox" tabindex="0" data-current-control="model">图片 5.0 Pro</div>
-          <button type="button" data-current-control="settings">智能比例 2K 2</button>
+          <div role="combobox" tabindex="0" data-current-control="model">${model}</div>
+          <button type="button" data-current-control="settings">${settings}</button>
           <input type="file" accept="image/jpeg,image/png,image/webp" multiple>
         </div>
       </div>
       <div role="listbox">
-        <button type="button" role="option" data-model="图片 4.6">图片 4.6 人像一致性保持更好，性价比更高</button>
+        <button type="button" role="option" data-model="${modelOption}">${modelOption} 人像一致性保持更好，性价比更高</button>
       </div>
       <div role="tooltip" data-current-settings-popover>
         <button type="button" data-current-setting="ratio">9:16</button>
@@ -2325,10 +2376,10 @@ function currentToolbarFixtureHtml(state: {
     ${state.verificationRequired ? `<div class="captcha-production-fixture" data-task-id="task-20260803-00${state.attempt}">安全验证</div>` : ""}
     <script>
       const selection = {
-        model: '图片 5.0 Pro',
+        model: '${model}',
         quality: '高清 2K',
-        sourceRatio: '智能',
-        requestedCandidates: '2',
+        sourceRatio: '${state.alreadyConfigured ? "9:16" : "智能"}',
+        requestedCandidates: '${state.alreadyConfigured ? "4" : "2"}',
       };
       const modelOptionOverlay = document.querySelector('[data-current-model-option-overlay]');
       document.querySelector('[data-current-control="model"]').addEventListener('click', () => {
@@ -2336,8 +2387,8 @@ function currentToolbarFixtureHtml(state: {
           modelOptionOverlay.style.pointerEvents = 'auto';
         }
       });
-      document.querySelector('[data-model="图片 4.6"]').addEventListener('click', () => {
-        selection.model = '图片 4.6';
+      document.querySelector('[data-model="${modelOption}"]').addEventListener('click', () => {
+        selection.model = '${modelOption}';
         if (modelOptionOverlay !== null) {
           modelOptionOverlay.style.pointerEvents = 'none';
         }

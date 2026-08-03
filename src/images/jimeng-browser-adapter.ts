@@ -1803,6 +1803,9 @@ async function selectCurrentToolbarModel(
 ): Promise<void> {
   const requestedLabel = `图片 ${model.slice("jimeng-".length)}`;
   const control = page.locator(selectors.controls.model).first();
+  if ((await control.innerText()).trim().startsWith(requestedLabel)) {
+    return;
+  }
   await control.click({ timeout: timeoutMs });
   const option = page.getByRole("option", { name: requestedLabel });
   await option.waitFor({ state: "attached", timeout: timeoutMs });
