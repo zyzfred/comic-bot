@@ -137,6 +137,80 @@ test("production selectors configure the current JiMeng toolbar before one paid 
   }
 }, 30_000);
 
+test("production selectors dismiss a current JiMeng promotion before configuring the toolbar", async () => {
+  const fixture = await startJimengFixture({
+    currentToolbarControls: true,
+    currentToolbarPromotionOverlay: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-toolbar-promotion-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    expect(submitting.status).toBe("submitting");
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await expect(
+      adapter.generate(request, submitting.checkpoint),
+    ).resolves.toMatchObject({ status: "submitted" });
+    expect(fixture.submissions).toHaveLength(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors choose a current JiMeng model when the page layer covers its menu item", async () => {
+  const fixture = await startJimengFixture({
+    currentToolbarControls: true,
+    currentToolbarModelOptionOverlay: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-toolbar-model-layer-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    expect(submitting.status).toBe("submitting");
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await expect(
+      adapter.generate(request, submitting.checkpoint),
+    ).resolves.toMatchObject({ status: "submitted" });
+    expect(fixture.submissions).toEqual([
+      expect.objectContaining({ model: "图片 4.6" }),
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors retain all four current JiMeng workspace results without returning to the start page", async () => {
   const fixture = await startCurrentWorkspaceFixture();
   const rootPath = await mkdtemp(
@@ -182,10 +256,7 @@ test("production selectors retain all four current JiMeng workspace results with
       throw new Error("expected completed current workspace images");
     }
     expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
-      1,
-      2,
-      3,
-      4,
+      1, 2, 3, 4,
     ]);
     await expect(
       Promise.all(
@@ -201,7 +272,9 @@ test("production selectors retain all four current JiMeng workspace results with
 }, 30_000);
 
 test("production selectors wait for all four current JiMeng workspace results before completing", async () => {
-  const fixture = await startCurrentWorkspaceFixture({ delayedCandidates: true });
+  const fixture = await startCurrentWorkspaceFixture({
+    delayedCandidates: true,
+  });
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-jimeng-current-workspace-delayed-"),
   );
@@ -232,10 +305,7 @@ test("production selectors wait for all four current JiMeng workspace results be
       throw new Error("expected four settled current workspace images");
     }
     expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
-      1,
-      2,
-      3,
-      4,
+      1, 2, 3, 4,
     ]);
     expect(completed.failedOrdinals).toEqual([]);
   } finally {
@@ -1651,14 +1721,19 @@ interface CurrentWorkspaceFixture {
   close(): Promise<void>;
 }
 
-async function startCurrentWorkspaceFixture(options: {
-  delayedCandidates?: boolean;
-  verificationDelayMs?: number;
-} = {}): Promise<CurrentWorkspaceFixture> {
+async function startCurrentWorkspaceFixture(
+  options: {
+    delayedCandidates?: boolean;
+    verificationDelayMs?: number;
+  } = {},
+): Promise<CurrentWorkspaceFixture> {
   let startPageLoads = 0;
   let workspaceLoads = 0;
   const server = createServer((request, response) => {
-    if (request.method === "POST" && request.url === "/current-workspace-submit") {
+    if (
+      request.method === "POST" &&
+      request.url === "/current-workspace-submit"
+    ) {
       respondJson(response, { ok: true });
       return;
     }
@@ -1747,6 +1822,8 @@ async function startJimengFixture(
   options: {
     currentToolbarControls?: boolean;
     currentToolbarLegacyTask?: string;
+    currentToolbarModelOptionOverlay?: boolean;
+    currentToolbarPromotionOverlay?: boolean;
     initialStateDelayMs?: number;
     transientReadyDisappearMs?: number;
   } = {},
@@ -1967,6 +2044,9 @@ async function startJimengFixture(
             currentToolbarFixtureHtml({
               attempt,
               legacyTask: options.currentToolbarLegacyTask ?? null,
+              modelOptionOverlay:
+                options.currentToolbarModelOptionOverlay === true,
+              promotionOverlay: options.currentToolbarPromotionOverlay === true,
               verificationRequired,
             }),
           );
@@ -2150,6 +2230,8 @@ function fixtureHtml(state: {
 function currentToolbarFixtureHtml(state: {
   attempt: number;
   legacyTask: string | null;
+  modelOptionOverlay: boolean;
+  promotionOverlay: boolean;
   verificationRequired: boolean;
 }): string {
   return `<!doctype html><html><body>
@@ -2160,7 +2242,7 @@ function currentToolbarFixtureHtml(state: {
       <div class="toolbar-settings-production-fixture">
         <div class="toolbar-settings-content-production-fixture">
           <div role="combobox" data-current-control="mode">图片生成</div>
-          <div role="combobox" data-current-control="model">图片 5.0 Pro</div>
+          <div role="combobox" tabindex="0" data-current-control="model">图片 5.0 Pro</div>
           <button type="button" data-current-control="settings">智能比例 2K 2</button>
           <input type="file" accept="image/jpeg,image/png,image/webp" multiple>
         </div>
@@ -2168,19 +2250,32 @@ function currentToolbarFixtureHtml(state: {
       <div role="listbox">
         <button type="button" role="option" data-model="图片 4.6">图片 4.6 人像一致性保持更好，性价比更高</button>
       </div>
-      <div role="radiogroup" data-setting="ratio">
-        <button type="button" role="radio" aria-label="9:16">9:16</button>
-      </div>
-      <div role="radiogroup" data-setting="quality">
-        <button type="button" role="radio" aria-label="高清 2K">高清 2K</button>
-      </div>
-      <div role="radiogroup" data-setting="count">
-        <button type="button" role="radio" aria-label="4">4</button>
+      <div role="tooltip" data-current-settings-popover>
+        <button type="button" data-current-setting="ratio">9:16</button>
+        <button type="button" data-current-setting="quality">高清 2K</button>
+        <button type="button" data-current-setting="count">4</button>
       </div>
       <div class="toolbar-actions-production-fixture">
         <button type="button" class="lv-btn-primary submit-button-production-fixture"></button>
       </div>
     </div>
+    ${
+      state.modelOptionOverlay
+        ? `<div data-current-model-option-overlay style="pointer-events: none; position: fixed; inset: 0; z-index: 1"></div>`
+        : ""
+    }
+    ${
+      state.promotionOverlay
+        ? `<div role="dialog" data-current-promotion-overlay style="position: fixed; inset: 0; z-index: 2">即梦活动</div>
+           <script>
+             document.addEventListener('keydown', (event) => {
+               if (event.key === 'Escape') {
+                 document.querySelector('[data-current-promotion-overlay]')?.remove();
+               }
+             }, { once: true });
+           </script>`
+        : ""
+    }
     ${state.legacyTask === null ? "" : `<article class="result-card-production-fixture" data-task-id="${state.legacyTask}"></article>`}
     ${state.verificationRequired ? `<div class="captcha-production-fixture" data-task-id="task-20260803-00${state.attempt}">安全验证</div>` : ""}
     <script>
@@ -2190,16 +2285,25 @@ function currentToolbarFixtureHtml(state: {
         sourceRatio: '智能',
         requestedCandidates: '2',
       };
+      const modelOptionOverlay = document.querySelector('[data-current-model-option-overlay]');
+      document.querySelector('[data-current-control="model"]').addEventListener('click', () => {
+        if (modelOptionOverlay !== null) {
+          modelOptionOverlay.style.pointerEvents = 'auto';
+        }
+      });
       document.querySelector('[data-model="图片 4.6"]').addEventListener('click', () => {
         selection.model = '图片 4.6';
+        if (modelOptionOverlay !== null) {
+          modelOptionOverlay.style.pointerEvents = 'none';
+        }
       });
-      document.querySelector('[role="radio"][aria-label="9:16"]').addEventListener('click', () => {
+      document.querySelector('[data-current-setting="ratio"]').addEventListener('click', () => {
         selection.sourceRatio = '9:16';
       });
-      document.querySelector('[role="radio"][aria-label="高清 2K"]').addEventListener('click', () => {
+      document.querySelector('[data-current-setting="quality"]').addEventListener('click', () => {
         selection.quality = '高清 2K';
       });
-      document.querySelector('[role="radio"][aria-label="4"]').addEventListener('click', () => {
+      document.querySelector('[data-current-setting="count"]').addEventListener('click', () => {
         selection.requestedCandidates = '4';
       });
       document.querySelector('.submit-button-production-fixture').addEventListener('click', async () => {
@@ -2256,11 +2360,15 @@ function currentWorkspaceStartHtml(): string {
   </body></html>`;
 }
 
-function currentWorkspaceResultHtml(options: {
-  delayedCandidates?: boolean;
-  verificationDelayMs?: number;
-} = {}): string {
-  const initiallyVisibleCandidates = options.delayedCandidates ? [1] : [1, 2, 3, 4];
+function currentWorkspaceResultHtml(
+  options: {
+    delayedCandidates?: boolean;
+    verificationDelayMs?: number;
+  } = {},
+): string {
+  const initiallyVisibleCandidates = options.delayedCandidates
+    ? [1]
+    : [1, 2, 3, 4];
   const delayedCandidates = options.delayedCandidates
     ? [2, 3, 4]
         .map(

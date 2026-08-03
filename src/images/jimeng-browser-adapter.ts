@@ -494,7 +494,10 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         }
         const baselineSubmissionIds = [...baseline.allSubmissionIds].sort();
         if (baselineSubmissionIds.length > maximumSubmissionBaselineIds) {
-          throw new BrowserImageGeneratorProblem("browser.history_limit", false);
+          throw new BrowserImageGeneratorProblem(
+            "browser.history_limit",
+            false,
+          );
         }
         const submittingCheckpoint: BrowserImageSubmittingCheckpoint = {
           adapterVersion: "jimeng-browser/v1",
@@ -1688,43 +1691,35 @@ async function configureGeneration(
 ): Promise<void> {
   try {
     if (selectors.interactionMode === "current-toolbar") {
-      await page
-        .locator(selectors.controls.model)
-        .click({ timeout: timeoutMs });
-      await page
-        .getByRole("option", {
-          name: `图片 ${request.model.slice("jimeng-".length)}`,
-        })
-        .click({ timeout: timeoutMs });
+      await dismissNonAuthenticationToolbarDialog(page);
+      await selectCurrentToolbarModel(
+        page,
+        request.model,
+        selectors,
+        timeoutMs,
+      );
+      await dismissNonAuthenticationToolbarDialog(page);
       await page
         .locator(selectors.controls.quality)
         .click({ timeout: timeoutMs });
-      await page
-        .getByRole("radio", {
-          name: request.sourceRatio,
-          exact: true,
-        })
-        .click({ timeout: timeoutMs });
-      await page
-        .getByRole("radio", {
-          name: "高清 2K",
-          exact: true,
-        })
-        .click({ timeout: timeoutMs });
-      await page
-        .getByRole("radio", {
-          name: String(request.requestedCandidates),
-          exact: true,
-        })
-        .click({ timeout: timeoutMs });
+      await selectCurrentToolbarSetting(page, request.sourceRatio, timeoutMs);
+      await selectCurrentToolbarSetting(page, "高清 2K", timeoutMs);
+      await selectCurrentToolbarSetting(
+        page,
+        String(request.requestedCandidates),
+        timeoutMs,
+      );
+      await dismissCurrentToolbarSettingsPopover(page);
       await page
         .locator(selectors.controls.prompt)
         .fill(`${request.prompt}。避免：${request.negativePrompt}`, {
           timeout: timeoutMs,
         });
-      await page
-        .locator(selectors.controls.references)
-        .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
+      if (authorizedReferenceFiles.length > 0) {
+        await page
+          .locator(selectors.controls.references)
+          .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
+      }
       return;
     }
     await page.locator(selectors.controls.model).selectOption(request.model, {
@@ -1753,6 +1748,111 @@ async function configureGeneration(
       .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
   } finally {
     clearReferencePayloads(authorizedReferenceFiles);
+  }
+}
+
+/**
+ * JiMeng may present a dismissible product-promotion dialog over the toolbar.
+ * The session has already been checked for login and verification before this
+ * point, so Escape is limited to a visible dialog that is not an authentication
+ * handoff. It never reaches the paid submission control.
+ */
+async function dismissNonAuthenticationToolbarDialog(
+  page: Page,
+): Promise<void> {
+  const dialogs = page.getByRole("dialog");
+  const count = await dialogs.count();
+  for (let index = 0; index < count; index += 1) {
+    const dialog = dialogs.nth(index);
+    if (!(await dialog.isVisible().catch(() => false))) {
+      continue;
+    }
+    const text = await dialog.innerText().catch(() => "");
+    if (requiresHumanAuthentication(text)) {
+      continue;
+    }
+    await page.keyboard.press("Escape");
+    return;
+  }
+}
+
+async function hasVisibleAuthenticationDialog(page: Page): Promise<boolean> {
+  const dialogs = page.getByRole("dialog");
+  const count = await dialogs.count();
+  for (let index = 0; index < count; index += 1) {
+    const dialog = dialogs.nth(index);
+    if (
+      (await dialog.isVisible().catch(() => false)) &&
+      requiresHumanAuthentication(await dialog.innerText().catch(() => ""))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function requiresHumanAuthentication(text: string): boolean {
+  return /登录|验证|captcha|security/i.test(text);
+}
+
+async function selectCurrentToolbarModel(
+  page: Page,
+  model: JimengBrowserAutomationGenerationRequest["model"],
+  selectors: JimengBrowserSelectorPack,
+  timeoutMs: number,
+): Promise<void> {
+  const requestedLabel = `图片 ${model.slice("jimeng-".length)}`;
+  const control = page.locator(selectors.controls.model).first();
+  await control.click({ timeout: timeoutMs });
+  const option = page.getByRole("option", { name: requestedLabel });
+  await option.waitFor({ state: "attached", timeout: timeoutMs });
+  // Current JiMeng can place the menu below the home feed in the pointer
+  // stacking order. Dispatching the verified option's ordinary click event
+  // changes only the requested model and avoids treating that visual layer as
+  // a failed configuration or a paid submission.
+  await option.dispatchEvent("click");
+}
+
+async function selectCurrentToolbarSetting(
+  page: Page,
+  label: string,
+  timeoutMs: number,
+): Promise<void> {
+  await dismissNonAuthenticationToolbarDialog(page);
+  const tooltips = page.getByRole("tooltip");
+  const tooltipCount = await tooltips.count();
+  for (let index = 0; index < tooltipCount; index += 1) {
+    const tooltip = tooltips.nth(index);
+    if (!(await tooltip.isVisible().catch(() => false))) {
+      continue;
+    }
+    const option = tooltip.getByText(label, { exact: true });
+    if ((await option.count()) === 1) {
+      await option.click({ timeout: timeoutMs });
+      return;
+    }
+  }
+  await page
+    .getByRole("radio", { name: label, exact: true })
+    .click({ timeout: timeoutMs });
+}
+
+async function dismissCurrentToolbarSettingsPopover(page: Page): Promise<void> {
+  if (await hasVisibleAuthenticationDialog(page)) {
+    return;
+  }
+  const tooltips = page.getByRole("tooltip");
+  const count = await tooltips.count();
+  for (let index = 0; index < count; index += 1) {
+    if (
+      await tooltips
+        .nth(index)
+        .isVisible()
+        .catch(() => false)
+    ) {
+      await page.keyboard.press("Escape");
+      return;
+    }
   }
 }
 
@@ -1880,24 +1980,23 @@ async function inspectGenerationPageState(
       loginRequiredCount,
       readyCount,
       workspaceCompletedMarkerCount,
-    ] =
-      await Promise.all([
-        inspectSubmissionElements(
-          page.locator(selectors.states.verificationRequired),
-          selectors,
-          true,
-        ),
-        inspectSubmissionElements(
-          page.locator(selectors.states.completed),
-          selectors,
-          false,
-        ),
-        page.locator(selectors.states.loginRequired).count(),
-        page.locator(selectors.states.ready).count(),
-        workspaceSubmissionId === null || selectors.workspaceResult === undefined
-          ? Promise.resolve(0)
-          : page.locator(selectors.workspaceResult.completedMarker).count(),
-      ]);
+    ] = await Promise.all([
+      inspectSubmissionElements(
+        page.locator(selectors.states.verificationRequired),
+        selectors,
+        true,
+      ),
+      inspectSubmissionElements(
+        page.locator(selectors.states.completed),
+        selectors,
+        false,
+      ),
+      page.locator(selectors.states.loginRequired).count(),
+      page.locator(selectors.states.ready).count(),
+      workspaceSubmissionId === null || selectors.workspaceResult === undefined
+        ? Promise.resolve(0)
+        : page.locator(selectors.workspaceResult.completedMarker).count(),
+    ]);
     if ((await documentTimeOrigin(page)) !== documentStartedAt) {
       if (allowTransient) {
         return {
@@ -2229,9 +2328,7 @@ async function workspaceCompletedContainer(
   if ((await markers.count()) === 0) {
     return null;
   }
-  const container = markers
-    .last()
-    .locator(workspace.completedContainer);
+  const container = markers.last().locator(workspace.completedContainer);
   if ((await container.count()) !== 1) {
     throw invalidResult();
   }
@@ -2257,7 +2354,9 @@ async function workspaceCompletedCandidateCount(
   if (completedContainer === null) {
     return 0;
   }
-  const count = await completedContainer.locator(workspace.candidateItem).count();
+  const count = await completedContainer
+    .locator(workspace.candidateItem)
+    .count();
   if (count > 4) {
     throw invalidResult();
   }
@@ -2290,8 +2389,7 @@ async function readWorkspaceCompletedGeneration(
       const ordinal = (index + 1) as 1 | 2 | 3 | 4;
       const item = items.nth(index);
       const href =
-        (await item.getAttribute("src")) ??
-        (await item.getAttribute("href"));
+        (await item.getAttribute("src")) ?? (await item.getAttribute("href"));
       if (href === null || href.length === 0) {
         failedOrdinals.push(ordinal);
         continue;
@@ -2719,9 +2817,7 @@ function invalidResult(cause?: unknown): BrowserImageGeneratorProblem {
   );
 }
 
-function invalidPageState(
-  cause?: unknown,
-): BrowserImageGeneratorProblem {
+function invalidPageState(cause?: unknown): BrowserImageGeneratorProblem {
   return new BrowserImageGeneratorProblem(
     "browser.page_state_invalid",
     false,
