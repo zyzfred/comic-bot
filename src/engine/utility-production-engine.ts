@@ -28,9 +28,14 @@ import { assertProjectDocument } from "../project-store/project-document";
 import {
   assertValidCharacterDesignCatalog,
   characterDesignCatalogStatus,
+  type CharacterDesignCatalogDocument,
   type CharacterDesignsSnapshot,
   type CharacterIdentityInvalidationImpact,
 } from "../shared/character-design-contract";
+import type {
+  CharacterReferenceGenerationProjection,
+  CharacterReferenceImageModel,
+} from "../shared/character-reference-generation-contract";
 import { isProjectId } from "../shared/project-id";
 import {
   assertValidEpisodeRenderMediaReference,
@@ -101,6 +106,7 @@ const stagedBrowserImageCandidateTtlMs = 10 * 60 * 1_000;
 const maximumBrowserImageCandidates = 4;
 const maximumBrowserImageReferences = 16;
 const maximumBrowserImageCandidateBytes = 32 * 1024 * 1024;
+const maximumBrowserImageSubmissionBaselineIds = 256;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
 
 type PendingRequest = {
@@ -1634,8 +1640,16 @@ export class UtilityProductionEngine implements ProductionEngine {
         let sanitized: unknown;
         try {
           sanitized = sanitizeBrowserImageValue(request, value);
-        } catch {
+        } catch (error: unknown) {
           this.releaseUntrackedBrowserImageCandidates(value, requestAutomation);
+          const problem =
+            error instanceof BrowserImageGeneratorProblem
+              ? asBrowserImageProblem(error)
+              : {
+                  code: "browser.response_invalid" as const,
+                  message: "browser.response_invalid",
+                  retryable: false,
+                };
           this.completeBrowserImageRequest(
             child,
             request.id,
@@ -1644,11 +1658,7 @@ export class UtilityProductionEngine implements ProductionEngine {
               protocolVersion: productionUtilityProtocolVersion,
               id: request.id,
               ok: false,
-              problem: {
-                code: "browser.result_invalid",
-                message: "browser.result_invalid",
-                retryable: false,
-              },
+              problem,
             },
             requestAutomation,
           );
@@ -2823,7 +2833,7 @@ async function invokeBrowserImageAutomation(
     return null;
   }
   if (!("payload" in request)) {
-    throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
+    throw new BrowserImageGeneratorProblem("browser.request_invalid", false);
   }
   if (
     !samePortableProjectIdentity(
@@ -3120,6 +3130,9 @@ function sanitizeBrowserGenerationOutcome(
     value.status === "recovery_required" ||
     value.status === "verification_required"
   ) {
+    if (hasOversizedBrowserSubmissionBaseline(value)) {
+      throw new BrowserImageGeneratorProblem("browser.history_limit", false);
+    }
     if (
       !hasExactKeys(value, ["status", "checkpoint"]) ||
       !isBrowserCheckpoint(value.checkpoint, request)
@@ -3325,13 +3338,25 @@ function isBrowserCheckpoint(
 function validBrowserSubmissionBaseline(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
-    value.length <= 256 &&
+    value.length <= maximumBrowserImageSubmissionBaselineIds &&
     value.every(
       (id) =>
         typeof id === "string" && /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
     ) &&
     new Set(value).size === value.length &&
     value.every((id, index) => index === 0 || value[index - 1]! < id)
+  );
+}
+
+function hasOversizedBrowserSubmissionBaseline(
+  value: Record<string, unknown>,
+): boolean {
+  return (
+    isRecord(value.checkpoint) &&
+    value.checkpoint.phase === "submitting" &&
+    Array.isArray(value.checkpoint.baselineSubmissionIds) &&
+    value.checkpoint.baselineSubmissionIds.length >
+      maximumBrowserImageSubmissionBaselineIds
   );
 }
 
@@ -3443,6 +3468,17 @@ function hasExactKeys(
   return (
     actual.length === expectedKeys.length &&
     expectedKeys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function hasRequiredAllowedKeys(
+  value: Record<string, unknown>,
+  requiredKeys: readonly string[],
+  allowedKeys: readonly string[],
+): boolean {
+  return (
+    requiredKeys.every((key) => Object.hasOwn(value, key)) &&
+    Object.keys(value).every((key) => allowedKeys.includes(key))
   );
 }
 
@@ -3794,7 +3830,11 @@ async function decodeCharacterDesignsSnapshot(
 ): Promise<CharacterDesignsSnapshot> {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, ["catalog", "problem", "sourceId", "status"]) ||
+    !hasRequiredAllowedKeys(
+      value,
+      ["catalog", "problem", "sourceId", "status"],
+      ["catalog", "problem", "referenceGenerations", "sourceId", "status"],
+    ) ||
     value.sourceId !== expectedSourceId ||
     !["empty", "running", "unapproved", "ready", "stale", "failed"].includes(
       typeof value.status === "string" ? value.status : "",
@@ -3837,13 +3877,152 @@ async function decodeCharacterDesignsSnapshot(
     ) {
       throw invalidUtilityResponse();
     }
-    return { sourceId: expectedSourceId, status, catalog, problem };
+    const referenceGenerations = Object.hasOwn(value, "referenceGenerations")
+      ? decodeCharacterReferenceGenerations(value.referenceGenerations, catalog)
+      : undefined;
+    if (
+      Object.hasOwn(value, "referenceGenerations") &&
+      referenceGenerations === undefined
+    ) {
+      throw invalidUtilityResponse();
+    }
+    return {
+      sourceId: expectedSourceId,
+      status,
+      catalog,
+      problem,
+      ...(referenceGenerations === undefined ? {} : { referenceGenerations }),
+    };
   } catch (error) {
     if (error instanceof ProductionProblem) {
       throw error;
     }
     throw invalidUtilityResponse(error);
   }
+}
+
+function decodeCharacterReferenceGenerations(
+  value: unknown,
+  catalog: CharacterDesignCatalogDocument,
+): CharacterReferenceGenerationProjection[] | undefined {
+  if (!Array.isArray(value) || value.length > catalog.characterDesigns.length) {
+    return undefined;
+  }
+  const designs = new Map(
+    catalog.characterDesigns.map((design) => [design.id, design]),
+  );
+  const seenDesignIds = new Set<string>();
+  const projections: CharacterReferenceGenerationProjection[] = [];
+  for (const candidate of value) {
+    if (
+      !isRecord(candidate) ||
+      !hasExactKeys(candidate, [
+        "attempts",
+        "characterDesignId",
+        "generatedReferenceCount",
+        "inputMatchesCurrent",
+        "interaction",
+        "model",
+        "negativePrompt",
+        "problem",
+        "prompt",
+        "status",
+      ]) ||
+      !isCharacterReferenceImageModel(candidate.model) ||
+      typeof candidate.characterDesignId !== "string" ||
+      seenDesignIds.has(candidate.characterDesignId) ||
+      !isCharacterReferenceProjectionText(candidate.prompt) ||
+      !isCharacterReferenceProjectionText(candidate.negativePrompt) ||
+      typeof candidate.inputMatchesCurrent !== "boolean" ||
+      (candidate.status !== "not_started" &&
+        candidate.status !== "running" &&
+        candidate.status !== "waiting_for_user" &&
+        candidate.status !== "succeeded" &&
+        candidate.status !== "failed") ||
+      (candidate.attempts !== 0 && candidate.attempts !== 1) ||
+      typeof candidate.generatedReferenceCount !== "number" ||
+      !Number.isSafeInteger(candidate.generatedReferenceCount) ||
+      candidate.generatedReferenceCount < 0 ||
+      (candidate.interaction !== null &&
+        candidate.interaction !== "login_required" &&
+        candidate.interaction !== "verification_required" &&
+        candidate.interaction !== "recovery_required")
+    ) {
+      return undefined;
+    }
+    const design = designs.get(candidate.characterDesignId);
+    if (
+      design === undefined ||
+      candidate.generatedReferenceCount > design.localReferences.length
+    ) {
+      return undefined;
+    }
+    const problem = decodeCharacterReferenceGenerationProblem(
+      candidate.problem,
+    );
+    if (problem === undefined) {
+      return undefined;
+    }
+    seenDesignIds.add(candidate.characterDesignId);
+    projections.push({
+      characterDesignId: candidate.characterDesignId,
+      model: candidate.model,
+      inputMatchesCurrent: candidate.inputMatchesCurrent,
+      status: candidate.status,
+      prompt: candidate.prompt,
+      negativePrompt: candidate.negativePrompt,
+      attempts: candidate.attempts,
+      generatedReferenceCount: candidate.generatedReferenceCount,
+      interaction: candidate.interaction,
+      problem,
+    });
+  }
+  return projections;
+}
+
+function isCharacterReferenceProjectionText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 4_096 &&
+    !value.includes("\u0000")
+  );
+}
+
+function isCharacterReferenceImageModel(
+  value: unknown,
+): value is CharacterReferenceImageModel {
+  return (
+    value === "jimeng-4.0" ||
+    value === "jimeng-4.1" ||
+    value === "jimeng-4.5" ||
+    value === "jimeng-4.6"
+  );
+}
+
+function decodeCharacterReferenceGenerationProblem(
+  value: unknown,
+): CharacterReferenceGenerationProjection["problem"] | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["code", "retryable"]) ||
+    (value.code !== "character_reference.browser_unavailable" &&
+      value.code !== "character_reference.generation_failed" &&
+      value.code !== "character_reference.result_invalid" &&
+      value.code !== "character_reference.browser_history_limit" &&
+      value.code !== "character_reference.browser_page_state_invalid" &&
+      value.code !== "character_reference.browser_request_invalid" &&
+      value.code !== "character_reference.browser_response_invalid" &&
+      value.code !== "character_reference.persist_failed" &&
+      value.code !== "character_reference.interrupted") ||
+    typeof value.retryable !== "boolean"
+  ) {
+    return undefined;
+  }
+  return { code: value.code, retryable: value.retryable };
 }
 
 async function readCharacterDesignSnapshotAuthority(

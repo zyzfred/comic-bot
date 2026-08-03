@@ -85,6 +85,98 @@ const catalog: CharacterDesignCatalogDocument = {
 };
 
 describe("character design domain contract", () => {
+  it("approves all pending text identities in one atomic change", () => {
+    const pendingCatalog: CharacterDesignCatalogDocument = {
+      ...catalog,
+      revision: 7,
+      textIdentities: [
+        {
+          ...catalog.textIdentities[0]!,
+          approvalStatus: "unapproved",
+        },
+        {
+          id: "identity_mountain_gate",
+          kind: "setting",
+          name: "山门",
+          aliases: [],
+          description: "云雾环绕的宗门山门",
+          approvalStatus: "unapproved",
+          userEdited: false,
+        },
+      ],
+    };
+
+    const result = applyCharacterDesignCatalogChange(
+      pendingCatalog,
+      { type: "text_identities.approve_all" },
+      [],
+    );
+
+    expect(result.catalog.revision).toBe(8);
+    expect(result.catalog.textIdentities).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "identity_guard",
+          approvalStatus: "approved",
+        }),
+        expect.objectContaining({
+          id: "identity_mountain_gate",
+          approvalStatus: "approved",
+        }),
+      ]),
+    );
+    expect(result.invalidation).toEqual({
+      promptIds: [],
+      imageJobIds: [],
+      candidateSelectionIds: [],
+      renderIds: [],
+    });
+  });
+
+  it("keeps the first Local Reference as the default and invalidates downstream work when the creator switches it", () => {
+    const catalogWithCandidates = structuredClone(catalog);
+    catalogWithCandidates.characterDesigns[0]!.localReferences.push({
+      id: "local_reference_young_alternate",
+      relativePath:
+        `characters/references/character_design_young/` +
+        `${"d".repeat(64)}.png`,
+      sha256: "d".repeat(64),
+      mediaType: "image/png",
+    });
+
+    const result = applyCharacterDesignCatalogChange(
+      catalogWithCandidates,
+      {
+        type: "character_design.reference.select",
+        characterDesignId: "character_design_young",
+        localReferenceId: "local_reference_young_alternate",
+      },
+      [
+        {
+          promptId: "prompt_young",
+          characterDesignIds: ["character_design_young"],
+          textIdentityIds: [],
+          imageJobIds: ["image_job_young"],
+          candidateSelectionIds: ["selection_young"],
+          renderIds: ["render_episode_01"],
+        },
+      ],
+    );
+
+    expect(result.catalog.revision).toBe(2);
+    expect(result.catalog.characterDesigns[0]).toMatchObject({
+      selectedLocalReferenceId: "local_reference_young_alternate",
+      approvalStatus: "unapproved",
+      userEdited: true,
+    });
+    expect(result.invalidation).toEqual({
+      promptIds: ["prompt_young"],
+      imageJobIds: ["image_job_young"],
+      candidateSelectionIds: ["selection_young"],
+      renderIds: ["render_episode_01"],
+    });
+  });
+
   it("selects the design owned by each protagonist state while supporting entities remain text identities", () => {
     const young = resolveVisualIdentity(catalog, {
       kind: "protagonist_state",
@@ -133,18 +225,37 @@ describe("character design domain contract", () => {
       characterDesignerOutputFixture(),
       "project_01",
     );
+    const referencePrompt = catalog.characterDesigns[0]?.referencePrompt;
 
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("2D 中国仙侠风");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("身高：一米七五");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("职业：外门剑修");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("气质：清冷坚韧");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("性格：克制果决");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("年龄：十五岁");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("面部特征：左眉浅痣、眉眼清朗");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("服化道：青布短衫、旧木剑");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("白色背景");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("正面");
-    expect(catalog.characterDesigns[0]?.referencePrompt).toContain("全身");
+    expect(referencePrompt).toContain("2D 中国仙侠动画角色设定图");
+    expect(referencePrompt).toContain(
+      "身高：一米七五",
+    );
+    expect(referencePrompt).toContain(
+      "职业：外门剑修",
+    );
+    expect(referencePrompt).toContain(
+      "气质：清冷坚韧",
+    );
+    expect(referencePrompt).toContain(
+      "性格：克制果决",
+    );
+    expect(referencePrompt).toContain(
+      "年龄：十五岁",
+    );
+    expect(referencePrompt).toContain(
+      "面部特征：左眉浅痣、眉眼清朗",
+    );
+    expect(referencePrompt).toContain(
+      "服化道：青布短衫、旧木剑",
+    );
+    expect(referencePrompt).toContain("画面仅一名角色");
+    expect(referencePrompt).toContain("纯白无纹理背景");
+    expect(referencePrompt).toContain("正面自然站姿");
+    expect(referencePrompt).toContain("简洁布鞋");
+    expect(referencePrompt).not.toContain("清瘦少年，束发，青布短衫");
+    expect(referencePrompt).not.toContain("无文字");
+    expect(referencePrompt).not.toContain("无水印");
   });
 
   it("enforces every reference-image constraint without duplicating an extracted role brief", () => {
@@ -154,15 +265,16 @@ describe("character design domain contract", () => {
     ).characterDesigns[0]!;
     const prompt = characterReferenceGenerationPrompt(generated);
 
-    expect(prompt).toContain("2D 中国仙侠风");
-    expect(prompt).toContain("白色背景");
-    expect(prompt).toContain("正面");
-    expect(prompt).toContain("全身站姿");
-    expect(prompt).toContain("完整脚部");
+    expect(prompt).toContain("2D 中国仙侠动画角色设定图");
+    expect(prompt).toContain("画面仅一名角色");
+    expect(prompt).toContain("纯白无纹理背景");
+    expect(prompt).toContain("正面自然站姿");
+    expect(prompt).toContain("从头到脚完整入画");
+    expect(prompt).toContain("简洁布鞋");
     expect(prompt).toContain("人物居中");
-    expect(prompt).toContain("无文字");
-    expect(prompt).toContain("无水印");
-    expect(prompt.match(/白色背景/gu)).toHaveLength(1);
+    expect(prompt).not.toContain("无文字");
+    expect(prompt).not.toContain("无水印");
+    expect(prompt.match(/画面仅一名角色/gu)).toHaveLength(1);
   });
 
   it("returns a role reference prompt to review without invalidating storyboard image work", () => {
@@ -427,9 +539,9 @@ describe("character design domain contract", () => {
     expect(
       removed.catalog.protagonists[0]!.states.map(({ id }) => id),
     ).not.toContain("character_state_armored");
-    expect(
-      removed.catalog.characterDesigns.map(({ id }) => id),
-    ).not.toContain("character_design_armored");
+    expect(removed.catalog.characterDesigns.map(({ id }) => id)).not.toContain(
+      "character_design_armored",
+    );
     expect(removed.invalidation.promptIds).toEqual(["prompt_armored"]);
   });
 });
@@ -505,8 +617,8 @@ function expectCharacterDesignProblem(
   } catch (error) {
     expect(error).toBeInstanceOf(CharacterDesignContractProblem);
     expect(error).toMatchObject({ code });
-    expect((error as CharacterDesignContractProblem).issues.join("\n")).toContain(
-      issue,
-    );
+    expect(
+      (error as CharacterDesignContractProblem).issues.join("\n"),
+    ).toContain(issue);
   }
 }

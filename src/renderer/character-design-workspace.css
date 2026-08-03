@@ -349,6 +349,17 @@
   font-size: 10px;
 }
 
+.character-collection-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.character-collection-actions > span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
 .character-protagonist {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -447,7 +458,10 @@
   border: 1px solid var(--line-strong);
   border-radius: 50%;
   color: var(--muted);
-  font: 500 9px/1 ui-monospace, "SFMono-Regular", monospace;
+  font:
+    500 9px/1 ui-monospace,
+    "SFMono-Regular",
+    monospace;
 }
 
 .character-state-card.is-selected .character-state-index {
@@ -619,9 +633,24 @@
 }
 
 .character-reference-grid figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 7px 8px;
   border-top: 1px solid var(--line);
   color: var(--muted);
+  font-size: 9px;
+}
+
+.character-reference-selected {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.character-reference-select {
+  min-height: 22px;
+  padding: 3px 6px;
   font-size: 9px;
 }
 

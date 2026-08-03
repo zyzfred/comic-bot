@@ -19,10 +19,12 @@ import {
   characterReferenceGenerationShotId,
   type CharacterReferenceGenerationCheckpoint,
   type CharacterReferenceGenerationDocument,
+  type CharacterReferenceImageModel,
   type CharacterReferenceGenerationInteraction,
   type CharacterReferenceGenerationProblem,
   type CharacterReferenceGenerationProjection,
 } from "../shared/character-reference-generation-contract";
+import { isKnownPreSubmissionCharacterReferenceProblem } from "../shared/character-reference-generation-problem";
 import { ProductionProblem } from "../engine/production-engine";
 import {
   EmptyCharacterDesignInvalidationAdapter,
@@ -40,8 +42,7 @@ export class CharacterReferenceGenerationCoordinator {
   constructor(
     private readonly projectStore: ProjectStore,
     private readonly browser: BrowserImageGenerator | undefined,
-    private readonly invalidationAdapter: CharacterDesignInvalidationAdapter =
-      new EmptyCharacterDesignInvalidationAdapter(),
+    private readonly invalidationAdapter: CharacterDesignInvalidationAdapter = new EmptyCharacterDesignInvalidationAdapter(),
     private readonly emit: (type: string, sourceId: string) => void = () => {},
   ) {}
 
@@ -49,15 +50,19 @@ export class CharacterReferenceGenerationCoordinator {
     sourceId: string,
     catalog?: CharacterDesignCatalogDocument | null,
   ): Promise<CharacterReferenceGenerationProjection[]> {
-    const current = catalog ?? (await this.projectStore.readCharacterDesignCatalog(sourceId));
+    const model = this.projectStore.inspect().manifest.imageGeneration
+      .model as CharacterReferenceImageModel;
+    const current =
+      catalog ?? (await this.projectStore.readCharacterDesignCatalog(sourceId));
     if (current === null) return [];
     const projections: CharacterReferenceGenerationProjection[] = [];
     for (const design of current.characterDesigns) {
-      const prepared = preparedReference(sourceId, design);
-      const history = await this.projectStore.readCharacterReferenceGenerationHistory({
-        sourceId,
-        characterDesignId: design.id,
-      });
+      const prepared = preparedReference(sourceId, design, model);
+      const history =
+        await this.projectStore.readCharacterReferenceGenerationHistory({
+          sourceId,
+          characterDesignId: design.id,
+        });
       const matching = history.find(
         ({ generationInputSha256 }) =>
           generationInputSha256 === prepared.generationInputSha256,
@@ -66,7 +71,10 @@ export class CharacterReferenceGenerationCoordinator {
         (matching !== undefined && isUnresolvedGeneration(matching)
           ? matching
           : history.find(isUnresolvedGeneration)) ?? matching;
-      if (stored === undefined) continue;
+      if (stored === undefined) {
+        projections.push(notStartedGeneration(prepared, design));
+        continue;
+      }
       projections.push(
         projectGeneration(
           stored,
@@ -82,10 +90,11 @@ export class CharacterReferenceGenerationCoordinator {
   async generate(input: GenerateCharacterReferenceInput): Promise<void> {
     const browser = this.assertAvailable();
     const prepared = await this.prepare(input);
-    const history = await this.projectStore.readCharacterReferenceGenerationHistory({
-      sourceId: prepared.sourceId,
-      characterDesignId: prepared.design.id,
-    });
+    const history =
+      await this.projectStore.readCharacterReferenceGenerationHistory({
+        sourceId: prepared.sourceId,
+        characterDesignId: prepared.design.id,
+      });
     if (history.some(isUnresolvedGeneration)) {
       throw new ProductionProblem(
         "character_reference.recovery_pending",
@@ -93,11 +102,13 @@ export class CharacterReferenceGenerationCoordinator {
         { retryable: false },
       );
     }
+    const matching = history.find(
+      ({ generationInputSha256 }) =>
+        generationInputSha256 === prepared.generationInputSha256,
+    );
     if (
-      history.some(
-        ({ generationInputSha256 }) =>
-          generationInputSha256 === prepared.generationInputSha256,
-      )
+      matching !== undefined &&
+      !isPreSubmissionFailure(matching)
     ) {
       throw new ProductionProblem(
         "character_reference.already_started",
@@ -122,10 +133,11 @@ export class CharacterReferenceGenerationCoordinator {
   async continue(input: GenerateCharacterReferenceInput): Promise<void> {
     const browser = this.assertAvailable();
     const prepared = await this.prepare(input, false);
-    const history = await this.projectStore.readCharacterReferenceGenerationHistory({
-      sourceId: prepared.sourceId,
-      characterDesignId: prepared.design.id,
-    });
+    const history =
+      await this.projectStore.readCharacterReferenceGenerationHistory({
+        sourceId: prepared.sourceId,
+        characterDesignId: prepared.design.id,
+      });
     const current = history.find(
       ({ generationInputSha256 }) =>
         generationInputSha256 === prepared.generationInputSha256,
@@ -198,10 +210,11 @@ export class CharacterReferenceGenerationCoordinator {
       }
       if (catalog === null) continue;
       for (const design of catalog.characterDesigns) {
-        const history = await this.projectStore.readCharacterReferenceGenerationHistory({
-          sourceId: source.id,
-          characterDesignId: design.id,
-        });
+        const history =
+          await this.projectStore.readCharacterReferenceGenerationHistory({
+            sourceId: source.id,
+            characterDesignId: design.id,
+          });
         for (const current of history) {
           if (current.status === "running") {
             await this.waitForUser(current, "recovery_required");
@@ -226,8 +239,13 @@ export class CharacterReferenceGenerationCoordinator {
         "The Project changed before Character Reference generation.",
       );
     }
-    const catalog = await this.projectStore.readCharacterDesignCatalog(input.sourceId);
-    if (catalog === null || catalog.revision !== input.expectedCatalogRevision) {
+    const catalog = await this.projectStore.readCharacterDesignCatalog(
+      input.sourceId,
+    );
+    if (
+      catalog === null ||
+      catalog.revision !== input.expectedCatalogRevision
+    ) {
       throw new ProductionProblem(
         "character_designs.revision_stale",
         "Character Designs changed before Character Reference generation.",
@@ -257,7 +275,11 @@ export class CharacterReferenceGenerationCoordinator {
       expectedCatalogRevision: input.expectedCatalogRevision,
       design,
       projectIdentity,
-      ...preparedReference(input.sourceId, design),
+      ...preparedReference(
+        input.sourceId,
+        design,
+        project.manifest.imageGeneration.model as CharacterReferenceImageModel,
+      ),
     };
   }
 
@@ -308,7 +330,10 @@ export class CharacterReferenceGenerationCoordinator {
     if (outcome.status !== "completed") {
       if (
         (outcome.status === "verification_required" &&
-          !validVerificationCheckpoint(current.checkpoint, outcome.checkpoint)) ||
+          !validVerificationCheckpoint(
+            current.checkpoint,
+            outcome.checkpoint,
+          )) ||
         (outcome.status === "recovery_required" &&
           (current.checkpoint?.phase !== "submitting" ||
             !sameCheckpoint(current.checkpoint, outcome.checkpoint)))
@@ -499,12 +524,17 @@ interface PreparedCharacterReference {
   prompt: string;
   negativePrompt: string;
   generationInputSha256: string;
+  model: CharacterReferenceImageModel;
 }
 
 function preparedReference(
   sourceId: string,
   design: CharacterDesign,
-): Pick<PreparedCharacterReference, "prompt" | "negativePrompt" | "generationInputSha256"> {
+  model: CharacterReferenceImageModel,
+): Pick<
+  PreparedCharacterReference,
+  "model" | "prompt" | "negativePrompt" | "generationInputSha256"
+> {
   const prompt = characterReferenceGenerationPrompt(design);
   const negativePrompt = characterReferenceGenerationNegativePrompt(design);
   const generationInputSha256 = createHash("sha256")
@@ -513,16 +543,16 @@ function preparedReference(
         version: "character-reference-generation/v1",
         sourceId,
         characterDesignId: design.id,
-        model: "jimeng-4.0",
+        model,
         quality: "2k",
-        sourceRatio: "3:4",
+        sourceRatio: "9:16",
         requestedCandidates: 4,
         prompt,
         negativePrompt,
       }),
     )
     .digest("hex");
-  return { prompt, negativePrompt, generationInputSha256 };
+  return { model, prompt, negativePrompt, generationInputSha256 };
 }
 
 function newGenerationDocument(
@@ -533,7 +563,7 @@ function newGenerationDocument(
     sourceId: prepared.sourceId,
     characterDesignId: prepared.design.id,
     generationInputSha256: prepared.generationInputSha256,
-    model: "jimeng-4.0",
+    model: prepared.model,
     status: "running",
     attempts: 1,
     startedAt: new Date().toISOString(),
@@ -544,13 +574,17 @@ function browserRequest(
   prepared: PreparedCharacterReference,
 ): BrowserImageGenerationRequest {
   return {
-    projectIdentity: prepared.projectIdentity,
+    projectIdentity: {
+      projectId: prepared.projectIdentity.projectId,
+      device: prepared.projectIdentity.device,
+      inode: prepared.projectIdentity.inode,
+    },
     referenceArtifacts: [],
     shotId: characterReferenceGenerationShotId(prepared.design.id),
     generationInputSha256: prepared.generationInputSha256,
-    model: "jimeng-4.0",
+    model: prepared.model,
     quality: "2k",
-    sourceRatio: "3:4",
+    sourceRatio: "9:16",
     prompt: prepared.prompt,
     negativePrompt: prepared.negativePrompt,
     requestedCandidates: 4,
@@ -559,26 +593,47 @@ function browserRequest(
 
 function projectGeneration(
   document: CharacterReferenceGenerationDocument,
-  prepared: Pick<
-    PreparedCharacterReference,
-    "prompt" | "negativePrompt"
-  >,
+  prepared: Pick<PreparedCharacterReference, "prompt" | "negativePrompt">,
   design: CharacterDesign,
   inputMatchesCurrent: boolean,
 ): CharacterReferenceGenerationProjection {
   return {
     characterDesignId: document.characterDesignId,
-    model: "jimeng-4.0",
+    model: document.model,
     inputMatchesCurrent,
     status: document.status,
     prompt: prepared.prompt,
     negativePrompt: prepared.negativePrompt,
     attempts: document.attempts,
-    generatedReferenceCount: document.generatedReferenceIds?.filter((id) =>
-      design.localReferences.some(({ id: referenceId }) => referenceId === id),
-    ).length ?? 0,
+    generatedReferenceCount:
+      document.generatedReferenceIds?.filter((id) =>
+        design.localReferences.some(
+          ({ id: referenceId }) => referenceId === id,
+        ),
+      ).length ?? 0,
     interaction: document.interaction ?? null,
     problem: document.problem ?? null,
+  };
+}
+
+function notStartedGeneration(
+  prepared: Pick<
+    PreparedCharacterReference,
+    "model" | "negativePrompt" | "prompt"
+  >,
+  design: CharacterDesign,
+): CharacterReferenceGenerationProjection {
+  return {
+    characterDesignId: design.id,
+    model: prepared.model,
+    inputMatchesCurrent: true,
+    status: "not_started",
+    prompt: prepared.prompt,
+    negativePrompt: prepared.negativePrompt,
+    attempts: 0,
+    generatedReferenceCount: 0,
+    interaction: null,
+    problem: null,
   };
 }
 
@@ -587,6 +642,21 @@ function isUnresolvedGeneration(
 ): boolean {
   return (
     document.status === "running" || document.status === "waiting_for_user"
+  );
+}
+
+/**
+ * Only fixed categories proven to happen before the durable pre-click
+ * checkpoint may be retried explicitly. Any failure with a checkpoint stays
+ * recovery-only to preserve exact-once behavior around JiMeng's paid click.
+ */
+function isPreSubmissionFailure(
+  document: CharacterReferenceGenerationDocument,
+): boolean {
+  return (
+    document.status === "failed" &&
+    document.checkpoint === undefined &&
+    isKnownPreSubmissionCharacterReferenceProblem(document.problem?.code)
   );
 }
 
@@ -654,6 +724,30 @@ function mappedProblem(error: unknown): CharacterReferenceGenerationProblem {
     }
   }
   if (error instanceof BrowserImageGeneratorProblem) {
+    if (error.code === "browser.history_limit") {
+      return {
+        code: "character_reference.browser_history_limit",
+        retryable: false,
+      };
+    }
+    if (error.code === "browser.page_state_invalid") {
+      return {
+        code: "character_reference.browser_page_state_invalid",
+        retryable: false,
+      };
+    }
+    if (error.code === "browser.request_invalid") {
+      return {
+        code: "character_reference.browser_request_invalid",
+        retryable: false,
+      };
+    }
+    if (error.code === "browser.response_invalid") {
+      return {
+        code: "character_reference.browser_response_invalid",
+        retryable: false,
+      };
+    }
     if (error.code === "browser.result_invalid") {
       return { code: "character_reference.result_invalid", retryable: false };
     }

@@ -2376,7 +2376,7 @@ test("Storyboard snapshots expose only source ratios compatible with the Project
     type: "episode.storyboard",
     input: { episodeId: fixture.episodeId },
   });
-  expect(snapshot.allowedSourceRatios).toEqual(["9:16", "4:3"]);
+  expect(snapshot.allowedSourceRatios).toEqual(["9:16"]);
 });
 
 test("Storyboard inspection rejects a snapshot assembled across a Project revision change", async () => {

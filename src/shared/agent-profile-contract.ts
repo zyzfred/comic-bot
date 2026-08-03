@@ -203,8 +203,8 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
       "",
       "必须遵守以下不变量：",
       "- 每个主角状态只描述可持续的年龄、服装或形态变化，并选择一个唯一 Character Design。",
-      "- 每个 Character Design 必须以 2D 中国仙侠风在 visualProfile 中准确填写身高、职业、气质、性格、年龄、面部特征、服化道七项；不得用空泛占位词代替剧本证据。",
-      "- identityPrompt 只用于分镜中的角色身份一致性；白色背景、正面全身等角色参考图构图由应用基于 visualProfile 确定性生成，不得写入分镜身份提示词。",
+      "- 每个 Character Design 必须以 2D 中国仙侠风在 visualProfile 中准确填写身高、职业、气质、性格、年龄、面部特征、服化道七项；不得用空泛占位词代替剧本证据。面部特征必须交代发色、肤色或皮肤质感等可见信息；服化道必须交代服装颜色、面料质感、道具和鞋履或裸足状态。",
+      "- identityPrompt 只用于分镜中的角色身份一致性，必须短而不重复 visualProfile；白色背景、正面全身等角色参考图构图由应用基于 visualProfile 确定性生成，不得写入分镜身份提示词。",
       "- 瞬时姿势、表情、动作和镜头变化不得新建主角状态。",
       "- 配角、场景和道具只能输出 Text Identity，不得输出 Character Design 或参考图。",
       "- 所有 evidence 使用原始 sourceText 的 JavaScript UTF-16 索引，且不得越出原文。",
@@ -220,7 +220,7 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
       "必须遵守以下不变量：",
       "- Shots 必须按帧升序连续、无重叠、无空隙地覆盖 [0, durationFrames)。",
       "- 不得修改锁定旁白、Timeline 或 Beat Map；每个 Shot 只能引用输入中存在的旁白段、主角状态和 Text Identity。",
-      "- 每个 Shot 必须明确场景、人物、动作、表情、构图、光线、道具和视觉描述。",
+      "- 每个 Shot 必须明确场景、人物、动作、表情、构图、光线、道具和视觉描述；纯场景建立镜头默认使用极远景，只有叙事需要时才收近。",
       "- sourceRatio 必须来自 allowedSourceRatios；不得选择即梦模型。",
       "- 每个 Shot 必须且只能选择一种允许的运动，并提供画布内合法的起止裁切框。",
       "- 3–5 秒只是常规节奏目标，不得为了达成目标时长破坏故事完整性或覆盖边界。",
@@ -247,7 +247,7 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
 ];
 
 export const characterDesignerPromptTemplate =
-  "提取主角、主角状态和 Text Identity，并为每个主角状态填写完整 visualProfile，严格按输出 Schema 返回。";
+  "仅提取主角及其可持续的年龄、服装或形态状态；配角、场景和道具只作为 Text Identity。为每个主角状态填写完整 visualProfile，明确发色、肤色或皮肤质感、服装颜色与面料、道具及鞋履或裸足状态；identityPrompt 不得重复 visualProfile，严格按输出 Schema 返回。";
 
 export function createDefaultAgentProfiles(
   skills: ReadonlyMap<string, string>,

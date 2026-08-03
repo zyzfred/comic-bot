@@ -4,14 +4,14 @@
   "states": {
     "loginRequired": ":text-is(\"登录\"):visible",
     "verificationRequired": "[class*=\"captcha\"]:visible, iframe[src*=\"captcha\"]:visible, :text-matches(\"安全验证|完成验证\"):visible",
-    "ready": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [role=\"textbox\"][contenteditable=\"true\"]:visible",
+    "ready": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [contenteditable=\"true\"]:visible",
     "completed": "[data-testid=\"image-generation-result\"][data-task-id], [class*=\"result-card\"][data-task-id]"
   },
   "controls": {
     "model": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > [role=\"combobox\"]:not(:has-text(\"图片生成\"))",
     "quality": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button:has-text(\"智能比例\")",
     "sourceRatio": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-settings-content-\"] > button:has-text(\"智能比例\")",
-    "prompt": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [role=\"textbox\"][contenteditable=\"true\"]:visible",
+    "prompt": "[class*=\"prompt-editor-container\"]:not([class*=\"collapsed\"]) [contenteditable=\"true\"]:visible",
     "negativePrompt": "textarea[placeholder*=\"反向\"]",
     "references": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) input[type=\"file\"][accept*=\"image\"]"
   },
@@ -25,5 +25,12 @@
     "successStatus": "success",
     "failedStatus": "failed"
   },
-  "submissionIdAttribute": "data-task-id"
+  "submissionIdAttribute": "data-task-id",
+  "workspaceResult": {
+    "pathPrefix": "/ai-tool/generate",
+    "idParameter": "workspace",
+    "completedMarker": "button:has-text(\"重新编辑\")",
+    "completedContainer": "xpath=ancestor::*[.//img[@src]][1]",
+    "candidateItem": "img[src]"
+  }
 }

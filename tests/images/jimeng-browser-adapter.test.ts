@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import {
   mkdir,
   mkdtemp,
@@ -20,9 +24,7 @@ import {
   createJimengBrowserImageGeneratorForTesting,
   type JimengBrowserSelectorPack,
 } from "../../src/images/jimeng-browser-adapter";
-import type {
-  JimengBrowserAutomationGenerationRequest,
-} from "../../src/images/browser-image-generator";
+import type { JimengBrowserAutomationGenerationRequest } from "../../src/images/browser-image-generator";
 
 const chromeExecutablePath =
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -49,9 +51,9 @@ const productionAuthenticationFixtureSelectors = {
 
 afterEach(async () => {
   await Promise.all(
-    temporaryRoots.splice(0).map((path) =>
-      rm(path, { recursive: true, force: true }),
-    ),
+    temporaryRoots
+      .splice(0)
+      .map((path) => rm(path, { recursive: true, force: true })),
   );
 });
 
@@ -62,7 +64,9 @@ test("production selectors never reuse the local fixture data attributes", () =>
 
 test("production selectors wait for the rendered unauthenticated page and recognize its editor", async () => {
   const fixture = await startJimengFixture({ initialStateDelayMs: 250 });
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-production-selectors-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-production-selectors-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(
     rootPath,
@@ -87,7 +91,9 @@ test("production selectors wait for the rendered unauthenticated page and recogn
 
 test("production selectors configure the current JiMeng toolbar before one paid click", async () => {
   const fixture = await startJimengFixture({ currentToolbarControls: true });
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-current-toolbar-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-toolbar-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(
     rootPath,
@@ -106,8 +112,16 @@ test("production selectors configure the current JiMeng toolbar before one paid 
     if (submitting.status !== "submitting") {
       throw new Error("expected pre-click checkpoint");
     }
-    await expect(adapter.generate(request, submitting.checkpoint)).resolves
-      .toMatchObject({ status: "submitted" });
+    await expect(
+      adapter.generate(request, submitting.checkpoint),
+    ).resolves.toMatchObject({
+      status: "submitted",
+      checkpoint: {
+        submissionId: `submission_raw_${createHash("sha256")
+          .update("task-20260803-001")
+          .digest("hex")}`,
+      },
+    });
     expect(fixture.submissions).toEqual([
       {
         model: "图片 4.6",
@@ -123,25 +137,286 @@ test("production selectors configure the current JiMeng toolbar before one paid 
   }
 }, 30_000);
 
-test("a rejected session inspection remains a page problem instead of a Chrome problem", async () => {
-  const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-page-problem-"));
+test("production selectors retain all four current JiMeng workspace results without returning to the start page", async () => {
+  const fixture = await startCurrentWorkspaceFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(
     rootPath,
     fixture.url,
     [],
     undefined,
-    5_000,
-    {
-      ...fixtureSelectors,
-      adapterVersion: "jimeng-browser/v1",
-      states: {
-        ...fixtureSelectors.states,
-        verificationRequired: "[data-invalid=",
-      },
-    },
+    2_000,
+    typedProductionSelectors,
   );
+  try {
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    expect(submitted).toMatchObject({
+      status: "submitted",
+      checkpoint: {
+        submissionId: `submission_raw_${createHash("sha256")
+          .update("workspace-current-1")
+          .digest("hex")}`,
+      },
+    });
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    const startPageLoadsBeforeCompletion = fixture.startPageLoads;
+    const completed = await adapter.generate(request, submitted.checkpoint);
+    expect(completed).toMatchObject({
+      status: "completed",
+      submissionId: submitted.checkpoint.submissionId,
+    });
+    if (completed.status !== "completed") {
+      throw new Error("expected completed current workspace images");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1,
+      2,
+      3,
+      4,
+    ]);
+    await expect(
+      Promise.all(
+        completed.candidates.map(({ stagingPath }) => readFile(stagingPath)),
+      ),
+    ).resolves.toHaveLength(4);
+    expect(fixture.startPageLoads).toBe(startPageLoadsBeforeCompletion);
+    expect(fixture.workspaceLoads).toBe(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors wait for all four current JiMeng workspace results before completing", async () => {
+  const fixture = await startCurrentWorkspaceFixture({ delayedCandidates: true });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-delayed-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    const completed = await adapter.generate(request, submitted.checkpoint);
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected four settled current workspace images");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1,
+      2,
+      3,
+      4,
+    ]);
+    expect(completed.failedOrdinals).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selector takeover keeps a verified current JiMeng workspace in place", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    verificationDelayMs: 250,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-takeover-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    await expect(
+      adapter.generate(request, submitted.checkpoint),
+    ).resolves.toEqual({
+      status: "verification_required",
+      checkpoint: submitted.checkpoint,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const startPageLoadsBeforeTakeover = fixture.startPageLoads;
+    await expect(adapter.acknowledgeHumanTakeover()).resolves.toEqual({
+      status: "ready",
+    });
+    expect(fixture.startPageLoads).toBe(startPageLoadsBeforeTakeover);
+
+    const completed = await adapter.generate(request, submitted.checkpoint);
+    expect(completed).toMatchObject({
+      status: "completed",
+      submissionId: submitted.checkpoint.submissionId,
+    });
+    expect(fixture.startPageLoads).toBe(startPageLoadsBeforeTakeover);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a missing current JiMeng workspace never reloads the start page during submitted-task recovery", async () => {
+  const fixture = await startCurrentWorkspaceFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    250,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const startPageLoadsBeforeRecovery = fixture.startPageLoads;
+    await expect(
+      adapter.generate(generationRequest(), {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitted",
+        shotId: "shot_fixture_001",
+        generationInputSha256: "a".repeat(64),
+        submissionId: `submission_raw_${createHash("sha256")
+          .update("workspace-current-1")
+          .digest("hex")}`,
+      }),
+    ).rejects.toMatchObject({ code: "browser.generation_failed" });
+    expect(fixture.startPageLoads).toBe(startPageLoadsBeforeRecovery);
+    expect(fixture.workspaceLoads).toBe(0);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors hash a long opaque native task ID in the pre-click baseline", async () => {
+  const legacyTaskId = `task-history-${"x".repeat(256)}`;
+  const fixture = await startJimengFixture({
+    currentToolbarControls: true,
+    currentToolbarLegacyTask: legacyTaskId,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-toolbar-baseline-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+
+    await expect(adapter.generate(generationRequest())).resolves.toMatchObject({
+      status: "submitting",
+      checkpoint: {
+        baselineSubmissionIds: [
+          `submission_raw_${createHash("sha256")
+            .update(legacyTaskId)
+            .digest("hex")}`,
+        ],
+      },
+    });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors classify an oversized native task identifier before configuration", async () => {
+  const fixture = await startJimengFixture({
+    currentToolbarControls: true,
+    currentToolbarLegacyTask: `task-history-${"x".repeat(513)}`,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-toolbar-invalid-task-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    await expect(adapter.generate(generationRequest())).rejects.toMatchObject({
+      code: "browser.page_state_invalid",
+      retryable: false,
+    });
+    expect(fixture.submissions).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("a rejected session inspection remains a page problem instead of a Chrome problem", async () => {
+  const fixture = await startJimengFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-page-problem-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url, [], undefined, 5_000, {
+    ...fixtureSelectors,
+    adapterVersion: "jimeng-browser/v1",
+    states: {
+      ...fixtureSelectors.states,
+      verificationRequired: "[data-invalid=",
+    },
+  });
   try {
     await expect(adapter.open()).rejects.toMatchObject({
       code: "browser.page_unavailable",
@@ -154,23 +429,18 @@ test("a rejected session inspection remains a page problem instead of a Chrome p
 
 test("a rejected generation control selector remains a page problem", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-generation-page-problem-"));
-  temporaryRoots.push(rootPath);
-  const adapter = testAdapter(
-    rootPath,
-    fixture.url,
-    [],
-    undefined,
-    5_000,
-    {
-      ...fixtureSelectors,
-      adapterVersion: "jimeng-browser/v1",
-      controls: {
-        ...fixtureSelectors.controls,
-        model: "[data-invalid=",
-      },
-    },
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-generation-page-problem-"),
   );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(rootPath, fixture.url, [], undefined, 5_000, {
+    ...fixtureSelectors,
+    adapterVersion: "jimeng-browser/v1",
+    controls: {
+      ...fixtureSelectors.controls,
+      model: "[data-invalid=",
+    },
+  });
   try {
     await fixture.setLoginReady();
     await expect(adapter.open()).resolves.toEqual({ status: "ready" });
@@ -186,7 +456,9 @@ test("a rejected generation control selector remains a page problem", async () =
 
 test("a generation page that disappears during configuration remains a page problem", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-configuration-page-problem-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-configuration-page-problem-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url, [], undefined, 500);
   try {
@@ -205,7 +477,9 @@ test("a generation page that disappears during configuration remains a page prob
 
 test("a delayed login state blocks a live submitting permit before any paid click", async () => {
   const fixture = await startJimengFixture({ initialStateDelayMs: 500 });
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-delayed-paid-auth-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-delayed-paid-auth-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(
     rootPath,
@@ -237,7 +511,9 @@ test("a delayed login state blocks a live submitting permit before any paid clic
 
 test("an editor that disappears during authentication settling is never cached as ready", async () => {
   const fixture = await startJimengFixture({ transientReadyDisappearMs: 250 });
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-transient-ready-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-transient-ready-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(
     rootPath,
@@ -260,7 +536,9 @@ test("an editor that disappears during authentication settling is never cached a
 
 test("a paid generation durably exposes submitting and submitted checkpoints before polling", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-checkpoint-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-checkpoint-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -317,7 +595,9 @@ test("a paid generation durably exposes submitting and submitted checkpoints bef
 
 test("a paid submission waits for restored JiMeng login and consumes its live permit exactly once", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-login-gate-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-login-gate-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -382,7 +662,9 @@ test("a paid submission waits for restored JiMeng login and consumes its live pe
 
 test("a login that expires during configuration preserves the live permit without a paid click", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-config-login-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-config-login-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url, [], undefined, 500);
   try {
@@ -419,7 +701,9 @@ test("a login that expires during configuration preserves the live permit withou
 
 test("a first configuration login expiry restarts safely without a paid click", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-first-config-login-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-first-config-login-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url, [], undefined, 500);
   try {
@@ -460,7 +744,9 @@ test("a first configuration login expiry restarts safely without a paid click", 
 
 test("an unbound CAPTCHA pauses the consumed paid submission and resumes without another click", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-captcha-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-captcha-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -506,7 +792,9 @@ test("an unbound CAPTCHA pauses the consumed paid submission and resumes without
 
 test("a global CAPTCHA without a task ID is a session takeover instead of an invalid result", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-global-captcha-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-global-captcha-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -523,7 +811,9 @@ test("a global CAPTCHA without a task ID is a session takeover instead of an inv
 
 test("a historical task cannot hide a global CAPTCHA or authorize a paid click", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-mixed-captcha-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-mixed-captcha-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -548,7 +838,9 @@ test("a historical task cannot hide a global CAPTCHA or authorize a paid click",
 
 test("two new task IDs observed immediately after one paid click require recovery", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-ambiguous-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-ambiguous-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -575,7 +867,9 @@ test("two new task IDs observed immediately after one paid click require recover
 
 test("an uncertain submitting checkpoint never clicks again when no unique submission can be claimed", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-recovery-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-recovery-"),
+  );
   temporaryRoots.push(rootPath);
   const first = testAdapter(rootPath, fixture.url);
   let recovered: ReturnType<typeof testAdapter> | null = null;
@@ -641,7 +935,9 @@ test("a reference capability snapshots authorized bytes before caller mutation",
 }, 30_000);
 
 test("reference authorization rejects mismatched hashes and invalid image bytes", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-reference-invalid-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-reference-invalid-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, "http://127.0.0.1:1/studio");
   try {
@@ -688,7 +984,9 @@ test("reference authorization rejects mismatched hashes and invalid image bytes"
 });
 
 test("reference capability admission enforces a bounded aggregate before copying", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-reference-budget-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-reference-budget-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(
     rootPath,
@@ -721,7 +1019,9 @@ test("reference capability admission enforces a bounded aggregate before copying
 
 test("closing the last dedicated Chrome page reuses its live context and foregrounds a replacement", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-page-reopen-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-page-reopen-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -737,7 +1037,9 @@ test("closing the last dedicated Chrome page reuses its live context and foregro
 
 test("a dedicated JiMeng fixture pauses for login and verification, retains partial downloads, and retries one Shot", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-adapter-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-adapter-"),
+  );
   temporaryRoots.push(rootPath);
   const profileDirectory = join(rootPath, "dedicated-profile");
   const adapter = createJimengBrowserImageGeneratorForTesting({
@@ -804,12 +1106,22 @@ test("a dedicated JiMeng fixture pauses for login and verification, retains part
     }
     expect(partial.candidates.map(({ ordinal }) => ordinal)).toEqual([1, 3]);
     expect(partial.failedOrdinals).toEqual([2, 4]);
-    expect(partial.candidates.every(({ sha256 }) => /^[a-f0-9]{64}$/u.test(sha256))).toBe(true);
-    expect(partial.candidates.every(({ width, height }) => width === 9 && height === 16)).toBe(true);
-    const canonicalStagingRoot = await realpath(join(rootPath, "candidate-staging"));
-    expect(partial.candidates.every(({ stagingPath }) =>
-      stagingPath.startsWith(`${canonicalStagingRoot}/`),
-    )).toBe(true);
+    expect(
+      partial.candidates.every(({ sha256 }) => /^[a-f0-9]{64}$/u.test(sha256)),
+    ).toBe(true);
+    expect(
+      partial.candidates.every(
+        ({ width, height }) => width === 9 && height === 16,
+      ),
+    ).toBe(true);
+    const canonicalStagingRoot = await realpath(
+      join(rootPath, "candidate-staging"),
+    );
+    expect(
+      partial.candidates.every(({ stagingPath }) =>
+        stagingPath.startsWith(`${canonicalStagingRoot}/`),
+      ),
+    ).toBe(true);
 
     const retried = await runPaidGeneration(adapter, request);
     expect(retried.status).toBe("completed");
@@ -877,7 +1189,9 @@ test("a new Shot ignores a legacy verification container and checkpoints only it
     await fixture.setLoginReady();
     await fixture.showLegacyVerification();
     await expect(adapter.open()).resolves.toEqual({ status: "ready" });
-    await expect(runPaidGeneration(adapter, generationRequest())).resolves.toMatchObject({
+    await expect(
+      runPaidGeneration(adapter, generationRequest()),
+    ).resolves.toMatchObject({
       status: "verification_required",
       checkpoint: {
         generationInputSha256: "a".repeat(64),
@@ -894,7 +1208,9 @@ test("a new Shot ignores a legacy verification container and checkpoints only it
 
 test("opening an existing dedicated Chrome page only foregrounds it without reloading", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-foreground-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-foreground-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -974,7 +1290,9 @@ test("completed candidates are read only from the checkpoint submission containe
 
 test("one failed download and a missing ordinal preserve other candidates", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-partial-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-partial-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -1070,7 +1388,9 @@ test("an explicitly allowed cross-origin candidate never receives JiMeng cookies
 
 test("a truncated image with a valid PNG header is recorded as a failed candidate", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-truncated-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-truncated-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -1128,7 +1448,9 @@ test("the low-level test factory rejects a symlinked Chrome executable", async (
 
 test("concurrent open calls share one browser launch and one session projection", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-opening-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-opening-"),
+  );
   temporaryRoots.push(rootPath);
   const adapter = testAdapter(rootPath, fixture.url);
   try {
@@ -1225,7 +1547,9 @@ test("candidate staging removes only abandoned adapter files before downloading"
     }
     await fixture.completeVerification();
     await adapter.generate(generationRequest(), waiting.checkpoint);
-    await expect(readFile(orphanPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(orphanPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     await expect(readFile(unrelatedPath, "utf8")).resolves.toBe("keep");
   } finally {
     await adapter.close();
@@ -1303,7 +1627,9 @@ test("the paid click rejects a released capability and reads exact fresh bytes",
 
 test("a pre-existing Chrome profile without the app marker is never claimed", async () => {
   const fixture = await startJimengFixture();
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-jimeng-profile-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-profile-"),
+  );
   temporaryRoots.push(rootPath);
   await mkdir(join(rootPath, "dedicated-profile"), { mode: 0o700 });
   const adapter = testAdapter(rootPath, fixture.url);
@@ -1317,6 +1643,83 @@ test("a pre-existing Chrome profile without the app marker is never claimed", as
     await fixture.close();
   }
 }, 30_000);
+
+interface CurrentWorkspaceFixture {
+  readonly url: string;
+  readonly startPageLoads: number;
+  readonly workspaceLoads: number;
+  close(): Promise<void>;
+}
+
+async function startCurrentWorkspaceFixture(options: {
+  delayedCandidates?: boolean;
+  verificationDelayMs?: number;
+} = {}): Promise<CurrentWorkspaceFixture> {
+  let startPageLoads = 0;
+  let workspaceLoads = 0;
+  const server = createServer((request, response) => {
+    if (request.method === "POST" && request.url === "/current-workspace-submit") {
+      respondJson(response, { ok: true });
+      return;
+    }
+    if (request.method === "GET" && request.url === "/current-workspace") {
+      startPageLoads += 1;
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(currentWorkspaceStartHtml());
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      request.url === "/ai-tool/generate?workspace=workspace-current-1"
+    ) {
+      workspaceLoads += 1;
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(currentWorkspaceResultHtml(options));
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      request.url?.startsWith("/candidate/current-workspace/") === true
+    ) {
+      response.writeHead(200, {
+        "content-length": png.byteLength,
+        "content-type": "image/png",
+      });
+      response.end(png);
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once("error", onError);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("current workspace fixture address unavailable");
+  }
+  const origin = `http://127.0.0.1:${address.port}`;
+  return {
+    url: `${origin}/current-workspace`,
+    get startPageLoads() {
+      return startPageLoads;
+    },
+    get workspaceLoads() {
+      return workspaceLoads;
+    },
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) =>
+          error === undefined ? resolve() : reject(error),
+        );
+      }),
+  };
+}
 
 interface JimengFixture {
   readonly url: string;
@@ -1343,6 +1746,7 @@ interface JimengFixture {
 async function startJimengFixture(
   options: {
     currentToolbarControls?: boolean;
+    currentToolbarLegacyTask?: string;
     initialStateDelayMs?: number;
     transientReadyDisappearMs?: number;
   } = {},
@@ -1367,9 +1771,13 @@ async function startJimengFixture(
   const server = createServer(async (request, response) => {
     try {
       if (request.method === "POST" && request.url === "/submit") {
-        submissions.push(JSON.parse(await readRequestBody(request)) as Record<string, unknown>);
+        submissions.push(
+          JSON.parse(await readRequestBody(request)) as Record<string, unknown>,
+        );
         if (submissionDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, submissionDelayMs));
+          await new Promise((resolve) =>
+            setTimeout(resolve, submissionDelayMs),
+          );
         }
         attempt += 1;
         verificationRequired = attempt === 1;
@@ -1382,22 +1790,34 @@ async function startJimengFixture(
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/login-expired") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/login-expired"
+      ) {
         loginReady = false;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/expire-login-during-configuration") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/expire-login-during-configuration"
+      ) {
         expireLoginDuringConfiguration = true;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/page-unavailable-during-configuration") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/page-unavailable-during-configuration"
+      ) {
         pageUnavailableDuringConfiguration = true;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/configuration-login-expired") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/configuration-login-expired"
+      ) {
         loginReady = false;
         expireLoginDuringConfiguration = false;
         respondJson(response, { ok: true });
@@ -1409,50 +1829,84 @@ async function startJimengFixture(
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/unbound-verification") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/unbound-verification"
+      ) {
         verificationTaskBound = false;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/global-verification") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/global-verification"
+      ) {
         verificationRequired = true;
         verificationTaskBound = false;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/additional-submission") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/additional-submission"
+      ) {
         additionalSubmissionAfterClick = true;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/legacy-verification") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/legacy-verification"
+      ) {
         legacyVerification = true;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url?.startsWith("/control/submission-delay/") === true) {
-        submissionDelayMs = Number(request.url.slice("/control/submission-delay/".length));
+      if (
+        request.method === "POST" &&
+        request.url?.startsWith("/control/submission-delay/") === true
+      ) {
+        submissionDelayMs = Number(
+          request.url.slice("/control/submission-delay/".length),
+        );
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url === "/control/legacy-completed") {
+      if (
+        request.method === "POST" &&
+        request.url === "/control/legacy-completed"
+      ) {
         legacyCompleted = true;
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url?.startsWith("/control/bad-candidate/") === true) {
-        badCandidateOrdinal = Number(request.url.slice("/control/bad-candidate/".length));
+      if (
+        request.method === "POST" &&
+        request.url?.startsWith("/control/bad-candidate/") === true
+      ) {
+        badCandidateOrdinal = Number(
+          request.url.slice("/control/bad-candidate/".length),
+        );
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "POST" && request.url?.startsWith("/control/omit-candidate/") === true) {
-        omittedCandidateOrdinal = Number(request.url.slice("/control/omit-candidate/".length));
+      if (
+        request.method === "POST" &&
+        request.url?.startsWith("/control/omit-candidate/") === true
+      ) {
+        omittedCandidateOrdinal = Number(
+          request.url.slice("/control/omit-candidate/".length),
+        );
         respondJson(response, { ok: true });
         return;
       }
-      if (request.method === "GET" && request.url?.startsWith("/candidate/") === true) {
+      if (
+        request.method === "GET" &&
+        request.url?.startsWith("/candidate/") === true
+      ) {
         const ordinal = Number(request.url.split("/").at(-1)?.split(".", 1)[0]);
-        const body = candidateBodies.get(ordinal) ??
+        const body =
+          candidateBodies.get(ordinal) ??
           (ordinal === badCandidateOrdinal ? Buffer.from("not an image") : png);
         response.writeHead(200, {
           "content-length": body.byteLength,
@@ -1465,7 +1919,8 @@ async function startJimengFixture(
         studioLoads += 1;
         response.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
-          "set-cookie": "private_session=fixture; Path=/; HttpOnly; SameSite=Lax",
+          "set-cookie":
+            "private_session=fixture; Path=/; HttpOnly; SameSite=Lax",
         });
         const state = {
           attempt,
@@ -1482,32 +1937,39 @@ async function startJimengFixture(
           verificationTaskBound,
         };
         if (!loginReady && (options.initialStateDelayMs ?? 0) > 0) {
-          response.end(fixtureHtml({ ...state, loginReady: true }).replace(
-            "</body>",
-            `<script>
+          response.end(
+            fixtureHtml({ ...state, loginReady: true }).replace(
+              "</body>",
+              `<script>
             setTimeout(() => {
               document.body.insertAdjacentHTML('beforeend', '<div data-jimeng-state="login-required">登录</div>');
             }, ${options.initialStateDelayMs});
           </script></body>`,
-          ));
+            ),
+          );
           return;
         }
         if (!loginReady && (options.transientReadyDisappearMs ?? 0) > 0) {
-          response.end(fixtureHtml({ ...state, loginReady: true }).replace(
-            "</body>",
-            `<script>
+          response.end(
+            fixtureHtml({ ...state, loginReady: true }).replace(
+              "</body>",
+              `<script>
             setTimeout(() => {
               document.querySelectorAll('[class*="prompt-editor-container"]').forEach((element) => element.remove());
             }, ${options.transientReadyDisappearMs});
           </script></body>`,
-          ));
+            ),
+          );
           return;
         }
         if (loginReady && options.currentToolbarControls === true) {
-          response.end(currentToolbarFixtureHtml({
-            attempt,
-            verificationRequired,
-          }));
+          response.end(
+            currentToolbarFixtureHtml({
+              attempt,
+              legacyTask: options.currentToolbarLegacyTask ?? null,
+              verificationRequired,
+            }),
+          );
           return;
         }
         response.end(fixtureHtml(state));
@@ -1566,9 +2028,12 @@ async function startJimengFixture(
     setCandidateUrl: (ordinal, url) => candidateUrls.set(ordinal, url),
     setCandidateBody: (ordinal, body) => candidateBodies.set(ordinal, body),
     completeVerification: () => postControl("/control/verified"),
-    close: () => new Promise<void>((resolve, reject) => {
-      server.close((error) => error === undefined ? resolve() : reject(error));
-    }),
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) =>
+          error === undefined ? resolve() : reject(error),
+        );
+      }),
   };
 }
 
@@ -1587,21 +2052,28 @@ function fixtureHtml(state: {
   verificationTaskBound: boolean;
 }): string {
   if (!state.loginReady) {
-    return "<!doctype html><html><body><div data-jimeng-state=\"login-required\">登录</div></body></html>";
+    return '<!doctype html><html><body><div data-jimeng-state="login-required">登录</div></body></html>';
   }
   const successfulOrdinals = state.attempt === 1 ? [1, 3] : [1, 2];
   const failedOrdinals = state.attempt === 1 ? [2, 4] : [3, 4];
   const results = state.verificationComplete
     ? [
-        ...successfulOrdinals.map((ordinal) =>
-          `<a data-jimeng-candidate=\"${ordinal}\" data-status=\"success\" href=\"${state.candidateUrls.get(ordinal) ?? `/candidate/${state.attempt}/${ordinal}.png`}\">候选 ${ordinal}</a>`,
+        ...successfulOrdinals.map(
+          (ordinal) =>
+            `<a data-jimeng-candidate=\"${ordinal}\" data-status=\"success\" href=\"${state.candidateUrls.get(ordinal) ?? `/candidate/${state.attempt}/${ordinal}.png`}\">候选 ${ordinal}</a>`,
         ),
-        ...failedOrdinals.map((ordinal) =>
-          `<span data-jimeng-candidate=\"${ordinal}\" data-status=\"failed\">失败 ${ordinal}</span>`,
+        ...failedOrdinals.map(
+          (ordinal) =>
+            `<span data-jimeng-candidate=\"${ordinal}\" data-status=\"failed\">失败 ${ordinal}</span>`,
         ),
-      ].filter((html) =>
-        !html.includes(`data-jimeng-candidate="${state.omittedCandidateOrdinal ?? "none"}"`),
-      ).join("")
+      ]
+        .filter(
+          (html) =>
+            !html.includes(
+              `data-jimeng-candidate="${state.omittedCandidateOrdinal ?? "none"}"`,
+            ),
+        )
+        .join("")
     : "";
   return `<!doctype html>
     <html><body>
@@ -1624,17 +2096,25 @@ function fixtureHtml(state: {
       <textarea data-jimeng-control="negative-prompt"></textarea>
       <input data-jimeng-control="references" type="file" multiple>
       <button data-jimeng-action="submit" type="button">生成</button>
-      ${state.expireLoginDuringConfiguration ? `<script>
+      ${
+        state.expireLoginDuringConfiguration
+          ? `<script>
         document.querySelector('[data-jimeng-control="model"]').addEventListener('change', () => {
           void fetch('/control/configuration-login-expired', { method: 'POST' });
           document.body.innerHTML = '<div data-jimeng-state="login-required">登录</div><div data-jimeng-control="quality"></div>';
         }, { once: true });
-      </script>` : ""}
-      ${state.pageUnavailableDuringConfiguration ? `<script>
+      </script>`
+          : ""
+      }
+      ${
+        state.pageUnavailableDuringConfiguration
+          ? `<script>
         document.querySelector('[data-jimeng-control="model"]').addEventListener('change', () => {
           document.body.innerHTML = '';
         }, { once: true });
-      </script>` : ""}
+      </script>`
+          : ""
+      }
       <script>
         document.querySelector('[data-jimeng-action="submit"]').addEventListener('click', async () => {
           const value = (name) => document.querySelector('[data-jimeng-control="' + name + '"]').value;
@@ -1669,12 +2149,13 @@ function fixtureHtml(state: {
 
 function currentToolbarFixtureHtml(state: {
   attempt: number;
+  legacyTask: string | null;
   verificationRequired: boolean;
 }): string {
   return `<!doctype html><html><body>
     <div class="dimension-layout-production-fixture default-layout-production-fixture">
       <div class="prompt-editor-container-production-fixture">
-        <div class="tiptap ProseMirror" role="textbox" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
+        <div class="tiptap ProseMirror" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
       </div>
       <div class="toolbar-settings-production-fixture">
         <div class="toolbar-settings-content-production-fixture">
@@ -1700,7 +2181,8 @@ function currentToolbarFixtureHtml(state: {
         <button type="button" class="lv-btn-primary submit-button-production-fixture"></button>
       </div>
     </div>
-    ${state.verificationRequired ? `<div class="captcha-production-fixture" data-task-id="submission_${state.attempt}">安全验证</div>` : ""}
+    ${state.legacyTask === null ? "" : `<article class="result-card-production-fixture" data-task-id="${state.legacyTask}"></article>`}
+    ${state.verificationRequired ? `<div class="captcha-production-fixture" data-task-id="task-20260803-00${state.attempt}">安全验证</div>` : ""}
     <script>
       const selection = {
         model: '图片 5.0 Pro',
@@ -1726,12 +2208,94 @@ function currentToolbarFixtureHtml(state: {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             ...selection,
-            prompt: document.querySelector('[role="textbox"]').textContent,
+            prompt: document.querySelector('[contenteditable="true"]').textContent,
           }),
         });
         location.reload();
       });
     </script>
+  </body></html>`;
+}
+
+function currentWorkspaceStartHtml(): string {
+  return `<!doctype html><html><body>
+    <div class="dimension-layout-production-fixture default-layout-production-fixture">
+      <div class="prompt-editor-container-production-fixture">
+        <div class="tiptap ProseMirror" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
+      </div>
+      <div class="toolbar-settings-production-fixture">
+        <div class="toolbar-settings-content-production-fixture">
+          <div role="combobox" data-current-control="mode">图片生成</div>
+          <div role="combobox" data-current-control="model">图片 5.0 Pro</div>
+          <button type="button" data-current-control="settings">智能比例 2K 2</button>
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple>
+        </div>
+      </div>
+      <div role="listbox">
+        <button type="button" role="option" data-model="图片 4.6">图片 4.6 人像一致性保持更好，性价比更高</button>
+      </div>
+      <div role="radiogroup" data-setting="ratio">
+        <button type="button" role="radio" aria-label="9:16">9:16</button>
+      </div>
+      <div role="radiogroup" data-setting="quality">
+        <button type="button" role="radio" aria-label="高清 2K">高清 2K</button>
+      </div>
+      <div role="radiogroup" data-setting="count">
+        <button type="button" role="radio" aria-label="4">4</button>
+      </div>
+      <div class="toolbar-actions-production-fixture">
+        <button type="button" class="lv-btn-primary submit-button-production-fixture"></button>
+      </div>
+    </div>
+    <script>
+      document.querySelector('.submit-button-production-fixture').addEventListener('click', async () => {
+        await fetch('/current-workspace-submit', { method: 'POST' });
+        location.href = '/ai-tool/generate?workspace=workspace-current-1';
+      });
+    </script>
+  </body></html>`;
+}
+
+function currentWorkspaceResultHtml(options: {
+  delayedCandidates?: boolean;
+  verificationDelayMs?: number;
+} = {}): string {
+  const initiallyVisibleCandidates = options.delayedCandidates ? [1] : [1, 2, 3, 4];
+  const delayedCandidates = options.delayedCandidates
+    ? [2, 3, 4]
+        .map(
+          (ordinal) =>
+            `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`,
+        )
+        .join("")
+    : "";
+  const verification =
+    options.verificationDelayMs === undefined
+      ? ""
+      : `<div class="captcha-production-fixture">完成验证</div>
+         <script>setTimeout(() => document.querySelector('.captcha-production-fixture')?.remove(), ${options.verificationDelayMs});</script>`;
+  return `<!doctype html><html><body>
+    <div class="prompt-editor-container-production-fixture">
+      <div class="tiptap ProseMirror" contenteditable="true">继续创作</div>
+    </div>
+    <article class="current-workspace-result-production-fixture">
+      <div class="current-workspace-candidates-production-fixture">
+        ${initiallyVisibleCandidates
+          .map(
+            (ordinal) =>
+              `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`,
+          )
+          .join("")}
+      </div>
+      <button type="button">重新编辑</button>
+      <button type="button">再次生成</button>
+    </article>
+    ${verification}
+    ${
+      delayedCandidates.length === 0
+        ? ""
+        : `<script>setTimeout(() => document.querySelector('.current-workspace-candidates-production-fixture')?.insertAdjacentHTML('beforeend', ${JSON.stringify(delayedCandidates)}), 150);</script>`
+    }
   </body></html>`;
 }
 
@@ -1847,8 +2411,11 @@ async function startImageFixture(): Promise<{
       return requests;
     },
     cookieHeaders,
-    close: () => new Promise<void>((resolve, reject) => {
-      server.close((error) => error === undefined ? resolve() : reject(error));
-    }),
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) =>
+          error === undefined ? resolve() : reject(error),
+        );
+      }),
   };
 }

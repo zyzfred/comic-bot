@@ -4,20 +4,23 @@ import addFormats from "ajv-formats";
 import characterReferenceGenerationSchema from "../../docs/schemas/character-reference-generation.schema.json";
 
 export type CharacterReferenceGenerationStatus =
-  | "running"
-  | "waiting_for_user"
-  | "succeeded"
-  | "failed";
+  "running" | "waiting_for_user" | "succeeded" | "failed";
 
 export type CharacterReferenceGenerationInteraction =
-  | "login_required"
-  | "verification_required"
-  | "recovery_required";
+  "login_required" | "verification_required" | "recovery_required";
+
+/** The Project-wide JiMeng choice is shared with Storyboard candidate images. */
+export type CharacterReferenceImageModel =
+  "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6";
 
 export type CharacterReferenceGenerationProblemCode =
   | "character_reference.browser_unavailable"
   | "character_reference.generation_failed"
   | "character_reference.result_invalid"
+  | "character_reference.browser_history_limit"
+  | "character_reference.browser_page_state_invalid"
+  | "character_reference.browser_request_invalid"
+  | "character_reference.browser_response_invalid"
   | "character_reference.persist_failed"
   | "character_reference.interrupted";
 
@@ -52,7 +55,7 @@ export interface CharacterReferenceGenerationDocument {
   sourceId: string;
   characterDesignId: string;
   generationInputSha256: string;
-  model: "jimeng-4.0";
+  model: CharacterReferenceImageModel;
   status: CharacterReferenceGenerationStatus;
   attempts: 1;
   startedAt: string;
@@ -65,12 +68,10 @@ export interface CharacterReferenceGenerationDocument {
 
 export interface CharacterReferenceGenerationProjection {
   characterDesignId: string;
-  model: "jimeng-4.0";
+  model: CharacterReferenceImageModel;
   /** The durable browser state still belongs to the currently saved prompt. */
   inputMatchesCurrent: boolean;
-  status:
-    | "not_started"
-    | CharacterReferenceGenerationStatus;
+  status: "not_started" | CharacterReferenceGenerationStatus;
   prompt: string;
   negativePrompt: string;
   attempts: 0 | 1;
@@ -93,9 +94,10 @@ export class CharacterReferenceGenerationContractProblem extends Error {
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
-const validateCharacterReferenceGeneration = ajv.compile<CharacterReferenceGenerationDocument>(
-  characterReferenceGenerationSchema,
-);
+const validateCharacterReferenceGeneration =
+  ajv.compile<CharacterReferenceGenerationDocument>(
+    characterReferenceGenerationSchema,
+  );
 
 export function assertValidCharacterReferenceGeneration(
   value: unknown,

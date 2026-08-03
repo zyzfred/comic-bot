@@ -46,10 +46,36 @@ const validReferencePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
-const validReferenceJpeg = Buffer.from(
-  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==",
-  "base64",
-);
+
+function pngWithTextChunk(bytes: Buffer, text: string): Buffer {
+  const textBytes = Buffer.from(`candidate\\0${text}`, "utf8");
+  const type = Buffer.from("tEXt", "ascii");
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(textBytes.byteLength);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(Buffer.concat([type, textBytes])));
+  return Buffer.concat([
+    bytes.subarray(0, -12),
+    length,
+    type,
+    textBytes,
+    checksum,
+    bytes.subarray(-12),
+  ]);
+}
+
+function crc32(bytes: Buffer): number {
+  let checksum = 0xffffffff;
+  for (const value of bytes) {
+    checksum ^= value;
+    for (let bit = 0; bit < 8; bit += 1) {
+      checksum =
+        (checksum >>> 1) ^
+        ((checksum & 1) === 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (checksum ^ 0xffffffff) >>> 0;
+}
 
 afterEach(async () => {
   await Promise.all(
@@ -175,6 +201,18 @@ test("Character Designer turns the current Script Analysis into a portable unapp
       ],
     },
   });
+  expect(generated.referenceGenerations).toEqual([
+    expect.objectContaining({
+      characterDesignId: "character_design_young",
+      model: "jimeng-4.6",
+      inputMatchesCurrent: true,
+      status: "not_started",
+      attempts: 0,
+      generatedReferenceCount: 0,
+      interaction: null,
+      problem: null,
+    }),
+  ]);
   expect(runner.characterRunCount).toBe(1);
   expect(runner.lastCharacterRequest?.taskContext).toMatchObject({
     kind: "character_design",
@@ -379,26 +417,28 @@ test("Character Designer turns the current Script Analysis into a portable unapp
   });
 });
 
-test("a confirmed Character Design generates a JiMeng 4.0 Local Reference without creating Storyboard Candidates", async () => {
+test("a confirmed Character Design uses the selected Project image model and defaults to its first successful Local Reference", async () => {
   const generatedReferenceDirectory = await mkdtemp(
     join(tmpdir(), "static-comic-character-reference-generation-"),
   );
   temporaryRoots.push(generatedReferenceDirectory);
-  const generatedReferencePath = join(generatedReferenceDirectory, "阿青.png");
-  const generatedReferenceJpegPath = join(
-    generatedReferenceDirectory,
-    "阿青-备用.jpg",
+  const generatedReferenceBytes = [
+    validReferencePng,
+    pngWithTextChunk(validReferencePng, "candidate-2"),
+    pngWithTextChunk(validReferencePng, "candidate-3"),
+    pngWithTextChunk(validReferencePng, "candidate-4"),
+  ];
+  const generatedReferencePaths = generatedReferenceBytes.map(
+    (_bytes, index) => join(generatedReferenceDirectory, `阿青-${index + 1}.png`),
   );
-  await Promise.all([
-    writeFile(generatedReferencePath, validReferencePng),
-    writeFile(generatedReferenceJpegPath, validReferenceJpeg),
-  ]);
-  const generatedSha256 = createHash("sha256")
-    .update(validReferencePng)
-    .digest("hex");
-  const generatedJpegSha256 = createHash("sha256")
-    .update(validReferenceJpeg)
-    .digest("hex");
+  await Promise.all(
+    generatedReferencePaths.map((path, index) =>
+      writeFile(path, generatedReferenceBytes[index]!),
+    ),
+  );
+  const generatedSha256s = generatedReferenceBytes.map((bytes) =>
+    createHash("sha256").update(bytes).digest("hex"),
+  );
   const requests: BrowserImageGenerationRequest[] = [];
   const releasedStagingTokens: string[] = [];
   const browser: BrowserImageGenerator = {
@@ -435,29 +475,17 @@ test("a confirmed Character Design generates a JiMeng 4.0 Local Reference withou
       return {
         status: "completed",
         submissionId: checkpoint.submissionId,
-        candidates: [
-          {
-            ordinal: 1,
-            stagingToken: "image_stage_character_reference_001",
-            stagingPath: generatedReferencePath,
-            byteLength: validReferencePng.byteLength,
-            sha256: generatedSha256,
-            mediaType: "image/png",
-            width: 1,
-            height: 1,
-          },
-          {
-            ordinal: 2,
-            stagingToken: "image_stage_character_reference_002",
-            stagingPath: generatedReferenceJpegPath,
-            byteLength: validReferenceJpeg.byteLength,
-            sha256: generatedJpegSha256,
-            mediaType: "image/jpeg",
-            width: 1,
-            height: 1,
-          },
-        ],
-        failedOrdinals: [3, 4],
+        candidates: ([1, 2, 3, 4] as const).map((ordinal, index) => ({
+          ordinal,
+          stagingToken: `image_stage_character_reference_00${index + 1}`,
+          stagingPath: generatedReferencePaths[index]!,
+          byteLength: generatedReferenceBytes[index]!.byteLength,
+          sha256: generatedSha256s[index]!,
+          mediaType: "image/png" as const,
+          width: 1,
+          height: 1,
+        })),
+        failedOrdinals: [],
       };
     },
     releaseStagedCandidate: async (stagingToken) => {
@@ -501,34 +529,33 @@ test("a confirmed Character Design generates a JiMeng 4.0 Local Reference withou
 
   expect(requests).toHaveLength(3);
   expect(requests[0]).toMatchObject({
-    model: "jimeng-4.0",
+    model: "jimeng-4.6",
     quality: "2k",
-    sourceRatio: "3:4",
+    sourceRatio: "9:16",
     requestedCandidates: 4,
     referenceArtifacts: [],
-    prompt: expect.stringContaining("白色背景，正面，全身"),
+    prompt: expect.stringContaining("纯白无纹理背景"),
   });
-  await expect(
-    fixture.engine.inspect({
-      type: "source.character_designs",
-      input: { sourceId: fixture.source.id },
-    }),
-  ).resolves.toMatchObject({
+  expect(Object.keys(requests[0]!.projectIdentity).sort()).toEqual([
+    "device",
+    "inode",
+    "projectId",
+  ]);
+  expect(JSON.stringify(requests[0])).not.toContain("packagePath");
+  const completedReferenceSnapshot = await fixture.engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: fixture.source.id },
+  });
+  expect(completedReferenceSnapshot).toMatchObject({
     catalog: {
-      revision: 4,
+      revision: 6,
       characterDesigns: [
         {
           id: "character_design_young",
-          localReferences: [
-            {
-              sha256: generatedSha256,
-              mediaType: "image/png",
-            },
-            {
-              sha256: generatedJpegSha256,
-              mediaType: "image/jpeg",
-            },
-          ],
+          localReferences: generatedSha256s.map((sha256) => ({
+            sha256,
+            mediaType: "image/png",
+          })),
         },
       ],
     },
@@ -536,18 +563,35 @@ test("a confirmed Character Design generates a JiMeng 4.0 Local Reference withou
       {
         characterDesignId: "character_design_young",
         status: "succeeded",
-        model: "jimeng-4.0",
-        generatedReferenceCount: 2,
+        model: "jimeng-4.6",
+        generatedReferenceCount: 4,
       },
     ],
   });
+  const generatedDesign =
+    completedReferenceSnapshot.catalog!.characterDesigns.find(
+      ({ id }) => id === "character_design_young",
+    )!;
+  expect(generatedDesign.selectedLocalReferenceId).toBe(
+    generatedDesign.localReferences[0]!.id,
+  );
+  expect(generatedDesign.localReferences).toHaveLength(4);
+  await Promise.all(
+    generatedDesign.localReferences.map((reference, index) =>
+      expect(readFile(join(fixture.packagePath, reference.relativePath))).resolves.toEqual(
+        generatedReferenceBytes[index],
+      ),
+    ),
+  );
   expect(releasedStagingTokens).toEqual([
     "image_stage_character_reference_001",
     "image_stage_character_reference_002",
+    "image_stage_character_reference_003",
+    "image_stage_character_reference_004",
   ]);
-  await expect(
-    readdir(join(fixture.packagePath, "episodes")),
-  ).resolves.toEqual([]);
+  await expect(readdir(join(fixture.packagePath, "episodes"))).resolves.toEqual(
+    [],
+  );
   const generationDirectory = join(
     fixture.packagePath,
     "characters/reference-generations",
@@ -559,8 +603,158 @@ test("a confirmed Character Design generates a JiMeng 4.0 Local Reference withou
     "utf8",
   );
   expect(generationState).not.toContain("白色背景");
-  expect(generationState).not.toContain(generatedReferencePath);
+  for (const generatedReferencePath of generatedReferencePaths) {
+    expect(generationState).not.toContain(generatedReferencePath);
+  }
   expect(generationState).not.toContain("stagingToken");
+});
+
+test.each([
+  [
+    "a malformed pre-submit result",
+    "browser.result_invalid",
+    "character_reference.result_invalid",
+  ],
+  [
+    "a rejected pre-submit request",
+    "browser.request_invalid",
+    "character_reference.browser_request_invalid",
+  ],
+] as const)(
+  "a failed Character Reference submits again only after an explicit new generate command: %s",
+  async (_label, browserProblemCode, expectedProblemCode) => {
+  let submissions = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => ({ status: "ready" }),
+    generate: async () => {
+      submissions += 1;
+      throw new BrowserImageGeneratorProblem(browserProblemCode, false);
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图手动重新生成",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_for_reference_regeneration",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const input = {
+    sourceId: fixture.source.id,
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: project.revision,
+    expectedCatalogRevision: 2,
+  };
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_failed_character_reference",
+    input,
+  });
+  expect(submissions).toBe(1);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        status: "failed",
+        attempts: 1,
+        problem: {
+          code: expectedProblemCode,
+          retryable: false,
+        },
+      },
+    ],
+  });
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_regenerate_failed_character_reference",
+    input,
+  });
+  expect(submissions).toBe(2);
+  },
+);
+
+test("a Character Reference failure that may have reached JiMeng never submits a second task", async () => {
+  let submissions = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => ({ status: "ready" }),
+    generate: async () => {
+      submissions += 1;
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图可能已提交",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_for_uncertain_reference",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  const input = {
+    sourceId: fixture.source.id,
+    characterDesignId: "character_design_young",
+    expectedProjectRevision: project.revision,
+    expectedCatalogRevision: 2,
+  };
+
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_uncertain_character_reference",
+    input,
+  });
+  expect(submissions).toBe(1);
+
+  await expect(
+    fixture.engine.execute({
+      type: "characters.reference.generate",
+      commandId: "command_do_not_resubmit_uncertain_character_reference",
+      input,
+    }),
+  ).rejects.toMatchObject({ code: "character_reference.already_started" });
+  expect(submissions).toBe(1);
 });
 
 test("a Character Reference waits for explicit dedicated-browser takeover before and after verification", async () => {
@@ -569,7 +763,7 @@ test("a Character Reference waits for explicit dedicated-browser takeover before
   const browser: BrowserImageGenerator = {
     adapterVersion: "jimeng-browser/v1",
     open: async () => ({
-      status: browserReady ? "ready" as const : "login_required" as const,
+      status: browserReady ? ("ready" as const) : ("login_required" as const),
     }),
     acknowledgeHumanTakeover: async () => {
       browserReady = true;
@@ -996,7 +1190,9 @@ test("manual Character Design creates the portable catalog without starting the 
 
 test("a library Character Design adds portable role provenance and accepts materialized Local References", async () => {
   const fixture = await createAnalyzedCharacterProject("角色库导入");
-  const beforeImport = await fixture.engine.inspect({ type: "project.snapshot" });
+  const beforeImport = await fixture.engine.inspect({
+    type: "project.snapshot",
+  });
 
   await fixture.engine.execute({
     type: "characters.catalog.import_library",
@@ -1061,13 +1257,15 @@ test("a library Character Design adds portable role provenance and accepts mater
     type: "source.character_designs",
     input: { sourceId: fixture.source.id },
   });
-  const localReference = withReference.catalog!.characterDesigns[0]!
-    .localReferences[0]!;
+  const localReference =
+    withReference.catalog!.characterDesigns[0]!.localReferences[0]!;
   await expect(
     readFile(join(fixture.packagePath, localReference.relativePath)),
   ).resolves.toEqual(validReferencePng);
 
-  const beforeRetry = await fixture.engine.inspect({ type: "project.snapshot" });
+  const beforeRetry = await fixture.engine.inspect({
+    type: "project.snapshot",
+  });
   await fixture.engine.execute({
     type: "characters.catalog.import_library",
     commandId: "command_retry_library_character",

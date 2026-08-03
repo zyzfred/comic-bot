@@ -498,7 +498,7 @@ async function createCandidateAuthorityFixture(
     fps: 30,
     durationFrames: 9_000,
     primaryAspectRatio: "9:16",
-    allowedSourceRatios: ["9:16", "3:4", "4:3"],
+    allowedSourceRatios: ["9:16"],
     shots: [
       {
         id: shotId,

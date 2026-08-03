@@ -26,12 +26,16 @@ test("Storyboard Director output covers the complete visual Timeline with one al
   const expectations = storyboardExpectations();
   const output = storyboardDirectorOutput();
 
-  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(output);
-  expect(output.shots.map(({ startFrame, endFrame, motion }) => ({
-    startFrame,
-    endFrame,
-    motion: motion.type,
-  }))).toEqual([
+  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(
+    output,
+  );
+  expect(
+    output.shots.map(({ startFrame, endFrame, motion }) => ({
+      startFrame,
+      endFrame,
+      motion: motion.type,
+    })),
+  ).toEqual([
     { startFrame: 0, endFrame: 120, motion: "slow_push_in" },
     { startFrame: 120, endFrame: 300, motion: "pan_horizontal" },
   ]);
@@ -92,85 +96,79 @@ test.each([
 test.each([
   {
     reason: "does not change x",
-    endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+    endCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
   },
   {
     reason: "changes y as well as x",
-    endCrop: { x: 0.3, y: 0.15, width: 0.6, height: 0.8 },
+    endCrop: { x: 0.3, y: 0.15, width: 0.6, height: 0.6 },
   },
   {
     reason: "changes crop size",
-    endCrop: { x: 0.3, y: 0.1, width: 0.45, height: 0.6 },
+    endCrop: { x: 0.3, y: 0.2, width: 0.45, height: 0.45 },
   },
-])(
-  "horizontal pan rejects geometry that $reason",
-  ({ endCrop }) => {
-    const expectations = storyboardExpectations();
-    const output = storyboardDirectorOutput();
-    output.shots[0]!.motion = {
-      type: "pan_horizontal",
-      startCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
-      endCrop,
-      easing: "linear",
-    };
+])("horizontal pan rejects geometry that $reason", ({ endCrop }) => {
+  const expectations = storyboardExpectations();
+  const output = storyboardDirectorOutput();
+  output.shots[0]!.motion = {
+    type: "pan_horizontal",
+    startCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
+    endCrop,
+    easing: "linear",
+  };
 
-    expect(() =>
-      assertValidStoryboardDirectorOutput(output, expectations),
-    ).toThrowError(
-      expect.objectContaining<Partial<StoryboardContractProblem>>({
-        code: "storyboard_director.semantic_invalid",
-        issues: ["shots.motion.geometry"],
-      }),
-    );
-  },
-);
+  expect(() =>
+    assertValidStoryboardDirectorOutput(output, expectations),
+  ).toThrowError(
+    expect.objectContaining<Partial<StoryboardContractProblem>>({
+      code: "storyboard_director.semantic_invalid",
+      issues: ["shots.motion.geometry"],
+    }),
+  );
+});
 
 test.each([
   {
     reason: "does not change y",
-    endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+    endCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
   },
   {
     reason: "changes x as well as y",
-    endCrop: { x: 0.25, y: 0.15, width: 0.6, height: 0.8 },
+    endCrop: { x: 0.25, y: 0.15, width: 0.6, height: 0.6 },
   },
   {
     reason: "changes crop size",
-    endCrop: { x: 0.2, y: 0.2, width: 0.45, height: 0.6 },
+    endCrop: { x: 0.2, y: 0.2, width: 0.45, height: 0.45 },
   },
-])(
-  "vertical pan rejects geometry that $reason",
-  ({ endCrop }) => {
-    const expectations = storyboardExpectations();
-    const output = storyboardDirectorOutput();
-    output.shots[0]!.motion = {
-      type: "pan_vertical",
-      startCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
-      endCrop,
-      easing: "linear",
-    };
+])("vertical pan rejects geometry that $reason", ({ endCrop }) => {
+  const expectations = storyboardExpectations();
+  const output = storyboardDirectorOutput();
+  output.shots[0]!.motion = {
+    type: "pan_vertical",
+    startCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
+    endCrop,
+    easing: "linear",
+  };
 
-    expect(() =>
-      assertValidStoryboardDirectorOutput(output, expectations),
-    ).toThrowError(
-      expect.objectContaining<Partial<StoryboardContractProblem>>({
-        code: "storyboard_director.semantic_invalid",
-        issues: ["shots.motion.geometry"],
-      }),
-    );
-  },
-);
+  expect(() =>
+    assertValidStoryboardDirectorOutput(output, expectations),
+  ).toThrowError(
+    expect.objectContaining<Partial<StoryboardContractProblem>>({
+      code: "storyboard_director.semantic_invalid",
+      issues: ["shots.motion.geometry"],
+    }),
+  );
+});
 
 test.each([
   {
     type: "slow_push_in" as const,
-    startCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
-    endCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
+    startCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
+    endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
   },
   {
     type: "slow_pull_out" as const,
-    startCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
-    endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+    startCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+    endCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
   },
 ])("$type rejects the opposite crop-area direction", (motion) => {
   const expectations = storyboardExpectations();
@@ -190,13 +188,13 @@ test.each([
 test.each([
   {
     type: "slow_pull_out" as const,
-    startCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
-    endCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
+    startCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
+    endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
   },
   {
     type: "pan_vertical" as const,
-    startCrop: { x: 0.2, y: 0, width: 0.6, height: 0.8 },
-    endCrop: { x: 0.2, y: 0.2, width: 0.6, height: 0.8 },
+    startCrop: { x: 0.05, y: 0, width: 0.9, height: 0.9 },
+    endCrop: { x: 0.05, y: 0.1, width: 0.9, height: 0.9 },
   },
 ])("$type accepts coherent crop geometry", (motion) => {
   const expectations = storyboardExpectations();
@@ -211,8 +209,18 @@ test.each([
 test("crop aspect ratios accept only the documented tight floating tolerance", () => {
   const expectations = storyboardExpectations();
   const output = storyboardDirectorOutput();
-  output.shots[0]!.motion.startCrop.width = 0.7500005;
-  output.shots[0]!.motion.endCrop.width = 0.6000005;
+  output.shots[0]!.motion.startCrop = {
+    x: 0.05,
+    y: 0,
+    width: 0.9000005,
+    height: 0.9,
+  };
+  output.shots[0]!.motion.endCrop = {
+    x: 0.1,
+    y: 0.1,
+    width: 0.8000005,
+    height: 0.8,
+  };
 
   expect(STORYBOARD_CROP_GEOMETRY_TOLERANCE).toBe(0.000001);
   expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(
@@ -221,21 +229,16 @@ test("crop aspect ratios accept only the documented tight floating tolerance", (
 });
 
 test("default crop-safe motions are deterministic and leave pan room for matching source ratios", () => {
+  expect(createCropSafeStoryboardMotion("9:16", "3:4", "slow_push_in")).toEqual(
+    {
+      type: "slow_push_in",
+      startCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
+      endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+      easing: "ease_in_out",
+    },
+  );
   expect(
-    createCropSafeStoryboardMotion("9:16", "3:4", "slow_push_in"),
-  ).toEqual({
-    type: "slow_push_in",
-    startCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
-    endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
-    easing: "ease_in_out",
-  });
-  expect(
-    createCropSafeStoryboardMotion(
-      "16:9",
-      "16:9",
-      "pan_horizontal",
-      "linear",
-    ),
+    createCropSafeStoryboardMotion("16:9", "16:9", "pan_horizontal", "linear"),
   ).toEqual({
     type: "pan_horizontal",
     startCrop: { x: 0, y: 0.05, width: 0.9, height: 0.9 },
@@ -256,35 +259,15 @@ test.each([
   {
     primaryAspectRatio: "9:16" as const,
     sourceRatio: "9:16" as const,
-    allowedSourceRatios: ["9:16", "3:4", "4:3"] as const,
-  },
-  {
-    primaryAspectRatio: "9:16" as const,
-    sourceRatio: "3:4" as const,
-    allowedSourceRatios: ["9:16", "3:4", "4:3"] as const,
-  },
-  {
-    primaryAspectRatio: "9:16" as const,
-    sourceRatio: "4:3" as const,
-    allowedSourceRatios: ["9:16", "3:4", "4:3"] as const,
+    allowedSourceRatios: ["9:16"] as const,
   },
   {
     primaryAspectRatio: "16:9" as const,
     sourceRatio: "16:9" as const,
-    allowedSourceRatios: ["16:9", "21:9", "4:3"] as const,
-  },
-  {
-    primaryAspectRatio: "16:9" as const,
-    sourceRatio: "21:9" as const,
-    allowedSourceRatios: ["16:9", "21:9", "4:3"] as const,
-  },
-  {
-    primaryAspectRatio: "16:9" as const,
-    sourceRatio: "4:3" as const,
-    allowedSourceRatios: ["16:9", "21:9", "4:3"] as const,
+    allowedSourceRatios: ["16:9"] as const,
   },
 ])(
-  "$primaryAspectRatio defaults remain contract-valid for $sourceRatio source images",
+  "$primaryAspectRatio defaults remain contract-valid only for matching source images",
   ({ primaryAspectRatio, sourceRatio, allowedSourceRatios }) => {
     const expectations = storyboardExpectations();
     expectations.primaryAspectRatio = primaryAspectRatio;
@@ -357,7 +340,7 @@ test.each([
     allowedSourceRatios: ["16:9", "21:9", "4:3"] as const,
   },
 ])(
-  "$primaryAspectRatio Storyboard accepts its crop-room source-ratio whitelist",
+  "$primaryAspectRatio Storyboard rejects auxiliary source ratios even when listed",
   ({ primaryAspectRatio, allowedSourceRatios }) => {
     const expectations = storyboardExpectations();
     const output = storyboardDirectorOutput();
@@ -367,20 +350,25 @@ test.each([
     expectations.primaryAspectRatio = primaryAspectRatio;
     expectations.allowedSourceRatios = allowedSourceRatios;
 
-    expect(
+    expect(() =>
       assertValidStoryboardDirectorOutput(output, expectations),
-    ).toBe(output);
+    ).toThrowError(
+      expect.objectContaining<Partial<StoryboardContractProblem>>({
+        code: "storyboard_director.semantic_invalid",
+        issues: ["allowedSourceRatios.primaryAspectRatio"],
+      }),
+    );
   },
 );
 
-test("Storyboard preparation derives only the Project primary-ratio whitelist", () => {
+test("Storyboard preparation derives only the exact Project primary ratio", () => {
   const everySourceRatio = ["9:16", "16:9", "21:9", "3:4", "4:3"] as const;
   expect(
     storyboardSourceRatiosForPrimaryAspectRatio("9:16", everySourceRatio),
-  ).toEqual(["9:16", "3:4", "4:3"]);
+  ).toEqual(["9:16"]);
   expect(
     storyboardSourceRatiosForPrimaryAspectRatio("16:9", everySourceRatio),
-  ).toEqual(["16:9", "21:9", "4:3"]);
+  ).toEqual(["16:9"]);
 });
 
 test("Prompt Writer output binds exactly one prompt to every Storyboard Shot", () => {
@@ -402,7 +390,9 @@ test("Prompt Writer output binds exactly one prompt to every Storyboard Shot", (
   expect(assertValidPromptWriterOutput(output, expectations)).toBe(output);
 
   output.prompts.pop();
-  expect(() => assertValidPromptWriterOutput(output, expectations)).toThrowError(
+  expect(() =>
+    assertValidPromptWriterOutput(output, expectations),
+  ).toThrowError(
     expect.objectContaining<Partial<StoryboardContractProblem>>({
       code: "prompt_writer.semantic_invalid",
       issues: ["prompts.coverage"],
@@ -410,7 +400,7 @@ test("Prompt Writer output binds exactly one prompt to every Storyboard Shot", (
   );
 });
 
-test("Prompt compilation rejects more references than one JiMeng submission can accept", () => {
+test("Prompt compilation sends only the creator-selected reference from all successful role candidates", () => {
   const storyboard = createStoryboardDocument(storyboardDirectorOutput(), {
     approvalStatus: "approved",
   });
@@ -436,6 +426,7 @@ test("Prompt compilation rejects more references than one JiMeng submission can 
           sha256: String(index + 1).padStart(64, "a"),
           mediaType: "image/png" as const,
         })),
+        selectedLocalReferenceId: "local_reference_17",
         approvalStatus: "approved",
         userEdited: false,
       },
@@ -443,30 +434,28 @@ test("Prompt compilation rejects more references than one JiMeng submission can 
     textIdentities: [],
   };
 
-  expect(() =>
-    createPromptManifest(promptWriterOutput(), {
-      storyboard,
-      characterCatalog,
-      projectImageGeneration: {
-        model: "jimeng-4.6",
-        quality: "2k",
-        allowedSourceRatios: ["9:16", "3:4", "4:3"],
-      },
-    }),
-  ).toThrowError(
-    expect.objectContaining<Partial<StoryboardContractProblem>>({
-      code: "prompt_manifest.resource_limit",
-      issues: ["prompts.localReferenceIds"],
-    }),
-  );
+  const manifest = createPromptManifest(promptWriterOutput(), {
+    storyboard,
+    characterCatalog,
+    projectImageGeneration: {
+      model: "jimeng-4.6",
+      quality: "2k",
+      allowedSourceRatios: ["9:16"],
+    },
+  });
+
+  expect(
+    manifest.prompts.map(({ localReferenceIds }) => localReferenceIds),
+  ).toEqual([["local_reference_17"], ["local_reference_17"]]);
 });
 
 test("Prompt compilation ignores a legacy per-shot image model override", () => {
   const storyboard = createStoryboardDocument(storyboardDirectorOutput(), {
     approvalStatus: "approved",
   });
-  (storyboard.shots[0] as unknown as { imageModelOverride?: string })
-    .imageModelOverride = "jimeng-4.5";
+  (
+    storyboard.shots[0] as unknown as { imageModelOverride?: string }
+  ).imageModelOverride = "jimeng-4.5";
   const characterCatalog: CharacterDesignCatalogDocument = {
     schemaVersion: 1,
     projectId: storyboard.projectId,
@@ -495,7 +484,7 @@ test("Prompt compilation ignores a legacy per-shot image model override", () => 
     projectImageGeneration: {
       model: "jimeng-4.0",
       quality: "2k",
-      allowedSourceRatios: ["9:16", "3:4", "4:3"],
+      allowedSourceRatios: ["9:16"],
     },
   });
 
@@ -516,7 +505,7 @@ function storyboardExpectations(): StoryboardValidationExpectations {
     agentRunId: "agent_run_storyboard_contract",
     durationFrames: 300,
     primaryAspectRatio: "9:16",
-    allowedSourceRatios: ["9:16", "3:4", "4:3"],
+    allowedSourceRatios: ["9:16"],
     narrationSegmentIds: ["narration_segment_1", "narration_segment_2"],
     characterStateIds: ["character_state_young"],
     textIdentityIds: ["identity_cliff", "identity_rope"],
@@ -536,7 +525,7 @@ function storyboardDirectorOutput(): StoryboardDirectorOutputDocument {
     fps: 30,
     durationFrames: 300,
     primaryAspectRatio: "9:16",
-    allowedSourceRatios: ["9:16", "3:4", "4:3"],
+    allowedSourceRatios: ["9:16"],
     shots: [
       {
         id: "shot_001",
@@ -554,11 +543,11 @@ function storyboardDirectorOutput(): StoryboardDirectorOutputDocument {
         props: ["磨损的绳索"],
         characterStateIds: ["character_state_young"],
         textIdentityIds: ["identity_cliff", "identity_rope"],
-        sourceRatio: "3:4",
+        sourceRatio: "9:16",
         motion: {
           type: "slow_push_in",
-          startCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
-          endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+          startCrop: { x: 0, y: 0, width: 1, height: 1 },
+          endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
           easing: "ease_in_out",
         },
       },
@@ -578,11 +567,11 @@ function storyboardDirectorOutput(): StoryboardDirectorOutputDocument {
         props: ["磨损的绳索"],
         characterStateIds: ["character_state_young"],
         textIdentityIds: ["identity_cliff", "identity_rope"],
-        sourceRatio: "3:4",
+        sourceRatio: "9:16",
         motion: {
           type: "pan_horizontal",
-          startCrop: { x: 0, y: 0, width: 0.75, height: 1 },
-          endCrop: { x: 0.25, y: 0, width: 0.75, height: 1 },
+          startCrop: { x: 0, y: 0.05, width: 0.9, height: 0.9 },
+          endCrop: { x: 0.1, y: 0.05, width: 0.9, height: 0.9 },
           easing: "linear",
         },
       },

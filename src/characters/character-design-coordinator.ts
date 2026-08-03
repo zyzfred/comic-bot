@@ -76,8 +76,7 @@ export interface CreateManualCharacterDesignInput {
   draft: ManualCharacterDesignDraft;
 }
 
-export interface ImportLibraryCharacterDesignInput
-  extends CreateManualCharacterDesignInput {
+export interface ImportLibraryCharacterDesignInput extends CreateManualCharacterDesignInput {
   expectedCatalogRevision: number | null;
   libraryEntryId: string;
 }
@@ -87,8 +86,7 @@ export class CharacterDesignCoordinator {
     private readonly projectStore: ProjectStore,
     private readonly agentRunner: BatchAgentRunner | undefined,
     private readonly emit: (type: string, sourceId: string) => void = () => {},
-    private readonly invalidationAdapter: CharacterDesignInvalidationAdapter =
-      new EmptyCharacterDesignInvalidationAdapter(),
+    private readonly invalidationAdapter: CharacterDesignInvalidationAdapter = new EmptyCharacterDesignInvalidationAdapter(),
     private readonly referenceGenerationInspector: (
       sourceId: string,
       catalog: CharacterDesignCatalogDocument | null,
@@ -96,8 +94,10 @@ export class CharacterDesignCoordinator {
   ) {}
 
   async inspect(sourceId: string): Promise<CharacterDesignsSnapshot> {
-    const catalog = await this.projectStore.readCharacterDesignCatalog(sourceId);
-    const dag = await this.projectStore.inspectCharacterDesignDagState(sourceId);
+    const catalog =
+      await this.projectStore.readCharacterDesignCatalog(sourceId);
+    const dag =
+      await this.projectStore.inspectCharacterDesignDagState(sourceId);
     const status =
       dag.status === "running"
         ? "running"
@@ -292,8 +292,7 @@ export class CharacterDesignCoordinator {
         ...(executionProfile.profile.model.reasoningEffort === undefined
           ? {}
           : {
-              reasoningEffort:
-                executionProfile.profile.model.reasoningEffort,
+              reasoningEffort: executionProfile.profile.model.reasoningEffort,
             }),
         skills: executionProfile.profile.skills.map(({ id, sha256 }) => ({
           id,
@@ -431,8 +430,9 @@ export class CharacterDesignCoordinator {
       source.sha256,
     );
     if (
-      (await this.projectStore.readCharacterDesignCatalog(prepared.source.id)) !==
-      null
+      (await this.projectStore.readCharacterDesignCatalog(
+        prepared.source.id,
+      )) !== null
     ) {
       throw new ProductionProblem(
         "character_designs.already_exists",
@@ -672,7 +672,9 @@ function createManualCharacterDesignCatalog(
 }
 
 function assertCharacterLibraryEntryId(value: string): void {
-  if (!/^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$/u.test(value)) {
+  if (
+    !/^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$/u.test(value)
+  ) {
     throw new ProductionProblem(
       "character_designs.change_invalid",
       "The Character Library entry is unavailable.",
@@ -699,23 +701,19 @@ function mergeUserOwnedCharacterCatalog(
   );
   const previousStates = new Map(
     previous.protagonists.flatMap((protagonist) =>
-      protagonist.states.map((state) => [
-        state.id,
-        { protagonist, state },
-      ] as const),
+      protagonist.states.map(
+        (state) => [state.id, { protagonist, state }] as const,
+      ),
     ),
   );
   const mergedStates = new Map(
     merged.protagonists.flatMap((protagonist) =>
-      protagonist.states.map((state) => [
-        state.id,
-        { protagonist, state },
-      ] as const),
+      protagonist.states.map(
+        (state) => [state.id, { protagonist, state }] as const,
+      ),
     ),
   );
-  const mergedDesignIds = new Set(
-    merged.characterDesigns.map(({ id }) => id),
-  );
+  const mergedDesignIds = new Set(merged.characterDesigns.map(({ id }) => id));
   for (const previousProtagonist of previous.protagonists) {
     const protagonist = merged.protagonists.find(
       ({ id }) => id === previousProtagonist.id,
@@ -805,6 +803,11 @@ function preserveCharacterDesignAuthority(
     previous.approvalStatus === "approved" && sameApprovalSubject;
   target.userEdited = previous.userEdited;
   target.localReferences = structuredClone(previous.localReferences);
+  if (previous.selectedLocalReferenceId === undefined) {
+    delete target.selectedLocalReferenceId;
+  } else {
+    target.selectedLocalReferenceId = previous.selectedLocalReferenceId;
+  }
   if (!previous.userEdited) {
     target.approvalStatus = generatedContentWasApproved
       ? "approved"
@@ -857,18 +860,15 @@ function sameCharacterDesignApprovalSubject(
   generatedDesign: CharacterDesign,
   previousDesign: CharacterDesign,
   generatedLocation:
-    | { protagonist: Protagonist; state: ProtagonistState }
-    | undefined,
+    { protagonist: Protagonist; state: ProtagonistState } | undefined,
   previousLocation:
-    | { protagonist: Protagonist; state: ProtagonistState }
-    | undefined,
+    { protagonist: Protagonist; state: ProtagonistState } | undefined,
 ): boolean {
   return (
     generatedLocation !== undefined &&
     previousLocation !== undefined &&
     sameCharacterDesignContent(generatedDesign, previousDesign) &&
-    generatedLocation.protagonist.name ===
-      previousLocation.protagonist.name &&
+    generatedLocation.protagonist.name === previousLocation.protagonist.name &&
     sameStrings(
       generatedLocation.protagonist.aliases,
       previousLocation.protagonist.aliases,
@@ -905,7 +905,10 @@ function sameTextIdentityContent(
   );
 }
 
-function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+function sameStrings(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
   return (
     left.length === right.length &&
     left.every((value, index) => value === right[index])
@@ -939,9 +942,7 @@ function characterDesignCacheKey(input: {
   outputSchemaSha256: string;
   runtime: BatchAgentRuntimeIdentity;
 }): string {
-  return sha256Text(
-    JSON.stringify({ contract: contractId, ...input }),
-  );
+  return sha256Text(JSON.stringify({ contract: contractId, ...input }));
 }
 
 function sameRuntime(

@@ -88,7 +88,7 @@ import type {
   ImportCharacterLibraryEntryRequest,
   PublishCharacterLibraryEntryRequest,
   RenameCharacterLibraryEntryRequest,
-  UpdateEpisodeCandidateImageModelRequest
+  UpdateEpisodeCandidateImageModelRequest,
 } from "../shared/desktop-api";
 import type {
   EpisodeCandidateImagesRequest,
@@ -109,7 +109,7 @@ import { normalizeEpisodeSubtitleDisplayText } from "../shared/episode-timeline-
 import type {
   CharacterDesignCatalogChange,
   CharacterIdentityInvalidationImpact,
-  ManualCharacterDesignDraft
+  ManualCharacterDesignDraft,
 } from "../shared/character-design-contract";
 import {
   manualCharacterDesignDraftFromLibraryEntry,
@@ -268,7 +268,8 @@ export function registerProjectIpc(
   } = {},
 ): void {
   let selectedCreateDirectory: string | null = null;
-  const characterLibrary = options.characterLibrary ?? new CharacterLibraryService();
+  const characterLibrary =
+    options.characterLibrary ?? new CharacterLibraryService();
 
   ipcMain.handle(
     desktopChannels.chooseCreateDirectory,
@@ -286,14 +287,14 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "project.location_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.createProject,
     async (
       event,
-      request: CreateProjectRequest
+      request: CreateProjectRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectProject>>>> => {
       if (!isTrustedMainFrame(event) || !isCreateProjectRequest(request)) {
         return rejectedRequest();
@@ -305,7 +306,7 @@ export function registerProjectIpc(
       try {
         const packagePath = join(
           selectedCreateDirectory,
-          `${safeProjectFilename(request.title)}${projectPackageSuffix}`
+          `${safeProjectFilename(request.title)}${projectPackageSuffix}`,
         );
         await engine.execute({
           type: "project.create",
@@ -313,8 +314,8 @@ export function registerProjectIpc(
           input: {
             packagePath,
             title: request.title,
-            primaryAspectRatio: request.primaryAspectRatio
-          }
+            primaryAspectRatio: request.primaryAspectRatio,
+          },
         });
         options.narrationMediaGrants?.revokeAll();
         selectedCreateDirectory = null;
@@ -322,12 +323,16 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "project.create_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.chooseAndOpenProject,
-    async (event): Promise<DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>> => {
+    async (
+      event,
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>
+    > => {
       if (!isTrustedMainFrame(event)) {
         return rejectedRequest();
       }
@@ -336,10 +341,8 @@ export function registerProjectIpc(
         if (packagePath === null) {
           return { ok: true, value: null };
         }
-        const replacement = await replaceOpenProject(
-          engine,
-          packagePath,
-          () => options.narrationMediaGrants?.revokeAll(),
+        const replacement = await replaceOpenProject(engine, packagePath, () =>
+          options.narrationMediaGrants?.revokeAll(),
         );
         return {
           ok: true,
@@ -351,15 +354,17 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "project.open_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.chooseAndImportSourceScript,
     async (
       event,
-      request: ImportSourceScriptRequest
-    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>> | null>> => {
+      request: ImportSourceScriptRequest,
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectSources>> | null>
+    > => {
       if (!isTrustedMainFrame(event) || !isImportSourceScriptRequest(request)) {
         return rejectedRequest();
       }
@@ -373,23 +378,28 @@ export function registerProjectIpc(
           commandId: `command_${randomUUID()}`,
           input: {
             sourcePaths,
-            expectedProjectRevision: request.expectedProjectRevision
-          }
+            expectedProjectRevision: request.expectedProjectRevision,
+          },
         });
         return { ok: true, value: await inspectSources(engine) };
       } catch (error) {
         return sourceImportProblemResult(error);
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.chooseAndReplaceSourceScript,
     async (
       event,
-      request: ReplaceSourceScriptRequest
-    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>> | null>> => {
-      if (!isTrustedMainFrame(event) || !isReplaceSourceScriptRequest(request)) {
+      request: ReplaceSourceScriptRequest,
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectSources>> | null>
+    > => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isReplaceSourceScriptRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -408,20 +418,22 @@ export function registerProjectIpc(
               ? {}
               : {
                   confirmLockedMasterInvalidation:
-                    request.confirmLockedMasterInvalidation
-                })
-          }
+                    request.confirmLockedMasterInvalidation,
+                }),
+          },
         });
         return { ok: true, value: await inspectSources(engine) };
       } catch (error) {
         return problemResult(error, "source.replace_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.projectSources,
-    async (event): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>>>> => {
+    async (
+      event,
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>>>> => {
       if (!isTrustedMainFrame(event)) {
         return rejectedRequest();
       }
@@ -430,7 +442,7 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "source.list_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
@@ -639,7 +651,9 @@ export function registerProjectIpc(
           type: "project.runtime_identity",
         });
         if (!sameRuntimeIdentity(identityBefore, identityBeforeTarget)) {
-          throw new Error("Project identity changed before resolving BGM audio.");
+          throw new Error(
+            "Project identity changed before resolving BGM audio.",
+          );
         }
         assertEpisodeBgmAudioAuthority(request, authority);
         const target =
@@ -682,7 +696,9 @@ export function registerProjectIpc(
             input: { episodeId: request.episodeId },
           });
           if (!sameRuntimeIdentity(identityBeforeGrant, identityAfterGrant)) {
-            throw new Error("Project identity changed after granting BGM audio.");
+            throw new Error(
+              "Project identity changed after granting BGM audio.",
+            );
           }
           assertEpisodeBgmAudioAuthority(request, authorityAfterGrant);
           return { ok: true, value: playback };
@@ -1241,7 +1257,10 @@ export function registerProjectIpc(
       event,
       request: CancelEpisodeRenderRequest,
     ): Promise<DesktopResult<EpisodeRenderSnapshot>> => {
-      if (!isTrustedMainFrame(event) || !isCancelEpisodeRenderRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCancelEpisodeRenderRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -1409,7 +1428,10 @@ export function registerProjectIpc(
       event,
       request: RunEpisodeTimelinesRequest,
     ): Promise<DesktopResult<ProjectEpisodeIndexSnapshot>> => {
-      if (!isTrustedMainFrame(event) || !isRunEpisodeTimelinesRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRunEpisodeTimelinesRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -1438,10 +1460,7 @@ export function registerProjectIpc(
       event,
       request: SaveEpisodeSubtitleInput,
     ): Promise<DesktopResult<EpisodeTimelineReviewSnapshot>> => {
-      if (
-        !isTrustedMainFrame(event) ||
-        !isSaveEpisodeSubtitleInput(request)
-      ) {
+      if (!isTrustedMainFrame(event) || !isSaveEpisodeSubtitleInput(request)) {
         return rejectedRequest();
       }
       try {
@@ -1466,29 +1485,32 @@ export function registerProjectIpc(
     desktopChannels.sourceNarrationSave,
     async (
       event,
-      request: SaveSourceNarrationRequest
+      request: SaveSourceNarrationRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectSources>>>> => {
-      if (!isTrustedMainFrame(event) || !isSaveSourceNarrationRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isSaveSourceNarrationRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
         await engine.execute({
           type: "source.narration.save",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return { ok: true, value: await inspectSources(engine) };
       } catch (error) {
         return problemResult(error, "source.narration_save_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceNarration,
     async (
       event,
-      request: SourceNarrationRequest
+      request: SourceNarrationRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
       if (!isTrustedMainFrame(event) || !isSourceNarrationRequest(request)) {
         return rejectedRequest();
@@ -1496,19 +1518,19 @@ export function registerProjectIpc(
       try {
         return {
           ok: true,
-          value: await inspectNarration(engine, request.sourceId)
+          value: await inspectNarration(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "source.narration_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceNarrationPreviewAudio,
     async (
       event,
-      request: SourceNarrationRequest
+      request: SourceNarrationRequest,
     ): Promise<
       DesktopResult<Awaited<ReturnType<typeof inspectNarrationPreviewAudio>>>
     > => {
@@ -1518,23 +1540,24 @@ export function registerProjectIpc(
       try {
         return {
           ok: true,
-          value: await inspectNarrationPreviewAudio(engine, request.sourceId)
+          value: await inspectNarrationPreviewAudio(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "narration.preview_unavailable");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceNarrationDraftAudio,
     async (
       event,
-      request: NarrationDraftAudioRequest
-    ): Promise<
-      DesktopResult<NarrationDraftAudio>
-    > => {
-      if (!isTrustedMainFrame(event) || !isNarrationDraftAudioRequest(request)) {
+      request: NarrationDraftAudioRequest,
+    ): Promise<DesktopResult<NarrationDraftAudio>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isNarrationDraftAudioRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -1553,11 +1576,11 @@ export function registerProjectIpc(
           throw new Error("Project identity changed while granting audio.");
         }
         const playback = await options.narrationMediaGrants.grant({
-            projectIdentity: identityAfter,
-            relativePath: reference.relativePath,
-            sha256: reference.sha256,
-            mediaType: reference.mediaType,
-          });
+          projectIdentity: identityAfter,
+          relativePath: reference.relativePath,
+          sha256: reference.sha256,
+          mediaType: reference.mediaType,
+        });
         const identityFinal = await engine.inspect({
           type: "project.runtime_identity",
         });
@@ -1567,12 +1590,12 @@ export function registerProjectIpc(
         }
         return {
           ok: true,
-          value: playback
+          value: playback,
         };
       } catch (error) {
         return problemResult(error, "narration.draft_unavailable");
       }
-    }
+    },
   );
 
   ipcMain.handle(
@@ -1581,7 +1604,10 @@ export function registerProjectIpc(
       event,
       request: ReleaseNarrationAudioRequest,
     ): Promise<DesktopResult<null>> => {
-      if (!isTrustedMainFrame(event) || !isReleaseNarrationAudioRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isReleaseNarrationAudioRequest(request)
+      ) {
         return rejectedRequest();
       }
       options.narrationMediaGrants?.release(request.playbackUrl);
@@ -1593,32 +1619,35 @@ export function registerProjectIpc(
     desktopChannels.sourceNarrationPreview,
     async (
       event,
-      request: NarrationGenerationDesktopRequest
+      request: NarrationGenerationDesktopRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
-      if (!isTrustedMainFrame(event) || !isNarrationGenerationRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isNarrationGenerationRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
         await engine.execute({
           type: "narration.preview",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return {
           ok: true,
-          value: await inspectNarration(engine, request.sourceId)
+          value: await inspectNarration(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "narration.preview_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceNarrationGenerate,
     async (
       event,
-      request: GenerateNarrationRequest
+      request: GenerateNarrationRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
       if (!isTrustedMainFrame(event) || !isGenerateNarrationRequest(request)) {
         return rejectedRequest();
@@ -1627,23 +1656,23 @@ export function registerProjectIpc(
         await engine.execute({
           type: "narration.generate",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return {
           ok: true,
-          value: await inspectNarration(engine, request.sourceId)
+          value: await inspectNarration(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "narration.generate_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceNarrationCancel,
     async (
       event,
-      request: SourceNarrationRequest
+      request: SourceNarrationRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
       if (!isTrustedMainFrame(event) || !isSourceNarrationRequest(request)) {
         return rejectedRequest();
@@ -1652,23 +1681,23 @@ export function registerProjectIpc(
         await engine.execute({
           type: "narration.cancel",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return {
           ok: true,
-          value: await inspectNarration(engine, request.sourceId)
+          value: await inspectNarration(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "narration.cancel_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceNarrationLock,
     async (
       event,
-      request: LockNarrationRequest
+      request: LockNarrationRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
       if (!isTrustedMainFrame(event) || !isLockNarrationRequest(request)) {
         return rejectedRequest();
@@ -1677,16 +1706,16 @@ export function registerProjectIpc(
         await engine.execute({
           type: "narration.lock",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return {
           ok: true,
-          value: await inspectNarration(engine, request.sourceId)
+          value: await inspectNarration(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "narration.lock_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
@@ -1721,7 +1750,7 @@ export function registerProjectIpc(
     desktopChannels.projectPronunciationLexicon,
     async (
       event,
-      request?: unknown
+      request?: unknown,
     ): Promise<DesktopResult<PronunciationLexiconSnapshot>> => {
       if (!isTrustedMainFrame(event) || request !== undefined) {
         return rejectedRequest();
@@ -1731,14 +1760,14 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "pronunciation_lexicon.load_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.projectPronunciationLexiconSave,
     async (
       event,
-      request: SavePronunciationLexiconRequest
+      request: SavePronunciationLexiconRequest,
     ): Promise<DesktopResult<PronunciationLexiconSnapshot>> => {
       if (
         !isTrustedMainFrame(event) ||
@@ -1750,20 +1779,20 @@ export function registerProjectIpc(
         await engine.execute({
           type: "project.pronunciation_lexicon.save",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return { ok: true, value: await inspectPronunciationLexicon(engine) };
       } catch (error) {
         return problemResult(error, "pronunciation_lexicon.save_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceAnalysis,
     async (
       event,
-      request: SourceAnalysisRequest
+      request: SourceAnalysisRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectAnalysis>>>> => {
       if (!isTrustedMainFrame(event) || !isSourceAnalysisRequest(request)) {
         return rejectedRequest();
@@ -1771,19 +1800,19 @@ export function registerProjectIpc(
       try {
         return {
           ok: true,
-          value: await inspectAnalysis(engine, request.sourceId)
+          value: await inspectAnalysis(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "source.analysis_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceAnalysisRun,
     async (
       event,
-      request: RunSourceAnalysisRequest
+      request: RunSourceAnalysisRequest,
     ): Promise<DesktopResult<RunSourceAnalysisResult>> => {
       if (!isTrustedMainFrame(event) || !isRunSourceAnalysisRequest(request)) {
         return rejectedRequest();
@@ -1791,7 +1820,7 @@ export function registerProjectIpc(
       try {
         const previousRunId = await currentAnalysisRunId(
           engine,
-          request.sourceId
+          request.sourceId,
         );
         await engine.execute({
           type: "production.run",
@@ -1799,19 +1828,17 @@ export function registerProjectIpc(
           input: {
             target: {
               kind: "script_analysis",
-              sourceId: request.sourceId
+              sourceId: request.sourceId,
             },
             expectedSourceSha256: request.expectedSourceSha256,
-            ...(request.intent === undefined
-              ? {}
-              : { intent: request.intent }),
+            ...(request.intent === undefined ? {} : { intent: request.intent }),
             ...(request.confirmLockedMasterInvalidation === undefined
               ? {}
               : {
                   confirmLockedMasterInvalidation:
-                    request.confirmLockedMasterInvalidation
-                })
-          }
+                    request.confirmLockedMasterInvalidation,
+                }),
+          },
         });
         const snapshot = await inspectAnalysis(engine, request.sourceId);
         const nextRunId = snapshot.analysis?.agentRunId ?? null;
@@ -1824,22 +1851,25 @@ export function registerProjectIpc(
                 ? "resumed"
                 : previousRunId !== null && previousRunId === nextRunId
                   ? "reused"
-                  : "generated"
-          }
+                  : "generated",
+          },
         };
       } catch (error) {
         return problemResult(error, "source.analysis_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceAnalysisCancel,
     async (
       event,
-      request: CancelSourceAnalysisRequest
+      request: CancelSourceAnalysisRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectAnalysis>>>> => {
-      if (!isTrustedMainFrame(event) || !isCancelSourceAnalysisRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isCancelSourceAnalysisRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -1849,39 +1879,41 @@ export function registerProjectIpc(
           input: {
             target: {
               kind: "script_analysis",
-              sourceId: request.sourceId
+              sourceId: request.sourceId,
             },
-            expectedRunId: request.expectedRunId
-          }
+            expectedRunId: request.expectedRunId,
+          },
         });
         return {
           ok: true,
-          value: await inspectAnalysis(engine, request.sourceId)
+          value: await inspectAnalysis(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "script.analysis_cancel_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.sourceCharacterDesigns,
     async (
       event,
-      request: CharacterDesignsRequest
-    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+      request: CharacterDesignsRequest,
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>
+    > => {
       if (!isTrustedMainFrame(event) || !isCharacterDesignsRequest(request)) {
         return rejectedRequest();
       }
       try {
         return {
           ok: true,
-          value: await inspectCharacterDesigns(engine, request.sourceId)
+          value: await inspectCharacterDesigns(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "character_designs.load_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
@@ -1893,7 +1925,10 @@ export function registerProjectIpc(
       try {
         return { ok: true, value: await characterLibrary.snapshot() };
       } catch (error) {
-        return characterLibraryProblemResult(error, "character_library.load_failed");
+        return characterLibraryProblemResult(
+          error,
+          "character_library.load_failed",
+        );
       }
     },
   );
@@ -1911,7 +1946,10 @@ export function registerProjectIpc(
         }
         return { ok: true, value: await characterLibrary.configure(selection) };
       } catch (error) {
-        return characterLibraryProblemResult(error, "character_library.choose_failed");
+        return characterLibraryProblemResult(
+          error,
+          "character_library.choose_failed",
+        );
       }
     },
   );
@@ -1931,7 +1969,10 @@ export function registerProjectIpc(
         }
         return { ok: true, value: null };
       } catch (error) {
-        return characterLibraryProblemResult(error, "character_library.open_failed");
+        return characterLibraryProblemResult(
+          error,
+          "character_library.open_failed",
+        );
       }
     },
   );
@@ -2006,7 +2047,10 @@ export function registerProjectIpc(
         });
         return { ok: true, value: await characterLibrary.snapshot() };
       } catch (error) {
-        return characterLibraryProblemResult(error, "character_library.publish_failed");
+        return characterLibraryProblemResult(
+          error,
+          "character_library.publish_failed",
+        );
       }
     },
   );
@@ -2017,13 +2061,25 @@ export function registerProjectIpc(
       event,
       request: RenameCharacterLibraryEntryRequest,
     ): Promise<DesktopResult<CharacterLibrarySnapshot>> => {
-      if (!isTrustedMainFrame(event) || !isRenameCharacterLibraryEntryRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRenameCharacterLibraryEntryRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
-        return { ok: true, value: await characterLibrary.renameEntry(request.entryId, request.name) };
+        return {
+          ok: true,
+          value: await characterLibrary.renameEntry(
+            request.entryId,
+            request.name,
+          ),
+        };
       } catch (error) {
-        return characterLibraryProblemResult(error, "character_library.rename_failed");
+        return characterLibraryProblemResult(
+          error,
+          "character_library.rename_failed",
+        );
       }
     },
   );
@@ -2034,7 +2090,10 @@ export function registerProjectIpc(
       event,
       request: ImportCharacterLibraryEntryRequest,
     ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>> => {
-      if (!isTrustedMainFrame(event) || !isImportCharacterLibraryEntryRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isImportCharacterLibraryEntryRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -2055,7 +2114,10 @@ export function registerProjectIpc(
           },
         });
         let invalidation = characterInvalidationFromReceipt(catalogReceipt);
-        let characterDesigns = await inspectCharacterDesigns(engine, request.sourceId);
+        let characterDesigns = await inspectCharacterDesigns(
+          engine,
+          request.sourceId,
+        );
         const design = characterDesigns.catalog?.characterDesigns.find(
           ({ libraryEntryId }) => libraryEntryId === material.entry.id,
         );
@@ -2092,14 +2154,20 @@ export function registerProjectIpc(
             invalidation,
             characterInvalidationFromReceipt(referenceReceipt),
           );
-          characterDesigns = await inspectCharacterDesigns(engine, request.sourceId);
+          characterDesigns = await inspectCharacterDesigns(
+            engine,
+            request.sourceId,
+          );
         }
         return {
           ok: true,
           value: { snapshot: characterDesigns, invalidation },
         };
       } catch (error) {
-        return characterLibraryProblemResult(error, "character_library.import_failed");
+        return characterLibraryProblemResult(
+          error,
+          "character_library.import_failed",
+        );
       }
     },
   );
@@ -2108,9 +2176,14 @@ export function registerProjectIpc(
     desktopChannels.sourceCharacterDesignsRun,
     async (
       event,
-      request: RunCharacterDesignsRequest
-    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
-      if (!isTrustedMainFrame(event) || !isRunCharacterDesignsRequest(request)) {
+      request: RunCharacterDesignsRequest,
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>
+    > => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRunCharacterDesignsRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -2120,19 +2193,19 @@ export function registerProjectIpc(
           input: {
             target: {
               kind: "character_designs",
-              sourceId: request.sourceId
+              sourceId: request.sourceId,
             },
-            expectedSourceSha256: request.expectedSourceSha256
-          }
+            expectedSourceSha256: request.expectedSourceSha256,
+          },
         });
         return {
           ok: true,
-          value: await inspectCharacterDesigns(engine, request.sourceId)
+          value: await inspectCharacterDesigns(engine, request.sourceId),
         };
       } catch (error) {
         return problemResult(error, "character_designs.run_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
@@ -2170,28 +2243,31 @@ export function registerProjectIpc(
     desktopChannels.sourceCharacterDesignsChange,
     async (
       event,
-      request: ChangeCharacterDesignsRequest
+      request: ChangeCharacterDesignsRequest,
     ): Promise<DesktopResult<CharacterDesignDesktopMutationResult>> => {
-      if (!isTrustedMainFrame(event) || !isChangeCharacterDesignsRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isChangeCharacterDesignsRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
         const receipt = await engine.execute({
           type: "characters.catalog.change",
           commandId: `command_${randomUUID()}`,
-          input: request
+          input: request,
         });
         return {
           ok: true,
           value: {
             snapshot: await inspectCharacterDesigns(engine, request.sourceId),
-            invalidation: characterInvalidationFromReceipt(receipt)
-          }
+            invalidation: characterInvalidationFromReceipt(receipt),
+          },
         };
       } catch (error) {
         return problemResult(error, "character_designs.change_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
@@ -2199,7 +2275,9 @@ export function registerProjectIpc(
     async (
       event,
       request: CharacterReferenceGenerationRequest,
-    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>
+    > => {
       if (
         !isTrustedMainFrame(event) ||
         !isCharacterReferenceGenerationRequest(request)
@@ -2227,7 +2305,9 @@ export function registerProjectIpc(
     async (
       event,
       request: CharacterReferenceGenerationRequest,
-    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>> => {
+    ): Promise<
+      DesktopResult<Awaited<ReturnType<typeof inspectCharacterDesigns>>>
+    > => {
       if (
         !isTrustedMainFrame(event) ||
         !isCharacterReferenceGenerationRequest(request)
@@ -2254,7 +2334,7 @@ export function registerProjectIpc(
     desktopChannels.chooseAndImportCharacterReference,
     async (
       event,
-      request: ImportCharacterReferenceRequest
+      request: ImportCharacterReferenceRequest,
     ): Promise<DesktopResult<CharacterDesignDesktopMutationResult | null>> => {
       if (
         !isTrustedMainFrame(event) ||
@@ -2270,26 +2350,26 @@ export function registerProjectIpc(
         const receipt = await engine.execute({
           type: "characters.reference.import",
           commandId: `command_${randomUUID()}`,
-          input: { ...request, sourcePath }
+          input: { ...request, sourcePath },
         });
         return {
           ok: true,
           value: {
             snapshot: await inspectCharacterDesigns(engine, request.sourceId),
-            invalidation: characterInvalidationFromReceipt(receipt)
-          }
+            invalidation: characterInvalidationFromReceipt(receipt),
+          },
         };
       } catch (error) {
         return problemResult(error, "character_reference.import_failed");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.characterReferenceImage,
     async (
       event,
-      request: CharacterReferenceImageRequest
+      request: CharacterReferenceImageRequest,
     ): Promise<DesktopResult<CharacterReferenceImage>> => {
       if (
         !isTrustedMainFrame(event) ||
@@ -2301,19 +2381,19 @@ export function registerProjectIpc(
         const project = await inspectProject(engine);
         const snapshot = await inspectCharacterDesigns(
           engine,
-          request.sourceId
+          request.sourceId,
         );
         const design = snapshot.catalog?.characterDesigns.find(
-          ({ id }) => id === request.characterDesignId
+          ({ id }) => id === request.characterDesignId,
         );
         const reference = design?.localReferences.find(
-          ({ id }) => id === request.referenceId
+          ({ id }) => id === request.referenceId,
         );
         if (reference === undefined) {
           throw new Error("character_reference.preview_unavailable");
         }
         const candidate = await readLocalReferenceCandidate(
-          join(project.project.packagePath, reference.relativePath)
+          join(project.project.packagePath, reference.relativePath),
         );
         if (
           candidate.sha256 !== reference.sha256 ||
@@ -2325,18 +2405,20 @@ export function registerProjectIpc(
           ok: true,
           value: {
             mediaType: candidate.mediaType,
-            imageBytes: new Uint8Array(candidate.bytes)
-          }
+            imageBytes: new Uint8Array(candidate.bytes),
+          },
         };
       } catch (error) {
         return problemResult(error, "character_reference.preview_unavailable");
       }
-    }
+    },
   );
 
   ipcMain.handle(
     desktopChannels.retryEngineRecovery,
-    async (event): Promise<
+    async (
+      event,
+    ): Promise<
       DesktopResult<Awaited<ReturnType<typeof inspectProject>> | null>
     > => {
       if (!isTrustedMainFrame(event)) {
@@ -2347,7 +2429,7 @@ export function registerProjectIpc(
       } catch (error) {
         return problemResult(error, "engine.recovery_failed");
       }
-    }
+    },
   );
 }
 
@@ -2364,7 +2446,7 @@ function isCreateProjectRequest(value: unknown): value is CreateProjectRequest {
 }
 
 function isImportSourceScriptRequest(
-  value: unknown
+  value: unknown,
 ): value is ImportSourceScriptRequest {
   return (
     hasExactObjectKeys(value, ["expectedProjectRevision"]) &&
@@ -2374,14 +2456,14 @@ function isImportSourceScriptRequest(
 }
 
 function isReplaceSourceScriptRequest(
-  value: unknown
+  value: unknown,
 ): value is ReplaceSourceScriptRequest {
   return (
     (hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) ||
       hasExactObjectKeys(value, [
         "confirmLockedMasterInvalidation",
         "expectedSourceSha256",
-        "sourceId"
+        "sourceId",
       ])) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedSourceSha256 === "string" &&
@@ -2392,7 +2474,7 @@ function isReplaceSourceScriptRequest(
 }
 
 function isSourceAnalysisRequest(
-  value: unknown
+  value: unknown,
 ): value is SourceAnalysisRequest {
   return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
 }
@@ -2669,9 +2751,7 @@ function isReleaseEpisodeCandidateImagePreviewRequest(
   );
 }
 
-function isEpisodeRenderRequest(
-  value: unknown,
-): value is EpisodeRenderRequest {
+function isEpisodeRenderRequest(value: unknown): value is EpisodeRenderRequest {
   return (
     hasExactObjectKeys(value, ["episodeId"]) &&
     typeof value.episodeId === "string" &&
@@ -2912,11 +2992,7 @@ function isEpisodeBgmMixPlan(
   value: unknown,
 ): value is SaveEpisodeBgmPlanRequest["plan"] {
   if (
-    !hasExactObjectKeys(value, [
-      "clips",
-      "ducking",
-      "snapToleranceFrames",
-    ]) ||
+    !hasExactObjectKeys(value, ["clips", "ducking", "snapToleranceFrames"]) ||
     !Number.isSafeInteger(value.snapToleranceFrames) ||
     (value.snapToleranceFrames as number) < 0 ||
     (value.snapToleranceFrames as number) > 90 ||
@@ -2981,7 +3057,8 @@ function isEpisodeBgmClip(
     !bgmWorkspaceTrackIdPattern.test(value.trackId) ||
     !isNonNegativeSafeInteger(value.timelineStartFrame) ||
     !isPositiveSafeInteger(value.timelineEndFrame) ||
-    (value.timelineEndFrame as number) <= (value.timelineStartFrame as number) ||
+    (value.timelineEndFrame as number) <=
+      (value.timelineStartFrame as number) ||
     !isNonNegativeSafeInteger(value.sourceStartFrame) ||
     !isPositiveSafeInteger(value.sourceEndFrame) ||
     (value.sourceEndFrame as number) <= (value.sourceStartFrame as number) ||
@@ -3156,21 +3233,21 @@ function isSaveEpisodeSubtitleInput(
 }
 
 function isSaveSourceNarrationRequest(
-  value: unknown
+  value: unknown,
 ): value is SaveSourceNarrationRequest {
   return (
     (hasExactObjectKeys(value, [
       "expectedProjectRevision",
       "expectedSourceSha256",
       "narrationText",
-      "sourceId"
+      "sourceId",
     ]) ||
       hasExactObjectKeys(value, [
         "confirmLockedMasterInvalidation",
         "expectedProjectRevision",
         "expectedSourceSha256",
         "narrationText",
-        "sourceId"
+        "sourceId",
       ])) &&
     isSourceId(value.sourceId) &&
     typeof value.narrationText === "string" &&
@@ -3187,13 +3264,13 @@ function isSaveSourceNarrationRequest(
 }
 
 function isSourceNarrationRequest(
-  value: unknown
+  value: unknown,
 ): value is SourceNarrationRequest {
   return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
 }
 
 function isNarrationDraftAudioRequest(
-  value: unknown
+  value: unknown,
 ): value is NarrationDraftAudioRequest {
   return (
     hasExactObjectKeys(value, ["generationId", "sourceId"]) &&
@@ -3227,7 +3304,7 @@ function sameRuntimeIdentity(
 }
 
 function isSavePronunciationLexiconRequest(
-  value: unknown
+  value: unknown,
 ): value is SavePronunciationLexiconRequest {
   return (
     hasExactObjectKeys(value, ["entries", "expectedProjectRevision"]) &&
@@ -3238,7 +3315,7 @@ function isSavePronunciationLexiconRequest(
 }
 
 function isNarrationGenerationRequest(
-  value: unknown
+  value: unknown,
 ): value is NarrationGenerationDesktopRequest {
   return (
     (hasExactObjectKeys(value, [
@@ -3246,7 +3323,7 @@ function isNarrationGenerationRequest(
       "pausesSeconds",
       "preferredCharactersPerMinute",
       "sourceId",
-      "voice"
+      "voice",
     ]) ||
       hasExactObjectKeys(value, [
         "expectedSourceSha256",
@@ -3254,7 +3331,7 @@ function isNarrationGenerationRequest(
         "preferredCharactersPerMinute",
         "pronunciationDictionary",
         "sourceId",
-        "voice"
+        "voice",
       ])) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedSourceSha256 === "string" &&
@@ -3270,22 +3347,26 @@ function isNarrationGenerationRequest(
 }
 
 function isGenerateNarrationRequest(
-  value: unknown
+  value: unknown,
 ): value is GenerateNarrationRequest {
   if (
-    !hasRequiredAndOptionalObjectKeys(value, [
-      "confirmLockedMasterInvalidation",
-      "expectedSourceSha256",
-      "pausesSeconds",
-      "preferredCharactersPerMinute",
-      "sourceId",
-      "voice"
-    ], ["confirmedUncertainGenerationId", "pronunciationDictionary"]) ||
+    !hasRequiredAndOptionalObjectKeys(
+      value,
+      [
+        "confirmLockedMasterInvalidation",
+        "expectedSourceSha256",
+        "pausesSeconds",
+        "preferredCharactersPerMinute",
+        "sourceId",
+        "voice",
+      ],
+      ["confirmedUncertainGenerationId", "pronunciationDictionary"],
+    ) ||
     typeof value.confirmLockedMasterInvalidation !== "boolean" ||
     ("confirmedUncertainGenerationId" in value &&
       (typeof value.confirmedUncertainGenerationId !== "string" ||
         !narrationGenerationIdPattern.test(
-          value.confirmedUncertainGenerationId
+          value.confirmedUncertainGenerationId,
         )))
   ) {
     return false;
@@ -3319,7 +3400,7 @@ function isInvalidateNarrationMasterRequest(
 }
 
 function isNarrationVoice(
-  value: unknown
+  value: unknown,
 ): value is NarrationGenerationDesktopRequest["voice"] {
   return (
     hasExactObjectKeys(value, ["gender", "id"]) &&
@@ -3329,13 +3410,13 @@ function isNarrationVoice(
 }
 
 function isNarrationPauses(
-  value: unknown
+  value: unknown,
 ): value is NarrationGenerationDesktopRequest["pausesSeconds"] {
   return (
     hasExactObjectKeys(value, [
       "interSentence",
       "intraSentence",
-      "paragraph"
+      "paragraph",
     ]) &&
     isFiniteRange(value.intraSentence, 0, 3) &&
     isFiniteRange(value.interSentence, 0, 3) &&
@@ -3360,7 +3441,7 @@ function isPortableIdentifier(value: unknown, maximumLength: number): boolean {
 function isFiniteRange(
   value: unknown,
   minimum: number,
-  maximum: number
+  maximum: number,
 ): boolean {
   return (
     typeof value === "number" &&
@@ -3371,7 +3452,7 @@ function isFiniteRange(
 }
 
 function isRunSourceAnalysisRequest(
-  value: unknown
+  value: unknown,
 ): value is RunSourceAnalysisRequest {
   return (
     hasRequiredAllowedKeys(
@@ -3381,8 +3462,8 @@ function isRunSourceAnalysisRequest(
         "confirmLockedMasterInvalidation",
         "expectedSourceSha256",
         "intent",
-        "sourceId"
-      ]
+        "sourceId",
+      ],
     ) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedSourceSha256 === "string" &&
@@ -3394,7 +3475,7 @@ function isRunSourceAnalysisRequest(
 }
 
 function isRunSourceAnalysisIntent(
-  value: unknown
+  value: unknown,
 ): value is NonNullable<RunSourceAnalysisRequest["intent"]> {
   return (
     (hasExactObjectKeys(value, ["kind"]) && value.kind === "start") ||
@@ -3406,7 +3487,7 @@ function isRunSourceAnalysisIntent(
 }
 
 function isCancelSourceAnalysisRequest(
-  value: unknown
+  value: unknown,
 ): value is CancelSourceAnalysisRequest {
   return (
     hasExactObjectKeys(value, ["expectedRunId", "sourceId"]) &&
@@ -3417,13 +3498,13 @@ function isCancelSourceAnalysisRequest(
 }
 
 function isCharacterDesignsRequest(
-  value: unknown
+  value: unknown,
 ): value is CharacterDesignsRequest {
   return hasExactObjectKeys(value, ["sourceId"]) && isSourceId(value.sourceId);
 }
 
 function isRunCharacterDesignsRequest(
-  value: unknown
+  value: unknown,
 ): value is RunCharacterDesignsRequest {
   return (
     hasExactObjectKeys(value, ["expectedSourceSha256", "sourceId"]) &&
@@ -3437,7 +3518,11 @@ function isCreateManualCharacterDesignsRequest(
   value: unknown,
 ): value is CreateManualCharacterDesignsRequest {
   return (
-    hasExactObjectKeys(value, ["draft", "expectedProjectRevision", "sourceId"]) &&
+    hasExactObjectKeys(value, [
+      "draft",
+      "expectedProjectRevision",
+      "sourceId",
+    ]) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedProjectRevision === "string" &&
     sha256Pattern.test(value.expectedProjectRevision) &&
@@ -3484,14 +3569,14 @@ function isManualCharacterDesignDraft(
 }
 
 function isChangeCharacterDesignsRequest(
-  value: unknown
+  value: unknown,
 ): value is ChangeCharacterDesignsRequest {
   return (
     hasExactObjectKeys(value, [
       "change",
       "expectedCatalogRevision",
       "expectedProjectRevision",
-      "sourceId"
+      "sourceId",
     ]) &&
     isSourceId(value.sourceId) &&
     typeof value.expectedProjectRevision === "string" &&
@@ -3502,14 +3587,14 @@ function isChangeCharacterDesignsRequest(
 }
 
 function isCharacterReferenceGenerationRequest(
-  value: unknown
+  value: unknown,
 ): value is CharacterReferenceGenerationRequest {
   return (
     hasExactObjectKeys(value, [
       "characterDesignId",
       "expectedCatalogRevision",
       "expectedProjectRevision",
-      "sourceId"
+      "sourceId",
     ]) &&
     isSourceId(value.sourceId) &&
     isCharacterDesignId(value.characterDesignId) &&
@@ -3561,13 +3646,13 @@ function isImportCharacterLibraryEntryRequest(
 }
 
 function isCharacterReferenceImageRequest(
-  value: unknown
+  value: unknown,
 ): value is CharacterReferenceImageRequest {
   return (
     hasExactObjectKeys(value, [
       "characterDesignId",
       "referenceId",
-      "sourceId"
+      "sourceId",
     ]) &&
     isSourceId(value.sourceId) &&
     isCharacterDesignId(value.characterDesignId) &&
@@ -3576,7 +3661,7 @@ function isCharacterReferenceImageRequest(
 }
 
 function isCharacterDesignCatalogChange(
-  value: unknown
+  value: unknown,
 ): value is CharacterDesignCatalogChange {
   if (
     typeof value !== "object" ||
@@ -3599,8 +3684,8 @@ function isCharacterDesignCatalogChange(
             "identityPrompt",
             "negativePrompt",
             "referencePrompt",
-            "type"
-          ]
+            "type",
+          ],
         ) &&
         Object.keys(change).length >= 3 &&
         isCharacterDesignId(change.characterDesignId) &&
@@ -3615,13 +3700,23 @@ function isCharacterDesignCatalogChange(
         (!Object.hasOwn(change, "approvalStatus") ||
           isCharacterApprovalStatus(change.approvalStatus))
       );
+    case "character_design.reference.select":
+      return (
+        hasExactObjectKeys(change, [
+          "characterDesignId",
+          "localReferenceId",
+          "type",
+        ]) &&
+        isCharacterDesignId(change.characterDesignId) &&
+        isLocalReferenceId(change.localReferenceId)
+      );
     case "protagonist_state.add":
       return (
         hasExactObjectKeys(change, [
           "characterDesign",
           "protagonistId",
           "state",
-          "type"
+          "type",
         ]) &&
         isProtagonistId(change.protagonistId) &&
         isProtagonistState(change.state) &&
@@ -3641,8 +3736,8 @@ function isCharacterDesignCatalogChange(
             "label",
             "stateId",
             "triggerDescription",
-            "type"
-          ]
+            "type",
+          ],
         ) &&
         Object.keys(change).length >= 3 &&
         isCharacterStateId(change.stateId) &&
@@ -3669,8 +3764,8 @@ function isCharacterDesignCatalogChange(
             "description",
             "negativeDescription",
             "textIdentityId",
-            "type"
-          ]
+            "type",
+          ],
         ) &&
         Object.keys(change).length >= 3 &&
         isTextIdentityId(change.textIdentityId) &&
@@ -3682,6 +3777,8 @@ function isCharacterDesignCatalogChange(
         (!Object.hasOwn(change, "approvalStatus") ||
           isCharacterApprovalStatus(change.approvalStatus))
       );
+    case "text_identities.approve_all":
+      return hasExactObjectKeys(change, ["type"]);
     default:
       return false;
   }
@@ -3707,8 +3804,8 @@ function isProtagonistState(value: unknown): value is {
         "formDescription",
         "id",
         "label",
-        "triggerDescription"
-      ]
+        "triggerDescription",
+      ],
     ) &&
     isCharacterStateId(value.id) &&
     isCharacterDesignId(value.characterDesignId) &&
@@ -3734,12 +3831,12 @@ function isNewCharacterDesign(value: unknown): value is {
     hasRequiredAllowedKeys(
       value,
       [
-      "approvalStatus",
-      "id",
-      "identityPrompt",
-      "localReferences",
-      "stateId",
-      "userEdited"
+        "approvalStatus",
+        "id",
+        "identityPrompt",
+        "localReferences",
+        "stateId",
+        "userEdited",
       ],
       [
         "approvalStatus",
@@ -3749,7 +3846,7 @@ function isNewCharacterDesign(value: unknown): value is {
         "negativePrompt",
         "referencePrompt",
         "stateId",
-        "userEdited"
+        "userEdited",
       ],
     ) &&
     isCharacterDesignId(value.id) &&
@@ -3771,12 +3868,15 @@ function isCatalogRevision(value: unknown): value is number {
 }
 
 function isCharacterApprovalStatus(
-  value: unknown
+  value: unknown,
 ): value is "unapproved" | "approved" {
   return value === "unapproved" || value === "approved";
 }
 
-function isBoundedCatalogText(value: unknown, maximumLength: number): value is string {
+function isBoundedCatalogText(
+  value: unknown,
+  maximumLength: number,
+): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
@@ -3788,14 +3888,14 @@ function isBoundedCatalogText(value: unknown, maximumLength: number): value is s
 
 function isOptionalCatalogText(
   value: Record<string, unknown>,
-  key: string
+  key: string,
 ): boolean {
   return !Object.hasOwn(value, key) || isBoundedCatalogText(value[key], 4_096);
 }
 
 function isNullableOptionalCatalogText(
   value: Record<string, unknown>,
-  key: string
+  key: string,
 ): boolean {
   return (
     !Object.hasOwn(value, key) ||
@@ -3807,7 +3907,7 @@ function isNullableOptionalCatalogText(
 function hasRequiredAllowedKeys(
   value: unknown,
   required: readonly string[],
-  allowed: readonly string[]
+  allowed: readonly string[],
 ): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -3820,9 +3920,7 @@ function hasRequiredAllowedKeys(
 }
 
 function isCharacterDesignId(value: unknown): value is string {
-  return (
-    typeof value === "string" && characterDesignIdPattern.test(value)
-  );
+  return typeof value === "string" && characterDesignIdPattern.test(value);
 }
 
 function isCharacterStateId(value: unknown): value is string {
@@ -3842,12 +3940,14 @@ function isLocalReferenceId(value: unknown): value is string {
 }
 
 function isCharacterLibraryEntryId(value: unknown): value is string {
-  return typeof value === "string" && characterLibraryEntryIdPattern.test(value);
+  return (
+    typeof value === "string" && characterLibraryEntryIdPattern.test(value)
+  );
 }
 
 function hasExactObjectKeys(
   value: unknown,
-  keys: readonly string[]
+  keys: readonly string[],
 ): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
@@ -3859,7 +3959,7 @@ function hasExactObjectKeys(
 function hasRequiredAndOptionalObjectKeys(
   value: unknown,
   requiredKeys: readonly string[],
-  optionalKeys: readonly string[]
+  optionalKeys: readonly string[],
 ): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -4002,9 +4102,9 @@ function projectRuntimeIdentityProjection(
   return projection;
 }
 
-function assertWritableProjectRuntimeIdentity(
-  value: { schemaVersion: number },
-): void {
+function assertWritableProjectRuntimeIdentity(value: {
+  schemaVersion: number;
+}): void {
   if (value.schemaVersion !== supportedProjectSchemaVersion) {
     throw new ProductionProblem(
       "project.read_only",
@@ -4480,59 +4580,61 @@ function isEpisodeProductionStatus(
 async function inspectAnalysis(engine: ProductionEngine, sourceId: string) {
   return engine.inspect({
     type: "source.analysis",
-    input: { sourceId }
+    input: { sourceId },
   });
 }
 
 async function inspectCharacterDesigns(
   engine: ProductionEngine,
-  sourceId: string
+  sourceId: string,
 ) {
   return engine.inspect({
     type: "source.character_designs",
-    input: { sourceId }
+    input: { sourceId },
   });
 }
 
 async function inspectNarration(engine: ProductionEngine, sourceId: string) {
   return engine.inspect({
     type: "source.narration",
-    input: { sourceId }
+    input: { sourceId },
   });
 }
 
 async function inspectNarrationPreviewAudio(
   engine: ProductionEngine,
-  sourceId: string
+  sourceId: string,
 ) {
   return engine.inspect({
     type: "source.narration.preview_audio",
-    input: { sourceId }
+    input: { sourceId },
   });
 }
 
 async function inspectNarrationDraftAudio(
   engine: ProductionEngine,
-  request: NarrationDraftAudioRequest
+  request: NarrationDraftAudioRequest,
 ) {
   return engine.inspect({
     type: "source.narration.draft_audio",
-    input: request
+    input: request,
   });
 }
 
 async function inspectPronunciationLexicon(
-  engine: ProductionEngine
+  engine: ProductionEngine,
 ): Promise<PronunciationLexiconSnapshot> {
   return engine.inspect({ type: "project.pronunciation_lexicon" });
 }
 
 async function currentAnalysisRunId(
   engine: ProductionEngine,
-  sourceId: string
+  sourceId: string,
 ): Promise<string | null> {
   try {
-    return (await inspectAnalysis(engine, sourceId)).analysis?.agentRunId ?? null;
+    return (
+      (await inspectAnalysis(engine, sourceId)).analysis?.agentRunId ?? null
+    );
   } catch {
     return null;
   }
@@ -4540,7 +4642,7 @@ async function currentAnalysisRunId(
 
 async function showDirectoryDialog(): Promise<string | null> {
   const options: OpenDialogOptions = {
-    properties: ["openDirectory", "createDirectory"]
+    properties: ["openDirectory", "createDirectory"],
   };
   const focusedWindow = BrowserWindow.getFocusedWindow();
   const result =
@@ -4560,9 +4662,9 @@ async function showSourceScriptDialog(
     filters: [
       {
         name: copy["script.fileFilter"],
-        extensions: ["txt"]
-      }
-    ]
+        extensions: ["txt"],
+      },
+    ],
   };
   const focusedWindow = BrowserWindow.getFocusedWindow();
   const result =
@@ -4581,9 +4683,9 @@ async function showCharacterReferenceDialog(): Promise<string | null> {
     filters: [
       {
         name: copy["stage.images"],
-        extensions: ["png", "jpg", "jpeg", "webp"]
-      }
-    ]
+        extensions: ["png", "jpg", "jpeg", "webp"],
+      },
+    ],
   };
   const focusedWindow = BrowserWindow.getFocusedWindow();
   const result =
@@ -4612,7 +4714,7 @@ async function showEpisodeBgmDialog(): Promise<string | null> {
 }
 
 function characterInvalidationFromReceipt(
-  receipt: CharacterDesignCommandReceipt
+  receipt: CharacterDesignCommandReceipt,
 ): CharacterIdentityInvalidationImpact {
   return receipt.characterDesignInvalidation;
 }
@@ -4625,7 +4727,10 @@ function mergeCharacterInvalidation(
     promptIds: [...new Set([...left.promptIds, ...right.promptIds])],
     imageJobIds: [...new Set([...left.imageJobIds, ...right.imageJobIds])],
     candidateSelectionIds: [
-      ...new Set([...left.candidateSelectionIds, ...right.candidateSelectionIds]),
+      ...new Set([
+        ...left.candidateSelectionIds,
+        ...right.candidateSelectionIds,
+      ]),
     ],
     renderIds: [...new Set([...left.renderIds, ...right.renderIds])],
   };
@@ -4640,7 +4745,7 @@ function safeProjectFilename(title: string): string {
   if (filename.length === 0) {
     throw new ProductionProblem(
       "project.title_invalid",
-      "Project title does not produce a usable package name."
+      "Project title does not produce a usable package name.",
     );
   }
   return filename;
@@ -4648,11 +4753,11 @@ function safeProjectFilename(title: string): string {
 
 function problemResult<T>(
   error: unknown,
-  fallbackCode: string
+  fallbackCode: string,
 ): DesktopResult<T> {
   return {
     ok: false,
-    problem: desktopProblem(error, fallbackCode)
+    problem: desktopProblem(error, fallbackCode),
   };
 }
 
@@ -4688,15 +4793,12 @@ function sourceImportProblemResult<T>(error: unknown): DesktopResult<T> {
   };
 }
 
-function desktopProblem(
-  error: unknown,
-  fallbackCode: string
-): DesktopProblem {
+function desktopProblem(error: unknown, fallbackCode: string): DesktopProblem {
   return {
     code: error instanceof ProductionProblem ? error.code : fallbackCode,
     ...(error instanceof ProductionProblem && error.retryable !== undefined
       ? { retryable: error.retryable }
-      : {})
+      : {}),
   };
 }
 
@@ -4709,18 +4811,15 @@ const bgmClipIdPattern = /^bgm_clip_[A-Za-z0-9_-]{1,151}$/u;
 const bgmWorkspaceTrackIdPattern = /^bgm_track_(?:0[1-9]|[12][0-9]|3[0-2])$/u;
 const subtitleIdPattern = /^subtitle_[A-Za-z0-9_-]{1,153}$/u;
 const boundaryIdPattern = /^boundary_[A-Za-z0-9_-]{1,153}$/u;
-const narrationSegmentIdPattern =
-  /^narration_segment_[A-Za-z0-9_-]{1,143}$/u;
+const narrationSegmentIdPattern = /^narration_segment_[A-Za-z0-9_-]{1,143}$/u;
 const characterDesignIdPattern =
   /^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$/u;
 const characterLibraryEntryIdPattern =
   /^character_library_entry_[A-Za-z0-9][A-Za-z0-9._-]{0,92}$/u;
 const characterStateIdPattern =
   /^character_state_[A-Za-z0-9][A-Za-z0-9._-]{0,104}$/u;
-const protagonistIdPattern =
-  /^character_[A-Za-z0-9][A-Za-z0-9._-]{0,110}$/u;
-const textIdentityIdPattern =
-  /^identity_[A-Za-z0-9][A-Za-z0-9._-]{0,113}$/u;
+const protagonistIdPattern = /^character_[A-Za-z0-9][A-Za-z0-9._-]{0,110}$/u;
+const textIdentityIdPattern = /^identity_[A-Za-z0-9][A-Za-z0-9._-]{0,113}$/u;
 const localReferenceIdPattern =
   /^local_reference_[A-Za-z0-9][A-Za-z0-9._-]{0,102}$/u;
 const narrationGenerationIdPattern =

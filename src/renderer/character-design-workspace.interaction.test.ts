@@ -23,7 +23,7 @@ vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
   return {
     ...actual,
-    useState: <T,>(initialState: T | (() => T)) => {
+    useState: <T>(initialState: T | (() => T)) => {
       const component = hookHarness.activeComponent;
       if (component === null) {
         throw new Error();
@@ -153,9 +153,7 @@ test("批准形象会保存当前提示词，并保留同卡片未保存的状�
   };
   tree = render();
   expect(controlValue(tree, "state-label")).toBe("青年");
-  expect(controlValue(tree, "identity-prompt")).toBe(
-    "黑色高束发，深青劲装",
-  );
+  expect(controlValue(tree, "identity-prompt")).toBe("黑色高束发，深青劲装");
 });
 
 test("角色参考图提示词单独保存，且不会改写分镜身份提示词", () => {
@@ -213,6 +211,15 @@ test("批准文字身份会保存当前描述而不会恢复旧文本", () => {
       approvalStatus: "approved",
     },
   ]);
+});
+
+test("一键确认会原子批准其余配角、场景与道具", () => {
+  const changes: CharacterDesignCatalogChange[] = [];
+  const tree = renderWorkspace(initialSnapshot, changes);
+
+  clickButton(tree, "一键确认其余 1 项");
+
+  expect(changes).toEqual([{ type: "text_identities.approve_all" }]);
 });
 
 test("新状态分别保存年龄、服装、形态和独立身份提示词", () => {
@@ -318,9 +325,7 @@ test("新状态未填年龄、服装或形态时保留草稿并说明如何继�
   tree = renderWorkspace(initialSnapshot, changes);
 
   expect(changes).toEqual([]);
-  expect(textContent(tree)).toContain(
-    "请至少填写年龄、服装或形态中的一项。",
-  );
+  expect(textContent(tree)).toContain("请至少填写年龄、服装或形态中的一项。");
   expect(controlValue(tree, "new-state-label")).toBe("成年");
   expect(controlValue(tree, "new-state-identity-prompt")).toBe(
     "黑色高束发，目光沉稳",
@@ -360,7 +365,53 @@ test("参考图预览失败时用户可以直接重试", () => {
   expect(retry).toHaveBeenCalledOnce();
 });
 
-test("已确认角色在提交前显示固定即梦 4.0 参考图方案，并只提交该角色状态", () => {
+test("角色参考图默认使用首张成功候选，并可切换到任一已返回候选", () => {
+  const changes: CharacterDesignCatalogChange[] = [];
+  const references = [1, 2, 3, 4].map((index) => ({
+    id: `local_reference_young_${index}`,
+    relativePath:
+      `characters/references/character_design_young/` +
+      `reference-${index}.png`,
+    sha256: String(index).repeat(64),
+    mediaType: "image/png" as const,
+  }));
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, localReferences: references }),
+      ),
+    },
+  };
+
+  const tree = renderWorkspace(snapshot, changes, {
+    referencePreviews: Object.fromEntries(
+      references.map((reference) => [
+        reference.id,
+        { status: "ready" as const, url: `blob:${reference.id}` },
+      ]),
+    ),
+  });
+
+  expect(textContent(tree)).toContain("参考图 1");
+  expect(textContent(tree)).toContain("参考图 2");
+  expect(textContent(tree)).toContain("参考图 3");
+  expect(textContent(tree)).toContain("参考图 4");
+  expect(textContent(tree)).toContain("当前使用");
+
+  clickButton(tree, "使用此图");
+
+  expect(changes).toEqual([
+    {
+      type: "character_design.reference.select",
+      characterDesignId: "character_design_young",
+      localReferenceId: "local_reference_young_2",
+    },
+  ]);
+});
+
+test("已确认角色在提交前显示项目当前即梦模型，并只提交该角色状态", () => {
   const generateReference = vi.fn();
   const snapshot: CharacterDesignsSnapshot = {
     ...initialSnapshot,
@@ -390,7 +441,7 @@ test("已确认角色在提交前显示固定即梦 4.0 参考图方案，并只
     onGenerateReference: generateReference,
   });
 
-  expect(textContent(tree)).toContain("即梦 4.0（免费）");
+  expect(textContent(tree)).toContain("项目当前模型：jimeng-4.0");
   expect(textContent(tree)).toContain("最终角色提示词");
   expect(controlValue(tree, "character-reference-generation-prompt")).toContain(
     "白色背景，正面，全身站姿",
@@ -436,7 +487,47 @@ test("已生成参考图后修改未保存的提示词时，必须重新保存�
   expect(textContent(tree)).not.toContain("已保存 1 张项目内参考图。");
 });
 
-test("失败的角色参考图要求修改提示词，不提供会被拒绝的重复提交", () => {
+test("失败的角色参考图只在用户明确操作后提供重新生成", () => {
+  const regenerateReference = vi.fn();
+  const snapshot: CharacterDesignsSnapshot = {
+    ...initialSnapshot,
+    catalog: {
+      ...initialSnapshot.catalog!,
+      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
+        (design) => ({ ...design, approvalStatus: "approved" as const }),
+      ),
+    },
+    referenceGenerations: [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "failed",
+        prompt: "已确认角色提示词",
+        negativePrompt: "排除项",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: null,
+        problem: {
+          code: "character_reference.result_invalid",
+          retryable: false,
+        },
+      },
+    ],
+  };
+
+  const tree = renderWorkspace(snapshot, [], {
+    onGenerateReference: regenerateReference,
+  });
+
+  expect(textContent(tree)).toContain(
+    "尚未提交即梦任务。可手动重新生成。",
+  );
+  clickButton(tree, "重新生成角色参考图");
+  expect(regenerateReference).toHaveBeenCalledWith("character_design_young");
+});
+
+test("已提交后的角色参考图失败不提供新的生成操作", () => {
   const snapshot: CharacterDesignsSnapshot = {
     ...initialSnapshot,
     catalog: {
@@ -458,7 +549,7 @@ test("失败的角色参考图要求修改提示词，不提供会被拒绝的�
         interaction: null,
         problem: {
           code: "character_reference.generation_failed",
-          retryable: false,
+          retryable: true,
         },
       },
     ],
@@ -471,7 +562,7 @@ test("失败的角色参考图要求修改提示词，不提供会被拒绝的�
     allNodes(tree).some(
       (node) =>
         node.type === "button" &&
-        textContent(node.children).endsWith("生成角色参考图"),
+        textContent(node.children).endsWith("重新生成角色参考图"),
     ),
   ).toBe(false);
 });
@@ -571,7 +662,9 @@ test("已有角色图任务与当前提示词不一致时允许恢复原提示�
   };
   const tree = renderWorkspace(snapshot, []);
 
-  expect(textContent(tree)).toContain("角色提示词已变更。请恢复原提示词后检查已有任务。");
+  expect(textContent(tree)).toContain(
+    "角色提示词已变更。请恢复原提示词后检查已有任务。",
+  );
   expect(control(tree, "identity-prompt").props.disabled).toBe(false);
   expect(
     allNodes(tree).some(
@@ -586,16 +679,12 @@ test("生产 Agent 不可用时角色工作台只打开 Agent 设置", () => {
   const openSettings = vi.fn();
   const generate = vi.fn();
   const reload = vi.fn();
-  const tree = renderWorkspace(
-    { ...initialSnapshot, status: "failed" },
-    [],
-    {
-      problemCode: "agent.cli_production_unavailable",
-      onGenerate: generate,
-      onReload: reload,
-      onOpenSettings: openSettings,
-    },
-  );
+  const tree = renderWorkspace({ ...initialSnapshot, status: "failed" }, [], {
+    problemCode: "agent.cli_production_unavailable",
+    onGenerate: generate,
+    onReload: reload,
+    onOpenSettings: openSettings,
+  });
 
   clickButton(tree, "打开 Agent 设置");
   expect(openSettings).toHaveBeenCalledOnce();
@@ -665,7 +754,9 @@ interface TestNode {
 
 function resolveNode(node: ReactNode, path: string): TestNode[] {
   if (Array.isArray(node)) {
-    return node.flatMap((child, index) => resolveNode(child, `${path}.${index}`));
+    return node.flatMap((child, index) =>
+      resolveNode(child, `${path}.${index}`),
+    );
   }
   if (typeof node === "string" || typeof node === "number") {
     return [{ type: "#text", props: {}, children: [String(node)] }];
@@ -694,7 +785,10 @@ function resolveNode(node: ReactNode, path: string): TestNode[] {
     return resolveNode(rendered, `${componentPath}.render`);
   }
   if (typeof element.type !== "string") {
-    return resolveNode(element.props.children as ReactNode, `${keyedPath}.fragment`);
+    return resolveNode(
+      element.props.children as ReactNode,
+      `${keyedPath}.fragment`,
+    );
   }
   const children = resolveNode(
     element.props.children as ReactNode,
@@ -728,8 +822,7 @@ function changeControl(
   value: string,
 ): void {
   const handler = control(tree, name).props.onChange as
-    | ((event: { currentTarget: { value: string } }) => void)
-    | undefined;
+    ((event: { currentTarget: { value: string } }) => void) | undefined;
   if (handler === undefined) {
     throw new Error(`Form control cannot change: ${name}`);
   }
@@ -757,8 +850,7 @@ function submitForm(tree: readonly TestNode[], label: string): void {
     (node) => node.type === "form" && node.props["aria-label"] === label,
   );
   const handler = form?.props.onSubmit as
-    | ((event: { preventDefault(): void }) => void)
-    | undefined;
+    ((event: { preventDefault(): void }) => void) | undefined;
   if (handler === undefined) {
     throw new Error(`Missing form: ${label}`);
   }

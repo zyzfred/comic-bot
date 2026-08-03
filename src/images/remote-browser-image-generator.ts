@@ -41,6 +41,10 @@ const browserImageProblemCodes = new Set<BrowserImageGeneratorProblem["code"]>([
   "browser.page_unavailable",
   "browser.generation_failed",
   "browser.result_invalid",
+  "browser.history_limit",
+  "browser.page_state_invalid",
+  "browser.request_invalid",
+  "browser.response_invalid",
   "browser.reference_invalid",
   "browser.operation_in_progress",
   "browser.resource_limit",
@@ -167,7 +171,7 @@ export class RemoteBrowserImageGenerator implements BrowserImageGenerator {
     } catch {
       this.releaseLateCandidates(message.value);
       pending.reject(
-        new BrowserImageGeneratorProblem("browser.result_invalid", false),
+        new BrowserImageGeneratorProblem("browser.response_invalid", false),
       );
     }
   }
@@ -341,7 +345,7 @@ function cloneAndValidateGenerationRequest(
     !Array.isArray(request.referenceArtifacts) ||
     request.referenceArtifacts.length > 16
   ) {
-    throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
+    throw new BrowserImageGeneratorProblem("browser.request_invalid", false);
   }
   const references = request.referenceArtifacts.map((reference) => {
     if (
@@ -449,7 +453,7 @@ function cloneAndValidateCheckpoint(
     return undefined;
   }
   if (!isBrowserGenerationCheckpoint(checkpoint, request)) {
-    throw new BrowserImageGeneratorProblem("browser.result_invalid", false);
+    throw new BrowserImageGeneratorProblem("browser.request_invalid", false);
   }
   return checkpoint.phase === "submitting"
     ? { ...checkpoint, baselineSubmissionIds: [...checkpoint.baselineSubmissionIds] }

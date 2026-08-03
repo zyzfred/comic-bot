@@ -2,6 +2,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 import characterDesignCatalogSchema from "../../docs/schemas/character-designs.schema.json";
 import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
+import { selectedCharacterReferenceId } from "./character-reference-selection";
 export {
   characterReferenceGenerationNegativePrompt,
   characterReferenceGenerationPrompt,
@@ -601,6 +602,8 @@ export interface CharacterDesign {
   referencePrompt?: string;
   negativePrompt?: string;
   localReferences: LocalReference[];
+  /** The one Local Reference supplied to downstream Storyboard image prompts. */
+  selectedLocalReferenceId?: string;
   approvalStatus: CharacterDesignApprovalStatus;
   userEdited: boolean;
 }
@@ -703,7 +706,6 @@ export function createCharacterDesignCatalog(
         identityPrompt: state.characterDesign.identityPrompt,
         referencePrompt: createCharacterReferencePrompt(
           state.characterDesign.visualProfile,
-          state.characterDesign.identityPrompt,
         ),
         ...(state.characterDesign.negativePrompt === undefined
           ? {}
@@ -730,10 +732,10 @@ export function createCharacterDesignCatalog(
 
 export function createCharacterReferencePrompt(
   visualProfile: CharacterVisualProfile,
-  identityPrompt: string,
 ): string {
-  const prefix = [
-    "2D 中国仙侠风，单人角色设定",
+  return [
+    "2D 中国仙侠动画角色设定图",
+    "画面仅一名角色",
     `身高：${visualProfile.height}`,
     `职业：${visualProfile.occupation}`,
     `气质：${visualProfile.temperament}`,
@@ -741,17 +743,21 @@ export function createCharacterReferencePrompt(
     `年龄：${visualProfile.age}`,
     `面部特征：${visualProfile.facialFeatures}`,
     `服化道：${visualProfile.costumeAndProps}`,
+    "保留设定中的发色、肤色、衣料颜色、面料质感和道具细节",
+    "纯白无纹理背景，正面自然站姿，人物居中",
+    "从头到脚完整入画",
+    characterReferenceFootState(visualProfile.costumeAndProps),
   ].join("；");
-  const suffix =
-    "；白色背景，正面，全身站姿，完整脚部，人物居中，无文字，无水印";
-  const maximumDetailLength = Math.max(
-    0,
-    4_096 - prefix.length - suffix.length - 1,
-  );
-  const detail = identityPrompt.slice(0, maximumDetailLength).trim();
-  return detail.length === 0
-    ? `${prefix}${suffix}`
-    : `${prefix}；${detail}${suffix}`;
+}
+
+function characterReferenceFootState(costumeAndProps: string): string {
+  if (/(?:裸足|赤足|光脚)/u.test(costumeAndProps)) {
+    return "足部状态：裸足，双脚完整可见";
+  }
+  if (/(?:鞋|靴|履)/u.test(costumeAndProps)) {
+    return "足部状态：所穿鞋履与双脚完整可见";
+  }
+  return "足部状态：穿与服装相配的简洁布鞋，双脚和鞋履完整可见";
 }
 
 export function characterDesignCatalogStatus(
@@ -806,6 +812,11 @@ export type CharacterDesignCatalogChange =
       approvalStatus?: CharacterDesignApprovalStatus;
     }
   | {
+      type: "character_design.reference.select";
+      characterDesignId: string;
+      localReferenceId: string;
+    }
+  | {
       type: "protagonist_state.add";
       protagonistId: string;
       state: ProtagonistState;
@@ -827,7 +838,8 @@ export type CharacterDesignCatalogChange =
       description?: string;
       negativeDescription?: string | null;
       approvalStatus?: CharacterDesignApprovalStatus;
-    };
+    }
+  | { type: "text_identities.approve_all" };
 
 export interface CharacterDesignCatalogMutationResult {
   catalog: CharacterDesignCatalogDocument;
@@ -916,6 +928,30 @@ export function applyCharacterDesignCatalogChange(
             dependencies,
           );
         }
+      }
+      break;
+    }
+    case "character_design.reference.select": {
+      const design = next.characterDesigns.find(
+        ({ id }) => id === change.characterDesignId,
+      );
+      if (
+        design === undefined ||
+        !design.localReferences.some(({ id }) => id === change.localReferenceId)
+      ) {
+        throw new CharacterDesignMutationProblem(
+          "character_designs.change_invalid",
+        );
+      }
+      if (selectedCharacterReferenceId(design) !== change.localReferenceId) {
+        design.selectedLocalReferenceId = change.localReferenceId;
+        design.approvalStatus = "unapproved";
+        design.userEdited = true;
+        invalidation = characterIdentityInvalidationImpact(
+          catalog,
+          { kind: "character_design", characterDesignId: design.id },
+          dependencies,
+        );
       }
       break;
     }
@@ -1051,6 +1087,12 @@ export function applyCharacterDesignCatalogChange(
             dependencies,
           );
         }
+      }
+      break;
+    }
+    case "text_identities.approve_all": {
+      for (const identity of next.textIdentities) {
+        identity.approvalStatus = "approved";
       }
       break;
     }
@@ -1345,6 +1387,14 @@ function characterDesignCatalogSemanticIssues(
       if (!reference.relativePath.includes(`/${reference.sha256}.`)) {
         issues.push(`localReferenceSha256:${reference.id}`);
       }
+    }
+    if (
+      design.selectedLocalReferenceId !== undefined &&
+      !design.localReferences.some(
+        ({ id }) => id === design.selectedLocalReferenceId,
+      )
+    ) {
+      issues.push(`selectedLocalReference:${design.id}`);
     }
   }
 

@@ -20,9 +20,11 @@ vi.mock("electron", () => ({
   dialog: { showOpenDialog: electronBoundary.showOpenDialog },
   shell: { openPath: electronBoundary.openPath },
   ipcMain: {
-    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
-      electronBoundary.handlers.set(channel, handler);
-    }),
+    handle: vi.fn(
+      (channel: string, handler: (...args: unknown[]) => unknown) => {
+        electronBoundary.handlers.set(channel, handler);
+      },
+    ),
   },
 }));
 
@@ -111,6 +113,89 @@ test("Character Designs IPC exposes query, generation, and precise catalog mutat
   });
 });
 
+test("Character Designs IPC accepts the atomic text identity approval command", async () => {
+  const snapshot = characterSnapshot(3);
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "approve-text-identities",
+    status: "accepted",
+    characterDesignInvalidation: {
+      promptIds: [],
+      imageJobIds: [],
+      candidateSelectionIds: [],
+      renderIds: [],
+    },
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+
+  const request = {
+    sourceId: "source_fixture",
+    expectedProjectRevision: "c".repeat(64),
+    expectedCatalogRevision: 3,
+    change: { type: "text_identities.approve_all" as const },
+  };
+
+  await expect(
+    handler(desktopChannels.sourceCharacterDesignsChange)({}, request),
+  ).resolves.toEqual({
+    ok: true,
+    value: {
+      snapshot,
+      invalidation: {
+        promptIds: [],
+        imageJobIds: [],
+        candidateSelectionIds: [],
+        renderIds: [],
+      },
+    },
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "characters.catalog.change",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+});
+
+test("Character Designs IPC accepts a selection among persisted Local References", async () => {
+  const snapshot = characterSnapshot(4);
+  const invalidation = {
+    promptIds: ["prompt_young"],
+    imageJobIds: ["image_job_young"],
+    candidateSelectionIds: ["selection_young"],
+    renderIds: ["render_episode_01"],
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "select-character-reference",
+    status: "accepted",
+    characterDesignInvalidation: invalidation,
+  });
+  const inspect = vi.fn().mockResolvedValue(snapshot);
+  registerProjectIpc(engineWith({ execute, inspect }));
+
+  const request = {
+    sourceId: "source_fixture",
+    expectedProjectRevision: "d".repeat(64),
+    expectedCatalogRevision: 4,
+    change: {
+      type: "character_design.reference.select" as const,
+      characterDesignId: "character_design_young",
+      localReferenceId: "local_reference_young_alternate",
+    },
+  };
+
+  await expect(
+    handler(desktopChannels.sourceCharacterDesignsChange)({}, request),
+  ).resolves.toEqual({
+    ok: true,
+    value: { snapshot, invalidation },
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "characters.catalog.change",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+});
+
 test("manual Character Design IPC accepts only a bounded visual draft and never starts an Agent run", async () => {
   const snapshot = characterSnapshot(1);
   const invalidation = {
@@ -154,10 +239,13 @@ test("manual Character Design IPC accepts only a bounded visual draft and never 
 
   execute.mockClear();
   await expect(
-    handler(desktopChannels.sourceCharacterDesignsManualCreate)({}, {
-      ...request,
-      sourcePath: "/must/not/cross/ipc",
-    }),
+    handler(desktopChannels.sourceCharacterDesignsManualCreate)(
+      {},
+      {
+        ...request,
+        sourcePath: "/must/not/cross/ipc",
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },
@@ -237,7 +325,8 @@ test("Character Library IPC keeps paths in Main, publishes approved roles, and m
           localReferences: [
             {
               id: "local_reference_young_1",
-              relativePath: "characters/references/character_design_young/a.png",
+              relativePath:
+                "characters/references/character_design_young/a.png",
               sha256: "a".repeat(64),
               mediaType: "image/png",
             },
@@ -273,7 +362,9 @@ test("Character Library IPC keeps paths in Main, publishes approved roles, and m
     filePaths: ["/private/chosen-library"],
   });
   electronBoundary.openPath.mockResolvedValue("");
-  registerProjectIpc(engineWith({ execute, inspect }), { characterLibrary: library });
+  registerProjectIpc(engineWith({ execute, inspect }), {
+    characterLibrary: library,
+  });
 
   await expect(handler(desktopChannels.characterLibrary)({})).resolves.toEqual({
     ok: true,
@@ -282,22 +373,30 @@ test("Character Library IPC keeps paths in Main, publishes approved roles, and m
   await expect(
     handler(desktopChannels.chooseCharacterLibraryDirectory)({}),
   ).resolves.toEqual({ ok: true, value: librarySnapshot });
-  await expect(handler(desktopChannels.openCharacterLibrary)({})).resolves.toEqual({
+  await expect(
+    handler(desktopChannels.openCharacterLibrary)({}),
+  ).resolves.toEqual({
     ok: true,
     value: null,
   });
   await expect(
-    handler(desktopChannels.characterLibraryPublish)({}, {
-      sourceId: "source_fixture",
-      characterDesignId: "character_design_young",
-      name: "阿青－初入江湖",
-    }),
+    handler(desktopChannels.characterLibraryPublish)(
+      {},
+      {
+        sourceId: "source_fixture",
+        characterDesignId: "character_design_young",
+        name: "阿青－初入江湖",
+      },
+    ),
   ).resolves.toEqual({ ok: true, value: librarySnapshot });
   await expect(
-    handler(desktopChannels.characterLibraryImport)({}, {
-      sourceId: "source_fixture",
-      entryId: "character_library_entry_aqing_young",
-    }),
+    handler(desktopChannels.characterLibraryImport)(
+      {},
+      {
+        sourceId: "source_fixture",
+        entryId: "character_library_entry_aqing_young",
+      },
+    ),
   ).resolves.toEqual({
     ok: true,
     value: { snapshot: characterDesigns, invalidation },
@@ -414,10 +513,13 @@ test("Character Designs IPC owns the image picker and never sends an unvalidated
   execute.mockClear();
   electronBoundary.showOpenDialog.mockClear();
   await expect(
-    handler(desktopChannels.chooseAndImportCharacterReference)({}, {
-      ...request,
-      sourcePath: "/must/not/cross/ipc",
-    }),
+    handler(desktopChannels.chooseAndImportCharacterReference)(
+      {},
+      {
+        ...request,
+        sourcePath: "/must/not/cross/ipc",
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },
@@ -462,10 +564,13 @@ test("Character Reference generation crosses IPC as one bounded role command wit
 
   execute.mockClear();
   await expect(
-    handler(desktopChannels.sourceCharacterReferenceGenerate)({}, {
-      ...request,
-      prompt: "Provider payload must not cross IPC",
-    }),
+    handler(desktopChannels.sourceCharacterReferenceGenerate)(
+      {},
+      {
+        ...request,
+        prompt: "Provider payload must not cross IPC",
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },
@@ -490,8 +595,7 @@ test("Character Designs IPC returns only a catalog-bound, revalidated local refe
           localReferences: [
             {
               id: "local_reference_young_1",
-              relativePath:
-                `characters/references/character_design_young/${referenceSha}.png`,
+              relativePath: `characters/references/character_design_young/${referenceSha}.png`,
               sha256: referenceSha,
               mediaType: "image/png",
             },

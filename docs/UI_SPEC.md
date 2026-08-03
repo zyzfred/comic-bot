@@ -2,9 +2,9 @@
 
 ## 1. Visual thesis
 
-**A near-black, xAI-inspired production console whose memorable element is a precisely aligned seven-stage rail.**
+**A quiet Apple-like production workspace whose memorable element is a precisely aligned eight-stage rail.**
 
-The product is dense because the work is dense, but it should never feel like an enterprise admin panel. Keep the accepted macOS layout and Chinese Apple-like copy, while using the engineered restraint documented in the [x.ai DESIGN.md reference](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/x.ai/DESIGN.md): near-black canvas, white primary actions, hairline separators, compact charcoal cards, pill buttons, and tracked monospace labels. The interface reveals detail only when the user selects an Episode, Storyboard Shot, run, or warning.
+The product is dense because the work is dense, but it should never feel like an enterprise admin panel. Keep the accepted macOS layout and Chinese Apple-like copy, while using the engineered restraint documented in the [x.ai DESIGN.md reference](https://github.com/VoltAgent/awesome-design-md/blob/main/design-md/x.ai/DESIGN.md): an airy neutral canvas, white primary surfaces, hairline separators, compact cards, pill buttons, and tracked monospace labels. Light appearance is the product default; dark appearance preserves the same geometry and hierarchy with dark tokens. The interface reveals detail only when the user selects an Episode, Storyboard Shot, run, or warning.
 
 Blue and purple are permitted only as small, solid semantic accents. Never use a blue-purple gradient or a large blue or purple surface.
 
@@ -65,10 +65,11 @@ Detail disclosure: 查看详情
 ```
 
 - Left sidebar: Projects, asset library, Agent, settings.
-- Center: seven-stage rail followed by the current stage workspace. Episodes is the stage between Voice and Rhythm, where the user selects its Source and Episode and reviews subtitles.
+- Center: eight-stage rail followed by the current stage workspace. Episodes is the stage between Voice and Rhythm, where the user selects its Source and Episode and reviews subtitles. Characters is the stage between Rhythm and Storyboard.
 - Right inspector: selected Episode, track, Storyboard Shot, candidate, or run.
 - Bottom drawer: Agent console, production log, or warnings. Closed by default unless attention is required.
 - Toolbar: current Project, current activity, primary action, overflow menu.
+- Top shell: a 24 px native traffic-light strip, a 44 px titlebar, and a quiet theme toggle on the right.
 - Use the native macOS traffic-light region and safe titlebar drag area.
 
 Recommended desktop dimensions:
@@ -92,20 +93,7 @@ Recommended desktop dimensions:
 
 ### Color
 
-Dark appearance is the default:
-
-- canvas: `#0A0A0A`;
-- primary surface: `#141414`;
-- secondary surface: `#1A1A1A`;
-- primary text and primary action: `#FFFFFF`;
-- secondary text: `#A6A6A0`;
-- separator: `rgba(255,255,255,.10)`;
-- current/running accent: muted blue `#A0C3EC`;
-- explicit Candidate Image selection: muted violet `#C4B5FD`;
-- attention: sunset orange `#FF7A17`;
-- failed: `#FF5F57`.
-
-Light appearance preserves the same neutral hierarchy:
+Light appearance is the default:
 
 - canvas: `#F6F6F2`;
 - primary surface: `#FFFFFF`;
@@ -118,6 +106,19 @@ Light appearance preserves the same neutral hierarchy:
 - attention: `#C45100`;
 - failed: `#BD2C23`.
 
+Dark appearance is opt-in from the titlebar and keeps the same layout, spacing, and semantic roles:
+
+- canvas: `#0A0A0A`;
+- primary surface: `#141414`;
+- secondary surface: `#1A1A1A`;
+- primary text and primary action: `#FFFFFF`;
+- secondary text: `#A6A6A0`;
+- separator: `rgba(255,255,255,.10)`;
+- current/running accent: muted blue `#A0C3EC`;
+- explicit Candidate Image selection: muted violet `#C4B5FD`;
+- attention: sunset orange `#FF7A17`;
+- failed: `#FF5F57`.
+
 The production rail itself is monochrome. Muted blue appears only on the current node and selected Storyboard Shot; muted violet appears only on the selected Candidate Image. These are solid colors, never gradients. Scene thumbnails may contain story-driven color, but application chrome remains neutral.
 
 ### Shape and depth
@@ -127,16 +128,16 @@ The production rail itself is monochrome. Muted blue appears only on the current
 - card radius: 8 px;
 - media radius: 8 px;
 - buttons and statuses use pills; cards remain compact rectangles;
-- one-pixel separators replace elevation shadows;
-- sidebar may use subtle macOS material translucency; content surfaces stay opaque and shadowless.
+- one-pixel separators carry hierarchy; light mode may use only a subtle shadow for dialogs and floating cards;
+- sidebar may use subtle macOS material translucency; content surfaces stay opaque and avoid broad elevation.
 
 ### Motion
 
 - stage change: 160 ms crossfade plus 6 px horizontal shift;
 - drawer open: 180 ms transform;
-- current stage changes with a static ring rather than a glow;
+- current stage emits a slow, restrained radial glow from the centered node;
 - progress values animate only when changes are meaningful;
-- respect Reduce Motion by replacing transforms with opacity.
+- respect Reduce Motion by replacing transforms and glow with a static focus ring.
 
 ## 5. Production rail
 
@@ -144,10 +145,12 @@ Stages are always shown in this order:
 
 1. `剧本`
 2. `声音`
-3. `节拍`
-4. `分镜`
-5. `生图`
-6. `成片`
+3. `分集`
+4. `节拍`
+5. `角色`
+6. `分镜`
+7. `生图`
+8. `成片`
 
 Each stage displays one state:
 
@@ -159,7 +162,7 @@ Each stage displays one state:
 - stale: circular arrow;
 - failed: red alert.
 
-Geometry is deterministic: the six stages occupy six equal grid cells with no inter-cell gap; every node is centered in its cell. The track starts at the first node center, ends at the sixth node center, and sits exactly on the nodes' vertical midpoint. Progress ends at the current running node center. Track and progress never derive their offsets from approximate percentages of the outer rail.
+Geometry is deterministic: the eight stages occupy eight equal grid cells with no inter-cell gap; every node is centered in its cell. The track starts at the first node center, ends at the eighth node center, and sits exactly on the nodes' vertical midpoint. Progress ends at the current running node center. Track and progress never derive their offsets from approximate percentages of the outer rail.
 
 Clicking a stage opens it but does not silently start work. The toolbar primary action reflects the selected stage, such as `生成旁白` or `继续生图`.
 

@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -169,6 +171,39 @@ type CopyKey = keyof typeof copy;
 type StageKey = (typeof stages)[number];
 type StageState = ProductionStageState;
 type SecretSlotDefinition = (typeof secretSlots)[number];
+export type AppearanceTheme = "light" | "dark";
+
+interface AppearanceThemeContextValue {
+  theme: AppearanceTheme;
+  toggleTheme: () => void;
+}
+
+const AppearanceThemeContext = createContext<AppearanceThemeContextValue>({
+  theme: "light",
+  toggleTheme: () => undefined,
+});
+
+export function nextAppearanceTheme(theme: AppearanceTheme): AppearanceTheme {
+  return theme === "light" ? "dark" : "light";
+}
+
+function readInitialAppearanceTheme(): AppearanceTheme {
+  if (typeof window === "undefined") {
+    return "light";
+  }
+  try {
+    return window.localStorage.getItem("static-comic-studio.theme") === "dark"
+      ? "dark"
+      : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function useAppearanceTheme(): AppearanceThemeContextValue {
+  return useContext(AppearanceThemeContext);
+}
+
 export type SecretProblemContext = "load" | "put" | "remove";
 export type SecretSlotState = "configured" | "notConfigured" | "unavailable";
 export interface CliCapabilityPresentation {
@@ -1069,6 +1104,9 @@ export function requestStoryboardShotChange({
 }
 
 export function App() {
+  const [theme, setTheme] = useState<AppearanceTheme>(
+    readInitialAppearanceTheme,
+  );
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [project, setProject] = useState<ProjectSnapshot | null>(null);
   const [projectSession, setProjectSession] = useState(0);
@@ -1078,6 +1116,24 @@ export function App() {
     null,
   );
   const [recoveringEngine, setRecoveringEngine] = useState(false);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((current) => nextAppearanceTheme(current));
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("static-comic-studio.theme", theme);
+    } catch {
+      // Theme persistence is a convenience and must not block the workspace.
+    }
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
+
+  const themeContextValue: AppearanceThemeContextValue = {
+    theme,
+    toggleTheme,
+  };
 
   const openProject = async () => {
     setOperation("opening");
@@ -1152,109 +1208,113 @@ export function App() {
 
   if (project !== null) {
     return (
-      <ProjectSnapshotBoundary
-        snapshot={project}
-        opening={operation === "opening"}
-        problemCode={problemCode}
-        onOpenOtherProject={() => void openProject()}
-        renderWritableWorkspace={(writableProject) => (
-          <ProjectWorkspace
-            key={`${writableProject.project.id}:${projectSession}`}
-            snapshot={writableProject}
-            projectProblemCode={problemCode}
-            engineProblemCode={engineProblemCode}
-            recoveringEngine={recoveringEngine}
-            onRetryEngine={() => void retryEngineRecovery()}
-            onReopenProject={() => void openProject()}
-          />
-        )}
-      />
+      <AppearanceThemeContext.Provider value={themeContextValue}>
+        <ProjectSnapshotBoundary
+          snapshot={project}
+          opening={operation === "opening"}
+          problemCode={problemCode}
+          onOpenOtherProject={() => void openProject()}
+          renderWritableWorkspace={(writableProject) => (
+            <ProjectWorkspace
+              key={`${writableProject.project.id}:${projectSession}`}
+              snapshot={writableProject}
+              projectProblemCode={problemCode}
+              engineProblemCode={engineProblemCode}
+              recoveringEngine={recoveringEngine}
+              onRetryEngine={() => void retryEngineRecovery()}
+              onReopenProject={() => void openProject()}
+            />
+          )}
+        />
+      </AppearanceThemeContext.Provider>
     );
   }
 
   return (
-    <div className="app-shell" data-view="welcome">
-      <WindowHeader
-        context={text("app.local")}
-        subtitle={text("app.local")}
-      />
-
-      <main className="welcome-layout">
-        <section className="welcome-primary" aria-labelledby="welcome-title">
-          <StageRail />
-          <div className="welcome-copy">
-            <p className="eyebrow">{text("app.local")}</p>
-            <h1 id="welcome-title">{text("welcome.title")}</h1>
-            <p className="welcome-body">{text("welcome.body")}</p>
-            <div className="welcome-actions">
-              <button
-                className="button button-primary"
-                type="button"
-                onClick={() => setCreateDialogOpen(true)}
-              >
-                {text("project.new")}
-              </button>
-              <button
-                className="button button-secondary"
-                type="button"
-                disabled={operation === "opening"}
-                onClick={() => void openProject()}
-              >
-                {operation === "opening"
-                  ? text("project.opening")
-                  : text("project.open")}
-              </button>
-            </div>
-            {operation === "opening" ? (
-              <p className="operation-status" role="status">
-                {text("project.opening")}
-              </p>
-            ) : null}
-            {problemCode !== null ? (
-              <ProblemAlert
-                code={problemCode}
-                context="open"
-                action={{
-                  label: text("action.tryAgain"),
-                  onClick: () => void openProject(),
-                }}
-              />
-            ) : null}
-            {engineProblemCode !== null ? (
-              <EngineProblemAlert
-                code={engineProblemCode}
-                recovering={recoveringEngine}
-                onRetry={() => void retryEngineRecovery()}
-              />
-            ) : null}
-          </div>
-          <p className="workspace-hint">{text("project.workspaceHint")}</p>
-        </section>
-
-        <section className="recent-panel" aria-labelledby="recent-title">
-          <div className="section-heading">
-            <h2 id="recent-title">{text("project.recent")}</h2>
-            <span className="section-rule" aria-hidden="true" />
-          </div>
-          <div className="empty-projects">
-            <span className="empty-glyph" aria-hidden="true">
-              ＋
-            </span>
-            <p>{text("project.empty")}</p>
-          </div>
-        </section>
-      </main>
-
-      {createDialogOpen ? (
-        <CreateProjectDialog
-          onClose={() => setCreateDialogOpen(false)}
-          onCreated={(snapshot) => {
-            setCreateDialogOpen(false);
-            setProject(snapshot);
-          }}
+    <AppearanceThemeContext.Provider value={themeContextValue}>
+      <AppShell view="welcome">
+        <WindowHeader
+          context={text("app.local")}
+          subtitle={text("app.local")}
         />
-      ) : null}
-    </div>
+
+        <main className="welcome-layout">
+          <section className="welcome-primary" aria-labelledby="welcome-title">
+            <StageRail />
+            <div className="welcome-copy">
+              <p className="eyebrow">{text("app.local")}</p>
+              <h1 id="welcome-title">{text("welcome.title")}</h1>
+              <p className="welcome-body">{text("welcome.body")}</p>
+              <div className="welcome-actions">
+                <button
+                  className="button button-primary"
+                  type="button"
+                  onClick={() => setCreateDialogOpen(true)}
+                >
+                  {text("project.new")}
+                </button>
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  disabled={operation === "opening"}
+                  onClick={() => void openProject()}
+                >
+                  {operation === "opening"
+                    ? text("project.opening")
+                    : text("project.open")}
+                </button>
+              </div>
+              {operation === "opening" ? (
+                <p className="operation-status" role="status">
+                  {text("project.opening")}
+                </p>
+              ) : null}
+              {problemCode !== null ? (
+                <ProblemAlert
+                  code={problemCode}
+                  context="open"
+                  action={{
+                    label: text("action.tryAgain"),
+                    onClick: () => void openProject(),
+                  }}
+                />
+              ) : null}
+              {engineProblemCode !== null ? (
+                <EngineProblemAlert
+                  code={engineProblemCode}
+                  recovering={recoveringEngine}
+                  onRetry={() => void retryEngineRecovery()}
+                />
+              ) : null}
+            </div>
+            <p className="workspace-hint">{text("project.workspaceHint")}</p>
+          </section>
+
+          <section className="recent-panel" aria-labelledby="recent-title">
+            <div className="section-heading">
+              <h2 id="recent-title">{text("project.recent")}</h2>
+              <span className="section-rule" aria-hidden="true" />
+            </div>
+            <div className="empty-projects">
+              <span className="empty-glyph" aria-hidden="true">
+                ＋
+              </span>
+              <p>{text("project.empty")}</p>
+            </div>
+          </section>
+        </main>
+
+        {createDialogOpen ? (
+          <CreateProjectDialog
+            onClose={() => setCreateDialogOpen(false)}
+            onCreated={(snapshot) => {
+              setCreateDialogOpen(false);
+              setProject(snapshot);
+            }}
+          />
+        ) : null}
+      </AppShell>
+    </AppearanceThemeContext.Provider>
   );
 }
 
@@ -1302,10 +1362,11 @@ function ReadOnlyCompatibilityView({
   onOpenOtherProject: () => void;
 }) {
   return (
-    <div className="app-shell" data-view="read-only-compatibility">
+    <AppShell view="read-only-compatibility">
       <WindowHeader
         context={snapshot.project.title}
         subtitle={text("project.readOnly.badge")}
+        showThemeToggle={false}
       />
       <main className="compatibility-layout">
         <section
@@ -1351,7 +1412,7 @@ function ReadOnlyCompatibilityView({
           ) : null}
         </section>
       </main>
-    </div>
+    </AppShell>
   );
 }
 
@@ -2208,10 +2269,17 @@ export function stageRailStateFor(
 function WindowHeader({
   context,
   subtitle,
+  showThemeToggle = true,
 }: {
   context: ReactNode;
   subtitle: string;
+  showThemeToggle?: boolean;
 }) {
+  const { theme, toggleTheme } = useAppearanceTheme();
+  const themeLabel = text(
+    theme === "light" ? "app.theme.dark" : "app.theme.light",
+  );
+
   return (
     <>
       <div className="window-control-bar" aria-hidden="true" />
@@ -2226,8 +2294,46 @@ function WindowHeader({
           </span>
         </div>
         <div className="window-context">{context}</div>
+        {showThemeToggle ? (
+          <div className="titlebar-actions">
+            <button
+              className="button button-quiet icon theme-toggle"
+              type="button"
+              aria-label={themeLabel}
+              aria-pressed={theme === "dark"}
+              title={themeLabel}
+              onClick={toggleTheme}
+            >
+              <ThemeIcon theme={theme} />
+            </button>
+          </div>
+        ) : null}
       </header>
     </>
+  );
+}
+
+function AppShell({
+  view,
+  workspaceView,
+  children,
+}: {
+  view: "welcome" | "project" | "read-only-compatibility";
+  workspaceView?: ProjectWorkspaceView;
+  children: ReactNode;
+}) {
+  const { theme } = useAppearanceTheme();
+  return (
+    <div
+      className="app-shell"
+      data-theme={theme}
+      data-view={view}
+      {...(workspaceView === undefined
+        ? {}
+        : { "data-workspace-view": workspaceView })}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -2240,6 +2346,8 @@ function ChevronIcon({
     <svg
       className="ui-icon"
       viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
       aria-hidden="true"
       focusable="false"
     >
@@ -2259,6 +2367,8 @@ function MinusIcon() {
     <svg
       className="ui-icon"
       viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
       aria-hidden="true"
       focusable="false"
     >
@@ -2272,10 +2382,39 @@ function PlusIcon() {
     <svg
       className="ui-icon"
       viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
       aria-hidden="true"
       focusable="false"
     >
       <path d="M8 3.5v9M3.5 8h9" />
+    </svg>
+  );
+}
+
+function ThemeIcon({ theme }: { theme: AppearanceTheme }) {
+  return theme === "light" ? (
+    <svg
+      className="ui-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle cx="8" cy="8" r="2.5" />
+      <path d="M8 1.5v1.25M8 13.25v1.25M1.5 8h1.25M13.25 8h1.25M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9" />
+    </svg>
+  ) : (
+    <svg
+      className="ui-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M12.9 10.9A5.2 5.2 0 0 1 5.1 3.1 5.5 5.5 0 1 0 12.9 10.9Z" />
     </svg>
   );
 }
@@ -4127,11 +4266,7 @@ function ProjectWorkspace({
   }, [narrationInvalidation.consume, scriptWorkspace.selectedSourceId]);
 
   return (
-    <div
-      className="app-shell"
-      data-view="project"
-      data-workspace-view={workspaceView}
-    >
+    <AppShell view="project" workspaceView={workspaceView}>
       <WindowHeader
         context={snapshot.project.title}
         subtitle={text("app.local")}
@@ -4847,7 +4982,7 @@ function ProjectWorkspace({
           onDecision={narrationSubmissionUncertain.decide}
         />
       )}
-    </div>
+    </AppShell>
   );
 }
 
@@ -4863,11 +4998,28 @@ const initialAgentTerminalProjection: AgentTerminalEventProjection = {
   problem: null,
 };
 
+function agentTerminalThemeFor(theme: AppearanceTheme) {
+  return theme === "dark"
+    ? {
+        background: "#0a0a0a",
+        foreground: "#f4f4f4",
+        cursor: "#f4f4f4",
+        selectionBackground: "#444444",
+      }
+    : {
+        background: "#f6f6f2",
+        foreground: "#1d1d1f",
+        cursor: "#1d1d1f",
+        selectionBackground: "#c9d8e7",
+      };
+}
+
 function AgentConsole({
   open,
   installationRevision,
   onToggle,
 }: AgentConsoleProps) {
+  const { theme } = useAppearanceTheme();
   const [session, setSession] = useState<AgentTerminalSessionProjection | null>(
     null,
   );
@@ -4924,12 +5076,7 @@ function AgentConsole({
       minimumContrastRatio: 4.5,
       screenReaderMode: true,
       scrollback: 5_000,
-      theme: {
-        background: "#0a0a0a",
-        foreground: "#f4f4f4",
-        cursor: "#f4f4f4",
-        selectionBackground: "#444444",
-      },
+      theme: agentTerminalThemeFor(theme),
     });
     const fitAddon = new FitAddon();
     xterm.loadAddon(fitAddon);
@@ -5012,6 +5159,13 @@ function AgentConsole({
       fitAddonRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const xterm = xtermRef.current;
+    if (xterm !== null) {
+      xterm.options.theme = agentTerminalThemeFor(theme);
+    }
+  }, [theme]);
 
   useEffect(() => {
     mountedRef.current = true;

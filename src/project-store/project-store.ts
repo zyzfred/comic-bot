@@ -2911,7 +2911,9 @@ export class ProjectStore {
       if (!(await hasRealDirectory(generationDirectory))) {
         return null;
       }
-      if (!(await hasRealDirectory(join(generationDirectory, input.sourceId)))) {
+      if (
+        !(await hasRealDirectory(join(generationDirectory, input.sourceId)))
+      ) {
         return null;
       }
       const serialized = await readBoundedRegularFileUtf8(
@@ -2920,7 +2922,10 @@ export class ProjectStore {
         { requireSingleLink: true },
       );
       await this.inspectVerifiedProject();
-      return assertValidCharacterReferenceGeneration(JSON.parse(serialized), input);
+      return assertValidCharacterReferenceGeneration(
+        JSON.parse(serialized),
+        input,
+      );
     } catch (error) {
       if (
         error instanceof BoundedRegularFileProblem &&
@@ -2978,7 +2983,9 @@ export class ProjectStore {
         ) {
           continue;
         }
-        if (stateNames.length >= maximumCharacterReferenceGenerationStateEntries) {
+        if (
+          stateNames.length >= maximumCharacterReferenceGenerationStateEntries
+        ) {
           throw new ProductionProblem(
             "character_reference.resource_limit",
             "The Character Reference generation history exceeds the supported entry limit.",
@@ -3254,10 +3261,10 @@ export class ProjectStore {
         currentSource.characterDesignsSha256 !== catalogSha256;
       const affectedEpisodeIds =
         authorityChanged && options.preserveEpisodeStoryboardAuthority !== true
-        ? currentProject.manifest.episodes
-            .filter((episode) => episode.sourceId === source.id)
-            .map(({ id }) => id)
-        : [];
+          ? currentProject.manifest.episodes
+              .filter((episode) => episode.sourceId === source.id)
+              .map(({ id }) => id)
+          : [];
       const manifest: ProjectManifest = {
         ...currentProject.manifest,
         updatedAt: new Date().toISOString(),
@@ -3443,6 +3450,8 @@ export class ProjectStore {
       ({ id }) => id === design.id,
     )!;
     nextDesign.localReferences.push(reference);
+    nextDesign.selectedLocalReferenceId ??=
+      nextDesign.localReferences[0]?.id ?? reference.id;
     nextDesign.approvalStatus = "unapproved";
     nextDesign.userEdited = true;
     next.revision += 1;
@@ -4565,7 +4574,8 @@ export class ProjectStore {
 
     const finalTimeline = input.prepared.finalTimeline.document;
     const audioBinding = finalTimeline.bindings.roughMix;
-    const audioRelativePath = stagedFinalTimelineAudioRelativePath(audioBinding);
+    const audioRelativePath =
+      stagedFinalTimelineAudioRelativePath(audioBinding);
     const subtitleRelativePath = "subtitles.srt";
     try {
       await copyBoundedRegularFile({
@@ -13603,10 +13613,7 @@ function createProjectManifest(
     primaryAspectRatio === "9:16"
       ? { width: 1440, height: 2560 }
       : { width: 2560, height: 1440 };
-  const allowedSourceRatios =
-    primaryAspectRatio === "9:16"
-      ? (["9:16", "3:4", "4:3"] as const)
-      : (["16:9", "21:9", "4:3"] as const);
+  const allowedSourceRatios = [primaryAspectRatio] as const;
 
   return {
     schemaVersion: 2,
@@ -14003,15 +14010,13 @@ async function reconcileCharacterDesignConfiguration(
     readCharacterDesignerConfiguration(packagePath, manifest),
   ]);
   const sourceNodes = indexDagSourceNodes(state);
-  const hasSucceededAgentCharacterDesigns = manifest.sources.some(
-    ({ id }) => {
-      const node = sourceNodes.characters.get(id);
-      return (
-        node?.status === "succeeded" &&
-        !isManualCharacterDesignInputHashes(node.inputHashes)
-      );
-    },
-  );
+  const hasSucceededAgentCharacterDesigns = manifest.sources.some(({ id }) => {
+    const node = sourceNodes.characters.get(id);
+    return (
+      node?.status === "succeeded" &&
+      !isManualCharacterDesignInputHashes(node.inputHashes)
+    );
+  });
   const runtimeExecutionFingerprint = hasSucceededAgentCharacterDesigns
     ? await resolveCharacterDesignerRuntimeExecutionFingerprint(
         resolveRuntime,
@@ -15621,8 +15626,7 @@ async function planPreReferencePromptCharacterDesignerMigration(
       schemaSemanticSha256:
         preReferencePromptCharacterDesignerSchemaSemanticSha256,
       skillSha256: preReferencePromptCharacterDesignerSkillSha256,
-      skillPackageSha256:
-        preReferencePromptCharacterDesignerSkillPackageSha256,
+      skillPackageSha256: preReferencePromptCharacterDesignerSkillPackageSha256,
       profile: preReferencePromptCharacterDesignerProfile,
     },
   );
@@ -15665,8 +15669,7 @@ async function planBundledCharacterDesignerMigration(
     agentSchemaSemanticSha256(schemaBytes.toString("utf8")) !==
       baseline.schemaSemanticSha256 ||
     sha256(skillBytes) !== baseline.skillSha256 ||
-    discoveredSkill?.sha256 !==
-      baseline.skillPackageSha256 ||
+    discoveredSkill?.sha256 !== baseline.skillPackageSha256 ||
     profile === undefined ||
     canonicalJsonValue(profile) !== canonicalJsonValue(baseline.profile) ||
     sha256(profilesBytes) !== loadedProfiles.revision
@@ -19594,23 +19597,22 @@ function episodeBgmDagAuthority(
   const narrationLed = isNarrationLedBeatMap(beatMap);
   return {
     analysis,
-    roughMix:
-      narrationLed
-        ? {
-            inputHashes: {
-              timeline_sha256: reference.timelineSha256,
-              narration_master_sha256: beatMap.narrationMasterSha256,
-              beat_map_sha256: reference.bgm.beatMapSha256,
-              mix_plan_sha256: mixPlanSha256,
-            },
-            output: {
-              name: "narration_master",
-              artifactId: `artifact_episode_narration_master_${reference.id}`,
-              sha256: beatMap.narrationMasterSha256,
-            },
-          }
-        : roughMix === undefined
-          ? null
+    roughMix: narrationLed
+      ? {
+          inputHashes: {
+            timeline_sha256: reference.timelineSha256,
+            narration_master_sha256: beatMap.narrationMasterSha256,
+            beat_map_sha256: reference.bgm.beatMapSha256,
+            mix_plan_sha256: mixPlanSha256,
+          },
+          output: {
+            name: "narration_master",
+            artifactId: `artifact_episode_narration_master_${reference.id}`,
+            sha256: beatMap.narrationMasterSha256,
+          },
+        }
+      : roughMix === undefined
+        ? null
         : {
             inputHashes: {
               timeline_sha256: reference.timelineSha256,

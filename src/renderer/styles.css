@@ -1,16 +1,35 @@
 :root {
-  color-scheme: dark;
-  --canvas: #0a0a0a;
-  --surface: #141414;
-  --surface-secondary: #1a1a1a;
-  --text: #ffffff;
-  --muted: #a6a6a0;
-  --line: rgba(255, 255, 255, 0.1);
-  --line-strong: rgba(255, 255, 255, 0.24);
-  --line-soft: rgba(255, 255, 255, 0.06);
-  --active: #a0c3ec;
-  --warning: #ff7a17;
-  --danger: #ff5f57;
+  color-scheme: light;
+  --canvas: #f6f6f2;
+  --surface: #ffffff;
+  --surface-secondary: #eeeeea;
+  --surface-tertiary: #e5e5e0;
+  --text: #0a0a0a;
+  --muted: #5f5f5a;
+  --faint: #85857f;
+  --line: rgba(0, 0, 0, 0.1);
+  --line-strong: rgba(0, 0, 0, 0.24);
+  --line-soft: rgba(0, 0, 0, 0.055);
+  --active: #365f82;
+  --selected: #715fa6;
+  --warning: #c45100;
+  --danger: #bd2c23;
+  --window-control-surface: #f5f5f7;
+  --window-control-line: rgba(0, 0, 0, 0.08);
+  --sidebar-surface: color-mix(in srgb, var(--surface) 92%, var(--canvas));
+  --panel-surface: color-mix(in srgb, var(--surface) 96%, var(--canvas));
+  --focus-surface: color-mix(in srgb, var(--active) 7%, var(--surface));
+  --shadow-subtle: 0 12px 32px rgb(20 20 20 / 7%);
+  --shadow-dialog: 0 24px 80px rgb(20 20 20 / 14%);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --card-radius: 8px;
+  --control-radius: 8px;
+  --window-control-height: 24px;
   --drawer-rail-width: 42px;
   --motion-standard: 180ms cubic-bezier(0.22, 1, 0.36, 1);
   --motion-quick: 120ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -21,21 +40,29 @@
   background: var(--canvas);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --canvas: #f6f6f2;
-    --surface: #ffffff;
-    --surface-secondary: #eeeeea;
-    --text: #0a0a0a;
-    --muted: #5f5f5a;
-    --line: rgba(0, 0, 0, 0.1);
-    --line-strong: rgba(0, 0, 0, 0.24);
-    --line-soft: rgba(0, 0, 0, 0.055);
-    --active: #365f82;
-    --warning: #c45100;
-    --danger: #bd2c23;
-  }
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #0a0a0a;
+  --surface: #141414;
+  --surface-secondary: #1a1a1a;
+  --surface-tertiary: #222222;
+  --text: #ffffff;
+  --muted: #a6a6a0;
+  --faint: #767671;
+  --line: rgba(255, 255, 255, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.24);
+  --line-soft: rgba(255, 255, 255, 0.06);
+  --active: #a0c3ec;
+  --selected: #c4b5fd;
+  --warning: #ff7a17;
+  --danger: #ff5f57;
+  --window-control-surface: #1c1c1e;
+  --window-control-line: rgba(255, 255, 255, 0.08);
+  --sidebar-surface: color-mix(in srgb, var(--surface) 92%, var(--canvas));
+  --panel-surface: color-mix(in srgb, var(--surface) 96%, var(--canvas));
+  --focus-surface: color-mix(in srgb, var(--active) 10%, var(--surface));
+  --shadow-subtle: none;
+  --shadow-dialog: none;
 }
 
 * {
@@ -80,16 +107,19 @@ textarea:focus-visible {
   min-height: 720px;
   height: 100dvh;
   display: grid;
-  grid-template-rows: 30px 48px minmax(0, 1fr);
+  grid-template-rows: var(--window-control-height) 44px minmax(0, 1fr);
   background: var(--canvas);
+  color: var(--text);
+  transition: background-color var(--motion-standard), color var(--motion-standard);
 }
 
 .window-control-bar {
   position: relative;
   z-index: 10;
-  min-height: 30px;
-  border-bottom: 1px solid var(--line-soft);
-  background: color-mix(in srgb, var(--canvas) 96%, transparent);
+  min-height: var(--window-control-height);
+  border-bottom: 1px solid var(--window-control-line);
+  background: var(--window-control-surface);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--text) 7%, transparent);
   -webkit-app-region: drag;
 }
 
@@ -97,13 +127,13 @@ textarea:focus-visible {
   position: relative;
   z-index: 10;
   grid-row: 2;
-  min-height: 48px;
+  min-height: 44px;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  padding: 0 18px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--canvas) 96%, transparent);
+  background: color-mix(in srgb, var(--surface) 88%, var(--canvas));
   backdrop-filter: blur(24px) saturate(130%);
   -webkit-app-region: drag;
 }
@@ -111,22 +141,22 @@ textarea:focus-visible {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   justify-self: start;
   min-width: 0;
   transform: translateY(0);
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
   border-radius: 9px;
   color: var(--canvas);
   background: var(--text);
-  font-weight: 650;
+  font-weight: 620;
   letter-spacing: -0.04em;
 }
 
@@ -136,14 +166,14 @@ textarea:focus-visible {
 }
 
 .brand strong {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .brand small {
   margin-top: 1px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 9px;
 }
 
 .window-context {
@@ -158,10 +188,32 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-.ui-icon {
-  display: block;
+.titlebar-actions {
+  grid-column: 3;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  -webkit-app-region: no-drag;
+}
+
+.theme-toggle {
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-color: transparent;
+}
+
+.theme-toggle .ui-icon {
   width: 14px;
   height: 14px;
+  stroke-width: 1.45;
+}
+
+.ui-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
@@ -186,9 +238,9 @@ textarea:focus-visible {
   width: min(680px, 100%);
   padding: 44px;
   border: 1px solid var(--line);
-  border-radius: 24px;
+  border-radius: var(--card-radius);
   background: var(--surface);
-  box-shadow: 0 24px 80px rgb(20 20 20 / 8%);
+  box-shadow: var(--shadow-dialog);
 }
 
 .compatibility-card h1 {
@@ -233,24 +285,23 @@ textarea:focus-visible {
   min-width: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  border-right: 1px solid var(--line);
 }
 
 .stage-rail {
-  --stage-rail-inset: 28px;
+  --stage-rail-inset: clamp(20px, 3vw, 36px);
   position: relative;
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
-  min-height: 96px;
+  min-height: 82px;
   align-items: start;
-  padding: 16px var(--stage-rail-inset) 14px;
+  padding: 11px var(--stage-rail-inset) 10px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 42%, transparent);
+  background: color-mix(in srgb, var(--surface) 58%, var(--canvas));
 }
 
 .stage-track {
   position: absolute;
-  top: 28px;
+  top: 22px;
   left: calc(
     var(--stage-rail-inset) +
       (100% - (var(--stage-rail-inset) * 2)) / 16
@@ -270,9 +321,9 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 10px;
   transition:
     color var(--motion-quick),
     transform var(--motion-quick);
@@ -280,10 +331,10 @@ textarea:focus-visible {
 
 button.stage {
   min-width: 0;
-  min-height: 66px;
+  min-height: 58px;
   border: 0;
   border-radius: 10px;
-  padding: 2px 4px 0;
+  padding: 1px 3px 0;
   background: transparent;
   cursor: pointer;
 }
@@ -298,7 +349,7 @@ button.stage:not(:disabled):hover {
 }
 
 button.stage[aria-current="step"] {
-  background: color-mix(in srgb, var(--active) 8%, transparent);
+  background: var(--focus-surface);
 }
 
 button.stage:not(:disabled):active {
@@ -312,14 +363,14 @@ button.stage:disabled {
 
 .stage-node {
   position: relative;
-  flex: 0 0 22px;
-  width: 21px;
-  height: 22px;
+  flex: 0 0 19px;
+  width: 19px;
+  height: 19px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line-strong);
   border-radius: 50%;
-  background: var(--canvas);
+  background: var(--surface);
 }
 
 .stage-node::before {
@@ -327,8 +378,8 @@ button.stage:disabled {
   z-index: 2;
   top: 50%;
   left: 50%;
-  width: 4px;
-  height: 4px;
+  width: 3px;
+  height: 3px;
   border-radius: 50%;
   background: currentColor;
   content: "";
@@ -346,8 +397,8 @@ button.stage:disabled {
 }
 
 .stage[data-state="notStarted"] .stage-node::before {
-  width: 3px;
-  height: 3px;
+  width: 2px;
+  height: 2px;
 }
 
 .stage[data-state="running"] .stage-node {
@@ -376,8 +427,8 @@ button.stage:disabled {
 }
 
 .stage[data-state="complete"] .stage-node::before {
-  width: 7px;
-  height: 4px;
+  width: 6px;
+  height: 3px;
   border-bottom: 1.5px solid currentColor;
   border-left: 1.5px solid currentColor;
   border-radius: 0;
@@ -394,7 +445,7 @@ button.stage[aria-current="step"] .stage-node {
 button.stage[aria-current="step"] .stage-node::after {
   position: absolute;
   z-index: 1;
-  inset: -11px;
+  inset: -9px;
   border-radius: 50%;
   background: radial-gradient(
     circle,
@@ -403,7 +454,7 @@ button.stage[aria-current="step"] .stage-node::after {
     transparent 72%
   );
   content: "";
-  filter: blur(1.5px);
+  filter: blur(1.2px);
   opacity: 0.28;
   pointer-events: none;
   animation: stage-node-glow 3.2s ease-in-out infinite;
@@ -419,7 +470,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 
 .stage-status {
   color: inherit;
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 400;
   letter-spacing: 0.02em;
 }
@@ -427,7 +478,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 .welcome-copy {
   align-self: center;
   max-width: 650px;
-  padding: 48px clamp(48px, 8vw, 112px);
+  padding: clamp(40px, 6vw, 72px) clamp(40px, 8vw, 112px);
 }
 
 .eyebrow {
@@ -513,6 +564,18 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   color: var(--text);
 }
 
+.button-quiet.theme-toggle {
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--text);
+}
+
+.button-quiet.theme-toggle:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
 .workspace-hint {
   margin: 0;
   padding: 18px 28px;
@@ -550,7 +613,8 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 
 .recent-panel {
   min-width: 0;
-  padding: 30px 28px;
+  padding: 28px clamp(20px, 3vw, 36px);
+  border-left: 1px solid var(--line);
   background: var(--surface);
 }
 
@@ -601,13 +665,13 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   margin: auto;
   padding: 0;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--card-radius);
   color: var(--text);
   background: var(--surface);
 }
 
 .project-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.66);
+  background: color-mix(in srgb, var(--canvas) 58%, transparent);
   backdrop-filter: blur(8px);
 }
 
@@ -750,9 +814,9 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   flex: 0 0 auto;
   min-height: 0;
   overflow: hidden;
-  padding: 28px 18px 22px;
+  padding: 18px 14px 16px;
   border-right: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 92%, var(--canvas));
+  background: var(--sidebar-surface);
   transition: width var(--motion-standard);
   will-change: width;
 }
@@ -780,7 +844,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 .project-sidebar h1 {
   margin: 0;
   overflow: hidden;
-  font-size: 23px;
+  font-size: 21px;
   line-height: 1.08;
   letter-spacing: -0.045em;
   text-overflow: ellipsis;
@@ -795,7 +859,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 }
 
 .project-sidebar-heading .eyebrow {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .project-sidebar.is-collapsed,
@@ -861,7 +925,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 .project-navigation-list {
   display: grid;
   gap: 3px;
-  margin: 30px 0 0;
+  margin: 24px 0 0;
   padding: 0;
   list-style: none;
   color: var(--muted);
@@ -869,7 +933,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 
 .project-navigation-list li {
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 7px 9px;
 }
 
 .project-navigation-list .is-current {
@@ -897,7 +961,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   width: 100%;
   border: 0;
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 7px 9px;
   color: inherit;
   background: transparent;
   text-align: left;
@@ -1849,13 +1913,7 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 
 .agent-profile-cli-row select {
   min-width: 0;
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: light) {
-  .agent-profile-cli-row select {
-    color-scheme: light;
-  }
+  color-scheme: inherit;
 }
 
 .agent-profile-cli-row .button {
@@ -2108,16 +2166,11 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   overflow: hidden;
   color: var(--text);
   background: var(--canvas);
-  color-scheme: dark;
+  color-scheme: inherit;
   font: inherit;
   text-overflow: ellipsis;
 }
 
-@media (prefers-color-scheme: light) {
-  .agent-console-installation select {
-    color-scheme: light;
-  }
-}
 
 .agent-console-controls {
   flex: 0 0 auto;
@@ -2288,8 +2341,8 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   min-height: 0;
   overflow: auto;
   border-left: 1px solid var(--line);
-  padding: 28px 20px 24px;
-  background: color-mix(in srgb, var(--surface) 92%, var(--canvas));
+  padding: 18px 16px 20px;
+  background: var(--sidebar-surface);
   transition:
     width var(--motion-standard),
     flex-basis var(--motion-standard);
@@ -2299,6 +2352,77 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
 .project-inspector h2 {
   margin: 0;
   font-size: 18px;
+}
+
+/* Shared production rhythm: every workspace starts from the same quiet frame. */
+:is(
+  .script-workspace,
+  .narration-workspace,
+  .episode-workspace,
+  .rhythm-workspace,
+  .storyboard-workspace,
+  .candidate-images-workspace,
+  .character-workspace,
+  .character-library-workspace,
+  .final-workspace
+) {
+  padding: var(--space-4);
+  background: var(--canvas);
+}
+
+:is(
+  .script-source-panel,
+  .script-editor-panel,
+  .narration-settings-panel,
+  .narration-master-panel,
+  .episode-list-panel,
+  .episode-review-panel,
+  .character-manual-create,
+  .character-library-section,
+  .final-delivery-panel,
+  .candidate-images-inspector,
+  .rhythm-inline-inspector,
+  .storyboard-shot-inspector
+) {
+  border-radius: var(--card-radius);
+  box-shadow: var(--shadow-subtle);
+}
+
+:is(
+  .candidate-images-header,
+  .character-workspace-header,
+  .character-library-header,
+  .episode-workspace-header,
+  .rhythm-workspace-header,
+  .storyboard-workspace-header,
+  .final-workspace-header
+) {
+  min-height: 72px;
+  padding-bottom: 12px;
+}
+
+:is(
+  .candidate-images-header h2,
+  .character-workspace-header h2,
+  .character-library-header h2,
+  .episode-workspace-header h2,
+  .rhythm-workspace-header h2,
+  .storyboard-workspace-header h2,
+  .final-workspace-header h2
+) {
+  font-size: 22px;
+}
+
+.project-sidebar,
+.project-inspector,
+.recent-panel,
+.agent-console {
+  transition:
+    background-color var(--motion-standard),
+    border-color var(--motion-standard),
+    height var(--motion-standard),
+    width var(--motion-standard),
+    flex-basis var(--motion-standard);
 }
 
 .inspector-heading {
@@ -2414,7 +2538,7 @@ body[data-panel-resizing="inspector"] * {
 }
 
 @media (prefers-contrast: more) {
-  :root {
+  [data-theme] {
     --muted: color-mix(in srgb, var(--text) 78%, var(--canvas));
     --line: color-mix(in srgb, var(--text) 34%, transparent);
     --line-strong: color-mix(in srgb, var(--text) 64%, transparent);

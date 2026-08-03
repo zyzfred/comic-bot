@@ -594,13 +594,45 @@ it("rejects a malformed Character Designs query snapshot from the utility bounda
 });
 
 it.each([
-  ["matching local Project authority", {}, true],
-  ["another Project", { projectId: "project_other" }, false],
-  ["an incorrect source hash", { sourceSha256: "2".repeat(64) }, false],
-  ["an incorrect analysis hash", { analysisSha256: "3".repeat(64) }, false],
+  ["matching local Project authority", {}, undefined, true],
+  [
+    "a valid role-reference generation projection",
+    {},
+    [
+      {
+        characterDesignId: "character_design_young",
+        model: "jimeng-4.0",
+        inputMatchesCurrent: true,
+        status: "failed",
+        prompt: "2D 中国仙侠风，白色背景，正面全身。",
+        negativePrompt: "无文字，无水印",
+        attempts: 1,
+        generatedReferenceCount: 0,
+        interaction: null,
+        problem: {
+          code: "character_reference.result_invalid",
+          retryable: false,
+        },
+      },
+    ],
+    true,
+  ],
+  ["another Project", { projectId: "project_other" }, undefined, false],
+  [
+    "an incorrect source hash",
+    { sourceSha256: "2".repeat(64) },
+    undefined,
+    false,
+  ],
+  [
+    "an incorrect analysis hash",
+    { analysisSha256: "3".repeat(64) },
+    undefined,
+    false,
+  ],
 ])(
   "validates a Character Designs snapshot claiming %s",
-  async (_description, identityClaim, accepted) => {
+  async (_description, identityClaim, referenceGenerations, accepted) => {
     const temporaryRoot = await mkdtemp(
       join(tmpdir(), "static-comic-character-snapshot-"),
     );
@@ -711,6 +743,9 @@ it.each([
             ...identityClaim,
           },
           problem: null,
+          ...(referenceGenerations === undefined
+            ? {}
+            : { referenceGenerations }),
         },
       });
 
@@ -2081,7 +2116,7 @@ function promptWriterBatchPayload() {
       },
     ],
   };
-  const allowedSourceRatios = ["9:16", "3:4", "4:3"] as const;
+  const allowedSourceRatios = ["9:16"] as const;
   assertValidCharacterDesignCatalog(characterDesigns, {
     projectId: characterDesigns.projectId,
     sourceId: source.id,
@@ -2119,11 +2154,11 @@ function promptWriterBatchPayload() {
           props: ["磨损的绳索"],
           characterStateIds: ["character_state_young"],
           textIdentityIds: ["identity_cliff", "identity_rope"],
-          sourceRatio: "3:4",
+          sourceRatio: "9:16",
           motion: {
             type: "slow_push_in",
-            startCrop: { x: 0.125, y: 0, width: 0.75, height: 1 },
-            endCrop: { x: 0.2, y: 0.1, width: 0.6, height: 0.8 },
+            startCrop: { x: 0, y: 0, width: 1, height: 1 },
+            endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
             easing: "ease_in_out",
           },
         },

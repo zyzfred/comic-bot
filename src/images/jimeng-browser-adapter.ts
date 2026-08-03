@@ -10,7 +10,12 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { chromium, errors, type BrowserContext, type Page } from "playwright-core";
+import {
+  chromium,
+  errors,
+  type BrowserContext,
+  type Page,
+} from "playwright-core";
 
 import {
   inspectLocalReferenceBytes,
@@ -43,6 +48,10 @@ const maximumCandidateBytes = 32 * 1024 * 1024;
 const maximumReferenceImages = 16;
 const maximumReferenceCapabilityBytes = 128 * 1024 * 1024;
 const maximumSubmissionBaselineIds = 256;
+// JiMeng task identifiers are provider-owned opaque strings.  Keep their raw
+// value out of our portable checkpoint, but allow a reasonably sized value so
+// a longer current UI task ID cannot stop the flow before configuration.
+const maximumProviderSubmissionIdBytes = 512;
 const stagedCandidateTtlMs = 10 * 60 * 1_000;
 const referenceCapabilityTtlMs = 10 * 60 * 1_000;
 const maximumCandidateRedirects = 3;
@@ -77,6 +86,19 @@ export interface JimengBrowserSelectorPack {
     failedStatus: string;
   };
   submissionIdAttribute: string;
+  /**
+   * Current JiMeng routes a submitted prompt to a workspace URL before its
+   * result cards have stable task attributes. The raw workspace value never
+   * leaves the browser adapter; it is hashed into the normal opaque checkpoint
+   * identifier instead.
+   */
+  workspaceResult?: {
+    pathPrefix: string;
+    idParameter: string;
+    completedMarker: string;
+    completedContainer: string;
+    candidateItem: string;
+  };
 }
 
 interface InternalJimengBrowserAutomationOptions {
@@ -147,7 +169,9 @@ export function createProductionJimengBrowserImageGenerator(
     authenticationSettleMs: productionAuthenticationSettleMs,
     stagingRoot: join(profileRoot, "candidate-downloads"),
     startUrl: JIMENG_PRODUCTION_START_URL,
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.timeoutMs === undefined
+      ? {}
+      : { timeoutMs: options.timeoutMs }),
   });
 }
 
@@ -247,7 +271,10 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     private readonly options: InternalJimengBrowserAutomationOptions,
   ) {
     this.timeoutMs = normalizedPositiveInteger(options.timeoutMs, 120_000);
-    this.pollIntervalMs = normalizedPositiveInteger(options.pollIntervalMs, 250);
+    this.pollIntervalMs = normalizedPositiveInteger(
+      options.pollIntervalMs,
+      250,
+    );
     this.authenticationSettleMs = normalizedNonNegativeInteger(
       options.authenticationSettleMs,
       0,
@@ -277,7 +304,10 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       }
       const page = this.page;
       if (page === null) {
-        throw new BrowserImageGeneratorProblem("browser.page_unavailable", true);
+        throw new BrowserImageGeneratorProblem(
+          "browser.page_unavailable",
+          true,
+        );
       }
       return createdReplacement
         ? this.navigateToStart(page, signal)
@@ -293,11 +323,13 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         this.lifecycleAbortController.signal,
       );
       this.openingPromise = operation;
-      void operation.finally(() => {
-        if (this.openingPromise === operation) {
-          this.openingPromise = null;
-        }
-      }).catch(() => undefined);
+      void operation
+        .finally(() => {
+          if (this.openingPromise === operation) {
+            this.openingPromise = null;
+          }
+        })
+        .catch(() => undefined);
     }
     return abortable(this.openingPromise, signal);
   }
@@ -306,6 +338,15 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     signal?: AbortSignal,
   ): Promise<BrowserImageSessionState> {
     const page = await this.ensurePage(signal);
+    if (
+      currentWorkspaceSubmissionId(
+        page.url(),
+        this.options.selectorPack,
+        normalizedHttpOrigin(this.options.startUrl),
+      ) !== null
+    ) {
+      return this.foregroundWorkspacePage(page, signal);
+    }
     return this.navigateToStart(page, signal);
   }
 
@@ -397,9 +438,10 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       this.lifecycleAbortController = new AbortController();
     }
     const lifecycleSignal = this.lifecycleAbortController.signal;
-    const operationSignal = signal === undefined
-      ? lifecycleSignal
-      : AbortSignal.any([signal, lifecycleSignal]);
+    const operationSignal =
+      signal === undefined
+        ? lifecycleSignal
+        : AbortSignal.any([signal, lifecycleSignal]);
     throwIfBrowserAborted(operationSignal);
     this.generationInFlight = true;
     const handleAbort = () => {
@@ -426,6 +468,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     assertGenerationRequest(request);
     assertCheckpoint(request, checkpoint);
     const page = await this.ensurePage(signal);
+    const workspaceOrigin = normalizedHttpOrigin(this.options.startUrl);
     try {
       if (checkpoint === undefined) {
         await this.loadStartPage(page, signal);
@@ -442,16 +485,23 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           page,
           this.options.selectorPack,
           new Set(),
+          undefined,
+          false,
+          workspaceOrigin,
         );
         if (baseline.state.status === "login_required") {
           return { status: "login_required" };
+        }
+        const baselineSubmissionIds = [...baseline.allSubmissionIds].sort();
+        if (baselineSubmissionIds.length > maximumSubmissionBaselineIds) {
+          throw new BrowserImageGeneratorProblem("browser.history_limit", false);
         }
         const submittingCheckpoint: BrowserImageSubmittingCheckpoint = {
           adapterVersion: "jimeng-browser/v1",
           phase: "submitting",
           shotId: request.shotId,
           generationInputSha256: request.generationInputSha256,
-          baselineSubmissionIds: [...baseline.allSubmissionIds].sort(),
+          baselineSubmissionIds,
           startedAt: new Date().toISOString(),
         };
         if (baseline.hasUnboundVerification) {
@@ -536,6 +586,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
             new Set(checkpoint.baselineSubmissionIds),
             undefined,
             true,
+            workspaceOrigin,
           );
           if (observation.state.status === "login_required") {
             return { status: "login_required" };
@@ -631,12 +682,16 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         }
         if (
           submittedState.status === "verification_required" &&
-          submittedState.submissionId === undefined
+          submittedState.submissionId === undefined &&
+          newSubmissionIds.length !== 1
         ) {
           return { status: "verification_required", checkpoint };
         }
         if (submittedState.status === "ready") {
-          throw invalidResult();
+          if (newSubmissionIds.length !== 1) {
+            throw invalidResult();
+          }
+          return submittedOutcome(request, newSubmissionIds[0]!);
         }
         if (newSubmissionIds.length !== 1) {
           return { status: "recovery_required", checkpoint };
@@ -644,19 +699,32 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         return submittedOutcome(request, newSubmissionIds[0]!);
       }
 
-      await abortable(
-        page.goto(this.options.startUrl, {
-          timeout: this.timeoutMs,
-          waitUntil: "domcontentloaded",
-        }),
-        signal,
+      const activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+        page.url(),
+        this.options.selectorPack,
+        workspaceOrigin,
       );
-      const state = (await this.waitForGenerationState(
-        page,
-        new Set(),
-        checkpoint.submissionId,
-        signal,
-      )).state;
+      if (
+        activeWorkspaceSubmissionId !== checkpoint.submissionId &&
+        (activeWorkspaceSubmissionId !== null ||
+          checkpoint.submissionId.startsWith("submission_raw_"))
+      ) {
+        throw new BrowserImageGeneratorProblem(
+          "browser.generation_failed",
+          true,
+        );
+      }
+      if (activeWorkspaceSubmissionId === null) {
+        await this.loadStartPage(page, signal);
+      }
+      const state = (
+        await this.waitForGenerationState(
+          page,
+          new Set(),
+          checkpoint.submissionId,
+          signal,
+        )
+      ).state;
       if (state.status === "login_required") {
         return { status: "login_required" };
       }
@@ -672,9 +740,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       if (state.status !== "completed") {
         throw invalidResult();
       }
-      if (
-        state.submissionId !== checkpoint.submissionId
-      ) {
+      if (state.submissionId !== checkpoint.submissionId) {
         throw invalidResult();
       }
       return await readCompletedGeneration(
@@ -690,6 +756,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           ),
         (token) => this.releaseStagedCandidate(token),
         this.options.selectorPack,
+        workspaceOrigin,
       );
     } catch (error) {
       if (signal?.aborted === true) {
@@ -772,10 +839,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     throwIfBrowserAborted(signal);
     const response = await this.fetchCandidateResponse(page, url, signal);
     if (!response.ok || response.body === null) {
-      throw new BrowserImageGeneratorProblem(
-        "browser.generation_failed",
-        true,
-      );
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
     }
     const mediaType = normalizedImageMediaType(
       response.headers.get("content-type") ?? undefined,
@@ -913,7 +977,11 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
   ): Promise<Response> {
     let currentUrl = initialUrl;
     const pageOrigin = normalizedHttpOrigin(page.url());
-    for (let redirectCount = 0; redirectCount <= maximumCandidateRedirects; redirectCount += 1) {
+    for (
+      let redirectCount = 0;
+      redirectCount <= maximumCandidateRedirects;
+      redirectCount += 1
+    ) {
       throwIfBrowserAborted(signal);
       if (
         currentUrl.username.length > 0 ||
@@ -922,13 +990,15 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       ) {
         throw invalidResult();
       }
-      const cookies = currentUrl.origin === pageOrigin
-        ? await abortable(page.context().cookies([currentUrl.href]), signal)
-        : [];
+      const cookies =
+        currentUrl.origin === pageOrigin
+          ? await abortable(page.context().cookies([currentUrl.href]), signal)
+          : [];
       const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
-      const fetchSignal = signal === undefined
-        ? timeoutSignal
-        : AbortSignal.any([signal, timeoutSignal]);
+      const fetchSignal =
+        signal === undefined
+          ? timeoutSignal
+          : AbortSignal.any([signal, timeoutSignal]);
       const response = await fetch(currentUrl, {
         ...(cookies.length === 0
           ? {}
@@ -938,7 +1008,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
                   .map(({ name, value }) => `${name}=${value}`)
                   .join("; "),
               },
-        }),
+            }),
         redirect: "manual",
         signal: fetchSignal,
       });
@@ -971,10 +1041,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       await this.open(signal);
     }
     if (this.page === null) {
-      throw new BrowserImageGeneratorProblem(
-        "browser.page_unavailable",
-        true,
-      );
+      throw new BrowserImageGeneratorProblem("browser.page_unavailable", true);
     }
     return this.page;
   }
@@ -1006,8 +1073,8 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         await launchedContext.close().catch(() => undefined);
         throw abortedProblem();
       }
-      const launchedPage = launchedContext.pages()[0] ??
-        await launchedContext.newPage();
+      const launchedPage =
+        launchedContext.pages()[0] ?? (await launchedContext.newPage());
       this.context = launchedContext;
       this.bindPage(launchedPage);
       launchedContext.once("close", () => {
@@ -1075,9 +1142,12 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       await abortable(page.bringToFront(), signal);
       if (
         normalizedHttpOrigin(page.url()) !==
-          normalizedHttpOrigin(this.options.startUrl)
+        normalizedHttpOrigin(this.options.startUrl)
       ) {
-        throw new BrowserImageGeneratorProblem("browser.page_unavailable", false);
+        throw new BrowserImageGeneratorProblem(
+          "browser.page_unavailable",
+          false,
+        );
       }
       return await inspectSessionPageStateWhenRendered(
         page,
@@ -1085,6 +1155,37 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         this.timeoutMs,
         this.authenticationSettleMs,
       );
+    } catch (error) {
+      if (signal?.aborted === true) {
+        throw abortedProblem();
+      }
+      throw asPageProblem(error);
+    }
+  }
+
+  private async foregroundWorkspacePage(
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<BrowserImageSessionState> {
+    try {
+      await abortable(page.bringToFront(), signal);
+      const state = (
+        await inspectGenerationPageState(
+          page,
+          this.options.selectorPack,
+          new Set(),
+          undefined,
+          true,
+          normalizedHttpOrigin(this.options.startUrl),
+        )
+      ).state;
+      if (
+        state.status === "login_required" ||
+        state.status === "verification_required"
+      ) {
+        return { status: state.status };
+      }
+      return { status: "ready" };
     } catch (error) {
       if (signal?.aborted === true) {
         throw abortedProblem();
@@ -1103,7 +1204,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     );
     if (
       normalizedHttpOrigin(page.url()) !==
-        normalizedHttpOrigin(this.options.startUrl)
+      normalizedHttpOrigin(this.options.startUrl)
     ) {
       throw new BrowserImageGeneratorProblem("browser.page_unavailable", false);
     }
@@ -1143,7 +1244,9 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
 
   private async ensureStagingRootIdentity(): Promise<DirectoryIdentity> {
     if (this.stagingRootIdentity === null) {
-      this.canonicalStagingRoot = await ensureDedicatedStagingRoot(this.options);
+      this.canonicalStagingRoot = await ensureDedicatedStagingRoot(
+        this.options,
+      );
       this.stagingRootIdentity = await inspectDirectoryIdentity(
         this.canonicalStagingRoot,
       );
@@ -1168,16 +1271,20 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         previousSubmissionIds,
         expectedSubmissionId,
         true,
+        normalizedHttpOrigin(this.options.startUrl),
       );
-      if (observation.state.status !== "ready") {
+      if (
+        observation.state.status !== "ready" ||
+        (expectedSubmissionId === undefined &&
+          [...observation.allSubmissionIds].some(
+            (submissionId) => !previousSubmissionIds.has(submissionId),
+          ))
+      ) {
         return observation;
       }
       await abortable(page.waitForTimeout(this.pollIntervalMs), signal);
     }
-    throw new BrowserImageGeneratorProblem(
-      "browser.generation_failed",
-      true,
-    );
+    throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
   }
 
   private async closeBrowserForAbort(): Promise<void> {
@@ -1245,7 +1352,7 @@ async function assertTrustedChromeExecutable(
       metadata.ino !== executable.inode ||
       metadata.size !== executable.size ||
       metadata.mtimeNs !== executable.modifiedAtNanoseconds ||
-      await realpath(executable.configuredPath) !== executable.canonicalPath
+      (await realpath(executable.configuredPath)) !== executable.canonicalPath
     ) {
       throw chromeUnavailableProblem();
     }
@@ -1310,13 +1417,15 @@ async function ensureDedicatedStagingRoot(
   return stagingRoot;
 }
 
-async function cleanupAbandonedCandidateStages(stagingRoot: string): Promise<void> {
+async function cleanupAbandonedCandidateStages(
+  stagingRoot: string,
+): Promise<void> {
   const identity = await inspectDirectoryIdentity(stagingRoot);
-  const entries = await readdir(identity.canonicalPath, { withFileTypes: true });
+  const entries = await readdir(identity.canonicalPath, {
+    withFileTypes: true,
+  });
   for (const entry of entries) {
-    if (
-      !/^image_stage_[0-9a-f-]{36}\.(?:png|jpg)$/u.test(entry.name)
-    ) {
+    if (!/^image_stage_[0-9a-f-]{36}\.(?:png|jpg)$/u.test(entry.name)) {
       continue;
     }
     const path = join(identity.canonicalPath, entry.name);
@@ -1365,7 +1474,11 @@ async function ensureDedicatedSiblingRoot(
     }
   }
   const identity = await inspectDirectoryIdentity(siblingRoot);
-  if (!identity.canonicalPath.startsWith(`${profileRootIdentity.canonicalPath}${sep}`)) {
+  if (
+    !identity.canonicalPath.startsWith(
+      `${profileRootIdentity.canonicalPath}${sep}`,
+    )
+  ) {
     throw profileProblem();
   }
   await assertDirectoryIdentity(profileRootIdentity);
@@ -1377,10 +1490,7 @@ async function ensureProfileMarker(
   profileDirectory: DirectoryIdentity,
   createMarker: boolean,
 ): Promise<void> {
-  const markerPath = resolve(
-    profileDirectory.canonicalPath,
-    profileMarkerName,
-  );
+  const markerPath = resolve(profileDirectory.canonicalPath, profileMarkerName);
   if (createMarker) {
     let handle: Awaited<ReturnType<typeof open>> | null = null;
     try {
@@ -1485,7 +1595,9 @@ async function ensureProfileRoot(
   return inspectDirectoryIdentity(profileRoot);
 }
 
-async function inspectDirectoryIdentity(path: string): Promise<DirectoryIdentity> {
+async function inspectDirectoryIdentity(
+  path: string,
+): Promise<DirectoryIdentity> {
   try {
     const metadata = await lstat(path, { bigint: true });
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
@@ -1505,7 +1617,9 @@ async function inspectDirectoryIdentity(path: string): Promise<DirectoryIdentity
   }
 }
 
-async function assertDirectoryIdentity(identity: DirectoryIdentity): Promise<void> {
+async function assertDirectoryIdentity(
+  identity: DirectoryIdentity,
+): Promise<void> {
   try {
     const metadata = await lstat(identity.configuredPath, { bigint: true });
     if (
@@ -1513,7 +1627,7 @@ async function assertDirectoryIdentity(identity: DirectoryIdentity): Promise<voi
       !metadata.isDirectory() ||
       metadata.dev !== identity.device ||
       metadata.ino !== identity.inode ||
-      await realpath(identity.configuredPath) !== identity.canonicalPath
+      (await realpath(identity.configuredPath)) !== identity.canonicalPath
     ) {
       throw profileProblem();
     }
@@ -1528,14 +1642,32 @@ async function assertDirectoryIdentity(identity: DirectoryIdentity): Promise<voi
 async function assertPreparedProfile(profile: PreparedProfile): Promise<void> {
   await assertDirectoryIdentity(profile.root);
   await assertDirectoryIdentity(profile.directory);
-  if (!profile.directory.canonicalPath.startsWith(`${profile.root.canonicalPath}${sep}`)) {
+  if (
+    !profile.directory.canonicalPath.startsWith(
+      `${profile.root.canonicalPath}${sep}`,
+    )
+  ) {
     throw profileProblem();
   }
 }
 
 function sameOpenedFile(
-  left: { dev: bigint; ino: bigint; nlink: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
-  right: { dev: bigint; ino: bigint; nlink: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+  left: {
+    dev: bigint;
+    ino: bigint;
+    nlink: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+  },
+  right: {
+    dev: bigint;
+    ino: bigint;
+    nlink: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+  },
 ): boolean {
   return (
     left.dev === right.dev &&
@@ -1556,27 +1688,40 @@ async function configureGeneration(
 ): Promise<void> {
   try {
     if (selectors.interactionMode === "current-toolbar") {
-      await page.locator(selectors.controls.model).click({ timeout: timeoutMs });
-      await page.getByRole("option", {
-        name: `图片 ${request.model.slice("jimeng-".length)}`,
-      }).click({ timeout: timeoutMs });
-      await page.locator(selectors.controls.quality).click({ timeout: timeoutMs });
-      await page.getByRole("radio", {
-        name: request.sourceRatio,
-        exact: true,
-      }).click({ timeout: timeoutMs });
-      await page.getByRole("radio", {
-        name: "高清 2K",
-        exact: true,
-      }).click({ timeout: timeoutMs });
-      await page.getByRole("radio", {
-        name: String(request.requestedCandidates),
-        exact: true,
-      }).click({ timeout: timeoutMs });
-      await page.locator(selectors.controls.prompt).fill(
-        `${request.prompt}。避免：${request.negativePrompt}`,
-        { timeout: timeoutMs },
-      );
+      await page
+        .locator(selectors.controls.model)
+        .click({ timeout: timeoutMs });
+      await page
+        .getByRole("option", {
+          name: `图片 ${request.model.slice("jimeng-".length)}`,
+        })
+        .click({ timeout: timeoutMs });
+      await page
+        .locator(selectors.controls.quality)
+        .click({ timeout: timeoutMs });
+      await page
+        .getByRole("radio", {
+          name: request.sourceRatio,
+          exact: true,
+        })
+        .click({ timeout: timeoutMs });
+      await page
+        .getByRole("radio", {
+          name: "高清 2K",
+          exact: true,
+        })
+        .click({ timeout: timeoutMs });
+      await page
+        .getByRole("radio", {
+          name: String(request.requestedCandidates),
+          exact: true,
+        })
+        .click({ timeout: timeoutMs });
+      await page
+        .locator(selectors.controls.prompt)
+        .fill(`${request.prompt}。避免：${request.negativePrompt}`, {
+          timeout: timeoutMs,
+        });
       await page
         .locator(selectors.controls.references)
         .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
@@ -1585,18 +1730,24 @@ async function configureGeneration(
     await page.locator(selectors.controls.model).selectOption(request.model, {
       timeout: timeoutMs,
     });
-    await page.locator(selectors.controls.quality).selectOption(request.quality, {
-      timeout: timeoutMs,
-    });
-    await page.locator(selectors.controls.sourceRatio).selectOption(request.sourceRatio, {
-      timeout: timeoutMs,
-    });
+    await page
+      .locator(selectors.controls.quality)
+      .selectOption(request.quality, {
+        timeout: timeoutMs,
+      });
+    await page
+      .locator(selectors.controls.sourceRatio)
+      .selectOption(request.sourceRatio, {
+        timeout: timeoutMs,
+      });
     await page.locator(selectors.controls.prompt).fill(request.prompt, {
       timeout: timeoutMs,
     });
-    await page.locator(selectors.controls.negativePrompt).fill(request.negativePrompt, {
-      timeout: timeoutMs,
-    });
+    await page
+      .locator(selectors.controls.negativePrompt)
+      .fill(request.negativePrompt, {
+        timeout: timeoutMs,
+      });
     await page
       .locator(selectors.controls.references)
       .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
@@ -1651,10 +1802,10 @@ async function inspectSessionPageState(
   if (verification.hasUnboundElement) {
     return { status: "verification_required" };
   }
-  if (await page.locator(selectors.states.loginRequired).count() > 0) {
+  if ((await page.locator(selectors.states.loginRequired).count()) > 0) {
     return { status: "login_required" };
   }
-  if (await page.locator(selectors.states.ready).count() > 0) {
+  if ((await page.locator(selectors.states.ready).count()) > 0) {
     return { status: "ready" };
   }
   const completed = await inspectSubmissionElements(
@@ -1679,7 +1830,9 @@ async function inspectSessionPageStateWhenRendered(
     .or(page.locator(selectors.states.loginRequired))
     .or(page.locator(selectors.states.ready))
     .or(page.locator(selectors.states.completed));
-  await anyRecognizedState.first().waitFor({ state: "attached", timeout: timeoutMs });
+  await anyRecognizedState
+    .first()
+    .waitFor({ state: "attached", timeout: timeoutMs });
   const initialState = await inspectSessionPageState(page, selectors);
   if (initialState.status !== "ready" || authenticationSettleMs === 0) {
     return initialState;
@@ -1707,14 +1860,27 @@ async function inspectGenerationPageState(
   excludedSubmissionIds: ReadonlySet<string>,
   expectedSubmissionId?: string,
   allowTransient = false,
+  workspaceOrigin?: string,
 ): Promise<GenerationPageObservation> {
   let verification: Awaited<ReturnType<typeof inspectSubmissionElements>>;
   let completed: Awaited<ReturnType<typeof inspectSubmissionElements>>;
   let loginRequiredCount: number;
   let readyCount: number;
+  let workspaceCompletedMarkerCount = 0;
+  const workspaceSubmissionId = currentWorkspaceSubmissionId(
+    page.url(),
+    selectors,
+    workspaceOrigin,
+  );
   try {
     const documentStartedAt = await documentTimeOrigin(page);
-    [verification, completed, loginRequiredCount, readyCount] =
+    [
+      verification,
+      completed,
+      loginRequiredCount,
+      readyCount,
+      workspaceCompletedMarkerCount,
+    ] =
       await Promise.all([
         inspectSubmissionElements(
           page.locator(selectors.states.verificationRequired),
@@ -1728,6 +1894,9 @@ async function inspectGenerationPageState(
         ),
         page.locator(selectors.states.loginRequired).count(),
         page.locator(selectors.states.ready).count(),
+        workspaceSubmissionId === null || selectors.workspaceResult === undefined
+          ? Promise.resolve(0)
+          : page.locator(selectors.workspaceResult.completedMarker).count(),
       ]);
     if ((await documentTimeOrigin(page)) !== documentStartedAt) {
       if (allowTransient) {
@@ -1754,6 +1923,9 @@ async function inspectGenerationPageState(
     throw error;
   }
   const allSubmissionIds = new Set([...verification.ids, ...completed.ids]);
+  if (workspaceSubmissionId !== null) {
+    allSubmissionIds.add(workspaceSubmissionId);
+  }
   const observationContext = {
     allSubmissionIds,
     hasUnboundVerification: verification.hasUnboundElement,
@@ -1762,12 +1934,8 @@ async function inspectGenerationPageState(
     expectedSubmissionId === undefined
       ? ids.find((id) => !excludedSubmissionIds.has(id))
       : ids.find((id) => id === expectedSubmissionId);
-  const completedId = selectId(completed.ids);
-  if (completedId !== undefined) {
-    return {
-      state: { status: "completed", submissionId: completedId },
-      ...observationContext,
-    };
+  if (loginRequiredCount > 0) {
+    return { state: { status: "login_required" }, ...observationContext };
   }
   const verificationId = selectId(verification.ids);
   if (verificationId !== undefined) {
@@ -1777,15 +1945,38 @@ async function inspectGenerationPageState(
     };
   }
   if (verification.hasUnboundElement) {
-    return { state: { status: "verification_required" }, ...observationContext };
+    return {
+      state: { status: "verification_required" },
+      ...observationContext,
+    };
   }
-  if (loginRequiredCount > 0) {
-    return { state: { status: "login_required" }, ...observationContext };
+  const completedId = selectId(completed.ids);
+  const workspaceIsSelected =
+    workspaceSubmissionId !== null &&
+    (expectedSubmissionId === undefined
+      ? !excludedSubmissionIds.has(workspaceSubmissionId)
+      : workspaceSubmissionId === expectedSubmissionId);
+  if (workspaceIsSelected && workspaceCompletedMarkerCount > 0) {
+    const candidateCount = await workspaceCompletedCandidateCount(
+      page,
+      workspaceSubmissionId,
+      selectors,
+      workspaceOrigin,
+    );
+    if (candidateCount === 4) {
+      return {
+        state: { status: "completed", submissionId: workspaceSubmissionId },
+        ...observationContext,
+      };
+    }
   }
-  if (
-    readyCount > 0 ||
-    allSubmissionIds.size > 0
-  ) {
+  if (completedId !== undefined) {
+    return {
+      state: { status: "completed", submissionId: completedId },
+      ...observationContext,
+    };
+  }
+  if (readyCount > 0 || allSubmissionIds.size > 0) {
     return { state: { status: "ready" }, ...observationContext };
   }
   if (allowTransient) {
@@ -1816,14 +2007,14 @@ async function inspectSubmissionElements(
       .getAttribute(selectors.submissionIdAttribute);
     if (value === null) {
       if (!allowUnbound) {
-        throw invalidResult();
+        throw invalidPageState();
       }
       hasUnboundElement = true;
       continue;
     }
     const id = assertSubmissionId(value);
     if (ids.includes(id)) {
-      throw invalidResult();
+      throw invalidPageState();
     }
     ids.push(id);
   }
@@ -1834,18 +2025,70 @@ async function requiredSubmissionId(
   locator: ReturnType<Page["locator"]>,
   selectors: JimengBrowserSelectorPack,
 ): Promise<string> {
-  const value = await locator.first().getAttribute(selectors.submissionIdAttribute);
+  const value = await locator
+    .first()
+    .getAttribute(selectors.submissionIdAttribute);
   if (value === null) {
-    throw invalidResult();
+    throw invalidPageState();
   }
   return assertSubmissionId(value);
 }
 
 function assertSubmissionId(value: string): string {
-  if (!/^submission_[A-Za-z0-9_-]{1,128}$/u.test(value)) {
-    throw invalidResult();
+  if (/^submission_[A-Za-z0-9_-]{1,128}$/u.test(value)) {
+    return value;
   }
-  return value;
+  const bytes = Buffer.from(value, "utf8");
+  if (
+    bytes.byteLength < 1 ||
+    bytes.byteLength > maximumProviderSubmissionIdBytes ||
+    bytes.toString("utf8") !== value ||
+    /[\u0000-\u001F\u007F]/u.test(value)
+  ) {
+    throw invalidPageState();
+  }
+  // A SHA-256 digest has a fixed, schema-safe length.  Unlike base64url, it
+  // cannot overflow the portable submission-id limit for otherwise valid
+  // native IDs, and it remains stable when the same browser task is observed
+  // again during recovery.
+  const portableId = `submission_raw_${createHash("sha256")
+    .update(bytes)
+    .digest("hex")}`;
+  if (!/^submission_[A-Za-z0-9_-]{1,128}$/u.test(portableId)) {
+    throw invalidPageState();
+  }
+  return portableId;
+}
+
+function currentWorkspaceSubmissionId(
+  pageUrl: string,
+  selectors: JimengBrowserSelectorPack,
+  expectedOrigin?: string,
+): string | null {
+  const workspace = selectors.workspaceResult;
+  if (workspace === undefined) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(pageUrl);
+  } catch (error) {
+    throw invalidPageState(error);
+  }
+  if (
+    (expectedOrigin !== undefined && url.origin !== expectedOrigin) ||
+    !url.pathname.startsWith(workspace.pathPrefix)
+  ) {
+    return null;
+  }
+  const values = url.searchParams.getAll(workspace.idParameter);
+  if (values.length === 0) {
+    return null;
+  }
+  if (values.length !== 1) {
+    throw invalidPageState();
+  }
+  return assertSubmissionId(values[0]!);
 }
 
 function verificationOutcome(
@@ -1882,7 +2125,23 @@ async function readCompletedGeneration(
   ) => Promise<BrowserImageCandidateDownload>,
   releaseCandidate: (stagingToken: string) => Promise<void>,
   selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
 ): Promise<BrowserImageGenerationOutcome> {
+  const workspaceContainer = await workspaceCompletedContainer(
+    page,
+    submissionId,
+    selectors,
+    workspaceOrigin,
+  );
+  if (workspaceContainer !== null) {
+    return readWorkspaceCompletedGeneration(
+      workspaceContainer,
+      submissionId,
+      stageCandidate,
+      releaseCandidate,
+      selectors,
+    );
+  }
   const candidates: BrowserImageCandidateDownload[] = [];
   const failedOrdinals: Array<1 | 2 | 3 | 4> = [];
   const seen = new Set<number>();
@@ -1906,7 +2165,9 @@ async function readCompletedGeneration(
         throw invalidResult();
       }
       seen.add(ordinal);
-      const status = await item.getAttribute(selectors.candidates.statusAttribute);
+      const status = await item.getAttribute(
+        selectors.candidates.statusAttribute,
+      );
       if (status === selectors.candidates.failedStatus) {
         failedOrdinals.push(ordinal);
         continue;
@@ -1937,10 +2198,7 @@ async function readCompletedGeneration(
       }
     }
     if (candidates.length === 0) {
-      throw new BrowserImageGeneratorProblem(
-        "browser.generation_failed",
-        true,
-      );
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
     }
   } catch (error) {
     await Promise.allSettled(
@@ -1950,6 +2208,115 @@ async function readCompletedGeneration(
   }
   candidates.sort((left, right) => left.ordinal - right.ordinal);
   failedOrdinals.sort((left, right) => left - right);
+  return { status: "completed", submissionId, candidates, failedOrdinals };
+}
+
+async function workspaceCompletedContainer(
+  page: Page,
+  submissionId: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+): Promise<ReturnType<Page["locator"]> | null> {
+  const workspace = selectors.workspaceResult;
+  if (
+    workspace === undefined ||
+    currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) !==
+      submissionId
+  ) {
+    return null;
+  }
+  const markers = page.locator(workspace.completedMarker);
+  if ((await markers.count()) === 0) {
+    return null;
+  }
+  const container = markers
+    .last()
+    .locator(workspace.completedContainer);
+  if ((await container.count()) !== 1) {
+    throw invalidResult();
+  }
+  return container;
+}
+
+async function workspaceCompletedCandidateCount(
+  page: Page,
+  submissionId: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string | undefined,
+): Promise<number> {
+  const workspace = selectors.workspaceResult;
+  if (workspace === undefined) {
+    return 0;
+  }
+  const completedContainer = await workspaceCompletedContainer(
+    page,
+    submissionId,
+    selectors,
+    workspaceOrigin ?? normalizedHttpOrigin(page.url()),
+  );
+  if (completedContainer === null) {
+    return 0;
+  }
+  const count = await completedContainer.locator(workspace.candidateItem).count();
+  if (count > 4) {
+    throw invalidResult();
+  }
+  return count;
+}
+
+async function readWorkspaceCompletedGeneration(
+  completedContainer: ReturnType<Page["locator"]>,
+  submissionId: string,
+  stageCandidate: (
+    ordinal: 1 | 2 | 3 | 4,
+    href: string,
+  ) => Promise<BrowserImageCandidateDownload>,
+  releaseCandidate: (stagingToken: string) => Promise<void>,
+  selectors: JimengBrowserSelectorPack,
+): Promise<BrowserImageGenerationOutcome> {
+  const workspace = selectors.workspaceResult;
+  if (workspace === undefined) {
+    throw invalidResult();
+  }
+  const candidates: BrowserImageCandidateDownload[] = [];
+  const failedOrdinals: Array<1 | 2 | 3 | 4> = [];
+  const items = completedContainer.locator(workspace.candidateItem);
+  const count = await items.count();
+  if (count !== 4) {
+    throw invalidResult();
+  }
+  try {
+    for (let index = 0; index < count; index += 1) {
+      const ordinal = (index + 1) as 1 | 2 | 3 | 4;
+      const item = items.nth(index);
+      const href =
+        (await item.getAttribute("src")) ??
+        (await item.getAttribute("href"));
+      if (href === null || href.length === 0) {
+        failedOrdinals.push(ordinal);
+        continue;
+      }
+      try {
+        candidates.push(await stageCandidate(ordinal, href));
+      } catch (error) {
+        if (
+          error instanceof BrowserImageGeneratorProblem &&
+          error.code === "browser.aborted"
+        ) {
+          throw error;
+        }
+        failedOrdinals.push(ordinal);
+      }
+    }
+    if (candidates.length !== 4 || failedOrdinals.length > 0) {
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+    }
+  } catch (error) {
+    await Promise.allSettled(
+      candidates.map(({ stagingToken }) => releaseCandidate(stagingToken)),
+    );
+    throw error;
+  }
   return { status: "completed", submissionId, candidates, failedOrdinals };
 }
 
@@ -1984,7 +2351,9 @@ function imageDimensions(
   if (mediaType === "image/png") {
     if (
       bytes.byteLength < 24 ||
-      !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      !bytes
+        .subarray(0, 8)
+        .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
     ) {
       throw invalidResult();
     }
@@ -2049,7 +2418,9 @@ function assertGenerationRequest(
 ): void {
   if (
     !/^shot_[A-Za-z0-9_.-]{1,154}$/u.test(request.shotId) ||
-    !["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"].includes(request.model) ||
+    !["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"].includes(
+      request.model,
+    ) ||
     request.quality !== "2k" ||
     !["9:16", "16:9", "21:9", "3:4", "4:3"].includes(request.sourceRatio) ||
     request.requestedCandidates !== 4 ||
@@ -2059,7 +2430,7 @@ function assertGenerationRequest(
     !/^[a-f0-9]{64}$/u.test(request.generationInputSha256) ||
     request.referenceUploads.length > maximumReferenceImages
   ) {
-    throw invalidResult();
+    throw invalidRequest();
   }
 }
 
@@ -2076,7 +2447,7 @@ function assertCheckpoint(
     checkpoint.shotId !== request.shotId ||
     checkpoint.generationInputSha256 !== request.generationInputSha256;
   if (commonIsInvalid) {
-    throw invalidResult();
+    throw invalidRequest();
   }
   if (checkpoint.phase === "submitted") {
     if (
@@ -2089,7 +2460,7 @@ function assertCheckpoint(
       ]) ||
       !/^submission_[A-Za-z0-9_-]{1,128}$/u.test(checkpoint.submissionId)
     ) {
-      throw invalidResult();
+      throw invalidRequest();
     }
     return;
   }
@@ -2106,7 +2477,7 @@ function assertCheckpoint(
     !validSubmissionBaseline(checkpoint.baselineSubmissionIds) ||
     !validCheckpointTimestamp(checkpoint.startedAt)
   ) {
-    throw invalidResult();
+    throw invalidRequest();
   }
 }
 
@@ -2116,8 +2487,7 @@ function validSubmissionBaseline(value: unknown): value is string[] {
     value.length <= maximumSubmissionBaselineIds &&
     value.every(
       (id) =>
-        typeof id === "string" &&
-        /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
+        typeof id === "string" && /^submission_[A-Za-z0-9_-]{1,128}$/u.test(id),
     ) &&
     new Set(value).size === value.length &&
     value.every((id, index) => index === 0 || value[index - 1]! < id)
@@ -2202,7 +2572,9 @@ function assertReferenceUploadGrant(
   }
 }
 
-function referenceExtension(mediaType: BrowserImageMediaType): "png" | "jpg" | "webp" {
+function referenceExtension(
+  mediaType: BrowserImageMediaType,
+): "png" | "jpg" | "webp" {
   if (mediaType === "image/png") {
     return "png";
   }
@@ -2220,11 +2592,9 @@ function normalizedHttpOrigin(value: string): string {
   try {
     url = new URL(value);
   } catch (error) {
-    throw new BrowserImageGeneratorProblem(
-      "browser.page_unavailable",
-      false,
-      { cause: error },
-    );
+    throw new BrowserImageGeneratorProblem("browser.page_unavailable", false, {
+      cause: error,
+    });
   }
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
@@ -2249,7 +2619,9 @@ function assertAllowedOrigins(origins: readonly string[]): void {
 
 function isLoopbackOrigin(origin: string): boolean {
   const hostname = new URL(origin).hostname;
-  return hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "localhost";
+  return (
+    hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "localhost"
+  );
 }
 
 function assertHttpUrl(value: string): void {
@@ -2257,11 +2629,9 @@ function assertHttpUrl(value: string): void {
   try {
     url = new URL(value);
   } catch (error) {
-    throw new BrowserImageGeneratorProblem(
-      "browser.page_unavailable",
-      false,
-      { cause: error },
-    );
+    throw new BrowserImageGeneratorProblem("browser.page_unavailable", false, {
+      cause: error,
+    });
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new BrowserImageGeneratorProblem("browser.page_unavailable", false);
@@ -2284,7 +2654,9 @@ function profileProblem(cause?: unknown): BrowserImageGeneratorProblem {
   );
 }
 
-function chromeUnavailableProblem(cause?: unknown): BrowserImageGeneratorProblem {
+function chromeUnavailableProblem(
+  cause?: unknown,
+): BrowserImageGeneratorProblem {
   return new BrowserImageGeneratorProblem(
     "browser.chrome_unavailable",
     false,
@@ -2347,6 +2719,24 @@ function invalidResult(cause?: unknown): BrowserImageGeneratorProblem {
   );
 }
 
+function invalidPageState(
+  cause?: unknown,
+): BrowserImageGeneratorProblem {
+  return new BrowserImageGeneratorProblem(
+    "browser.page_state_invalid",
+    false,
+    cause === undefined ? undefined : { cause },
+  );
+}
+
+function invalidRequest(cause?: unknown): BrowserImageGeneratorProblem {
+  return new BrowserImageGeneratorProblem(
+    "browser.request_invalid",
+    false,
+    cause === undefined ? undefined : { cause },
+  );
+}
+
 function resourceProblem(): BrowserImageGeneratorProblem {
   return new BrowserImageGeneratorProblem("browser.resource_limit", false);
 }
@@ -2374,11 +2764,7 @@ function normalizedNonNegativeInteger(
 }
 
 function isFileExistsProblem(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    error.code === "EEXIST"
-  );
+  return error instanceof Error && "code" in error && error.code === "EEXIST";
 }
 
 function isMissingPathProblem(error: unknown): boolean {
@@ -2418,10 +2804,7 @@ async function writeAll(
       null,
     );
     if (bytesWritten < 1) {
-      throw new BrowserImageGeneratorProblem(
-        "browser.generation_failed",
-        true,
-      );
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
     }
     offset += bytesWritten;
   }

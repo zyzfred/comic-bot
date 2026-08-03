@@ -101,12 +101,7 @@
     "protagonistState": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "label",
-        "triggerDescription",
-        "characterDesignId"
-      ],
+      "required": ["id", "label", "triggerDescription", "characterDesignId"],
       "properties": {
         "id": {
           "type": "string",
@@ -187,6 +182,10 @@
           "type": "array",
           "maxItems": 64,
           "items": { "$ref": "#/$defs/localReference" }
+        },
+        "selectedLocalReferenceId": {
+          "type": "string",
+          "pattern": "^local_reference_[A-Za-z0-9][A-Za-z0-9._-]{0,102}$"
         },
         "approvalStatus": { "$ref": "#/$defs/approvalStatus" },
         "userEdited": { "type": "boolean" }

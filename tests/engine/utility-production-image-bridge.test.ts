@@ -303,7 +303,7 @@ test("submitting and submitted checkpoints cross Utility and Main with exact val
       ...submittingCheckpoint,
       baselineSubmissionIds: ["submission_z", "submission_a"],
     }),
-  ).rejects.toMatchObject({ code: "browser.result_invalid", retryable: false });
+  ).rejects.toMatchObject({ code: "browser.request_invalid", retryable: false });
 });
 
 test("Main sanitizes checkpoint phases before forwarding them to Utility", async () => {
@@ -417,7 +417,60 @@ test("Main sanitizes checkpoint phases before forwarding them to Utility", async
         browserResponse(fixture.child, "browser_checkpoint_extra_key"),
       ).toMatchObject({
         ok: false,
-        problem: { code: "browser.result_invalid", retryable: false },
+        problem: { code: "browser.response_invalid", retryable: false },
+      }),
+    );
+  } finally {
+    await engine.shutdown();
+  }
+});
+
+test("Main reports an oversized pre-submit browser history without treating it as a malformed result", async () => {
+  const fixture = await createAuthorizedImageBridgeFixture("history_limit");
+  const automation = new FixtureJimengAutomation();
+  mocks.fork.mockReturnValue(fixture.child);
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    undefined,
+    undefined,
+    () => automation,
+  );
+  const request = {
+    ...fixturePortableRequest(),
+    projectIdentity: fixture.portableIdentity,
+  };
+  const baselineSubmissionIds = Array.from(
+    { length: 257 },
+    (_, index) => `submission_${index.toString().padStart(3, "0")}`,
+  );
+
+  try {
+    await startAndAuthorize(engine, fixture.child, fixture.packagePath);
+    automation.generationOutcome = {
+      status: "submitting",
+      checkpoint: {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitting",
+        shotId: request.shotId,
+        generationInputSha256: request.generationInputSha256,
+        baselineSubmissionIds,
+        startedAt: "2026-08-03T00:00:00.000Z",
+      },
+    };
+    fixture.child.emit("message", {
+      kind: "browser-image-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: "browser_history_limit",
+      operation: "generate",
+      payload: { request },
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        browserResponse(fixture.child, "browser_history_limit"),
+      ).toMatchObject({
+        ok: false,
+        problem: { code: "browser.history_limit", retryable: false },
       }),
     );
   } finally {

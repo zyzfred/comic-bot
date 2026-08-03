@@ -25,7 +25,9 @@
       "pattern": "^character_design_[A-Za-z0-9][A-Za-z0-9._-]{0,103}$"
     },
     "generationInputSha256": { "$ref": "#/$defs/sha256" },
-    "model": { "const": "jimeng-4.0" },
+    "model": {
+      "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"]
+    },
     "status": {
       "enum": ["running", "waiting_for_user", "succeeded", "failed"]
     },
@@ -50,7 +52,10 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "status": { "const": "running" } }, "required": ["status"] },
+      "if": {
+        "properties": { "status": { "const": "running" } },
+        "required": ["status"]
+      },
       "then": {
         "properties": {
           "finishedAt": false,
@@ -61,7 +66,10 @@
       }
     },
     {
-      "if": { "properties": { "status": { "const": "waiting_for_user" } }, "required": ["status"] },
+      "if": {
+        "properties": { "status": { "const": "waiting_for_user" } },
+        "required": ["status"]
+      },
       "then": {
         "required": ["interaction"],
         "properties": {
@@ -72,7 +80,10 @@
       }
     },
     {
-      "if": { "properties": { "status": { "const": "succeeded" } }, "required": ["status"] },
+      "if": {
+        "properties": { "status": { "const": "succeeded" } },
+        "required": ["status"]
+      },
       "then": {
         "required": ["finishedAt", "generatedReferenceIds"],
         "properties": {
@@ -83,7 +94,10 @@
       }
     },
     {
-      "if": { "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+      "if": {
+        "properties": { "status": { "const": "failed" } },
+        "required": ["status"]
+      },
       "then": {
         "required": ["finishedAt", "problem"],
         "properties": {
@@ -169,6 +183,10 @@
             "character_reference.browser_unavailable",
             "character_reference.generation_failed",
             "character_reference.result_invalid",
+            "character_reference.browser_history_limit",
+            "character_reference.browser_page_state_invalid",
+            "character_reference.browser_request_invalid",
+            "character_reference.browser_response_invalid",
             "character_reference.persist_failed",
             "character_reference.interrupted"
           ]

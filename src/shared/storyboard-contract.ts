@@ -5,6 +5,7 @@ import storyboardSchema from "../../docs/schemas/storyboard.schema.json";
 import promptManifestSchema from "../../docs/schemas/prompt-manifest.schema.json";
 import promptWriterOutputSchema from "../../docs/schemas/prompt-writer-output.schema.json";
 import type { CharacterDesignCatalogDocument } from "./character-design-contract";
+import { selectedCharacterReferenceId } from "./character-reference-selection";
 import {
   storyboardCropMatchesPrimaryAspectRatio,
   storyboardMotionHasCoherentGeometry,
@@ -48,10 +49,7 @@ export const STORYBOARD_CONTRACT_LIMITS = {
 
 export type StoryboardApprovalStatus = "unapproved" | "approved";
 export type StoryboardImageModel =
-  | "jimeng-4.0"
-  | "jimeng-4.1"
-  | "jimeng-4.5"
-  | "jimeng-4.6";
+  "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6";
 
 export interface StoryboardDirectorShot {
   id: string;
@@ -97,8 +95,10 @@ export interface StoryboardDirectorOutputDocument {
   shots: StoryboardDirectorShot[];
 }
 
-export interface StoryboardDocument
-  extends Omit<StoryboardDirectorOutputDocument, "shots"> {
+export interface StoryboardDocument extends Omit<
+  StoryboardDirectorOutputDocument,
+  "shots"
+> {
   revision: number;
   approvalStatus: StoryboardApprovalStatus;
   shots: StoryboardShot[];
@@ -150,8 +150,10 @@ export interface PromptManifestItem extends PromptWriterPrompt {
   userEdited: boolean;
 }
 
-export interface PromptManifestDocument
-  extends Omit<PromptWriterOutputDocument, "prompts"> {
+export interface PromptManifestDocument extends Omit<
+  PromptWriterOutputDocument,
+  "prompts"
+> {
   revision: number;
   prompts: PromptManifestItem[];
 }
@@ -167,8 +169,10 @@ export interface PromptWriterValidationExpectations {
   storyboard: StoryboardDocument;
 }
 
-export interface PromptManifestValidationExpectations
-  extends Omit<PromptWriterValidationExpectations, "agentRunId"> {
+export interface PromptManifestValidationExpectations extends Omit<
+  PromptWriterValidationExpectations,
+  "agentRunId"
+> {
   defaultImageModel: StoryboardImageModel;
   quality: "2k";
   characterCatalog: CharacterDesignCatalogDocument;
@@ -212,8 +216,9 @@ const ajv = new Ajv2020({ allErrors: true, strict: true });
 const validateStoryboardDirectorOutput =
   ajv.compile<StoryboardDirectorOutputDocument>(storyboardDirectorOutputSchema);
 const validateStoryboard = ajv.compile<StoryboardDocument>(storyboardSchema);
-const validatePromptWriterOutput =
-  ajv.compile<PromptWriterOutputDocument>(promptWriterOutputSchema);
+const validatePromptWriterOutput = ajv.compile<PromptWriterOutputDocument>(
+  promptWriterOutputSchema,
+);
 const validatePromptManifest =
   ajv.compile<PromptManifestDocument>(promptManifestSchema);
 
@@ -330,34 +335,32 @@ export function createPromptManifest(
   const prompts = output.prompts.map((prompt): PromptManifestItem => {
     const shot = shotById.get(prompt.shotId);
     if (shot === undefined) {
-      throw new StoryboardContractProblem(
-        "prompt_writer.semantic_invalid",
-        ["prompts.coverage"],
-      );
+      throw new StoryboardContractProblem("prompt_writer.semantic_invalid", [
+        "prompts.coverage",
+      ]);
     }
     const designs = prompt.characterStateIds.map((stateId) =>
       stateToDesign.get(stateId),
     );
     if (designs.some((design) => design === undefined)) {
-      throw new StoryboardContractProblem(
-        "prompt_manifest.semantic_invalid",
-        ["prompts.characterDesignIds"],
-      );
+      throw new StoryboardContractProblem("prompt_manifest.semantic_invalid", [
+        "prompts.characterDesignIds",
+      ]);
     }
     const resolvedDesigns = designs.filter(
       (design): design is NonNullable<typeof design> => design !== undefined,
     );
-    const localReferenceIds = resolvedDesigns.flatMap(({ localReferences }) =>
-      localReferences.map(({ id }) => id),
-    );
+    const localReferenceIds = resolvedDesigns.flatMap((design) => {
+      const referenceId = selectedCharacterReferenceId(design);
+      return referenceId === null ? [] : [referenceId];
+    });
     if (
       localReferenceIds.length >
       STORYBOARD_CONTRACT_LIMITS.localReferenceIdsPerPrompt
     ) {
-      throw new StoryboardContractProblem(
-        "prompt_manifest.resource_limit",
-        ["prompts.localReferenceIds"],
-      );
+      throw new StoryboardContractProblem("prompt_manifest.resource_limit", [
+        "prompts.localReferenceIds",
+      ]);
     }
     return {
       ...structuredClone(prompt),
@@ -392,7 +395,10 @@ function storyboardSemanticIssues(
       document.agentRunId !== expectations.agentRunId ||
       document.durationFrames !== expectations.durationFrames ||
       document.primaryAspectRatio !== expectations.primaryAspectRatio ||
-      !sameSequence(document.allowedSourceRatios, expectations.allowedSourceRatios)
+      !sameSequence(
+        document.allowedSourceRatios,
+        expectations.allowedSourceRatios,
+      )
     ) {
       issues.push("authority");
     }
@@ -400,16 +406,24 @@ function storyboardSemanticIssues(
 
   let expectedStartFrame = 0;
   for (const shot of document.shots) {
-    if (shot.startFrame !== expectedStartFrame || shot.endFrame <= shot.startFrame) {
+    if (
+      shot.startFrame !== expectedStartFrame ||
+      shot.endFrame <= shot.startFrame
+    ) {
       if (!issues.includes("shots.coverage")) issues.push("shots.coverage");
     }
     expectedStartFrame = shot.endFrame;
   }
-  if (expectedStartFrame !== document.durationFrames && !issues.includes("shots.coverage")) {
+  if (
+    expectedStartFrame !== document.durationFrames &&
+    !issues.includes("shots.coverage")
+  ) {
     issues.push("shots.coverage");
   }
 
-  if (new Set(document.shots.map(({ id }) => id)).size !== document.shots.length) {
+  if (
+    new Set(document.shots.map(({ id }) => id)).size !== document.shots.length
+  ) {
     issues.push("shots.ids");
   }
 
@@ -425,10 +439,18 @@ function storyboardSemanticIssues(
   ) {
     issues.push("allowedSourceRatios.primaryAspectRatio");
   }
-  if (document.shots.some(({ sourceRatio }) => !allowedRatios.has(sourceRatio))) {
+  if (
+    document.shots.some(({ sourceRatio }) => !allowedRatios.has(sourceRatio))
+  ) {
     issues.push("shots.sourceRatio");
   }
-  if (document.shots.some(({ motion }) => !storyboardRectFitsCanvas(motion.startCrop) || !storyboardRectFitsCanvas(motion.endCrop))) {
+  if (
+    document.shots.some(
+      ({ motion }) =>
+        !storyboardRectFitsCanvas(motion.startCrop) ||
+        !storyboardRectFitsCanvas(motion.endCrop),
+    )
+  ) {
     issues.push("shots.motion.crop");
   }
   if (
@@ -445,7 +467,11 @@ function storyboardSemanticIssues(
   ) {
     issues.push("shots.motion.cropAspectRatio");
   }
-  if (document.shots.some(({ motion }) => !storyboardMotionHasCoherentGeometry(motion))) {
+  if (
+    document.shots.some(
+      ({ motion }) => !storyboardMotionHasCoherentGeometry(motion),
+    )
+  ) {
     issues.push("shots.motion.geometry");
   }
 
@@ -453,13 +479,25 @@ function storyboardSemanticIssues(
     const narrationIds = new Set(expectations.narrationSegmentIds);
     const characterStateIds = new Set(expectations.characterStateIds);
     const textIdentityIds = new Set(expectations.textIdentityIds);
-    if (document.shots.some((shot) => shot.narrationSegmentIds.some((id) => !narrationIds.has(id)))) {
+    if (
+      document.shots.some((shot) =>
+        shot.narrationSegmentIds.some((id) => !narrationIds.has(id)),
+      )
+    ) {
       issues.push("shots.narrationSegmentIds");
     }
-    if (document.shots.some((shot) => shot.characterStateIds.some((id) => !characterStateIds.has(id)))) {
+    if (
+      document.shots.some((shot) =>
+        shot.characterStateIds.some((id) => !characterStateIds.has(id)),
+      )
+    ) {
       issues.push("shots.characterStateIds");
     }
-    if (document.shots.some((shot) => shot.textIdentityIds.some((id) => !textIdentityIds.has(id)))) {
+    if (
+      document.shots.some((shot) =>
+        shot.textIdentityIds.some((id) => !textIdentityIds.has(id)),
+      )
+    ) {
       issues.push("shots.textIdentityIds");
     }
   }
@@ -526,7 +564,14 @@ function promptManifestSemanticIssues(
       document.imageGenerationConfigurationSha256,
     agentRunId: document.agentRunId,
     prompts: document.prompts.map(
-      ({ id, shotId, prompt, negativePrompt, characterStateIds, textIdentityIds }) => ({
+      ({
+        id,
+        shotId,
+        prompt,
+        negativePrompt,
+        characterStateIds,
+        textIdentityIds,
+      }) => ({
         id,
         shotId,
         prompt,
@@ -564,9 +609,10 @@ function promptManifestSemanticIssues(
         ) ||
         !sameSequence(
           prompt.localReferenceIds,
-          resolvedDesigns.flatMap(({ localReferences }) =>
-            localReferences.map(({ id }) => id),
-          ),
+          resolvedDesigns.flatMap((design) => {
+            const referenceId = selectedCharacterReferenceId(design);
+            return referenceId === null ? [] : [referenceId];
+          }),
         ) ||
         prompt.sourceRatio !== shot.sourceRatio ||
         prompt.imageModel !== expectations.defaultImageModel ||
@@ -586,18 +632,31 @@ function assertStoryboardCollectionBudgets(
   if (!isRecord(value) || !Array.isArray(value.shots)) return;
   if (
     value.shots.length > STORYBOARD_CONTRACT_LIMITS.shots ||
-    value.shots.some((shot) =>
-      isRecord(shot) &&
-      ((Array.isArray(shot.narrationSegmentIds) && shot.narrationSegmentIds.length > STORYBOARD_CONTRACT_LIMITS.narrationSegmentIdsPerShot) ||
-        (Array.isArray(shot.characterStateIds) && shot.characterStateIds.length > STORYBOARD_CONTRACT_LIMITS.characterStateIdsPerShot) ||
-        (Array.isArray(shot.textIdentityIds) && shot.textIdentityIds.length > STORYBOARD_CONTRACT_LIMITS.textIdentityIdsPerShot) ||
-        (Array.isArray(shot.characters) && shot.characters.length > STORYBOARD_CONTRACT_LIMITS.descriptiveItemsPerShot) ||
-        (Array.isArray(shot.props) && shot.props.length > STORYBOARD_CONTRACT_LIMITS.descriptiveItemsPerShot) ||
-        (isRecord(shot.promptOverride) &&
-          ((typeof shot.promptOverride.prompt === "string" &&
-            shot.promptOverride.prompt.length > STORYBOARD_CONTRACT_LIMITS.promptCharacters) ||
-            (typeof shot.promptOverride.negativePrompt === "string" &&
-              shot.promptOverride.negativePrompt.length > STORYBOARD_CONTRACT_LIMITS.promptCharacters)))),
+    value.shots.some(
+      (shot) =>
+        isRecord(shot) &&
+        ((Array.isArray(shot.narrationSegmentIds) &&
+          shot.narrationSegmentIds.length >
+            STORYBOARD_CONTRACT_LIMITS.narrationSegmentIdsPerShot) ||
+          (Array.isArray(shot.characterStateIds) &&
+            shot.characterStateIds.length >
+              STORYBOARD_CONTRACT_LIMITS.characterStateIdsPerShot) ||
+          (Array.isArray(shot.textIdentityIds) &&
+            shot.textIdentityIds.length >
+              STORYBOARD_CONTRACT_LIMITS.textIdentityIdsPerShot) ||
+          (Array.isArray(shot.characters) &&
+            shot.characters.length >
+              STORYBOARD_CONTRACT_LIMITS.descriptiveItemsPerShot) ||
+          (Array.isArray(shot.props) &&
+            shot.props.length >
+              STORYBOARD_CONTRACT_LIMITS.descriptiveItemsPerShot) ||
+          (isRecord(shot.promptOverride) &&
+            ((typeof shot.promptOverride.prompt === "string" &&
+              shot.promptOverride.prompt.length >
+                STORYBOARD_CONTRACT_LIMITS.promptCharacters) ||
+              (typeof shot.promptOverride.negativePrompt === "string" &&
+                shot.promptOverride.negativePrompt.length >
+                  STORYBOARD_CONTRACT_LIMITS.promptCharacters)))),
     )
   ) {
     throw new StoryboardContractProblem(`${kind}.resource_limit`);
@@ -635,22 +694,46 @@ function assertPromptCollectionBudgets(
   }
 }
 
-function optionalNonEmptyText(value: unknown, maximum: number, optional = true): boolean {
+function optionalNonEmptyText(
+  value: unknown,
+  maximum: number,
+  optional = true,
+): boolean {
   if (value === undefined) return optional;
-  return typeof value === "string" && value.length > 0 && value.length <= maximum &&
-    value.trim() === value && !/[\u0000]/u.test(value);
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximum &&
+    value.trim() === value &&
+    !/[\u0000]/u.test(value)
+  );
 }
 
-function optionalPrompt(value: unknown, allowEmpty: boolean, optional = true): boolean {
+function optionalPrompt(
+  value: unknown,
+  allowEmpty: boolean,
+  optional = true,
+): boolean {
   if (value === undefined) return optional;
-  return typeof value === "string" && value.length <= STORYBOARD_CONTRACT_LIMITS.promptCharacters &&
-    (allowEmpty || value.length > 0) && !value.includes("\u0000");
+  return (
+    typeof value === "string" &&
+    value.length <= STORYBOARD_CONTRACT_LIMITS.promptCharacters &&
+    (allowEmpty || value.length > 0) &&
+    !value.includes("\u0000")
+  );
 }
 
-function optionalTextList(value: unknown, maximum: number, optional = true): boolean {
+function optionalTextList(
+  value: unknown,
+  maximum: number,
+  optional = true,
+): boolean {
   if (value === undefined) return optional;
-  return Array.isArray(value) && value.length <= maximum &&
-    value.every((item) => optionalNonEmptyText(item, 256, false));
+  return (
+    Array.isArray(value) &&
+    value.length <= maximum &&
+    value.every((item) => optionalNonEmptyText(item, 256, false))
+  );
 }
 
 function optionalIdList(
@@ -660,10 +743,18 @@ function optionalIdList(
   optional = true,
 ): boolean {
   if (value === undefined) return optional;
-  return Array.isArray(value) && value.length <= maximum &&
+  return (
+    Array.isArray(value) &&
+    value.length <= maximum &&
     new Set(value).size === value.length &&
-    value.every((item) => typeof item === "string" && item.length <= 160 &&
-      item.startsWith(prefix) && /^[A-Za-z0-9._-]+$/u.test(item.slice(prefix.length)));
+    value.every(
+      (item) =>
+        typeof item === "string" &&
+        item.length <= 160 &&
+        item.startsWith(prefix) &&
+        /^[A-Za-z0-9._-]+$/u.test(item.slice(prefix.length)),
+    )
+  );
 }
 
 function optionalSourceRatio(value: unknown): boolean {
@@ -676,32 +767,66 @@ function optionalImageModelOverride(value: unknown): boolean {
 
 function optionalMotion(value: unknown, optional = true): boolean {
   if (value === undefined) return optional;
-  if (!isRecord(value) || !hasExactKeys(value, ["easing", "endCrop", "startCrop", "type"])) return false;
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["easing", "endCrop", "startCrop", "type"])
+  )
+    return false;
   return (
-    (value.type === "slow_push_in" || value.type === "slow_pull_out" || value.type === "pan_horizontal" || value.type === "pan_vertical") &&
+    (value.type === "slow_push_in" ||
+      value.type === "slow_pull_out" ||
+      value.type === "pan_horizontal" ||
+      value.type === "pan_vertical") &&
     (value.easing === "linear" || value.easing === "ease_in_out") &&
-    isNormalizedRect(value.startCrop) && isNormalizedRect(value.endCrop)
+    isNormalizedRect(value.startCrop) &&
+    isNormalizedRect(value.endCrop)
   );
 }
 
 function isNormalizedRect(value: unknown): value is StoryboardNormalizedRect {
-  return isRecord(value) && hasExactKeys(value, ["height", "width", "x", "y"]) &&
-    [value.x, value.y, value.width, value.height].every((part) => typeof part === "number" && Number.isFinite(part)) &&
-    Number(value.x) >= 0 && Number(value.y) >= 0 && Number(value.width) > 0 && Number(value.height) > 0 &&
-    storyboardRectFitsCanvas(value as unknown as StoryboardNormalizedRect);
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["height", "width", "x", "y"]) &&
+    [value.x, value.y, value.width, value.height].every(
+      (part) => typeof part === "number" && Number.isFinite(part),
+    ) &&
+    Number(value.x) >= 0 &&
+    Number(value.y) >= 0 &&
+    Number(value.width) > 0 &&
+    Number(value.height) > 0 &&
+    storyboardRectFitsCanvas(value as unknown as StoryboardNormalizedRect)
+  );
 }
 
 function isSourceRatioList(value: unknown): value is StoryboardSourceRatio[] {
-  return Array.isArray(value) && value.length > 0 && value.length <= 5 &&
-    new Set(value).size === value.length && value.every(isStoryboardSourceRatio);
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 5 &&
+    new Set(value).size === value.length &&
+    value.every(isStoryboardSourceRatio)
+  );
 }
 
-function isStoryboardSourceRatio(value: unknown): value is StoryboardSourceRatio {
-  return value === "9:16" || value === "16:9" || value === "21:9" || value === "3:4" || value === "4:3";
+function isStoryboardSourceRatio(
+  value: unknown,
+): value is StoryboardSourceRatio {
+  return (
+    value === "9:16" ||
+    value === "16:9" ||
+    value === "21:9" ||
+    value === "3:4" ||
+    value === "4:3"
+  );
 }
 
 function isStoryboardImageModel(value: unknown): value is StoryboardImageModel {
-  return value === "jimeng-4.0" || value === "jimeng-4.1" || value === "jimeng-4.5" || value === "jimeng-4.6";
+  return (
+    value === "jimeng-4.0" ||
+    value === "jimeng-4.1" ||
+    value === "jimeng-4.5" ||
+    value === "jimeng-4.6"
+  );
 }
 
 function isSafePositiveInteger(value: unknown): boolean {
@@ -713,24 +838,34 @@ function isSha256(value: unknown): value is string {
 }
 
 function sameSequence<T>(left: readonly T[], right: readonly T[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
 }
 
 function sameSet<T>(left: readonly T[], right: readonly T[]): boolean {
   return (
-    left.length === right.length &&
-    left.every((value) => right.includes(value))
+    left.length === right.length && left.every((value) => right.includes(value))
   );
 }
 
-function schemaIssues(errors: null | undefined | readonly { instancePath: string; keyword: string }[]): string[] {
-  return (errors ?? []).map(({ instancePath, keyword }) => `${instancePath || "/"}:${keyword}`);
+function schemaIssues(
+  errors:
+    null | undefined | readonly { instancePath: string; keyword: string }[],
+): string[] {
+  return (errors ?? []).map(
+    ({ instancePath, keyword }) => `${instancePath || "/"}:${keyword}`,
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+function hasExactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
   return Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 }

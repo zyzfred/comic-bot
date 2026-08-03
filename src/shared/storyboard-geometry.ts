@@ -33,10 +33,7 @@ export function storyboardSourceRatioMatchesPrimaryAspectRatio(
   primaryAspectRatio: StoryboardPrimaryAspectRatio,
   sourceRatio: StoryboardSourceRatio,
 ): boolean {
-  if (sourceRatio === "4:3") return true;
-  return primaryAspectRatio === "9:16"
-    ? sourceRatio === "9:16" || sourceRatio === "3:4"
-    : sourceRatio === "16:9" || sourceRatio === "21:9";
+  return sourceRatio === primaryAspectRatio;
 }
 
 export function storyboardSourceRatiosForPrimaryAspectRatio(
