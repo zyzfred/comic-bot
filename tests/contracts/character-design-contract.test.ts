@@ -227,7 +227,7 @@ describe("character design domain contract", () => {
     );
     const referencePrompt = catalog.characterDesigns[0]?.referencePrompt;
 
-    expect(referencePrompt).toContain("2D 中国仙侠动画角色设定图");
+    expect(referencePrompt).toContain("二次元中国仙侠动画角色设定图");
     expect(referencePrompt).toContain(
       "身高：一米七五",
     );
@@ -265,7 +265,7 @@ describe("character design domain contract", () => {
     ).characterDesigns[0]!;
     const prompt = characterReferenceGenerationPrompt(generated);
 
-    expect(prompt).toContain("2D 中国仙侠动画角色设定图");
+    expect(prompt).toContain("二次元中国仙侠动画角色设定图");
     expect(prompt).toContain("画面仅一名角色");
     expect(prompt).toContain("纯白无纹理背景");
     expect(prompt).toContain("正面自然站姿");

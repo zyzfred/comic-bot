@@ -203,7 +203,7 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
       "",
       "必须遵守以下不变量：",
       "- 每个主角状态只描述可持续的年龄、服装或形态变化，并选择一个唯一 Character Design。",
-      "- 每个 Character Design 必须以 2D 中国仙侠风在 visualProfile 中准确填写身高、职业、气质、性格、年龄、面部特征、服化道七项；不得用空泛占位词代替剧本证据。面部特征必须交代发色、肤色或皮肤质感等可见信息；服化道必须交代服装颜色、面料质感、道具和鞋履或裸足状态。",
+      "- 每个 Character Design 必须以二次元中国仙侠风在 visualProfile 中准确填写身高、职业、气质、性格、年龄、面部特征、服化道七项；不得用空泛占位词代替剧本证据。面部特征必须交代发色、肤色或皮肤质感等可见信息；服化道必须交代服装颜色、面料质感、道具和鞋履或裸足状态。",
       "- identityPrompt 只用于分镜中的角色身份一致性，必须短而不重复 visualProfile；白色背景、正面全身等角色参考图构图由应用基于 visualProfile 确定性生成，不得写入分镜身份提示词。",
       "- 瞬时姿势、表情、动作和镜头变化不得新建主角状态。",
       "- 配角、场景和道具只能输出 Text Identity，不得输出 Character Design 或参考图。",

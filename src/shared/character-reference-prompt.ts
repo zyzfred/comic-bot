@@ -35,7 +35,7 @@ export function characterReferenceGenerationPrompt(
   const fixedConstraints = [
     hasChineseXianxiaStyle(visualDescription)
       ? null
-      : "2D 中国仙侠动画角色设定图",
+      : "二次元中国仙侠动画角色设定图",
     hasSingleCharacterConstraint(visualDescription)
       ? null
       : "画面仅一名角色",
@@ -122,7 +122,7 @@ function compactPromptClauses(clauses: readonly string[]): string {
 }
 
 function hasChineseXianxiaStyle(value: string): boolean {
-  return /2D\s*中国仙侠(?:风|动画角色设定图)?/u.test(value);
+  return /(?:2D|二次元)\s*中国仙侠(?:风|动画角色设定图)?/u.test(value);
 }
 
 function hasSingleCharacterConstraint(value: string): boolean {

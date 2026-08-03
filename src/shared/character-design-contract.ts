@@ -734,7 +734,7 @@ export function createCharacterReferencePrompt(
   visualProfile: CharacterVisualProfile,
 ): string {
   return [
-    "2D 中国仙侠动画角色设定图",
+    "二次元中国仙侠动画角色设定图",
     "画面仅一名角色",
     `身高：${visualProfile.height}`,
     `职业：${visualProfile.occupation}`,
