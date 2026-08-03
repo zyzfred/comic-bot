@@ -16,6 +16,7 @@ import {
   chromium,
   errors,
   type BrowserContext,
+  type Locator,
   type Page,
 } from "playwright-core";
 
@@ -54,6 +55,9 @@ const maximumWorkspaceRecoveryLinks = 256;
 const maximumWorkspaceHistoryEntries = 256;
 const maximumWorkspaceHistoryBytes = 512 * 1024;
 const workspaceHistoryReadTimeoutMs = 2_000;
+const maximumWorkspaceCandidateAncestors = 64;
+const maximumWorkspaceCandidateElements = 32;
+const minimumWorkspaceCandidateDimensionPx = 48;
 const sqliteExecutablePath = "/usr/bin/sqlite3";
 // JiMeng task identifiers are provider-owned opaque strings.  Keep their raw
 // value out of our portable checkpoint, but allow a reasonably sized value so
@@ -103,7 +107,6 @@ export interface JimengBrowserSelectorPack {
     pathPrefix: string;
     idParameter: string;
     completedMarker: string;
-    completedContainer: string;
     candidateItem: string;
     recoveryLink: string;
   };
@@ -2461,19 +2464,18 @@ async function readCompletedGeneration(
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
 ): Promise<BrowserImageGenerationOutcome> {
-  const workspaceContainer = await workspaceCompletedContainer(
+  const workspaceCandidates = await workspaceCompletedCandidateItems(
     page,
     submissionId,
     selectors,
     workspaceOrigin,
   );
-  if (workspaceContainer !== null) {
+  if (workspaceCandidates !== null) {
     return readWorkspaceCompletedGeneration(
-      workspaceContainer,
+      workspaceCandidates,
       submissionId,
       stageCandidate,
       releaseCandidate,
-      selectors,
     );
   }
   const candidates: BrowserImageCandidateDownload[] = [];
@@ -2545,12 +2547,12 @@ async function readCompletedGeneration(
   return { status: "completed", submissionId, candidates, failedOrdinals };
 }
 
-async function workspaceCompletedContainer(
+async function workspaceCompletedCandidateItems(
   page: Page,
   submissionId: string,
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
-): Promise<ReturnType<Page["locator"]> | null> {
+): Promise<readonly Locator[] | null> {
   const workspace = selectors.workspaceResult;
   if (
     workspace === undefined ||
@@ -2563,11 +2565,24 @@ async function workspaceCompletedContainer(
   if ((await markers.count()) === 0) {
     return null;
   }
-  const container = markers.last().locator(workspace.completedContainer);
-  if ((await container.count()) !== 1) {
-    throw invalidResult();
+  const ancestors = markers
+    .last()
+    .locator("xpath=ancestor::*[.//img[@src]]");
+  const ancestorCount = await ancestors.count();
+  for (
+    let index = 0;
+    index < Math.min(ancestorCount, maximumWorkspaceCandidateAncestors);
+    index += 1
+  ) {
+    const candidates = await visibleWorkspaceCandidateItems(
+      ancestors.nth(index),
+      workspace.candidateItem,
+    );
+    if (candidates.length === 4) {
+      return candidates;
+    }
   }
-  return container;
+  return null;
 }
 
 async function workspaceCompletedCandidateCount(
@@ -2580,49 +2595,34 @@ async function workspaceCompletedCandidateCount(
   if (workspace === undefined) {
     return 0;
   }
-  const completedContainer = await workspaceCompletedContainer(
+  const candidates = await workspaceCompletedCandidateItems(
     page,
     submissionId,
     selectors,
     workspaceOrigin ?? normalizedHttpOrigin(page.url()),
   );
-  if (completedContainer === null) {
-    return 0;
-  }
-  const count = await completedContainer
-    .locator(workspace.candidateItem)
-    .count();
-  if (count > 4) {
-    throw invalidResult();
-  }
-  return count;
+  return candidates?.length ?? 0;
 }
 
 async function readWorkspaceCompletedGeneration(
-  completedContainer: ReturnType<Page["locator"]>,
+  items: readonly Locator[],
   submissionId: string,
   stageCandidate: (
     ordinal: 1 | 2 | 3 | 4,
     href: string,
   ) => Promise<BrowserImageCandidateDownload>,
   releaseCandidate: (stagingToken: string) => Promise<void>,
-  selectors: JimengBrowserSelectorPack,
 ): Promise<BrowserImageGenerationOutcome> {
-  const workspace = selectors.workspaceResult;
-  if (workspace === undefined) {
-    throw invalidResult();
-  }
   const candidates: BrowserImageCandidateDownload[] = [];
   const failedOrdinals: Array<1 | 2 | 3 | 4> = [];
-  const items = completedContainer.locator(workspace.candidateItem);
-  const count = await items.count();
+  const count = items.length;
   if (count !== 4) {
     throw invalidResult();
   }
   try {
     for (let index = 0; index < count; index += 1) {
       const ordinal = (index + 1) as 1 | 2 | 3 | 4;
-      const item = items.nth(index);
+      const item = items[index]!;
       const href =
         (await item.getAttribute("src")) ?? (await item.getAttribute("href"));
       if (href === null || href.length === 0) {
@@ -2651,6 +2651,37 @@ async function readWorkspaceCompletedGeneration(
     throw error;
   }
   return { status: "completed", submissionId, candidates, failedOrdinals };
+}
+
+async function visibleWorkspaceCandidateItems(
+  container: Locator,
+  candidateSelector: string,
+): Promise<Locator[]> {
+  const items = container.locator(candidateSelector);
+  const count = await items.count();
+  if (count > maximumWorkspaceCandidateElements) {
+    return [];
+  }
+  const candidates: Locator[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const item = items.nth(index);
+    const isCandidate = await item.evaluate(
+      (node, minimumDimension) => {
+        if (!(node instanceof HTMLImageElement)) return false;
+        if (node.closest("button, [role='button']") !== null) return false;
+        const bounds = node.getBoundingClientRect();
+        return (
+          bounds.width >= minimumDimension &&
+          bounds.height >= minimumDimension
+        );
+      },
+      minimumWorkspaceCandidateDimensionPx,
+    );
+    if (isCandidate) {
+      candidates.push(item);
+    }
+  }
+  return candidates;
 }
 
 async function submissionContainer(

@@ -318,6 +318,48 @@ test("production selectors retain all four current JiMeng workspace results with
   }
 }, 30_000);
 
+test("production selectors ignore a current JiMeng result action icon while retaining its four images", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    actionIcon: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-action-icon-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    const completed = await adapter.generate(request, submitted.checkpoint);
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected four current workspace images beside an action icon");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3, 4,
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors treat four current JiMeng result cards as one workspace task", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     duplicateTaskCards: true,
@@ -538,7 +580,7 @@ test("production selectors recover a submitted workspace from its matching recen
 }, 30_000);
 
 test("production selectors recover a submitted workspace from its matching dedicated-browser history", async () => {
-  const fixture = await startCurrentWorkspaceFixture();
+  const fixture = await startCurrentWorkspaceFixture({ actionIcon: true });
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-jimeng-current-workspace-browser-history-"),
   );
@@ -1913,6 +1955,7 @@ interface CurrentWorkspaceFixture {
 
 async function startCurrentWorkspaceFixture(
   options: {
+    actionIcon?: boolean;
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
@@ -2569,6 +2612,7 @@ function currentWorkspaceStartHtml(
 
 function currentWorkspaceResultHtml(
   options: {
+    actionIcon?: boolean;
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
@@ -2590,6 +2634,16 @@ function currentWorkspaceResultHtml(
       : `<div class="captcha-production-fixture">完成验证</div>
          <script>setTimeout(() => document.querySelector('.captcha-production-fixture')?.remove(), ${options.verificationDelayMs});</script>`;
   return `<!doctype html><html><body>
+    <style>
+      .current-workspace-candidates-production-fixture img {
+        width: 120px;
+        height: 180px;
+      }
+      .current-workspace-actions-production-fixture img {
+        width: 18px;
+        height: 18px;
+      }
+    </style>
     <div class="prompt-editor-container-production-fixture">
       <div class="tiptap ProseMirror" contenteditable="true">继续创作</div>
     </div>
@@ -2601,7 +2655,14 @@ function currentWorkspaceResultHtml(
           )
           .join("")}
       </div>
-      <button type="button">重新编辑</button>
+      <div class="current-workspace-actions-production-fixture">
+        ${
+          options.actionIcon
+            ? '<img src="/candidate/current-workspace/action-icon.png" alt="操作图标">'
+            : ""
+        }
+        <button type="button">重新编辑</button>
+      </div>
       <button type="button">再次生成</button>
     </article>
     ${verification}
