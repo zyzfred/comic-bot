@@ -75,10 +75,12 @@ export interface CreateProductionEngineOptions {
   agentRunner?: BatchAgentRunner;
   /**
    * The release Utility opens a Project before Main has authorized its
-   * runtime identity. Defer provider-backed recovery until Main explicitly
-   * sends project.resume after that handshake.
+   * runtime identity. Its first project.resume performs a bounded Script
+   * runtime revalidation, so local recovery stays safe without allowing CLI
+   * discovery to block opening the Project indefinitely.
    */
   deferPostOpenRecovery?: boolean;
+  initialResumeRuntimeRevalidationTimeoutMs?: number;
   narrationAdapter?: NarrationAdapter;
   narrationPollIntervalMs?: number;
   narrationPreviewTimeoutMs?: number;
@@ -92,6 +94,7 @@ export interface CreateProductionEngineOptions {
 
 const scriptAnalysisContractId = "script-analysis/v2";
 const scriptAnalysisContractHash = sha256Text(scriptAnalysisContractId);
+const defaultInitialResumeRuntimeRevalidationTimeoutMs = 1_000;
 
 interface ActiveScriptAnalysisRun {
   runId: string;
@@ -103,6 +106,18 @@ interface LegacyScriptAnalysisArtifactResume {
   runId: string;
   storedAnalysis: unknown;
 }
+
+interface ProjectSourceAnalysisFreshnessOptions {
+  revalidateRuntime?: boolean;
+  runtimeRevalidationTimeoutMs?: number;
+}
+
+interface ProjectSourceAnalysisFreshnessResult {
+  storedSnapshot: StoredProjectSourcesProjection;
+  runtimeRevalidationPending: boolean;
+}
+
+class AgentRuntimeRevalidationTimeout extends Error {}
 
 function createActiveScriptAnalysisRun(runId: string): ActiveScriptAnalysisRun {
   let resolveSettled: () => void = () => {};
@@ -121,6 +136,31 @@ function createActiveScriptAnalysisRun(runId: string): ActiveScriptAnalysisRun {
   };
 }
 
+async function awaitAgentRuntimeRevalidation<T>(
+  resolution: Promise<T>,
+  timeoutMs: number | undefined,
+): Promise<T> {
+  if (timeoutMs === undefined) {
+    return resolution;
+  }
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      resolution,
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(
+          () => reject(new AgentRuntimeRevalidationTimeout()),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timeout !== undefined) {
+      clearTimeout(timeout);
+    }
+  }
+}
+
 class LocalProductionEngine implements ProductionEngine {
   private readonly eventLog: ProductionEventLog;
   private readonly activeDeliveryExecutions = new Map<string, Promise<void>>();
@@ -130,7 +170,8 @@ class LocalProductionEngine implements ProductionEngine {
     ActiveScriptAnalysisRun
   >();
   private readOnlyCompatibilitySessionOpen = false;
-  private deferredRuntimeAuthorityReconciliationPending = false;
+  private initialDeferredResumePending = false;
+  private runtimeRevalidationPending = false;
   private readonly narrationCoordinator: NarrationCoordinator;
   private readonly characterDesignCoordinator: CharacterDesignCoordinator;
   private readonly characterReferenceGenerationCoordinator: CharacterReferenceGenerationCoordinator;
@@ -145,6 +186,8 @@ class LocalProductionEngine implements ProductionEngine {
     private readonly projectStore = new ProjectStore(),
     private readonly agentRunner?: BatchAgentRunner,
     private readonly deferPostOpenRecovery = false,
+    private readonly initialResumeRuntimeRevalidationTimeoutMs =
+      defaultInitialResumeRuntimeRevalidationTimeoutMs,
     narrationAdapter?: NarrationAdapter,
     narrationPollIntervalMs?: number,
     narrationPreviewTimeoutMs?: number,
@@ -229,7 +272,8 @@ class LocalProductionEngine implements ProductionEngine {
         {
           const created = await this.projectStore.create(command.input);
           this.readOnlyCompatibilitySessionOpen = false;
-          this.deferredRuntimeAuthorityReconciliationPending = false;
+          this.initialDeferredResumePending = false;
+          this.runtimeRevalidationPending = false;
           try {
             await this.eventLog.open(created.packagePath, created.manifest.id);
             this.emit("project.created");
@@ -244,6 +288,7 @@ class LocalProductionEngine implements ProductionEngine {
           let openedByThisCommand = false;
           let eventLogOpened = false;
           try {
+            this.runtimeRevalidationPending = false;
             const opened = await this.projectStore.openSession(
               command.input.packagePath,
               command.input.expectedRuntimeIdentity,
@@ -255,12 +300,12 @@ class LocalProductionEngine implements ProductionEngine {
             openedByThisCommand = true;
             this.readOnlyCompatibilitySessionOpen = "header" in opened;
             if ("header" in opened) {
-              this.deferredRuntimeAuthorityReconciliationPending = false;
+              this.initialDeferredResumePending = false;
+              this.runtimeRevalidationPending = false;
               this.eventLog.resetForReadOnlyCompatibility();
               break;
             }
-            this.deferredRuntimeAuthorityReconciliationPending =
-              this.deferPostOpenRecovery;
+            this.initialDeferredResumePending = this.deferPostOpenRecovery;
             await this.eventLog.open(opened.packagePath, opened.manifest.id);
             eventLogOpened = true;
             this.emit("project.opened");
@@ -312,29 +357,41 @@ class LocalProductionEngine implements ProductionEngine {
                 // Preserve the failure that caused this open to roll back.
               }
               this.readOnlyCompatibilitySessionOpen = false;
-              this.deferredRuntimeAuthorityReconciliationPending = false;
+              this.initialDeferredResumePending = false;
+              this.runtimeRevalidationPending = false;
             }
             throw error;
           }
         }
         break;
       case "project.resume":
-        if (this.deferredRuntimeAuthorityReconciliationPending) {
-          await this.projectStore.reconcileAgentRuntimeAuthorities(
-            this.agentRunner === undefined
-              ? undefined
-              : (request) => this.agentRunner!.resolve(request),
+        {
+          const initialDeferredResume = this.initialDeferredResumePending;
+          this.initialDeferredResumePending = false;
+          if (!initialDeferredResume) {
+            await this.projectStore.reconcileAgentRuntimeAuthorities(
+              this.agentRunner === undefined
+                ? undefined
+                : (request) => this.agentRunner!.resolve(request),
+            );
+          }
+          await this.resumePostOpenWork(
+            initialDeferredResume
+              ? {
+                  runtimeRevalidationTimeoutMs:
+                    this.initialResumeRuntimeRevalidationTimeoutMs,
+                }
+              : {},
           );
-          this.deferredRuntimeAuthorityReconciliationPending = false;
         }
-        await this.resumePostOpenWork();
         break;
       case "project.close":
         {
           if (this.readOnlyCompatibilitySessionOpen) {
             await this.projectStore.close();
             this.readOnlyCompatibilitySessionOpen = false;
-            this.deferredRuntimeAuthorityReconciliationPending = false;
+            this.initialDeferredResumePending = false;
+            this.runtimeRevalidationPending = false;
             break;
           }
           let stopFailure: unknown;
@@ -375,7 +432,8 @@ class LocalProductionEngine implements ProductionEngine {
           try {
             await this.projectStore.close();
             this.readOnlyCompatibilitySessionOpen = false;
-            this.deferredRuntimeAuthorityReconciliationPending = false;
+            this.initialDeferredResumePending = false;
+            this.runtimeRevalidationPending = false;
           } catch (error) {
             if (stopFailure === undefined) {
               throw error;
@@ -949,8 +1007,16 @@ class LocalProductionEngine implements ProductionEngine {
     };
   }
 
-  private async resumePostOpenWork(): Promise<void> {
-    await this.reconcileProjectSourceAnalysisFreshness();
+  private async resumePostOpenWork(
+    options: ProjectSourceAnalysisFreshnessOptions = {},
+  ): Promise<void> {
+    const freshness = await this.reconcileProjectSourceAnalysisFreshness(
+      options,
+    );
+    this.runtimeRevalidationPending = freshness.runtimeRevalidationPending;
+    if (freshness.runtimeRevalidationPending) {
+      return;
+    }
     await this.narrationCoordinator.resume();
     await this.episodeTimelineCoordinator.resume();
     await this.characterReferenceGenerationCoordinator.resume();
@@ -959,12 +1025,15 @@ class LocalProductionEngine implements ProductionEngine {
     await this.renderCoordinator.resume();
   }
 
-  private async reconcileProjectSourceAnalysisFreshness(): Promise<StoredProjectSourcesProjection> {
+  private async reconcileProjectSourceAnalysisFreshness(
+    options: ProjectSourceAnalysisFreshnessOptions = {},
+  ): Promise<ProjectSourceAnalysisFreshnessResult> {
     let storedSnapshot = await this.projectStore.inspectSources();
     const revalidationBySourceId =
       indexSourceAnalysisRevalidation(storedSnapshot);
     const staleSourceIds = new Set<string>();
     const localResumeSourceIds = new Set<string>();
+    let runtimeRevalidationPending = false;
     for (const source of storedSnapshot.sources) {
       if (source.analysisStatus !== "stale") {
         continue;
@@ -985,7 +1054,11 @@ class LocalProductionEngine implements ProductionEngine {
     const completeSources = storedSnapshot.sources.filter(
       ({ analysisStatus }) => analysisStatus === "complete",
     );
-    if (completeSources.length > 0 && this.agentRunner !== undefined) {
+    if (
+      completeSources.length > 0 &&
+      this.agentRunner !== undefined &&
+      options.revalidateRuntime !== false
+    ) {
       try {
         const openProject = this.projectStore.inspect();
         const profileId = openProject.manifest.agentProfileRefs.scriptEditor;
@@ -993,11 +1066,14 @@ class LocalProductionEngine implements ProductionEngine {
           await this.projectStore.inspectScriptEditorExecutionProfile();
         const projectIdentity =
           await this.projectStore.inspectRuntimeIdentity();
-        const runtime = await this.agentRunner.resolve({
-          profileId,
-          projectPath: openProject.packagePath,
-          expectedProjectIdentity: projectIdentity,
-        });
+        const runtime = await awaitAgentRuntimeRevalidation(
+          this.agentRunner.resolve({
+            profileId,
+            projectPath: openProject.packagePath,
+            expectedProjectIdentity: projectIdentity,
+          }),
+          options.runtimeRevalidationTimeoutMs,
+        );
         for (const source of completeSources) {
           try {
             const currentCacheKey = scriptAnalysisCacheKey({
@@ -1032,10 +1108,14 @@ class LocalProductionEngine implements ProductionEngine {
             staleSourceIds.add(source.id);
           }
         }
-      } catch {
-        for (const source of completeSources) {
-          if (!localResumeSourceIds.has(source.id)) {
-            staleSourceIds.add(source.id);
+      } catch (error) {
+        if (error instanceof AgentRuntimeRevalidationTimeout) {
+          runtimeRevalidationPending = true;
+        } else {
+          for (const source of completeSources) {
+            if (!localResumeSourceIds.has(source.id)) {
+              staleSourceIds.add(source.id);
+            }
           }
         }
       }
@@ -1058,11 +1138,13 @@ class LocalProductionEngine implements ProductionEngine {
       }
       storedSnapshot = await this.projectStore.inspectSources();
     }
-    return storedSnapshot;
+    return { storedSnapshot, runtimeRevalidationPending };
   }
 
   private async inspectProjectSources(): Promise<ProjectSourcesSnapshot> {
-    const storedSnapshot = await this.reconcileProjectSourceAnalysisFreshness();
+    const { storedSnapshot } = await this.reconcileProjectSourceAnalysisFreshness({
+      revalidateRuntime: !this.runtimeRevalidationPending,
+    });
     const snapshot = withSourceStageStates(
       publicProjectSourcesSnapshot(storedSnapshot),
     );
@@ -1919,6 +2001,7 @@ export function createProductionEngine(
       ),
     options.agentRunner,
     options.deferPostOpenRecovery,
+    options.initialResumeRuntimeRevalidationTimeoutMs,
     options.narrationAdapter,
     options.narrationPollIntervalMs,
     options.narrationPreviewTimeoutMs,

@@ -3096,7 +3096,7 @@ test("reopen remains available and stales Character Designs when its runtime can
   ).resolves.toMatchObject({ status: "stale" });
 });
 
-test("a deferred Project open waits for explicit resume before resolving Agent runtime authorities", async () => {
+test("a deferred Project open performs bounded Script runtime revalidation before local recovery", async () => {
   const fixture = await createGeneratedCharacterProject("延后运行身份校验");
   await fixture.engine.execute({
     type: "project.close",
@@ -3120,7 +3120,64 @@ test("a deferred Project open waits for explicit resume before resolving Agent r
     type: "project.resume",
     commandId: "command_resume_runtime_authorities_after_identity",
   });
-  expect(fixture.runner.resolveCount - resolveCountBeforeOpen).toBe(2);
+  expect(fixture.runner.resolveCount - resolveCountBeforeOpen).toBe(1);
+});
+
+test("a deferred Project resume does not wait indefinitely for Agent runtime reconciliation", async () => {
+  const fixture = await createGeneratedCharacterProject("延后运行身份超时");
+  const revisionBeforeDeferredOpen = (
+    await fixture.engine.inspect({ type: "project.snapshot" })
+  ).revision;
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_deferred_runtime_timeout",
+  });
+  const resolveAfterGate = fixture.runner.resolve.bind(fixture.runner);
+  const runtimeGateControl: { release: () => void } = { release: () => {} };
+  const runtimeGate = new Promise<void>((resolve) => {
+    runtimeGateControl.release = resolve;
+  });
+  fixture.runner.resolve = async (request) => {
+    await runtimeGate;
+    return resolveAfterGate(request);
+  };
+  const reopened = createProductionEngine({
+    agentRunner: fixture.runner,
+    deferPostOpenRecovery: true,
+    initialResumeRuntimeRevalidationTimeoutMs: 5,
+  });
+  helperEngines.push(reopened);
+
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_open_before_deferred_runtime_timeout",
+    input: { packagePath: fixture.packagePath },
+  });
+  const resume = reopened.execute({
+    type: "project.resume",
+    commandId: "command_resume_with_deferred_runtime_timeout",
+  });
+
+  try {
+    const outcome = await Promise.race([
+      resume.then(() => "resumed" as const),
+      new Promise<"timed_out">((resolve) => {
+        setTimeout(() => resolve("timed_out"), 100);
+      }),
+    ]);
+    expect(outcome).toBe("resumed");
+    await expect(
+      reopened.inspect({ type: "project.sources" }),
+    ).resolves.toMatchObject({
+      sources: [{ id: fixture.source.id, analysisStatus: "complete" }],
+    });
+    await expect(
+      reopened.inspect({ type: "project.snapshot" }),
+    ).resolves.toMatchObject({ revision: revisionBeforeDeferredOpen });
+  } finally {
+    runtimeGateControl.release();
+    await resume;
+  }
 });
 
 test("reopen reconciles a user-edited catalog SHA back into the Character Designs DAG output", async () => {
