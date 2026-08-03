@@ -80,17 +80,28 @@ textarea:focus-visible {
   min-height: 720px;
   height: 100dvh;
   display: grid;
-  grid-template-rows: 52px minmax(0, 1fr);
+  grid-template-rows: 30px 48px minmax(0, 1fr);
   background: var(--canvas);
+}
+
+.window-control-bar {
+  position: relative;
+  z-index: 10;
+  min-height: 30px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--canvas) 96%, transparent);
+  -webkit-app-region: drag;
 }
 
 .titlebar {
   position: relative;
   z-index: 10;
+  grid-row: 2;
+  min-height: 48px;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  padding: 0 18px 0 78px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--canvas) 96%, transparent);
   backdrop-filter: blur(24px) saturate(130%);
@@ -103,7 +114,7 @@ textarea:focus-visible {
   gap: 10px;
   justify-self: start;
   min-width: 0;
-  transform: translateY(-1px);
+  transform: translateY(0);
 }
 
 .brand-mark {
@@ -145,6 +156,17 @@ textarea:focus-visible {
   letter-spacing: 0.12em;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ui-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.35;
 }
 
 .welcome-layout {
@@ -244,6 +266,7 @@ textarea:focus-visible {
 .stage {
   position: relative;
   z-index: 1;
+  --stage-accent: var(--active);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -288,14 +311,28 @@ button.stage:disabled {
 }
 
 .stage-node {
+  position: relative;
+  flex: 0 0 22px;
   width: 21px;
-  height: 21px;
+  height: 22px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line-strong);
   border-radius: 50%;
   background: var(--canvas);
-  font: 12px ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.stage-node::before {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+  transform: translate(-50%, -50%);
 }
 
 .stage[data-state="ready"] .stage-node {
@@ -306,35 +343,78 @@ button.stage:disabled {
 .stage[data-state="notStarted"] .stage-node {
   border-color: transparent;
   color: var(--muted);
-  font-size: 15px;
+}
+
+.stage[data-state="notStarted"] .stage-node::before {
+  width: 3px;
+  height: 3px;
 }
 
 .stage[data-state="running"] .stage-node {
-  border-color: var(--active);
-  color: var(--active);
-  box-shadow: 0 0 0 3px var(--canvas), 0 0 0 4px var(--active);
+  border-color: var(--stage-accent);
+  color: var(--stage-accent);
 }
 
 .stage[data-state="waiting"] .stage-node,
 .stage[data-state="stale"] .stage-node {
-  border-color: var(--warning);
-  color: var(--warning);
+  --stage-accent: var(--warning);
+  border-color: var(--stage-accent);
+  color: var(--stage-accent);
 }
 
 .stage[data-state="complete"] .stage-node {
+  --stage-accent: var(--text);
   border-color: var(--text);
   color: var(--canvas);
   background: var(--text);
 }
 
 .stage[data-state="failed"] .stage-node {
-  border-color: var(--danger);
-  color: var(--danger);
+  --stage-accent: var(--danger);
+  border-color: var(--stage-accent);
+  color: var(--stage-accent);
+}
+
+.stage[data-state="complete"] .stage-node::before {
+  width: 7px;
+  height: 4px;
+  border-bottom: 1.5px solid currentColor;
+  border-left: 1.5px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  transform: translate(-50%, -64%) rotate(-45deg);
 }
 
 button.stage[aria-current="step"] .stage-node {
-  border-color: var(--active);
-  box-shadow: 0 0 0 3px var(--canvas), 0 0 0 4px var(--active);
+  border-color: var(--stage-accent);
+  color: var(--stage-accent);
+  box-shadow: 0 0 0 3px var(--canvas), 0 0 0 4px var(--stage-accent);
+}
+
+button.stage[aria-current="step"] .stage-node::after {
+  position: absolute;
+  z-index: 1;
+  inset: -11px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--stage-accent) 48%, transparent) 0%,
+    color-mix(in srgb, var(--stage-accent) 17%, transparent) 36%,
+    transparent 72%
+  );
+  content: "";
+  filter: blur(1.5px);
+  opacity: 0.28;
+  pointer-events: none;
+  animation: stage-node-glow 3.2s ease-in-out infinite;
+}
+
+button.stage[aria-current="step"] .stage-node::before {
+  box-shadow: 0 0 8px color-mix(in srgb, var(--stage-accent) 72%, transparent);
+}
+
+button.stage[data-state="complete"][aria-current="step"] .stage-node {
+  color: var(--canvas);
 }
 
 .stage-status {
@@ -756,10 +836,7 @@ button.stage[aria-current="step"] .stage-node {
 
 .drawer-toggle span,
 .drawer-rail-toggle span {
-  display: block;
-  font-size: 19px;
-  font-weight: 300;
-  line-height: 1;
+  display: none;
 }
 
 .drawer-rail-toggle {
@@ -2251,8 +2328,8 @@ button.stage[aria-current="step"] .stage-node {
 }
 
 .inspector-controls button {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line-strong);
@@ -2260,6 +2337,19 @@ button.stage[aria-current="step"] .stage-node {
   color: var(--text);
   background: transparent;
   cursor: pointer;
+}
+
+@keyframes stage-node-glow {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.86);
+  }
+
+  50% {
+    opacity: 0.7;
+    transform: scale(1.08);
+  }
 }
 
 .inspector-controls button:disabled {
@@ -2347,6 +2437,12 @@ body[data-panel-resizing="inspector"] * {
   }
 
   .button:active {
+    transform: none;
+  }
+
+  button.stage[aria-current="step"] .stage-node::after {
+    animation: none;
+    opacity: 0.38;
     transform: none;
   }
 

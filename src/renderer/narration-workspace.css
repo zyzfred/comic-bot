@@ -356,63 +356,15 @@
   display: grid;
   gap: 12px;
   margin: 18px;
-}
-
-.narration-timing-ruler,
-.narration-waveform {
-  position: relative;
-  height: 52px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background:
-    linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat,
-    var(--canvas);
-}
-
-.narration-timing-ruler i {
-  position: absolute;
-  inset-block: 7px;
-  min-width: 2px;
-  border-radius: 3px;
-  border-inline: 1px solid color-mix(in srgb, var(--active) 58%, var(--line));
-  background: color-mix(in srgb, var(--active) 8%, transparent);
-}
-
-.narration-waveform-bars {
-  position: absolute;
-  inset: 6px 8px;
-  display: flex;
-  align-items: center;
-  gap: 1px;
-}
-
-.narration-waveform-bars span {
-  min-width: 1px;
-  flex: 1 1 0;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--active) 84%, var(--text));
-  opacity: 0.8;
-}
-
-.narration-waveform-segments {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.narration-waveform-segments i {
-  position: absolute;
-  inset-block: 4px;
-  min-width: 2px;
-  border-inline: 1px solid color-mix(in srgb, var(--text) 48%, transparent);
-  background: color-mix(in srgb, var(--active) 4%, transparent);
+  min-height: 0;
 }
 
 .narration-timing-list {
-  max-height: 184px;
+  min-height: 280px;
+  max-height: min(50vh, 520px);
   display: grid;
-  gap: 1px;
+  align-content: start;
+  gap: 6px;
   overflow: auto;
   margin: 0;
   padding: 0;
@@ -421,27 +373,46 @@
 
 .narration-timing-list li {
   min-width: 0;
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px;
-  padding: 9px 10px;
-  border-radius: 6px;
-  background: var(--canvas);
+  align-items: center;
+  gap: 18px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  padding: 14px 16px;
+  background: color-mix(in srgb, var(--canvas) 72%, var(--surface));
+  transition:
+    border-color var(--motion-quick),
+    background-color var(--motion-quick),
+    box-shadow var(--motion-quick);
 }
 
 .narration-timing-list li > span {
   overflow: hidden;
   color: var(--text);
-  font-size: 11px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 14px;
+  line-height: 1.65;
 }
 
 .narration-timing-list time {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.narration-timing-list li.is-active {
+  border-color: color-mix(in srgb, var(--active) 72%, var(--line));
+  background: color-mix(in srgb, var(--active) 13%, var(--surface));
+  box-shadow:
+    inset 3px 0 0 var(--active),
+    0 0 0 1px color-mix(in srgb, var(--active) 10%, transparent),
+    0 8px 24px color-mix(in srgb, var(--active) 8%, transparent);
+}
+
+.narration-timing-list li.is-active time {
+  color: var(--active);
 }
 
 .narration-current-rate,

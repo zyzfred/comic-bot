@@ -236,7 +236,6 @@ export function NarrationWorkspace({
   voiceOptions = defaultNarrationVoiceOptions,
   previewUrl = null,
   draftAudioUrl = null,
-  draftAudioEnvelope = null,
   pronunciationDictionaryDirty = false,
   savingPronunciationDictionary = false,
   problemCode = null,
@@ -730,10 +729,7 @@ export function NarrationWorkspace({
             )}
           </header>
 
-          <NarrationTimingView
-            review={timingReview}
-            amplitudeEnvelope={draftAudioEnvelope}
-          />
+          <NarrationTimingView review={timingReview} />
 
           {(snapshot?.status === "ready_to_lock" &&
             snapshot.draftReview !== null) ||
@@ -749,6 +745,21 @@ export function NarrationWorkspace({
                 preload="metadata"
                 src={draftAudioUrl}
                 aria-label={text("voice.draft.player")}
+                onLoadStart={(event) =>
+                  syncNarrationPlaybackHighlight(event.currentTarget, false)
+                }
+                onPlay={(event) =>
+                  syncNarrationPlaybackHighlight(event.currentTarget, true)
+                }
+                onPause={(event) =>
+                  syncNarrationPlaybackHighlight(event.currentTarget, false)
+                }
+                onEnded={(event) =>
+                  syncNarrationPlaybackHighlight(event.currentTarget, false)
+                }
+                onTimeUpdate={(event) =>
+                  syncNarrationPlaybackHighlight(event.currentTarget, true)
+                }
               />
             )
           ) : null}
@@ -1029,10 +1040,8 @@ interface NarrationTimingReview {
 
 function NarrationTimingView({
   review,
-  amplitudeEnvelope,
 }: {
   review: NarrationTimingReview | null;
-  amplitudeEnvelope: readonly number[] | null;
 }) {
   if (review === null || review.segments.length === 0) {
     return (
@@ -1045,39 +1054,18 @@ function NarrationTimingView({
 
   return (
     <div className="narration-timing">
-      {amplitudeEnvelope !== null && amplitudeEnvelope.length > 0 ? (
-        <div
-          className="narration-waveform"
-          role="img"
-          aria-label={text("voice.waveform")}
-        >
-          <div className="narration-waveform-bars" aria-hidden="true">
-            {amplitudeEnvelope.map((amplitude, index) => {
-              const safeAmplitude = normalizedAmplitude(amplitude);
-              return (
-                <span
-                  key={index}
-                  data-amplitude={safeAmplitude}
-                  style={{ height: `${safeAmplitude * 100}%` }}
-                />
-              );
-            })}
-          </div>
-          <div className="narration-waveform-segments" aria-hidden="true">
-            <NarrationTimingSegments review={review} />
-          </div>
-        </div>
-      ) : (
-        <div className="narration-timing-ruler" aria-hidden="true">
-          <NarrationTimingSegments review={review} />
-        </div>
-      )}
       <ol
         className="narration-timing-list"
         aria-label={text("voice.timing.sentences")}
+        data-fps={review.fps}
       >
         {review.segments.map((segment) => (
-          <li key={segment.id}>
+          <li
+            key={segment.id}
+            data-end-frame={segment.endFrame}
+            data-segment-id={segment.id}
+            data-start-frame={segment.startFrame}
+          >
             <span>{segment.text}</span>
             <time>
               {formatCopy("voice.timing.range", {
@@ -1094,31 +1082,77 @@ function NarrationTimingView({
   );
 }
 
-function NarrationTimingSegments({
-  review,
-}: {
-  review: NarrationTimingReview;
-}) {
-  return review.segments.map((segment) => {
-    const left = timingPercentage(segment.startFrame, review.durationFrames);
-    const width = timingPercentage(
-      segment.endFrame - segment.startFrame,
-      review.durationFrames,
-    );
-    return (
-      <i
-        key={segment.id}
-        style={{ left: `${left}%`, width: `${width}%` }}
-      />
-    );
-  });
+export function activeNarrationSegmentIdFor(
+  segments: readonly {
+    id: string;
+    startFrame: number;
+    endFrame: number;
+  }[],
+  fps: number,
+  currentTimeSeconds: number,
+  isPlaying: boolean,
+): string | null {
+  if (
+    !isPlaying ||
+    !Number.isFinite(currentTimeSeconds) ||
+    !Number.isFinite(fps) ||
+    fps <= 0
+  ) {
+    return null;
+  }
+  const currentFrame = currentTimeSeconds * fps;
+  return (
+    segments.find(
+      (segment) =>
+        currentFrame >= segment.startFrame && currentFrame < segment.endFrame,
+    )?.id ?? null
+  );
 }
 
-function normalizedAmplitude(amplitude: number): number {
-  if (!Number.isFinite(amplitude)) {
-    return 0;
+function syncNarrationPlaybackHighlight(
+  audio: HTMLAudioElement,
+  isPlaying: boolean,
+): void {
+  const panel = audio.closest<HTMLElement>(".narration-master-panel");
+  const list = panel?.querySelector<HTMLOListElement>(
+    ".narration-timing-list",
+  );
+  if (list === null || list === undefined) {
+    return;
   }
-  return Math.min(1, Math.max(0, amplitude));
+
+  const fps = Number(list.dataset.fps);
+  const items = Array.from(
+    list.querySelectorAll<HTMLLIElement>("li[data-segment-id]"),
+  );
+  const segments = items.flatMap((item) => {
+    const id = item.dataset.segmentId;
+    const startFrame = Number(item.dataset.startFrame);
+    const endFrame = Number(item.dataset.endFrame);
+    return id === undefined ||
+      !Number.isFinite(startFrame) ||
+      !Number.isFinite(endFrame)
+      ? []
+      : [{ id, startFrame, endFrame }];
+  });
+  const activeId = activeNarrationSegmentIdFor(
+    segments,
+    fps,
+    audio.currentTime,
+    isPlaying,
+  );
+
+  for (const item of items) {
+    const isActive = item.dataset.segmentId === activeId;
+    item.classList.toggle("is-active", isActive);
+    if (isActive) {
+      item.setAttribute("aria-current", "time");
+      item.dataset.active = "true";
+    } else {
+      item.removeAttribute("aria-current");
+      delete item.dataset.active;
+    }
+  }
 }
 
 function narrationTimingReviewFor(

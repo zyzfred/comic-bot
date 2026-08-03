@@ -1174,20 +1174,10 @@ export function App() {
 
   return (
     <div className="app-shell" data-view="welcome">
-      <header className="titlebar">
-        <div className="brand" aria-label={text("app.name")}>
-          <span className="brand-mark" aria-hidden="true">
-            {text("app.mark")}
-          </span>
-          <span>
-            <strong>{text("app.name")}</strong>
-            <small>{text("app.local")}</small>
-          </span>
-        </div>
-        <div className="window-context" aria-hidden="true">
-          {text("app.local")}
-        </div>
-      </header>
+      <WindowHeader
+        context={text("app.local")}
+        subtitle={text("app.local")}
+      />
 
       <main className="welcome-layout">
         <section className="welcome-primary" aria-labelledby="welcome-title">
@@ -1313,18 +1303,10 @@ function ReadOnlyCompatibilityView({
 }) {
   return (
     <div className="app-shell" data-view="read-only-compatibility">
-      <header className="titlebar">
-        <div className="brand" aria-label={text("app.name")}>
-          <span className="brand-mark" aria-hidden="true">
-            {text("app.mark")}
-          </span>
-          <span>
-            <strong>{text("app.name")}</strong>
-            <small>{text("project.readOnly.badge")}</small>
-          </span>
-        </div>
-        <div className="window-context">{snapshot.project.title}</div>
-      </header>
+      <WindowHeader
+        context={snapshot.project.title}
+        subtitle={text("project.readOnly.badge")}
+      />
       <main className="compatibility-layout">
         <section
           className="compatibility-card"
@@ -2185,9 +2167,7 @@ function StageRail({
         );
         const contents = (
           <>
-            <span className="stage-node" aria-hidden="true">
-              {stageStateSymbol(state)}
-            </span>
+            <span className="stage-node" aria-hidden="true" />
             <span className="stage-name">{text(key)}</span>
             <small className="stage-status">{text(`status.${state}`)}</small>
           </>
@@ -2225,21 +2205,79 @@ export function stageRailStateFor(
     : (stageStates?.[stage] ?? "notStarted");
 }
 
-function stageStateSymbol(state: StageState): string {
-  switch (state) {
-    case "ready":
-    case "running":
-    case "waiting":
-      return "○";
-    case "complete":
-      return "✓";
-    case "stale":
-      return "↻";
-    case "failed":
-      return "!";
-    case "notStarted":
-      return "•";
-  }
+function WindowHeader({
+  context,
+  subtitle,
+}: {
+  context: ReactNode;
+  subtitle: string;
+}) {
+  return (
+    <>
+      <div className="window-control-bar" aria-hidden="true" />
+      <header className="titlebar">
+        <div className="brand" aria-label={text("app.name")}>
+          <span className="brand-mark" aria-hidden="true">
+            {text("app.mark")}
+          </span>
+          <span>
+            <strong>{text("app.name")}</strong>
+            <small>{subtitle}</small>
+          </span>
+        </div>
+        <div className="window-context">{context}</div>
+      </header>
+    </>
+  );
+}
+
+function ChevronIcon({
+  direction,
+}: {
+  direction: "left" | "right";
+}) {
+  return (
+    <svg
+      className="ui-icon"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d={
+          direction === "left"
+            ? "m9.75 3.25-4.5 4.5 4.5 4.5"
+            : "m6.25 3.25 4.5 4.5-4.5 4.5"
+        }
+      />
+    </svg>
+  );
+}
+
+function MinusIcon() {
+  return (
+    <svg
+      className="ui-icon"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M3.5 8h9" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg
+      className="ui-icon"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M8 3.5v9M3.5 8h9" />
+    </svg>
+  );
 }
 
 interface CreateProjectDialogProps {
@@ -3633,7 +3671,7 @@ export function ProjectNavigation({
           aria-expanded="false"
           onClick={onToggleCollapsed}
         >
-          <span aria-hidden="true">›</span>
+          <ChevronIcon direction="right" />
         </button>
       ) : (
         <div className="project-sidebar-content">
@@ -3650,7 +3688,7 @@ export function ProjectNavigation({
               aria-expanded="true"
               onClick={onToggleCollapsed}
             >
-              <span aria-hidden="true">‹</span>
+              <ChevronIcon direction="left" />
             </button>
           </header>
           <ul className="project-navigation-list">
@@ -4094,18 +4132,10 @@ function ProjectWorkspace({
       data-view="project"
       data-workspace-view={workspaceView}
     >
-      <header className="titlebar">
-        <div className="brand" aria-label={text("app.name")}>
-          <span className="brand-mark" aria-hidden="true">
-            {text("app.mark")}
-          </span>
-          <span>
-            <strong>{text("app.name")}</strong>
-            <small>{text("app.local")}</small>
-          </span>
-        </div>
-        <div className="window-context">{snapshot.project.title}</div>
-      </header>
+      <WindowHeader
+        context={snapshot.project.title}
+        subtitle={text("app.local")}
+      />
       <main
         className="project-layout"
         aria-label={text("project.workspaceLabel")}
@@ -4563,7 +4593,7 @@ function ProjectWorkspace({
               aria-expanded="false"
               onClick={() => setInspectorCollapsed(false)}
             >
-              <span aria-hidden="true">‹</span>
+              <ChevronIcon direction="left" />
             </button>
           ) : (
             <>
@@ -4651,7 +4681,7 @@ function ProjectWorkspace({
                   )
                 }
               >
-                <span aria-hidden="true">−</span>
+                <MinusIcon />
               </button>
               <button
                 type="button"
@@ -4666,7 +4696,7 @@ function ProjectWorkspace({
                   )
                 }
               >
-                <span aria-hidden="true">+</span>
+                <PlusIcon />
               </button>
               <button
                 className="drawer-toggle"
@@ -4675,7 +4705,7 @@ function ProjectWorkspace({
                 aria-expanded="true"
                 onClick={() => setInspectorCollapsed(true)}
               >
-                <span aria-hidden="true">›</span>
+                <ChevronIcon direction="right" />
               </button>
             </div>
           </header>

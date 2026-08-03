@@ -58,6 +58,7 @@ test("未来格式只渲染独立兼容页，不挂载工作区或触发内容�
   expect(renderWritableWorkspace).not.toHaveBeenCalled();
   expect(queryProjectContent).not.toHaveBeenCalled();
   expect(markup).toContain('data-view="read-only-compatibility"');
+  expect(markup).toContain('class="window-control-bar"');
   expect(markup).toContain("项目来自较新版本");
   expect(markup).toContain("项目格式 7 · 当前支持 2");
   expect(markup).toContain("打开其他项目…");

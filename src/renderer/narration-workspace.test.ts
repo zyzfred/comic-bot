@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 
 import {
+  activeNarrationSegmentIdFor,
   NarrationWorkspace,
   runWithNarrationMasterGuard,
   runWithUncertainNarrationSubmissionGuard,
@@ -432,7 +433,7 @@ test("the pronunciation dictionary stops adding entries at the 200-entry boundar
   );
 });
 
-test("a locked master renders real sentence timing as a visual track and an accessible list", () => {
+test("a locked master renders readable sentence timing as an accessible list", () => {
   const markup = renderWorkspace({
     snapshot: snapshot({
       status: "locked",
@@ -486,10 +487,9 @@ test("a locked master renders real sentence timing as a visual track and an acce
   expect(markup).toContain("0:00.0 至 0:03.0");
   expect(markup).toContain("少年醒来。");
   expect(markup).toContain("0:04.0 至 0:10.0");
-  expect(markup).toContain("left:40%;width:60%");
 });
 
-test("a generated formal draft renders its decoded amplitude envelope on the sentence timing axis", () => {
+test("a generated formal draft prioritizes readable sentence timing over a waveform", () => {
   const markup = renderWorkspace({
     snapshot: snapshot({
       status: "ready_to_lock",
@@ -515,27 +515,32 @@ test("a generated formal draft renders its decoded amplitude envelope on the sen
     }),
     draftAudioUrl:
       "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    draftAudioEnvelope: [0, 0.25, 1, 0.5],
   });
 
   expect(markup).toContain('aria-label="正式旁白审听"');
   expect(markup).toContain(
     'src="static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
   );
-  expect(markup).toContain('class="narration-waveform"');
-  expect(markup).toContain('role="img"');
-  expect(markup).toContain('aria-label="正式旁白波形"');
-  expect(markup).toContain('data-amplitude="0.25"');
-  expect(markup).toContain('data-amplitude="1"');
-  expect(markup).toContain('class="narration-waveform-segments"');
-  expect(markup).toContain("left:0%;width:40%");
-  expect(markup).toContain("left:50%;width:50%");
+  expect(markup).not.toContain("narration-waveform");
+  expect(markup).not.toContain("正式旁白波形");
   expect(markup).toContain('aria-label="句段时间"');
   expect(markup).toContain("先听完整旁白。");
   expect(markup).toContain("0:00.0 至 0:04.0");
   expect(markup).toContain("确认后再锁定。");
   expect(markup).toContain(">锁定旁白<");
   expect(markup).not.toContain("锁定旁白后显示句段时间");
+});
+
+test("playback only highlights the sentence under the playhead", () => {
+  const segments = [
+    { id: "first", startFrame: 0, endFrame: 90 },
+    { id: "second", startFrame: 90, endFrame: 180 },
+  ];
+
+  expect(activeNarrationSegmentIdFor(segments, 30, 0, true)).toBe("first");
+  expect(activeNarrationSegmentIdFor(segments, 30, 3, true)).toBe("second");
+  expect(activeNarrationSegmentIdFor(segments, 30, 3, false)).toBeNull();
+  expect(activeNarrationSegmentIdFor(segments, 30, 8, true)).toBeNull();
 });
 
 test("a running generation exposes calm progress and one cancellation action", () => {
