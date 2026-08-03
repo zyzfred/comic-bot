@@ -271,6 +271,50 @@ test("production selectors retain all four current JiMeng workspace results with
   }
 }, 30_000);
 
+test("production selectors treat four current JiMeng result cards as one workspace task", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    duplicateTaskCards: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-duplicate-task-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    expect(submitted.status).toBe("submitted");
+    if (submitted.status !== "submitted") {
+      throw new Error("expected one post-click workspace task");
+    }
+
+    const completed = await adapter.generate(request, submitted.checkpoint);
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected four completed workspace candidates");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3, 4,
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors wait for all four current JiMeng workspace results before completing", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     delayedCandidates: true,
@@ -1724,6 +1768,7 @@ interface CurrentWorkspaceFixture {
 async function startCurrentWorkspaceFixture(
   options: {
     delayedCandidates?: boolean;
+    duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
   } = {},
 ): Promise<CurrentWorkspaceFixture> {
@@ -2363,6 +2408,7 @@ function currentWorkspaceStartHtml(): string {
 function currentWorkspaceResultHtml(
   options: {
     delayedCandidates?: boolean;
+    duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
   } = {},
 ): string {
@@ -2371,9 +2417,8 @@ function currentWorkspaceResultHtml(
     : [1, 2, 3, 4];
   const delayedCandidates = options.delayedCandidates
     ? [2, 3, 4]
-        .map(
-          (ordinal) =>
-            `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`,
+        .map((ordinal) =>
+          workspaceCandidateHtml(ordinal, options.duplicateTaskCards),
         )
         .join("")
     : "";
@@ -2389,9 +2434,8 @@ function currentWorkspaceResultHtml(
     <article class="current-workspace-result-production-fixture">
       <div class="current-workspace-candidates-production-fixture">
         ${initiallyVisibleCandidates
-          .map(
-            (ordinal) =>
-              `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`,
+          .map((ordinal) =>
+            workspaceCandidateHtml(ordinal, options.duplicateTaskCards),
           )
           .join("")}
       </div>
@@ -2405,6 +2449,16 @@ function currentWorkspaceResultHtml(
         : `<script>setTimeout(() => document.querySelector('.current-workspace-candidates-production-fixture')?.insertAdjacentHTML('beforeend', ${JSON.stringify(delayedCandidates)}), 150);</script>`
     }
   </body></html>`;
+}
+
+function workspaceCandidateHtml(
+  ordinal: number,
+  duplicateTaskCards: boolean | undefined,
+): string {
+  const image = `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`;
+  return duplicateTaskCards
+    ? `<div class="result-card-production-fixture" data-task-id="workspace-current-1">${image}</div>`
+    : image;
 }
 
 function generationRequest() {

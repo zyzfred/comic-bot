@@ -2112,10 +2112,13 @@ async function inspectSubmissionElements(
       continue;
     }
     const id = assertSubmissionId(value);
-    if (ids.includes(id)) {
-      throw invalidPageState();
+    // One JiMeng workspace task can render one result card per candidate.
+    // Each card carries the same opaque task attribute; it is not evidence of
+    // multiple submissions. Preserve conflicts between distinct IDs while
+    // reducing one task's repeated cards to its single portable identity.
+    if (!ids.includes(id)) {
+      ids.push(id);
     }
-    ids.push(id);
   }
   return { ids, hasUnboundElement };
 }
