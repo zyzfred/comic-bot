@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
 import {
   createServer,
   type IncomingMessage,
@@ -15,6 +16,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { afterEach, expect, test } from "vitest";
 
@@ -36,6 +38,7 @@ const freshReferencePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
+const execFileAsync = promisify(execFile);
 
 const temporaryRoots: string[] = [];
 const typedProductionSelectors =
@@ -527,6 +530,62 @@ test("production selectors recover a submitted workspace from its matching recen
       1, 2, 3, 4,
     ]);
     expect(fixture.startPageLoads).toBe(1);
+    expect(fixture.workspaceLoads).toBe(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors recover a submitted workspace from its matching dedicated-browser history", async () => {
+  const fixture = await startCurrentWorkspaceFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-browser-history-"),
+  );
+  temporaryRoots.push(rootPath);
+  const bootstrap = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  await bootstrap.open();
+  await bootstrap.close();
+  await writeBrowserHistory(
+    join(rootPath, "dedicated-profile"),
+    `${new URL(fixture.url).origin}/ai-tool/generate?workspace=workspace-current-1`,
+  );
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const startPageLoadsBeforeRecovery = fixture.startPageLoads;
+    const completed = await adapter.generate(generationRequest(), {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitted",
+      shotId: "shot_fixture_001",
+      generationInputSha256: "a".repeat(64),
+      submissionId: `submission_raw_${createHash("sha256")
+        .update("workspace-current-1")
+        .digest("hex")}`,
+    });
+
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected recovered current workspace images");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3, 4,
+    ]);
+    expect(fixture.startPageLoads).toBe(startPageLoadsBeforeRecovery);
     expect(fixture.workspaceLoads).toBe(1);
   } finally {
     await adapter.close();
@@ -2625,6 +2684,19 @@ function testAdapter(
     startUrl,
     timeoutMs,
   });
+}
+
+async function writeBrowserHistory(
+  profileDirectory: string,
+  workspaceUrl: string,
+): Promise<void> {
+  const defaultDirectory = join(profileDirectory, "Default");
+  await mkdir(defaultDirectory, { recursive: true });
+  const escapedUrl = workspaceUrl.replaceAll("'", "''");
+  await execFileAsync("/usr/bin/sqlite3", [
+    join(defaultDirectory, "History"),
+    `INSERT INTO urls (url, title, visit_count, typed_count, last_visit_time, hidden) VALUES ('${escapedUrl}', '', 1, 0, 1, 0);`,
+  ]);
 }
 
 function readRequestBody(request: IncomingMessage): Promise<string> {

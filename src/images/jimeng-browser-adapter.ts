@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import {
   lstat,
@@ -9,6 +10,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   chromium,
@@ -49,6 +51,10 @@ const maximumReferenceImages = 16;
 const maximumReferenceCapabilityBytes = 128 * 1024 * 1024;
 const maximumSubmissionBaselineIds = 256;
 const maximumWorkspaceRecoveryLinks = 256;
+const maximumWorkspaceHistoryEntries = 256;
+const maximumWorkspaceHistoryBytes = 512 * 1024;
+const workspaceHistoryReadTimeoutMs = 2_000;
+const sqliteExecutablePath = "/usr/bin/sqlite3";
 // JiMeng task identifiers are provider-owned opaque strings.  Keep their raw
 // value out of our portable checkpoint, but allow a reasonably sized value so
 // a longer current UI task ID cannot stop the flow before configuration.
@@ -715,6 +721,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       ) {
         const recoveredWorkspace = await navigateToMatchingWorkspace(
           page,
+          this.options.profileDirectory,
           checkpoint.submissionId,
           this.options.selectorPack,
           workspaceOrigin,
@@ -2226,6 +2233,7 @@ function currentWorkspaceSubmissionId(
  */
 async function navigateToMatchingWorkspace(
   page: Page,
+  profileDirectory: string,
   expectedSubmissionId: string,
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
@@ -2250,35 +2258,39 @@ async function navigateToMatchingWorkspace(
   if (count > maximumWorkspaceRecoveryLinks) {
     return false;
   }
-  let matchingHref: string | null = null;
+  const pageHrefs: string[] = [];
   for (let index = 0; index < count; index += 1) {
     const href = await links.nth(index).getAttribute("href");
     if (href === null || href.length === 0) {
       continue;
     }
-    let candidate: URL;
-    let submissionId: string | null;
-    try {
-      candidate = new URL(href, page.url());
-      submissionId = currentWorkspaceSubmissionId(
-        candidate.href,
-        selectors,
-        workspaceOrigin,
-      );
-    } catch {
-      continue;
-    }
-    if (submissionId !== expectedSubmissionId) {
-      continue;
-    }
-    if (matchingHref !== null && matchingHref !== candidate.href) {
-      return false;
-    }
-    matchingHref = candidate.href;
+    pageHrefs.push(href);
   }
-  if (matchingHref === null) {
+  const pageMatch = matchingWorkspaceHref(
+    pageHrefs,
+    page.url(),
+    expectedSubmissionId,
+    selectors,
+    workspaceOrigin,
+  );
+  if (pageMatch === undefined) {
     return false;
   }
+  const matchingHref =
+    pageMatch ??
+    matchingWorkspaceHref(
+      await readDedicatedBrowserWorkspaceHistory(
+        profileDirectory,
+        workspaceOrigin,
+        workspace.pathPrefix,
+        signal,
+      ),
+      page.url(),
+      expectedSubmissionId,
+      selectors,
+      workspaceOrigin,
+    );
+  if (matchingHref === null || matchingHref === undefined) return false;
   await abortable(
     page.goto(matchingHref, { timeout: timeoutMs, waitUntil: "domcontentloaded" }),
     signal,
@@ -2287,6 +2299,130 @@ async function navigateToMatchingWorkspace(
     currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
     expectedSubmissionId
   );
+}
+
+function matchingWorkspaceHref(
+  hrefs: readonly string[],
+  baseUrl: string,
+  expectedSubmissionId: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+): string | null | undefined {
+  let matchingHref: string | null = null;
+  for (const href of hrefs) {
+    let candidate: URL;
+    let submissionId: string | null;
+    try {
+      candidate = new URL(href, baseUrl);
+      submissionId = currentWorkspaceSubmissionId(
+        candidate.href,
+        selectors,
+        workspaceOrigin,
+      );
+    } catch {
+      continue;
+    }
+    if (submissionId !== expectedSubmissionId) continue;
+    if (matchingHref !== null && matchingHref !== candidate.href) {
+      return undefined;
+    }
+    matchingHref = candidate.href;
+  }
+  return matchingHref;
+}
+
+/**
+ * The dedicated browser keeps its own navigation history.  When JiMeng's home
+ * screen no longer exposes the completed task as a DOM link, use that local
+ * browser-only history to re-open only a URL whose opaque workspace value
+ * hashes to the portable submitted checkpoint.  Raw provider values never
+ * leave this function or enter project storage, diagnostics, or logs.
+ */
+async function readDedicatedBrowserWorkspaceHistory(
+  profileDirectory: string,
+  workspaceOrigin: string,
+  workspacePathPrefix: string,
+  signal?: AbortSignal,
+): Promise<readonly string[]> {
+  throwIfBrowserAborted(signal);
+  const historyUri = `${pathToFileURL(
+    join(profileDirectory, "Default", "History"),
+  ).href}?mode=ro&immutable=1`;
+  const query = [
+    "SELECT url FROM urls",
+    `WHERE url LIKE ${sqliteStringLiteral(`${workspaceOrigin}${workspacePathPrefix}%`)}`,
+    "ORDER BY last_visit_time DESC",
+    `LIMIT ${maximumWorkspaceHistoryEntries};`,
+  ].join(" ");
+  const output = await readSqliteRows(historyUri, query, signal);
+  throwIfBrowserAborted(signal);
+  return output.filter(
+    (href) =>
+      href.length <= maximumWorkspaceHistoryBytes &&
+      !/[\u0000-\u001F\u007F]/u.test(href),
+  );
+}
+
+function sqliteStringLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function readSqliteRows(
+  databaseUri: string,
+  query: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let outputBytes = 0;
+    let outputExceeded = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const chunks: Buffer[] = [];
+    const child = spawn(
+      sqliteExecutablePath,
+      ["-batch", "-noheader", databaseUri, query],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const finish = (rows: string[]) => {
+      if (settled) return;
+      settled = true;
+      if (timeout !== undefined) clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
+      resolve(rows);
+    };
+    const abort = () => {
+      child.kill();
+      finish([]);
+    };
+    timeout = setTimeout(() => {
+      child.kill();
+      finish([]);
+    }, workspaceHistoryReadTimeoutMs);
+    timeout.unref?.();
+    signal?.addEventListener("abort", abort, { once: true });
+    child.stdout?.on("data", (chunk: Buffer) => {
+      outputBytes += chunk.byteLength;
+      if (outputBytes > maximumWorkspaceHistoryBytes) {
+        outputExceeded = true;
+        child.kill();
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    });
+    child.once("error", () => finish([]));
+    child.once("close", (code) => {
+      if (code !== 0 || outputExceeded) {
+        finish([]);
+        return;
+      }
+      finish(
+        Buffer.concat(chunks)
+          .toString("utf8")
+          .split(/\r?\n/u)
+          .filter((href) => href.length > 0),
+      );
+    });
+  });
 }
 
 function verificationOutcome(
