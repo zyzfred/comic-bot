@@ -190,6 +190,7 @@
   display: grid;
   gap: 10px;
   margin-top: 14px;
+  grid-column: 1 / -1;
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 13px;
@@ -587,35 +588,114 @@
 
 .character-reference-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  align-content: start;
+  gap: 10px;
 }
 
-.character-reference-grid figure {
+.character-reference-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, min(36vw, 460px));
+  align-items: stretch;
+  gap: 16px;
+}
+
+.character-reference-card {
+  position: relative;
   min-width: 0;
   margin: 0;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--canvas);
+  transition:
+    border-color var(--motion-quick),
+    box-shadow var(--motion-quick),
+    transform var(--motion-quick);
 }
 
-.character-reference-grid img,
-.character-reference-placeholder {
+.character-reference-card:hover {
+  transform: translateY(-1px);
+}
+
+.character-reference-card.is-selected {
+  border-color: var(--selected);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--selected) 42%, transparent),
+    0 12px 28px color-mix(in srgb, var(--selected) 16%, transparent);
+}
+
+.character-reference-media,
+.character-reference-focus-media {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--surface-secondary) 62%, var(--canvas));
+}
+
+.character-reference-media {
   width: 100%;
   aspect-ratio: 4 / 3;
 }
 
-.character-reference-grid img {
-  display: block;
-  object-fit: cover;
+.character-reference-media img,
+.character-reference-focus-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
 }
 
 .character-reference-placeholder {
+  width: 100%;
+  height: 100%;
   display: grid;
   place-items: center;
   color: var(--muted);
   font-size: 9px;
+}
+
+.character-reference-focus {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 10px;
+  border: 1px solid color-mix(in srgb, var(--selected) 58%, var(--line));
+  border-radius: 12px;
+  padding: 12px;
+  background: color-mix(in srgb, var(--selected) 5%, var(--surface));
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--selected) 10%, transparent);
+}
+
+.character-reference-focus-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.character-reference-focus-heading .eyebrow {
+  margin: 0 0 4px;
+}
+
+.character-reference-focus-heading strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.character-reference-focus-media {
+  min-height: 240px;
+  aspect-ratio: 4 / 3;
+  border: 1px solid color-mix(in srgb, var(--selected) 34%, var(--line));
+  border-radius: 8px;
+}
+
+.character-reference-focus-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
 }
 
 .character-reference-placeholder.is-failed {
@@ -643,12 +723,35 @@
   font-size: 9px;
 }
 
-.character-reference-selected {
-  color: var(--accent);
-  font-weight: 600;
+.character-reference-card figcaption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 34px;
 }
 
-.character-reference-select {
+.character-reference-selection-slot {
+  min-width: 74px;
+  min-height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.character-reference-selected {
+  display: inline-flex;
+  min-height: 22px;
+  align-items: center;
+  border: 1px solid color-mix(in srgb, var(--selected) 44%, var(--line));
+  border-radius: 999px;
+  padding: 3px 6px;
+  color: var(--selected);
+  background: color-mix(in srgb, var(--selected) 9%, var(--surface));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.character-reference-card .character-reference-select {
   min-height: 22px;
   padding: 3px 6px;
   font-size: 9px;
@@ -765,6 +868,16 @@
   .character-edit-form.is-design {
     border-top: 1px solid var(--line);
     border-left: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  .character-reference-review {
+    grid-template-columns: 1fr;
+  }
+
+  .character-reference-focus-media {
+    max-height: none;
   }
 }
 

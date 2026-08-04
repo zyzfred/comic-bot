@@ -2413,6 +2413,27 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   font-size: 22px;
 }
 
+/* One selection treatment shared by local references and generated candidates. */
+.selection-media-card {
+  transition:
+    border-color var(--motion-quick),
+    box-shadow var(--motion-quick),
+    transform var(--motion-quick);
+}
+
+.selection-media-card[data-selected="true"] {
+  border-color: var(--selected) !important;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--selected) 42%, transparent),
+    0 12px 28px color-mix(in srgb, var(--selected) 16%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--selected) 54%, transparent);
+  outline-offset: 1px;
+}
+
+.selection-media-card[data-selected="true"]:hover {
+  transform: translateY(-1px);
+}
+
 .project-sidebar,
 .project-inspector,
 .recent-panel,

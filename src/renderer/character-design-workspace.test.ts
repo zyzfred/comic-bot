@@ -237,7 +237,7 @@ test("a selected state renders only four previews from a maximum reference catal
     ),
   });
 
-  expect(markup.match(/<img /g)).toHaveLength(4);
+  expect(markup.match(/class="character-reference-card/g)).toHaveLength(4);
   expect(markup).toContain("另有 60 张参考图未展开。");
   expect(markup).not.toContain('src="blob:reference_aqing_5"');
 });

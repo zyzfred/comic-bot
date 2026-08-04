@@ -281,7 +281,9 @@ const CandidateShotRow = memo(function CandidateShotRow({
                   );
           return (
             <li
+              className="selection-media-card"
               key={candidateOrdinal}
+              data-selected={selectedMode !== null ? "true" : "false"}
               data-selection-mode={selectedMode ?? undefined}
               data-candidate-state={
                 candidate === undefined ? (failed ? "failed" : "empty") : "ready"

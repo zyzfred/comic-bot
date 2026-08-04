@@ -517,6 +517,22 @@ function CharacterStateCard({
     ? design.localReferences.slice(0, maximumVisibleCharacterReferencePreviews)
     : [];
   const selectedReferenceId = selectedCharacterReferenceId(design);
+  const selectedReferenceIndex =
+    selectedReferenceId === null
+      ? -1
+      : design.localReferences.findIndex(
+          ({ id }) => id === selectedReferenceId,
+        );
+  const selectedReference =
+    selectedReferenceIndex === -1
+      ? undefined
+      : design.localReferences[selectedReferenceIndex];
+  const selectedReferencePreview =
+    selectedReference === undefined
+      ? null
+      : (referencePreviews[selectedReference.id] ?? {
+          status: "loading" as const,
+        });
   const hiddenReferenceCount =
     design.localReferences.length - visibleReferences.length;
   const referenceWaitingMessage: CopyKey =
@@ -935,23 +951,109 @@ function CharacterStateCard({
             </p>
           ) : (
             <>
-              <div className="character-reference-grid">
-                {visibleReferences.map((reference, index) => {
-                  const preview = referencePreviews[reference.id] ?? {
-                    status: "loading" as const,
-                  };
-                  const alt = formatText("characters.references.alt", {
-                    name: protagonist.name,
-                    state: state.label,
-                    index: index + 1,
-                  });
-                  return (
-                    <figure key={reference.id}>
-                      {preview.status === "loading" ? (
+              <div className="character-reference-review">
+                <div className="character-reference-grid">
+                  {visibleReferences.map((reference, index) => {
+                    const preview = referencePreviews[reference.id] ?? {
+                      status: "loading" as const,
+                    };
+                    const referenceSelected =
+                      selectedReferenceId === reference.id;
+                    const alt = formatText("characters.references.alt", {
+                      name: protagonist.name,
+                      state: state.label,
+                      index: index + 1,
+                    });
+                    return (
+                      <figure
+                        className={`character-reference-card selection-media-card${
+                          referenceSelected ? " is-selected" : ""
+                        }`}
+                        data-selected={referenceSelected ? "true" : "false"}
+                        key={reference.id}
+                      >
+                        <div className="character-reference-media">
+                          {preview.status === "loading" ? (
+                            <div className="character-reference-placeholder">
+                              {text("characters.references.loading")}
+                            </div>
+                          ) : preview.status === "failed" ? (
+                            <div
+                              className="character-reference-placeholder is-failed"
+                              role="status"
+                            >
+                              <span>{text("characters.references.failed")}</span>
+                              <button
+                                className="button button-quiet"
+                                type="button"
+                                onClick={onRetryReferencePreviews}
+                              >
+                                {text("characters.references.retry")}
+                              </button>
+                            </div>
+                          ) : (
+                            <img src={preview.url} alt={alt} />
+                          )}
+                        </div>
+                        <figcaption>
+                          <span>
+                            {formatText("characters.references.item", {
+                              index: index + 1,
+                            })}
+                          </span>
+                          <span className="character-reference-selection-slot">
+                            {referenceSelected ? (
+                              <span className="character-reference-selected">
+                                {text("characters.references.selected")}
+                              </span>
+                            ) : (
+                              <button
+                                className="button button-quiet character-reference-select"
+                                type="button"
+                                disabled={editingLocked}
+                                onClick={() =>
+                                  onChange({
+                                    type: "character_design.reference.select",
+                                    characterDesignId: design.id,
+                                    localReferenceId: reference.id,
+                                  })
+                                }
+                              >
+                                {text("characters.references.select")}
+                              </button>
+                            )}
+                          </span>
+                        </figcaption>
+                      </figure>
+                    );
+                  })}
+                </div>
+                {selectedReference === undefined ? null : (
+                  <aside
+                    className="character-reference-focus"
+                    aria-label={text("characters.references.review")}
+                  >
+                    <header className="character-reference-focus-heading">
+                      <div>
+                        <p className="eyebrow">
+                          {text("characters.references.review")}
+                        </p>
+                        <strong>
+                          {formatText("characters.references.item", {
+                            index: selectedReferenceIndex + 1,
+                          })}
+                        </strong>
+                      </div>
+                      <span className="character-reference-selected">
+                        {text("characters.references.selected")}
+                      </span>
+                    </header>
+                    <div className="character-reference-focus-media">
+                      {selectedReferencePreview?.status === "loading" ? (
                         <div className="character-reference-placeholder">
                           {text("characters.references.loading")}
                         </div>
-                      ) : preview.status === "failed" ? (
+                      ) : selectedReferencePreview?.status === "failed" ? (
                         <div
                           className="character-reference-placeholder is-failed"
                           role="status"
@@ -965,39 +1067,22 @@ function CharacterStateCard({
                             {text("characters.references.retry")}
                           </button>
                         </div>
-                      ) : (
-                        <img src={preview.url} alt={alt} />
-                      )}
-                      <figcaption>
-                        <span>
-                          {formatText("characters.references.item", {
-                            index: index + 1,
+                      ) : selectedReferencePreview === null ? null : (
+                        <img
+                          src={selectedReferencePreview.url}
+                          alt={formatText("characters.references.alt", {
+                            name: protagonist.name,
+                            state: state.label,
+                            index: selectedReferenceIndex + 1,
                           })}
-                        </span>
-                        {selectedReferenceId === reference.id ? (
-                          <span className="character-reference-selected">
-                            {text("characters.references.selected")}
-                          </span>
-                        ) : (
-                          <button
-                            className="button button-quiet character-reference-select"
-                            type="button"
-                            disabled={editingLocked}
-                            onClick={() =>
-                              onChange({
-                                type: "character_design.reference.select",
-                                characterDesignId: design.id,
-                                localReferenceId: reference.id,
-                              })
-                            }
-                          >
-                            {text("characters.references.select")}
-                          </button>
-                        )}
-                      </figcaption>
-                    </figure>
-                  );
-                })}
+                        />
+                      )}
+                    </div>
+                    <p className="character-reference-focus-hint">
+                      {text("characters.references.reviewHint")}
+                    </p>
+                  </aside>
+                )}
               </div>
               {hiddenReferenceCount > 0 ? (
                 <p className="character-reference-more">

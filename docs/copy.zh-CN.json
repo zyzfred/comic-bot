@@ -632,6 +632,8 @@
   "characters.references.item": "参考图 {index}",
   "characters.references.selected": "当前使用",
   "characters.references.select": "使用此图",
+  "characters.references.review": "审核预览",
+  "characters.references.reviewHint": "当前使用的参考图会完整显示原图比例。",
   "characters.references.selectToPreview": "已保存 {count} 张。选择此状态查看预览。",
   "characters.references.more": "另有 {count} 张参考图未展开。",
   "characters.identities.eyebrow": "稳定描述",
