@@ -76,6 +76,7 @@ test("镜头列表呈现时间、旁白、节拍、提示词、运镜、画幅�
   );
 
   expect(markup).toContain('aria-label="分镜列表"');
+  expect(markup).toContain("目标约 3 镜 · 当前 1 镜 · 平均 5.0 秒/镜");
   expect(markup).not.toContain('aria-label="分镜网格"');
   expect(markup).not.toContain('aria-label="分镜时间线"');
   expect(markup).toContain("00:01.000 — 00:05.000");

@@ -51,8 +51,8 @@ import {
   PROMPT_MANIFEST_SCHEMA_ID,
   PROMPT_WRITER_OUTPUT_SCHEMA_ID,
   storyboardSourceRatiosForPrimaryAspectRatio,
+  STORYBOARD_CONTRACT_VERSION,
   STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID,
-  STORYBOARD_SCHEMA_ID,
   StoryboardContractProblem,
   type PromptManifestDocument,
   type PromptWriterOutputDocument,
@@ -62,8 +62,14 @@ import {
   type StoryboardValidationExpectations,
 } from "../shared/storyboard-contract";
 import { extractScriptStructure } from "../shared/script-analysis-contract";
+import {
+  createStoryboardCadencePlan,
+  createStoryboardGenerationWindows,
+  type StoryboardCadencePlan,
+  type StoryboardGenerationWindow,
+} from "./storyboard-cadence";
 
-const storyboardContractHash = sha256Text(STORYBOARD_SCHEMA_ID);
+const storyboardContractHash = sha256Text(STORYBOARD_CONTRACT_VERSION);
 const promptManifestContractHash = sha256Text(PROMPT_MANIFEST_SCHEMA_ID);
 
 export interface RunEpisodeStoryboardInput {
@@ -888,49 +894,113 @@ export class StoryboardCoordinator {
       },
     );
     try {
-      const result = await this.runAgentStage<StoryboardDirectorOutputDocument>({
-        prepared,
-        profileId,
-        role: "storyboard_director",
-        execution,
-        cacheKey,
-        contractHash: storyboardContractHash,
-        outputSchemaId: STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID,
-        taskContext: {
-          kind: "storyboard",
-          timelineSha256: prepared.timelineSha256,
-          timeline: prepared.timeline,
-          beatMapSha256: prepared.beatMapSha256,
-          beatMap: prepared.beatMap,
-          characterDesignsSha256: prepared.characterDesignsSha256,
-          characterDesigns: prepared.characterCatalog,
-          allowedSourceRatios: [...prepared.allowedSourceRatios],
-          ...(retryTarget === undefined
-            ? {}
-            : { retryTarget: structuredClone(retryTarget) }),
-        },
-        auditInputHashes: {
-          timeline: prepared.timelineSha256,
-          beatMap: prepared.beatMapSha256,
-          characterDesigns: prepared.characterDesignsSha256,
-        },
-        force,
-        readCached: (run) => this.readCachedStoryboardOutput(run),
-        validate: (value, runId) =>
-          assertValidStoryboardDirectorOutput(
-            value,
-            storyboardExpectations(prepared, runId),
-          ),
-        persist: (output, runId) =>
-          this.projectStore.persistStoryboardDirectorOutput(output, runId),
-      });
-      let document = createStoryboardDocument(result.output, {
+      const cadence = createStoryboardCadencePlan(
+        prepared.timeline,
+        prepared.beatMap,
+      );
+      const windows =
+        retryTarget === undefined
+          ? createStoryboardGenerationWindows(
+              prepared.timeline,
+              prepared.beatMap,
+              cadence,
+            )
+          : [storyboardRetryWindow(prepared, retryTarget)];
+      const results: Array<AgentStageResult<StoryboardDirectorOutputDocument>> = [];
+      for (const window of windows) {
+        const result = await this.runAgentStage<StoryboardDirectorOutputDocument>({
+          prepared,
+          profileId,
+          role: "storyboard_director",
+          execution,
+          cacheKey: storyboardWindowCacheKey(cacheKey, window, retryTarget),
+          contractHash: storyboardContractHash,
+          outputSchemaId: STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID,
+          sourceText: storyboardWindowSourceText(window),
+          taskContext: {
+            kind: "storyboard",
+            timelineSha256: prepared.timelineSha256,
+            timeline: storyboardTimelineAuthority(prepared),
+            beatMapSha256: prepared.beatMapSha256,
+            characterDesignsSha256: prepared.characterDesignsSha256,
+            characterDesigns: prepared.characterCatalog,
+            allowedSourceRatios: [...prepared.allowedSourceRatios],
+            cadence: {
+              targetShotCount: cadence.targetShotCount,
+              targetShotFrames: cadence.targetShotFrames,
+            },
+            window: structuredClone(window),
+            ...(retryTarget === undefined
+              ? {}
+              : { retryTarget: structuredClone(retryTarget) }),
+          },
+          auditInputHashes: {
+            timeline: prepared.timelineSha256,
+            beatMap: prepared.beatMapSha256,
+            characterDesigns: prepared.characterDesignsSha256,
+            cadence: sha256Canonical(cadence),
+            window: sha256Canonical(window.shotSlots),
+          },
+          force,
+          readCached: (run) => this.readCachedStoryboardOutput(run, window),
+          validate: (value, runId) =>
+            assertValidStoryboardDirectorOutput(
+              value,
+              storyboardExpectations(prepared, runId, window),
+            ),
+          persist: (output, runId) =>
+            this.projectStore.persistStoryboardDirectorOutput(
+              output,
+              runId,
+              storyboardCadenceWindowExpectations(window),
+            ),
+        });
+        results.push(result);
+      }
+      const mergedOutput = mergeStoryboardWindowOutputs(results);
+      if (retryTarget === undefined) {
+        assertValidStoryboardDirectorOutput(
+          mergedOutput,
+          storyboardExpectations(prepared, mergedOutput.agentRunId, {
+            index: 1,
+            count: 1,
+            startFrame: 0,
+            endFrame: prepared.timeline.durationFrames,
+            shotSlots: cadence.slots,
+            narrationSegments: prepared.timeline.narrationSegments,
+            subtitleEvents: prepared.timeline.subtitleEvents,
+            markers: prepared.timeline.markers,
+            beatContext: { beats: [], sections: [] },
+          }),
+        );
+      }
+      let document = createStoryboardDocument(mergedOutput, {
         approvalStatus,
       });
       if (active !== null) {
         document.revision = incrementRevision(active.document.revision);
       }
       document = transform(document);
+      assertValidStoryboardDocument(
+        document,
+        storyboardExpectations(
+          prepared,
+          document.agentRunId,
+          retryTarget === undefined
+            ? {
+                index: 1,
+                count: 1,
+                startFrame: 0,
+                endFrame: prepared.timeline.durationFrames,
+                shotSlots: cadence.slots,
+                narrationSegments: prepared.timeline.narrationSegments,
+                subtitleEvents: prepared.timeline.subtitleEvents,
+                markers: prepared.timeline.markers,
+                beatContext: { beats: [], sections: [] },
+              }
+            : undefined,
+        ),
+      );
       const saved = await this.projectStore.persistEpisodeStoryboard(
         document,
         prepared.projectRevision,
@@ -938,7 +1008,7 @@ export class StoryboardCoordinator {
         inputHashes,
       );
       this.emit(
-        result.cacheReused
+        results.every(({ cacheReused }) => cacheReused)
           ? "storyboard.cache_reused"
           : "storyboard.completed",
         prepared.episode.id,
@@ -947,7 +1017,17 @@ export class StoryboardCoordinator {
       );
       return saved;
     } catch (error) {
-      const problem = asStoryboardProblem(error, "storyboard.failed");
+      const mapped = asStoryboardProblem(error, "storyboard.failed");
+      const problem =
+        retryTarget !== undefined &&
+        (mapped.code === "storyboard_director.schema_invalid" ||
+          mapped.code === "storyboard_director.semantic_invalid")
+          ? new ProductionProblem(
+              "storyboard.retry_invalid",
+              "The retried Agent result did not match the selected Shot window.",
+              { cause: mapped, retryable: true },
+            )
+          : mapped;
       if (problem.code === "project.recovery_required") {
         this.emit(
           "storyboard.failed",
@@ -1177,6 +1257,7 @@ export class StoryboardCoordinator {
     contractHash: string;
     outputSchemaId: string;
     taskContext: BatchAgentTaskContext;
+    sourceText?: string;
     auditInputHashes: Record<string, string>;
     force: boolean;
     readCached: (run: AgentRunDocument) => Promise<TOutput | null>;
@@ -1215,7 +1296,8 @@ export class StoryboardCoordinator {
         { retryable: false },
       );
     }
-    const structure = extractScriptStructure(input.prepared.sourceText);
+    const sourceText = input.sourceText ?? input.prepared.sourceText;
+    const structure = extractScriptStructure(sourceText);
     const runRequest: BatchAgentRunRequest = {
       profileId: input.profileId,
       projectPath: input.prepared.packagePath,
@@ -1226,7 +1308,7 @@ export class StoryboardCoordinator {
         input.execution.profile.outputSchemaSha256,
       expectedRuntimeIdentity: input.execution.runtime,
       source: input.prepared.source,
-      sourceText: input.prepared.sourceText,
+      sourceText,
       structure,
       taskContext: input.taskContext,
     };
@@ -1342,6 +1424,7 @@ export class StoryboardCoordinator {
 
   private async readCachedStoryboardOutput(
     run: AgentRunDocument,
+    window: StoryboardGenerationWindow,
   ): Promise<StoryboardDirectorOutputDocument | null> {
     if (
       run.output === undefined ||
@@ -1353,6 +1436,7 @@ export class StoryboardCoordinator {
     const output = await this.projectStore.readStoryboardDirectorOutput(
       run.output.relativePath,
       run.output.sha256,
+      storyboardCadenceWindowExpectations(window),
     );
     return output?.agentRunId === run.id ? output : null;
   }
@@ -1378,6 +1462,7 @@ export class StoryboardCoordinator {
 function storyboardExpectations(
   prepared: PreparedEpisodeStoryboardGeneration,
   agentRunId: string,
+  window?: StoryboardGenerationWindow,
 ): StoryboardValidationExpectations {
   return {
     projectId: prepared.projectId,
@@ -1395,6 +1480,148 @@ function storyboardExpectations(
       ({ states }) => states.map(({ id }) => id),
     ),
     textIdentityIds: prepared.characterCatalog.textIdentities.map(({ id }) => id),
+    ...(window === undefined
+      ? {}
+      : {
+          coverageStartFrame: window.startFrame,
+          coverageEndFrame: window.endFrame,
+          shotSlots: window.shotSlots.map(({ startFrame, endFrame }) => ({
+            startFrame,
+            endFrame,
+          })),
+        }),
+  };
+}
+
+function storyboardCadenceWindowExpectations(
+  window: StoryboardGenerationWindow,
+): Pick<
+  StoryboardValidationExpectations,
+  "coverageStartFrame" | "coverageEndFrame" | "shotSlots"
+> {
+  return {
+    coverageStartFrame: window.startFrame,
+    coverageEndFrame: window.endFrame,
+    shotSlots: window.shotSlots.map(({ startFrame, endFrame }) => ({
+      startFrame,
+      endFrame,
+    })),
+  };
+}
+
+function storyboardTimelineAuthority(
+  prepared: PreparedEpisodeStoryboardGeneration,
+): Extract<BatchAgentTaskContext, { kind: "storyboard" }>["timeline"] {
+  return {
+    schemaVersion: 2,
+    projectId: prepared.timeline.projectId,
+    episodeId: prepared.timeline.episodeId,
+    fps: 30,
+    primaryAspectRatio: prepared.timeline.primaryAspectRatio,
+    durationFrames: prepared.timeline.durationFrames,
+    sourceId: prepared.timeline.sourceId,
+    narrationMasterSha256: prepared.timeline.narrationMaster.sha256,
+  };
+}
+
+function storyboardRetryWindow(
+  prepared: PreparedEpisodeStoryboardGeneration,
+  retryTarget: NonNullable<
+    Extract<BatchAgentTaskContext, { kind: "storyboard" }>["retryTarget"]
+  >,
+): StoryboardGenerationWindow {
+  const narrationSegments = prepared.timeline.narrationSegments.filter(
+    (segment) =>
+      retryTarget.narrationSegmentIds.includes(segment.id) ||
+      (segment.endFrame > retryTarget.startFrame &&
+        segment.startFrame < retryTarget.endFrame),
+  );
+  return {
+    index: 1,
+    count: 1,
+    startFrame: retryTarget.startFrame,
+    endFrame: retryTarget.endFrame,
+    shotSlots: [
+      {
+        ordinal: 1,
+        startFrame: retryTarget.startFrame,
+        endFrame: retryTarget.endFrame,
+        narrationSegmentIds: [...retryTarget.narrationSegmentIds],
+      },
+    ],
+    narrationSegments: structuredClone(narrationSegments),
+    subtitleEvents: prepared.timeline.subtitleEvents
+      .filter(
+        (event) =>
+          event.endFrame > retryTarget.startFrame &&
+          event.startFrame < retryTarget.endFrame,
+      )
+      .map((event) => structuredClone(event)),
+    markers: prepared.timeline.markers
+      .filter(
+        ({ frame }) =>
+          frame >= retryTarget.startFrame && frame <= retryTarget.endFrame,
+      )
+      .map((marker) => structuredClone(marker)),
+    beatContext: {
+      beats: prepared.beatMap.tracks
+        .flatMap(({ beats }) => beats)
+        .filter(
+          ({ frame }) =>
+            frame >= retryTarget.startFrame && frame <= retryTarget.endFrame,
+        )
+        .map((beat) => structuredClone(beat)),
+      sections: prepared.beatMap.tracks
+        .flatMap(({ sections }) => sections)
+        .filter(
+          (section) =>
+            section.endFrame > retryTarget.startFrame &&
+            section.startFrame < retryTarget.endFrame,
+        )
+        .map((section) => structuredClone(section)),
+    },
+  };
+}
+
+function storyboardWindowSourceText(window: StoryboardGenerationWindow): string {
+  return window.narrationSegments.map(({ spokenText }) => spokenText).join("\n");
+}
+
+function storyboardWindowCacheKey(
+  cacheKey: string,
+  window: StoryboardGenerationWindow,
+  retryTarget: Extract<
+    BatchAgentTaskContext,
+    { kind: "storyboard" }
+  >["retryTarget"],
+): string {
+  return sha256Text(
+    JSON.stringify({
+      cacheKey,
+      window: {
+        startFrame: window.startFrame,
+        endFrame: window.endFrame,
+        shotSlots: window.shotSlots,
+      },
+      retryTarget: retryTarget ?? null,
+    }),
+  );
+}
+
+function mergeStoryboardWindowOutputs(
+  results: readonly AgentStageResult<StoryboardDirectorOutputDocument>[],
+): StoryboardDirectorOutputDocument {
+  const final = results.at(-1);
+  if (final === undefined) {
+    throw new ProductionProblem(
+      "storyboard.failed",
+      "The Storyboard cadence plan did not contain a generation window.",
+    );
+  }
+  return {
+    ...structuredClone(final.output),
+    agentRunId: final.runId,
+    shots: results.flatMap(({ output }) => structuredClone(output.shots)),
   };
 }
 
@@ -1404,7 +1631,7 @@ function storyboardCacheKey(
 ): string {
   return sha256Text(
     JSON.stringify({
-      contract: STORYBOARD_SCHEMA_ID,
+      contract: STORYBOARD_CONTRACT_VERSION,
       timelineSha256: prepared.timelineSha256,
       beatMapSha256: prepared.beatMapSha256,
       characterDesignsSha256: prepared.characterDesignsSha256,

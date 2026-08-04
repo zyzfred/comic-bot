@@ -143,6 +143,49 @@ test("a narration-led Beat Map directly unlocks Storyboard generation without BG
   ).resolves.toMatchObject({ status: "ready" });
 });
 
+test("a 301.5 second Episode is generated through five bounded Storyboard windows into 60 authoritative Shots", async () => {
+  const narrationSentences = Array.from(
+    { length: 192 },
+    (_, index) => `第${index + 1}段旁白。`,
+  );
+  const fixture = await createStoryboardFixture({
+    durationFrames: 9_046,
+    spokenText: narrationSentences.join(""),
+    narrationSentences,
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_five_minute_storyboard_windows",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard.shots).toHaveLength(60);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(5);
+  expect(fixture.agentRunner.storyboardTaskContexts).toHaveLength(5);
+  expect(
+    fixture.agentRunner.storyboardTaskContexts.every(
+      (context) =>
+        context.window.shotSlots.length <= 12 &&
+        context.timeline.narrationSegments === undefined &&
+        context.beatMap === undefined,
+    ),
+  ).toBe(true);
+  expect(
+    fixture.agentRunner.storyboardSourceTexts.every(
+      (sourceText) => sourceText.length < narrationSentences.join("").length,
+    ),
+  ).toBe(true);
+});
+
 test("Candidate Image generation resumes human takeover, preserves partial results, and retries only the failed Shot", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   const fixture = await createStoryboardFixture({
@@ -4832,6 +4875,7 @@ async function createStoryboardFixture(
     narrationSentences?: string[];
     useAllNarrationSegments?: boolean;
     narrationOnly?: boolean;
+    durationFrames?: number;
   } = {},
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-storyboard-"));
@@ -4841,8 +4885,10 @@ async function createStoryboardFixture(
   const bgmPath = join(rootPath, "节拍.wav");
   const spokenText =
     options.spokenText ?? "少年踏入山门，抬头看见云海翻涌。";
+  const durationFrames = options.durationFrames ?? 300;
+  const durationMilliseconds = Math.round((durationFrames / 30) * 1_000);
   await writeFile(sourcePath, `【正文】：\n${spokenText}`, "utf8");
-  await writeFile(bgmPath, deterministicWaveFixture(300));
+  await writeFile(bgmPath, deterministicWaveFixture(durationFrames));
 
   const narrationSentences = options.narrationSentences ?? [spokenText];
   const agentRunner = new StoryboardFixtureAgentRunner(
@@ -4853,7 +4899,7 @@ async function createStoryboardFixture(
     analysisVersion: "storyboard-fixture-analysis-v1",
     async analyze() {
       return {
-        durationFrames: 300,
+        durationFrames,
         sampleRateHz: 8_000,
         channels: 1,
         bpm: 120,
@@ -4865,7 +4911,7 @@ async function createStoryboardFixture(
           { frame: 240, strength: 0.9, kind: "beat" },
         ],
         sections: [
-          { startFrame: 0, endFrame: 300, energy: 0.6, label: "推进" },
+          { startFrame: 0, endFrame: durationFrames, energy: 0.6, label: "推进" },
         ],
       };
     },
@@ -4903,16 +4949,21 @@ async function createStoryboardFixture(
         artifact: {
           audioBytes: Uint8Array.from([0x49, 0x44, 0x33, 0x04]),
           mediaType: "audio/mpeg",
-          durationMilliseconds: 10_000,
+          durationMilliseconds,
           sampleRateHz: 32_000,
           channels: 1,
           sentenceTimings: narrationSentences.map((text, index) => ({
             id: `sentence_storyboard_fixture_${index + 1}`,
             text,
             startMilliseconds:
-              (10_000 * index) / narrationSentences.length,
+              Math.floor(
+                (durationMilliseconds * index) / narrationSentences.length,
+              ),
             endMilliseconds:
-              (10_000 * (index + 1)) / narrationSentences.length,
+              Math.floor(
+                (durationMilliseconds * (index + 1)) /
+                  narrationSentences.length,
+              ),
           })),
         },
       },
@@ -5101,9 +5152,9 @@ async function createStoryboardFixture(
             id: "bgm_clip_storyboard",
             artifactId: imported.tracks[0]!.artifactId,
             timelineStartFrame: 0,
-            timelineEndFrame: 300,
+            timelineEndFrame: durationFrames,
             sourceStartFrame: 0,
-            sourceEndFrame: 300,
+            sourceEndFrame: durationFrames,
             gainDb: -12,
             loop: false,
             fadeInFrames: 6,
@@ -5709,6 +5760,7 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   replaceRetriedShotId = false;
   misalignRetriedShotWithOriginalId = false;
   storyboardTaskContexts: Array<Record<string, any>> = [];
+  storyboardSourceTexts: string[] = [];
   storyboardExecutionFingerprint = "8".repeat(64);
   promptExecutionFingerprint = "8".repeat(64);
   preserveUnchangedPromptLineages = false;
@@ -5805,16 +5857,27 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
     if (context?.kind === "storyboard") {
       this.storyboardRunCount += 1;
       this.storyboardTaskContexts.push(structuredClone(context));
+      this.storyboardSourceTexts.push(request.sourceText);
       if (this.storyboardRunCount === this.failStoryboardRunAt) {
         throw new Error("fixture storyboard retry failed");
       }
       const timeline = context.timeline as {
         episodeId: string;
-        narrationSegments: Array<{ id: string }>;
       };
-      const narrationSegmentIds = this.useAllNarrationSegments
-        ? timeline.narrationSegments.map(({ id }) => id)
-        : [timeline.narrationSegments[0]!.id];
+      const window = context.window as {
+        narrationSegments: Array<{ id: string }>;
+        shotSlots: Array<{
+          ordinal: number;
+          startFrame: number;
+          endFrame: number;
+          narrationSegmentIds: string[];
+        }>;
+      };
+      const motionTypes = [
+        "slow_push_in",
+        "pan_horizontal",
+        "slow_pull_out",
+      ] as const;
       return {
         structuredOutput: {
           schemaVersion: 1,
@@ -5829,33 +5892,26 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
           durationFrames: context.timeline.durationFrames,
           primaryAspectRatio: context.timeline.primaryAspectRatio,
           allowedSourceRatios: context.allowedSourceRatios,
-          shots: [
-            storyboardShot("shot_001", 0, 90, narrationSegmentIds, "slow_push_in", this.storyboardRunCount),
-            storyboardShot(
-              this.replaceRetriedShotId && this.storyboardRunCount > 1
+          shots: window.shotSlots.map((slot, index) => {
+            const isRetry = context.retryTarget !== undefined;
+            const narrationSegmentIds = this.useAllNarrationSegments
+              ? window.narrationSegments.map(({ id }) => id)
+              : slot.narrationSegmentIds;
+            return storyboardShot(
+              this.replaceRetriedShotId && isRetry
                 ? "shot_retry_candidate_002"
-                : "shot_002",
-              90,
-              this.misalignRetriedShotWithOriginalId &&
-                this.storyboardRunCount > 1
-                ? 210
-                : 240,
+                : isRetry
+                  ? String(context.retryTarget.shotId)
+                  : `shot_${String(slot.ordinal).padStart(3, "0")}`,
+              slot.startFrame,
+              this.misalignRetriedShotWithOriginalId && isRetry
+                ? Math.max(slot.startFrame + 1, slot.endFrame - 30)
+                : slot.endFrame,
               narrationSegmentIds,
-              "pan_horizontal",
+              motionTypes[index % motionTypes.length]!,
               this.storyboardRunCount,
-            ),
-            storyboardShot(
-              "shot_003",
-              this.misalignRetriedShotWithOriginalId &&
-                this.storyboardRunCount > 1
-                ? 210
-                : 240,
-              300,
-              narrationSegmentIds,
-              "slow_pull_out",
-              this.storyboardRunCount,
-            ),
-          ],
+            );
+          }),
         },
       };
     }

@@ -141,6 +141,7 @@ import {
   assertValidPromptWriterOutput,
   assertValidStoryboardDirectorOutput,
   assertValidStoryboardDocument,
+  STORYBOARD_CONTRACT_VERSION,
   storyboardSourceRatiosForPrimaryAspectRatio,
   StoryboardContractProblem,
   type PromptManifestDocument,
@@ -148,6 +149,7 @@ import {
   type StoryboardDocument,
   type StoryboardDirectorOutputDocument,
   type StoryboardImageModel,
+  type StoryboardValidationExpectations,
   type StoryboardSourceRatio,
 } from "../shared/storyboard-contract";
 import {
@@ -8179,6 +8181,10 @@ export class ProjectStore {
   async persistStoryboardDirectorOutput(
     output: StoryboardDirectorOutputDocument,
     expectedAgentRunId: string,
+    cadenceWindow?: Pick<
+      StoryboardValidationExpectations,
+      "coverageStartFrame" | "coverageEndFrame" | "shotSlots"
+    >,
   ): Promise<{ relativePath: string; sha256: string }> {
     const openProject = await this.inspectVerifiedProject();
     const episode = findEpisodeReference(
@@ -8192,7 +8198,10 @@ export class ProjectStore {
     );
     const validated = assertValidStoryboardDirectorOutput(
       output,
-      storyboardValidationExpectations(prepared, expectedAgentRunId),
+      {
+        ...storyboardValidationExpectations(prepared, expectedAgentRunId),
+        ...cadenceWindow,
+      },
     );
     const serialized = serializeBoundedEpisodeAgentDocument(
       validated,
@@ -8221,6 +8230,10 @@ export class ProjectStore {
   async readStoryboardDirectorOutput(
     relativePath: string,
     expectedSha256: string,
+    cadenceWindow?: Pick<
+      StoryboardValidationExpectations,
+      "coverageStartFrame" | "coverageEndFrame" | "shotSlots"
+    >,
   ): Promise<StoryboardDirectorOutputDocument | null> {
     const match =
       /^agents\/outputs\/([a-f0-9]{64})\.storyboard-director-output\.json$/u.exec(
@@ -8252,7 +8265,10 @@ export class ProjectStore {
       );
       return assertValidStoryboardDirectorOutput(
         value,
-        storyboardValidationExpectations(prepared, value.agentRunId),
+        {
+          ...storyboardValidationExpectations(prepared, value.agentRunId),
+          ...cadenceWindow,
+        },
       );
     } catch (error) {
       if (
@@ -11387,7 +11403,7 @@ export class ProjectStore {
             },
             {
               ...storyboardConfiguration,
-              contractSha256: sha256("storyboard/v1"),
+              contractSha256: sha256(STORYBOARD_CONTRACT_VERSION),
             },
           )
         ) {

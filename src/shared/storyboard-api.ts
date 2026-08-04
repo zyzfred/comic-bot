@@ -6,6 +6,19 @@ import {
 
 export type StoryboardSourceRatio = "9:16" | "16:9" | "21:9" | "3:4" | "4:3";
 
+export const STORYBOARD_TARGET_SHOT_SECONDS = 5;
+export const STORYBOARD_MINIMUM_PLANNED_SHOTS = 3;
+
+export function storyboardTargetShotCount(
+  durationFrames: number,
+  fps: 30 = 30,
+): number {
+  return Math.max(
+    STORYBOARD_MINIMUM_PLANNED_SHOTS,
+    Math.round(durationFrames / (fps * STORYBOARD_TARGET_SHOT_SECONDS)),
+  );
+}
+
 export type StoryboardImageModel =
   | "jimeng-4.0"
   | "jimeng-4.1"

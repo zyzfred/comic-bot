@@ -4,12 +4,17 @@ import type {
   SourceScriptProjection,
 } from "../shared/script-analysis-contract";
 import { assertValidScriptAnalysis } from "../shared/script-analysis-contract";
-import type { BgmBeatMapDocument } from "../shared/bgm-contract";
-import { assertBgmBeatMapDocument } from "../shared/bgm-contract";
 import type { CharacterDesignCatalogDocument } from "../shared/character-design-contract";
 import { assertValidCharacterDesignCatalog } from "../shared/character-design-contract";
-import type { EpisodeTimelineDocument } from "../shared/episode-timeline-contract";
-import { assertEpisodeTimelineDocument } from "../shared/episode-timeline-contract";
+import type {
+  EpisodeNarrationSegment,
+  EpisodeSubtitleEvent,
+  EpisodeTimelineMarker,
+} from "../shared/episode-timeline-contract";
+import type {
+  StoryboardBeatContext,
+  StoryboardCadenceSlot,
+} from "../storyboard/storyboard-cadence";
 import type {
   StoryboardDocument,
   StoryboardImageGenerationConfiguration,
@@ -29,12 +34,35 @@ export type BatchAgentTaskContext =
 export interface StoryboardBatchAgentTaskContext {
   kind: "storyboard";
   timelineSha256: string;
-  timeline: EpisodeTimelineDocument;
+  timeline: {
+    schemaVersion: 2;
+    projectId: string;
+    episodeId: string;
+    fps: 30;
+    primaryAspectRatio: "9:16" | "16:9";
+    durationFrames: number;
+    sourceId: string;
+    narrationMasterSha256: string;
+  };
   beatMapSha256: string;
-  beatMap: BgmBeatMapDocument;
   characterDesignsSha256: string;
   characterDesigns: CharacterDesignCatalogDocument;
   allowedSourceRatios: StoryboardSourceRatio[];
+  cadence: {
+    targetShotCount: number;
+    targetShotFrames: number;
+  };
+  window: {
+    index: number;
+    count: number;
+    startFrame: number;
+    endFrame: number;
+    shotSlots: StoryboardCadenceSlot[];
+    narrationSegments: EpisodeNarrationSegment[];
+    subtitleEvents: EpisodeSubtitleEvent[];
+    markers: EpisodeTimelineMarker[];
+    beatContext: StoryboardBeatContext;
+  };
   retryTarget?: {
     shotId: string;
     startFrame: number;
@@ -185,13 +213,14 @@ function isStoryboardTaskContext(
 ): boolean {
   const keys = [
     "allowedSourceRatios",
-    "beatMap",
     "beatMapSha256",
+    "cadence",
     "characterDesigns",
     "characterDesignsSha256",
     "kind",
     "timeline",
     "timelineSha256",
+    "window",
     ...(Object.hasOwn(value, "retryTarget") ? ["retryTarget"] : []),
   ];
   if (
@@ -204,17 +233,21 @@ function isStoryboardTaskContext(
     return false;
   }
   try {
-    const timeline = assertEpisodeTimelineDocument(value.timeline);
-    const beatMap = assertBgmBeatMapDocument(
-      value.beatMap,
-      timeline.durationFrames,
+    const timeline = storyboardTimelineAuthority(value.timeline);
+    const window = storyboardWindow(value.window, timeline.durationFrames);
+    const cadence = storyboardCadence(value.cadence);
+    const narrationSegmentIds = new Set(
+      window.narrationSegments.map(({ id }) => id),
     );
     if (
       timeline.sourceId !== source.id ||
-      beatMap.episodeId !== timeline.episodeId ||
-      beatMap.timelineSha256 !== value.timelineSha256 ||
+      cadence.targetShotCount < window.shotSlots.length ||
       (Object.hasOwn(value, "retryTarget") &&
-        !isStoryboardRetryTarget(value.retryTarget, timeline))
+        !isStoryboardRetryTarget(
+          value.retryTarget,
+          timeline.durationFrames,
+          narrationSegmentIds,
+        ))
     ) {
       return false;
     }
@@ -231,7 +264,8 @@ function isStoryboardTaskContext(
 
 function isStoryboardRetryTarget(
   value: unknown,
-  timeline: EpisodeTimelineDocument,
+  durationFrames: number,
+  narrationSegmentIds: ReadonlySet<string>,
 ): boolean {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
@@ -248,7 +282,7 @@ function isStoryboardRetryTarget(
     !Number.isSafeInteger(candidate.endFrame) ||
     Number(candidate.startFrame) < 0 ||
     Number(candidate.endFrame) <= Number(candidate.startFrame) ||
-    Number(candidate.endFrame) > timeline.durationFrames ||
+    Number(candidate.endFrame) > durationFrames ||
     !Array.isArray(candidate.narrationSegmentIds) ||
     candidate.narrationSegmentIds.length === 0 ||
     candidate.narrationSegmentIds.length > 1_024 ||
@@ -257,11 +291,161 @@ function isStoryboardRetryTarget(
   ) {
     return false;
   }
-  const timelineSegmentIds = new Set(
-    timeline.narrationSegments.map(({ id }) => id),
-  );
   return candidate.narrationSegmentIds.every(
-    (id) => typeof id === "string" && timelineSegmentIds.has(id),
+    (id) => typeof id === "string" && narrationSegmentIds.has(id),
+  );
+}
+
+function storyboardTimelineAuthority(value: unknown): StoryboardBatchAgentTaskContext["timeline"] {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("storyboard.timeline.invalid");
+  }
+  const candidate = value as Record<string, unknown>;
+  if (
+    !hasExactKeys(candidate, [
+      "durationFrames",
+      "episodeId",
+      "fps",
+      "narrationMasterSha256",
+      "primaryAspectRatio",
+      "projectId",
+      "schemaVersion",
+      "sourceId",
+    ]) ||
+    candidate.schemaVersion !== 2 ||
+    candidate.fps !== 30 ||
+    !validId(candidate.projectId, "project_") ||
+    !validId(candidate.episodeId, "episode_") ||
+    !validId(candidate.sourceId, "source_") ||
+    (candidate.primaryAspectRatio !== "9:16" &&
+      candidate.primaryAspectRatio !== "16:9") ||
+    !positiveSafeInteger(candidate.durationFrames) ||
+    !isSha256(candidate.narrationMasterSha256)
+  ) {
+    throw new Error("storyboard.timeline.invalid");
+  }
+  return candidate as unknown as StoryboardBatchAgentTaskContext["timeline"];
+}
+
+function storyboardCadence(value: unknown): StoryboardBatchAgentTaskContext["cadence"] {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("storyboard.cadence.invalid");
+  }
+  const candidate = value as Record<string, unknown>;
+  if (
+    !hasExactKeys(candidate, ["targetShotCount", "targetShotFrames"]) ||
+    !positiveSafeInteger(candidate.targetShotCount) ||
+    !positiveSafeInteger(candidate.targetShotFrames)
+  ) {
+    throw new Error("storyboard.cadence.invalid");
+  }
+  return candidate as unknown as StoryboardBatchAgentTaskContext["cadence"];
+}
+
+function storyboardWindow(
+  value: unknown,
+  durationFrames: number,
+): StoryboardBatchAgentTaskContext["window"] {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("storyboard.window.invalid");
+  }
+  const candidate = value as Record<string, unknown>;
+  if (
+    !hasExactKeys(candidate, [
+      "beatContext",
+      "count",
+      "endFrame",
+      "index",
+      "markers",
+      "narrationSegments",
+      "shotSlots",
+      "startFrame",
+      "subtitleEvents",
+    ]) ||
+    !positiveSafeInteger(candidate.index) ||
+    !positiveSafeInteger(candidate.count) ||
+    Number(candidate.index) > Number(candidate.count) ||
+    !nonNegativeSafeInteger(candidate.startFrame) ||
+    !positiveSafeInteger(candidate.endFrame) ||
+    Number(candidate.endFrame) <= Number(candidate.startFrame) ||
+    Number(candidate.endFrame) > durationFrames ||
+    !Array.isArray(candidate.shotSlots) ||
+    candidate.shotSlots.length === 0 ||
+    candidate.shotSlots.length > 12 ||
+    !Array.isArray(candidate.narrationSegments) ||
+    candidate.narrationSegments.length === 0 ||
+    !Array.isArray(candidate.subtitleEvents) ||
+    !Array.isArray(candidate.markers) ||
+    !validBeatContext(candidate.beatContext)
+  ) {
+    throw new Error("storyboard.window.invalid");
+  }
+  const startFrame = Number(candidate.startFrame);
+  const endFrame = Number(candidate.endFrame);
+  const narrationSegments = candidate.narrationSegments as Array<Record<string, unknown>>;
+  if (
+    narrationSegments.some(
+      (segment) =>
+        !validId(segment.id, "narration_segment_") ||
+        !nonNegativeSafeInteger(segment.startFrame) ||
+        !positiveSafeInteger(segment.endFrame) ||
+        Number(segment.endFrame) <= startFrame ||
+        Number(segment.startFrame) >= endFrame ||
+        typeof segment.spokenText !== "string" ||
+        segment.spokenText.length === 0,
+    )
+  ) {
+    throw new Error("storyboard.window.invalid");
+  }
+  const narrationIds = new Set(narrationSegments.map(({ id }) => id as string));
+  const firstSlot = candidate.shotSlots[0];
+  if (typeof firstSlot !== "object" || firstSlot === null) {
+    throw new Error("storyboard.window.invalid");
+  }
+  const firstOrdinal = (firstSlot as Record<string, unknown>).ordinal;
+  if (!positiveSafeInteger(firstOrdinal)) {
+    throw new Error("storyboard.window.invalid");
+  }
+  let expectedStartFrame = startFrame;
+  for (const [index, rawSlot] of candidate.shotSlots.entries()) {
+    if (typeof rawSlot !== "object" || rawSlot === null) {
+      throw new Error("storyboard.window.invalid");
+    }
+    const slot = rawSlot as Record<string, unknown>;
+    if (
+      !hasExactKeys(slot, [
+        "endFrame",
+        "narrationSegmentIds",
+        "ordinal",
+        "startFrame",
+      ]) ||
+      slot.ordinal !== Number(firstOrdinal) + index ||
+      slot.startFrame !== expectedStartFrame ||
+      !positiveSafeInteger(slot.endFrame) ||
+      Number(slot.endFrame) <= expectedStartFrame ||
+      !Array.isArray(slot.narrationSegmentIds) ||
+      slot.narrationSegmentIds.length === 0 ||
+      slot.narrationSegmentIds.some(
+        (id) => typeof id !== "string" || !narrationIds.has(id),
+      )
+    ) {
+      throw new Error("storyboard.window.invalid");
+    }
+    expectedStartFrame = Number(slot.endFrame);
+  }
+  if (expectedStartFrame !== endFrame) {
+    throw new Error("storyboard.window.invalid");
+  }
+  return candidate as unknown as StoryboardBatchAgentTaskContext["window"];
+}
+
+function validBeatContext(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    hasExactKeys(candidate, ["beats", "sections"]) &&
+    Array.isArray(candidate.beats) &&
+    Array.isArray(candidate.sections)
   );
 }
 
@@ -374,6 +558,23 @@ function hasExactKeys(
 
 function isSha256(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function validId(value: unknown, prefix: string): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 160 &&
+    value.startsWith(prefix) &&
+    /^[A-Za-z0-9._-]+$/u.test(value.slice(prefix.length))
+  );
+}
+
+function nonNegativeSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+function positiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) > 0;
 }
 
 function sameSequence<T>(left: readonly T[], right: readonly T[]): boolean {

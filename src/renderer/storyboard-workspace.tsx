@@ -14,6 +14,7 @@ import type {
   StoryboardSourceRatio,
   StoryboardShotPatch,
 } from "../shared/storyboard-api";
+import { storyboardTargetShotCount } from "../shared/storyboard-api";
 import "./storyboard-workspace.css";
 
 type CopyKey = keyof typeof copy;
@@ -511,6 +512,23 @@ export function StoryboardWorkspace({
       ? null
       : storyboardProblemPresentation(problemCode, problemContext);
   const selectedShot = snapshot?.shots.find(({ id }) => id === selectedShotId);
+  const cadenceSummary =
+    snapshot === null
+      ? null
+      : formatCopy("storyboard.cadence.summary", {
+          target: String(
+            storyboardTargetShotCount(snapshot.durationFrames, snapshot.fps),
+          ),
+          current: String(snapshot.shots.length),
+          average:
+            snapshot.shots.length === 0
+              ? "—"
+              : (
+                  snapshot.durationFrames /
+                  snapshot.fps /
+                  snapshot.shots.length
+                ).toFixed(1),
+        });
   const runProblemAction = () => {
     switch (problemPresentation?.action?.kind) {
       case "reload":
@@ -624,6 +642,11 @@ export function StoryboardWorkspace({
             </button>
           )}
         </div>
+      )}
+      {cadenceSummary === null ? null : (
+        <p className="storyboard-cadence-summary" role="status">
+          {cadenceSummary}
+        </p>
       )}
       {loading ? (
         <p role="status">{text("storyboard.loading")}</p>

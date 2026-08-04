@@ -51,6 +51,38 @@ test("Storyboard Director output covers the complete visual Timeline with one al
   );
 });
 
+test("Storyboard Director must fill the Engine-planned cadence slots exactly", () => {
+  const expectations = storyboardExpectations();
+  expectations.shotSlots = [
+    { startFrame: 0, endFrame: 120 },
+    { startFrame: 120, endFrame: 300 },
+  ];
+  const output = storyboardDirectorOutput();
+  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(output);
+
+  output.shots[0]!.endFrame = 121;
+  output.shots[1]!.startFrame = 121;
+  expect(() =>
+    assertValidStoryboardDirectorOutput(output, expectations),
+  ).toThrowError(
+    expect.objectContaining<Partial<StoryboardContractProblem>>({
+      code: "storyboard_director.semantic_invalid",
+      issues: ["shots.cadence"],
+    }),
+  );
+});
+
+test("one Storyboard Agent window validates only its planned frame range", () => {
+  const expectations = storyboardExpectations();
+  expectations.coverageStartFrame = 120;
+  expectations.coverageEndFrame = 300;
+  expectations.shotSlots = [{ startFrame: 120, endFrame: 300 }];
+  const output = storyboardDirectorOutput();
+  output.shots = [output.shots[1]!];
+
+  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(output);
+});
+
 test("Storyboard Director output cannot choose an image-generation model", () => {
   const output = structuredClone(storyboardDirectorOutput()) as unknown as {
     shots: Array<Record<string, unknown>>;

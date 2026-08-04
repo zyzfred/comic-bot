@@ -182,6 +182,13 @@
   margin: 0;
 }
 
+.storyboard-cadence-summary {
+  margin: 10px 4px 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 .storyboard-problem p {
   margin-top: 3px;
   color: var(--muted);

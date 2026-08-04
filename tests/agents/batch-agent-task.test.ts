@@ -66,6 +66,7 @@ test("batch prompt explicitly invokes only Skills bound as explicit", () => {
     "one deterministic narration unit per canonical section",
   );
   expect(prompt).toContain("takes precedence over any staged Skill");
+  expect(prompt).toContain("return exactly one Shot for each window.shotSlots item");
   expect(prompt).toContain(
     "at least one story beat and one boundary candidate",
   );

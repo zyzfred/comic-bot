@@ -34,6 +34,8 @@ export {
 export const STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID =
   "storyboard-director-output/v1";
 export const STORYBOARD_SCHEMA_ID = "storyboard/v1";
+export const STORYBOARD_CONTRACT_VERSION =
+  `${STORYBOARD_SCHEMA_ID}:storyboard-cadence/v1`;
 export const PROMPT_WRITER_OUTPUT_SCHEMA_ID = "prompt-writer-output/v1";
 export const PROMPT_MANIFEST_SCHEMA_ID = "prompt-manifest/v1";
 
@@ -118,6 +120,12 @@ export interface StoryboardValidationExpectations {
   narrationSegmentIds: readonly string[];
   characterStateIds: readonly string[];
   textIdentityIds: readonly string[];
+  coverageStartFrame?: number;
+  coverageEndFrame?: number;
+  shotSlots?: readonly Readonly<{
+    startFrame: number;
+    endFrame: number;
+  }>[];
 }
 
 export interface PromptWriterPrompt {
@@ -404,7 +412,7 @@ function storyboardSemanticIssues(
     }
   }
 
-  let expectedStartFrame = 0;
+  let expectedStartFrame = expectations?.coverageStartFrame ?? 0;
   for (const shot of document.shots) {
     if (
       shot.startFrame !== expectedStartFrame ||
@@ -415,10 +423,26 @@ function storyboardSemanticIssues(
     expectedStartFrame = shot.endFrame;
   }
   if (
-    expectedStartFrame !== document.durationFrames &&
+    expectedStartFrame !==
+      (expectations?.coverageEndFrame ?? document.durationFrames) &&
     !issues.includes("shots.coverage")
   ) {
     issues.push("shots.coverage");
+  }
+
+  if (
+    expectations?.shotSlots !== undefined &&
+    (document.shots.length !== expectations.shotSlots.length ||
+      document.shots.some((shot, index) => {
+        const slot = expectations.shotSlots?.[index];
+        return (
+          slot === undefined ||
+          shot.startFrame !== slot.startFrame ||
+          shot.endFrame !== slot.endFrame
+        );
+      }))
+  ) {
+    issues.push("shots.cadence");
   }
 
   if (

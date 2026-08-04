@@ -217,13 +217,13 @@ class PackagedFixtureAgentRunner implements BatchAgentRunner {
     }
 
     if (context?.kind === "storyboard") {
-      const narrationSegmentIds = context.timeline.narrationSegments.map(
-        ({ id }) => id,
-      );
       const durationFrames = context.timeline.durationFrames;
-      const firstBoundary = Math.floor(durationFrames * 0.3);
-      const secondBoundary = Math.floor(durationFrames * 0.8);
       const sourceRatio = context.allowedSourceRatios[0]!;
+      const motionTypes = [
+        "slow_push_in",
+        "pan_horizontal",
+        "slow_pull_out",
+      ] as const;
       return {
         structuredOutput: {
           schemaVersion: 1,
@@ -238,32 +238,16 @@ class PackagedFixtureAgentRunner implements BatchAgentRunner {
           durationFrames,
           primaryAspectRatio: context.timeline.primaryAspectRatio,
           allowedSourceRatios: context.allowedSourceRatios,
-          shots: [
+          shots: context.window.shotSlots.map((slot, index) =>
             fixtureStoryboardShot(
-              "shot_001",
-              0,
-              firstBoundary,
-              narrationSegmentIds,
+              `shot_${String(slot.ordinal).padStart(3, "0")}`,
+              slot.startFrame,
+              slot.endFrame,
+              slot.narrationSegmentIds,
               sourceRatio,
-              "slow_push_in",
+              motionTypes[index % motionTypes.length]!,
             ),
-            fixtureStoryboardShot(
-              "shot_002",
-              firstBoundary,
-              secondBoundary,
-              narrationSegmentIds,
-              sourceRatio,
-              "pan_horizontal",
-            ),
-            fixtureStoryboardShot(
-              "shot_003",
-              secondBoundary,
-              durationFrames,
-              narrationSegmentIds,
-              sourceRatio,
-              "slow_pull_out",
-            ),
-          ],
+          ),
         },
       };
     }

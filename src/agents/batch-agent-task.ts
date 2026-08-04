@@ -48,6 +48,7 @@ export function buildBatchAgentPrompt(
           )}.`,
         ]),
     "OUTPUT_SCHEMA.json takes precedence over any staged Skill when deciding which fields to return.",
+    "When taskContext.kind is storyboard and taskContext.window exists, return exactly one Shot for each window.shotSlots item and preserve every supplied startFrame and endFrame; these window constraints take precedence over an older staged Skill or profile that asks for the complete Timeline.",
     "When OUTPUT_SCHEMA.json defines storyBeats and boundaryCandidates, return at least one story beat and one boundary candidate; an ending boundary must reference the final canonical section ID.",
     "Return one JSON value that conforms to OUTPUT_SCHEMA.json. Do not wrap it in Markdown.",
   ].join("\n");

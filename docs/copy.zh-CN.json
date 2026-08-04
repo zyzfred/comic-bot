@@ -184,6 +184,7 @@
   "storyboard.eyebrow": "30 FPS 视觉时间线",
   "storyboard.title": "设计分镜",
   "storyboard.description": "镜头跟随旁白、节拍与角色状态，时间边界可按帧精确调整。",
+  "storyboard.cadence.summary": "目标约 {target} 镜 · 当前 {current} 镜 · 平均 {average} 秒/镜",
   "storyboard.episode": "当前分集",
   "storyboard.loading": "正在读取分镜…",
   "storyboard.generating": "正在生成分镜…",
