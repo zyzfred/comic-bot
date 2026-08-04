@@ -1105,6 +1105,70 @@ describe("portable Agent Profiles", () => {
     ).resolves.toBe(legacySchema);
   });
 
+  test("opening a pre-Ticket 14 Project upgrades the bundled Storyboard Director Schema", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "Ticket 14 前分镜项目.staticcomic");
+    const schemaPath = join(
+      packagePath,
+      "agents/schemas/storyboard-director-output.schema.json",
+    );
+    const creator = createProductionEngine();
+    await creator.execute({
+      type: "project.create",
+      commandId: "command_create_pre_ticket_14_storyboard_project",
+      input: {
+        packagePath,
+        title: "Ticket 14 前分镜项目",
+        primaryAspectRatio: "16:9",
+      },
+    });
+    await creator.execute({
+      type: "project.close",
+      commandId: "command_close_pre_ticket_14_storyboard_project",
+    });
+
+    const currentSchema = defaultAgentSchemaFiles.find(
+      ({ relativePath }) =>
+        relativePath ===
+        "agents/schemas/storyboard-director-output.schema.json",
+    );
+    expect(currentSchema).toBeDefined();
+    const legacyDocument = JSON.parse(currentSchema!.contents) as {
+      $defs: {
+        shot: {
+          properties: Record<string, unknown>;
+        };
+      };
+    };
+    legacyDocument.$defs.shot.properties.imageModelOverride = {
+      enum: ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"],
+    };
+    const legacySchema = `${JSON.stringify(legacyDocument, null, 2)}\n`;
+    const legacySchemaSha256 = createHash("sha256")
+      .update(legacySchema)
+      .digest("hex");
+    await writeFile(schemaPath, legacySchema);
+
+    const opener = createProductionEngine();
+    await opener.execute({
+      type: "project.open",
+      commandId: "command_upgrade_pre_ticket_14_storyboard_schema",
+      input: { packagePath },
+    });
+    await opener.execute({
+      type: "project.close",
+      commandId: "command_close_upgraded_pre_ticket_14_storyboard_project",
+    });
+
+    await expect(readFile(schemaPath, "utf8")).resolves.toBe(
+      currentSchema!.contents,
+    );
+    await expect(
+      readFile(`${schemaPath}.backup-${legacySchemaSha256}`, "utf8"),
+    ).resolves.toBe(legacySchema);
+  });
+
   test("a migration backup stays independent when its source changes after backup creation", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
     temporaryRoots.push(rootPath);

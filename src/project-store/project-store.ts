@@ -15470,6 +15470,11 @@ const historicalBundledAgentSchemaSemanticHashes: Readonly<
     // and every array position, so a locally modified Schema never matches.
     "e7088d24e1a9f99e5a452fda39fa40e24758e8afc646ec29ef9dac5ae59be9bd",
   ],
+  "agents/schemas/storyboard-director-output.schema.json": [
+    // Ticket 14 moved image-model choice out of Storyboard Shots. Projects
+    // created before that change retain the retired imageModelOverride field.
+    "7d4a28d5fff931225d76ba197353454f8e742fd55b9375438d9ff9d73fa8f2a6",
+  ],
 };
 
 function bundledAgentSchemaUpgrade(
