@@ -46,35 +46,20 @@ const validReferencePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
+const validReferenceWebp = Buffer.from(
+  "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+  "base64",
+);
 
-function pngWithTextChunk(bytes: Buffer, text: string): Buffer {
-  const textBytes = Buffer.from(`candidate\\0${text}`, "utf8");
-  const type = Buffer.from("tEXt", "ascii");
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(textBytes.byteLength);
-  const checksum = Buffer.alloc(4);
-  checksum.writeUInt32BE(crc32(Buffer.concat([type, textBytes])));
-  return Buffer.concat([
-    bytes.subarray(0, -12),
-    length,
-    type,
-    textBytes,
-    checksum,
-    bytes.subarray(-12),
-  ]);
-}
-
-function crc32(bytes: Buffer): number {
-  let checksum = 0xffffffff;
-  for (const value of bytes) {
-    checksum ^= value;
-    for (let bit = 0; bit < 8; bit += 1) {
-      checksum =
-        (checksum >>> 1) ^
-        ((checksum & 1) === 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (checksum ^ 0xffffffff) >>> 0;
+function webpWithMetadata(bytes: Buffer, text: string): Buffer {
+  const metadata = Buffer.from(text, "utf8");
+  const chunk = Buffer.alloc(8 + metadata.byteLength + (metadata.byteLength % 2));
+  chunk.write("XMP ", 0, "ascii");
+  chunk.writeUInt32LE(metadata.byteLength, 4);
+  metadata.copy(chunk, 8);
+  const next = Buffer.concat([bytes, chunk]);
+  next.writeUInt32LE(next.byteLength - 8, 4);
+  return next;
 }
 
 afterEach(async () => {
@@ -423,13 +408,13 @@ test("a confirmed Character Design uses the selected Project image model and def
   );
   temporaryRoots.push(generatedReferenceDirectory);
   const generatedReferenceBytes = [
-    validReferencePng,
-    pngWithTextChunk(validReferencePng, "candidate-2"),
-    pngWithTextChunk(validReferencePng, "candidate-3"),
-    pngWithTextChunk(validReferencePng, "candidate-4"),
+    validReferenceWebp,
+    webpWithMetadata(validReferenceWebp, "candidate-2"),
+    webpWithMetadata(validReferenceWebp, "candidate-3"),
+    webpWithMetadata(validReferenceWebp, "candidate-4"),
   ];
   const generatedReferencePaths = generatedReferenceBytes.map(
-    (_bytes, index) => join(generatedReferenceDirectory, `阿青-${index + 1}.png`),
+    (_bytes, index) => join(generatedReferenceDirectory, `阿青-${index + 1}.webp`),
   );
   await Promise.all(
     generatedReferencePaths.map((path, index) =>
@@ -481,7 +466,7 @@ test("a confirmed Character Design uses the selected Project image model and def
           stagingPath: generatedReferencePaths[index]!,
           byteLength: generatedReferenceBytes[index]!.byteLength,
           sha256: generatedSha256s[index]!,
-          mediaType: "image/png" as const,
+          mediaType: "image/webp" as const,
           width: 1,
           height: 1,
         })),
@@ -554,7 +539,7 @@ test("a confirmed Character Design uses the selected Project image model and def
           id: "character_design_young",
           localReferences: generatedSha256s.map((sha256) => ({
             sha256,
-            mediaType: "image/png",
+            mediaType: "image/webp",
           })),
         },
       ],

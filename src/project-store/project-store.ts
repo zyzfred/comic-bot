@@ -480,7 +480,7 @@ export interface ImportCharacterReferenceInput {
   expectedStaged?: {
     byteLength: number;
     sha256: string;
-    mediaType: "image/png" | "image/jpeg";
+    mediaType: LocalReference["mediaType"];
   };
   expectedProjectRevision: string;
   expectedCatalogRevision: number;

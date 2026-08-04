@@ -34,6 +34,15 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAQAQAAAADsM2juAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAACYktHRAAB3YoTpAAAAAd0SU1FB+oHHQAgOjjQPAYAAAAldEVYdGRhdGU6Y3JlYXRlADIwMjYtMDctMjlUMDA6MzI6NTgrMDA6MDDbDN8fAAAAJXRFWHRkYXRlOm1vZGlmeQAyMDI2LTA3LTI5VDAwOjMyOjU4KzAwOjAwqlFnowAAACh0RVh0ZGF0ZTp0aW1lc3RhbXAAMjAyNi0wNy0yOVQwMDozMjo1OCswMDowMP1ERnwAAAAMSURBVAjXY2AgDQAAADAAAceqhY4AAAAASUVORK5CYII=",
   "base64",
 );
+const webp9x16 = (() => {
+  const bytes = Buffer.from(
+    "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+    "base64",
+  );
+  bytes.writeUInt16LE(9, 26);
+  bytes.writeUInt16LE(16, 28);
+  return bytes;
+})();
 const freshReferencePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
@@ -354,6 +363,47 @@ test("production selectors ignore a current JiMeng result action icon while reta
     expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
       1, 2, 3, 4,
     ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors stage four WebP current JiMeng workspace results", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateBody: webp9x16,
+    candidateMediaType: "image/webp",
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-webp-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await runPaidGeneration(adapter, generationRequest());
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected four completed WebP workspace candidates");
+    }
+    expect(completed.candidates.map(({ mediaType }) => mediaType)).toEqual([
+      "image/webp",
+      "image/webp",
+      "image/webp",
+      "image/webp",
+    ]);
+    await expect(
+      Promise.all(
+        completed.candidates.map(({ stagingPath }) => readFile(stagingPath)),
+      ),
+    ).resolves.toEqual([webp9x16, webp9x16, webp9x16, webp9x16]);
   } finally {
     await adapter.close();
     await fixture.close();
@@ -1956,6 +2006,8 @@ interface CurrentWorkspaceFixture {
 async function startCurrentWorkspaceFixture(
   options: {
     actionIcon?: boolean;
+    candidateBody?: Buffer;
+    candidateMediaType?: "image/png" | "image/webp";
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
@@ -1991,11 +2043,12 @@ async function startCurrentWorkspaceFixture(
       request.method === "GET" &&
       request.url?.startsWith("/candidate/current-workspace/") === true
     ) {
+      const candidateBody = options.candidateBody ?? png;
       response.writeHead(200, {
-        "content-length": png.byteLength,
-        "content-type": "image/png",
+        "content-length": candidateBody.byteLength,
+        "content-type": options.candidateMediaType ?? "image/png",
       });
-      response.end(png);
+      response.end(candidateBody);
       return;
     }
     response.writeHead(404);

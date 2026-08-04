@@ -81,7 +81,7 @@ export interface BrowserImageCandidateDownload {
   stagingPath: string;
   byteLength: number;
   sha256: string;
-  mediaType: "image/png" | "image/jpeg";
+  mediaType: BrowserImageMediaType;
   width: number;
   height: number;
 }

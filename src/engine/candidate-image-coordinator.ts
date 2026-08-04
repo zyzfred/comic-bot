@@ -541,6 +541,13 @@ export class CandidateImageCoordinator {
     let localPersistenceFailed = false;
     for (const candidate of outcome.candidates) {
       try {
+        if (candidate.mediaType === "image/webp") {
+          throw new ProductionProblem(
+            "candidate_image.persist_failed",
+            "Candidate Image storage does not accept WebP.",
+            { retryable: true },
+          );
+        }
         if (seenOrdinals.has(candidate.ordinal)) {
           throw new ProductionProblem(
             "images.result_invalid",
@@ -555,7 +562,10 @@ export class CandidateImageCoordinator {
             shotId: prompt.shotId,
             ordinal: candidate.ordinal,
             downloadedAt: new Date().toISOString(),
-            staged: candidate,
+            staged: {
+              ...candidate,
+              mediaType: candidate.mediaType,
+            },
           }),
         );
       } catch {

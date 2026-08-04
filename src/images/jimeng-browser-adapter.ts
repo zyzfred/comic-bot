@@ -892,7 +892,12 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     }
     const stagingRoot = await this.ensureStagingRootIdentity();
     const stagingToken = `image_stage_${randomUUID()}`;
-    const extension = mediaType === "image/png" ? ".png" : ".jpg";
+    const extension =
+      mediaType === "image/png"
+        ? ".png"
+        : mediaType === "image/jpeg"
+          ? ".jpg"
+          : ".webp";
     const stagingPath = join(
       stagingRoot.canonicalPath,
       `${stagingToken}${extension}`,
@@ -2710,7 +2715,7 @@ async function submissionContainer(
 
 function imageDimensions(
   bytes: Buffer,
-  mediaType: "image/png" | "image/jpeg",
+  mediaType: BrowserImageMediaType,
 ): { width: number; height: number } {
   if (mediaType === "image/png") {
     if (
@@ -2727,6 +2732,9 @@ function imageDimensions(
       throw invalidResult();
     }
     return { width, height };
+  }
+  if (mediaType === "image/webp") {
+    return webpImageDimensions(bytes);
   }
   if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
     throw invalidResult();
@@ -2756,6 +2764,62 @@ function imageDimensions(
       return { width, height };
     }
     offset += 2 + length;
+  }
+  throw invalidResult();
+}
+
+function webpImageDimensions(bytes: Buffer): { width: number; height: number } {
+  if (
+    bytes.byteLength < 30 ||
+    bytes.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    bytes.subarray(8, 12).toString("ascii") !== "WEBP"
+  ) {
+    throw invalidResult();
+  }
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const type = bytes.subarray(offset, offset + 4).toString("ascii");
+    const size = bytes.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + size;
+    const chunkEnd = dataEnd + (size % 2);
+    if (dataEnd < dataStart || chunkEnd > bytes.byteLength) {
+      throw invalidResult();
+    }
+    if (type === "VP8 " && size >= 10) {
+      const body = bytes.subarray(dataStart, dataEnd);
+      if (body[3] !== 0x9d || body[4] !== 0x01 || body[5] !== 0x2a) {
+        throw invalidResult();
+      }
+      const width = body.readUInt16LE(6) & 0x3fff;
+      const height = body.readUInt16LE(8) & 0x3fff;
+      if (width < 1 || height < 1) throw invalidResult();
+      return { width, height };
+    }
+    if (type === "VP8L" && size >= 5) {
+      const body = bytes.subarray(dataStart, dataEnd);
+      if (body[0] !== 0x2f) throw invalidResult();
+      const width = 1 + body[1]! + ((body[2]! & 0x3f) << 8);
+      const height =
+        1 + (body[2]! >> 6) + (body[3]! << 2) + ((body[4]! & 0x0f) << 10);
+      if (width < 1 || height < 1) throw invalidResult();
+      return { width, height };
+    }
+    if (type === "VP8X" && size === 10) {
+      const width =
+        1 +
+        bytes[dataStart + 4]! +
+        (bytes[dataStart + 5]! << 8) +
+        (bytes[dataStart + 6]! << 16);
+      const height =
+        1 +
+        bytes[dataStart + 7]! +
+        (bytes[dataStart + 8]! << 8) +
+        (bytes[dataStart + 9]! << 16);
+      if (width < 1 || height < 1) throw invalidResult();
+      return { width, height };
+    }
+    offset = chunkEnd;
   }
   throw invalidResult();
 }
@@ -2902,9 +2966,13 @@ function candidateOrdinal(value: string | null): 1 | 2 | 3 | 4 {
 
 function normalizedImageMediaType(
   value: string | undefined,
-): "image/png" | "image/jpeg" {
+): BrowserImageMediaType {
   const mediaType = value?.split(";", 1)[0]?.trim().toLowerCase();
-  if (mediaType === "image/png" || mediaType === "image/jpeg") {
+  if (
+    mediaType === "image/png" ||
+    mediaType === "image/jpeg" ||
+    mediaType === "image/webp"
+  ) {
     return mediaType;
   }
   throw invalidResult();
