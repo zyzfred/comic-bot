@@ -41,9 +41,17 @@ export interface RetryCandidateImageShotInput
 
 type DriveResult = "completed" | "failed" | "waiting";
 
+interface ActiveCandidateImageGeneration {
+  episodeId: string;
+  controller: AbortController;
+  settled: Promise<void>;
+}
+
 const candidateOrdinals = [1, 2, 3, 4] as const;
 
 export class CandidateImageCoordinator {
+  private activeGeneration: ActiveCandidateImageGeneration | null = null;
+
   constructor(
     private readonly projectStore: ProjectStore,
     private readonly browser: BrowserImageGenerator | undefined,
@@ -55,10 +63,51 @@ export class CandidateImageCoordinator {
   ) {}
 
   async run(input: CandidateImageEpisodeInput): Promise<void> {
-    this.assertAvailable();
-    await this.assertPromptAuthorityReady(input.episodeId);
-    await this.prepareAndReconcile(input);
-    await this.driveReadyShots(input.episodeId);
+    await this.withActiveGeneration(input.episodeId, async (signal) => {
+      this.assertAvailable();
+      await this.assertPromptAuthorityReady(input.episodeId);
+      await this.prepareAndReconcile(input);
+      await this.driveReadyShots(input.episodeId, false, signal);
+    });
+  }
+
+  private async withActiveGeneration(
+    episodeId: string,
+    operation: (signal: AbortSignal) => Promise<void>,
+  ): Promise<void> {
+    if (this.activeGeneration !== null) {
+      throw new ProductionProblem(
+        "images.operation_in_progress",
+        "Candidate Image generation is already running.",
+        { retryable: true },
+      );
+    }
+    const controller = new AbortController();
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const active = { episodeId, controller, settled };
+    this.activeGeneration = active;
+    try {
+      await operation(controller.signal);
+    } finally {
+      if (this.activeGeneration === active) this.activeGeneration = null;
+      settle();
+    }
+  }
+
+  async cancel(episodeId: string): Promise<void> {
+    const active = this.activeGeneration;
+    if (active === null) return;
+    if (active.episodeId !== episodeId) {
+      throw new ProductionProblem(
+        "images.cancel_target_mismatch",
+        "Another Episode is generating Candidate Images.",
+      );
+    }
+    active.controller.abort();
+    await active.settled;
   }
 
   async open(input: CandidateImageEpisodeInput): Promise<void> {
@@ -90,6 +139,15 @@ export class CandidateImageCoordinator {
   }
 
   async continue(input: CandidateImageEpisodeInput): Promise<void> {
+    await this.withActiveGeneration(input.episodeId, (signal) =>
+      this.continueActive(input, signal),
+    );
+  }
+
+  private async continueActive(
+    input: CandidateImageEpisodeInput,
+    signal: AbortSignal,
+  ): Promise<void> {
     const browser = this.assertAvailable();
     await this.assertPromptAuthorityReady(input.episodeId);
     const prepared = await this.prepareAndReconcile(input);
@@ -107,7 +165,7 @@ export class CandidateImageCoordinator {
     }
     const shotInput = authoritativeShotInput(prepared, waiting.shotId);
     const checkpoint = imageCheckpoint(waiting.node);
-    const session = await browser.acknowledgeHumanTakeover();
+    const session = await browser.acknowledgeHumanTakeover(signal);
     if (session.status !== "ready") {
       await this.projectStore.refreshEpisodeImageGenerationWaiting(
         input.episodeId,
@@ -126,12 +184,22 @@ export class CandidateImageCoordinator {
       prepared,
       waiting.shotId,
       checkpoint,
+      signal,
     );
     if (result === "waiting") return;
-    await this.driveReadyShots(input.episodeId, true);
+    await this.driveReadyShots(input.episodeId, true, signal);
   }
 
   async retry(input: RetryCandidateImageShotInput): Promise<void> {
+    await this.withActiveGeneration(input.episodeId, (signal) =>
+      this.retryActive(input, signal),
+    );
+  }
+
+  private async retryActive(
+    input: RetryCandidateImageShotInput,
+    signal: AbortSignal,
+  ): Promise<void> {
     this.assertAvailable();
     await this.assertPromptAuthorityReady(input.episodeId);
     const prepared = await this.prepareAndReconcile(input);
@@ -157,7 +225,7 @@ export class CandidateImageCoordinator {
         "The Candidate Image Shot reached its retry limit.",
       );
     }
-    await this.driveReadyShot(prepared, input.shotId, shot.node);
+    await this.driveReadyShot(prepared, input.shotId, shot.node, false, signal);
   }
 
   async inspect(episodeId: string): Promise<EpisodeCandidateImagesSnapshot> {
@@ -365,8 +433,10 @@ export class CandidateImageCoordinator {
   private async driveReadyShots(
     episodeId: string,
     sessionReady = false,
+    signal?: AbortSignal,
   ): Promise<void> {
     while (true) {
+      if (signal?.aborted === true) return;
       const open = this.projectStore.inspect();
       const episode = open.manifest.episodes.find(({ id }) => id === episodeId);
       if (episode?.promptManifest === undefined) return;
@@ -386,6 +456,7 @@ export class CandidateImageCoordinator {
         ready.shotId,
         ready.node,
         sessionReady,
+        signal,
       );
       if (result === "waiting") return;
       sessionReady = true;
@@ -397,6 +468,7 @@ export class CandidateImageCoordinator {
     shotId: string,
     node: DagStateNode,
     sessionReady = false,
+    signal?: AbortSignal,
   ): Promise<DriveResult> {
     const browser = this.assertAvailable();
     const shotInput = authoritativeShotInput(prepared, shotId);
@@ -418,7 +490,7 @@ export class CandidateImageCoordinator {
     );
     if (!sessionReady) {
       try {
-        const session = await browser.open();
+        const session = await browser.open(signal);
         if (session.status !== "ready") {
           await this.projectStore.markEpisodeImageGenerationWaiting(
             prepared.episodeId,
@@ -434,13 +506,14 @@ export class CandidateImageCoordinator {
         return this.failRunningShot(prepared, shotId, shotInput.inputHashes, error);
       }
     }
-    return this.driveRunningShot(prepared, shotId, checkpoint);
+    return this.driveRunningShot(prepared, shotId, checkpoint, signal);
   }
 
   private async driveRunningShot(
     prepared: PreparedEpisodeCandidateGeneration,
     shotId: string,
     checkpoint: DagImageGenerationCheckpoint,
+    signal?: AbortSignal,
   ): Promise<DriveResult> {
     const browser = this.assertAvailable();
     const shotInput = authoritativeShotInput(prepared, shotId);
@@ -451,6 +524,7 @@ export class CandidateImageCoordinator {
       outcome = await browser.generate(
         browserRequest(prepared, prompt, shotInput.inputHashes),
         browserCheckpoint,
+        signal,
       );
     } catch (error) {
       return this.failRunningShot(
@@ -479,7 +553,12 @@ export class CandidateImageCoordinator {
         shotInput.inputHashes,
         advancedCheckpoint,
       );
-      return this.driveRunningShot(prepared, shotId, advancedCheckpoint);
+      return this.driveRunningShot(
+        prepared,
+        shotId,
+        advancedCheckpoint,
+        signal,
+      );
     }
     if (outcome.status !== "completed") {
       if (

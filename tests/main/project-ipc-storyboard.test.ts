@@ -87,7 +87,7 @@ test("Storyboard IPC inspects and generates one revision-bound Episode workspace
   expect(execute).not.toHaveBeenCalled();
 });
 
-test("Candidate Images IPC exposes only bounded metadata and maps browser open, generate, continue, and Shot retry commands", async () => {
+test("Candidate Images IPC exposes only bounded metadata and maps browser open, generate, stop, continue, and Shot retry commands", async () => {
   const snapshot = candidateImagesSnapshot();
   const execute = vi.fn().mockResolvedValue({
     commandId: "command_candidate_images",
@@ -118,6 +118,9 @@ test("Candidate Images IPC exposes only bounded metadata and maps browser open, 
     ),
   ).resolves.toEqual({ ok: true, value: snapshot });
   await expect(
+    handler(desktopChannels.episodeCandidateImagesStop)({}, episodeRequest),
+  ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
     handler(desktopChannels.episodeCandidateImagesContinue)(
       {},
       generationRequest,
@@ -146,6 +149,16 @@ test("Candidate Images IPC exposes only bounded metadata and maps browser open, 
         },
         expectedProjectRevision: "b".repeat(64),
         expectedPromptManifestRevision: 1,
+      },
+    },
+    {
+      type: "production.cancel",
+      commandId: expect.stringMatching(/^command_/u),
+      input: {
+        target: {
+          kind: "candidate_images",
+          episodeId: "episode_fixture_001",
+        },
       },
     },
     {

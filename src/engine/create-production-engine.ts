@@ -753,10 +753,16 @@ class LocalProductionEngine implements ProductionEngine {
         }
         break;
       case "production.cancel":
-        await this.cancelScriptAnalysis(
-          command.input.target.sourceId,
-          command.input.expectedRunId,
-        );
+        if (command.input.target.kind === "candidate_images") {
+          await this.candidateImageCoordinator.cancel(
+            command.input.target.episodeId,
+          );
+        } else if ("expectedRunId" in command.input) {
+          await this.cancelScriptAnalysis(
+            command.input.target.sourceId,
+            command.input.expectedRunId,
+          );
+        }
         break;
       default:
         return assertNever(command);

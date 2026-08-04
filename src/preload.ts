@@ -74,6 +74,8 @@ const desktopApi: StaticComicDesktopApi = {
       desktopChannels.episodeCandidateImagesGenerate,
       request
     ),
+  stopEpisodeCandidateImages: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeCandidateImagesStop, request),
   continueEpisodeCandidateImages: (request) =>
     ipcRenderer.invoke(
       desktopChannels.episodeCandidateImagesContinue,

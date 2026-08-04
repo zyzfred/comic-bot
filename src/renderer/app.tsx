@@ -4638,6 +4638,7 @@ function ProjectWorkspace({
               selectedEpisodeId={episodeWorkspace.selectedEpisodeId}
               loading={candidateImagesWorkspace.loading}
               operation={candidateImagesWorkspace.operation}
+              stopping={candidateImagesWorkspace.stopping}
               problemCode={candidateImagesWorkspace.problemCode}
               problemContext={candidateImagesWorkspace.problemContext}
               onSelectEpisode={selectEpisodeWithDraftProtection}
@@ -4651,6 +4652,7 @@ function ProjectWorkspace({
                 navigateWorkspaceWithDraftProtection("settings")
               }
               onGenerate={() => void candidateImagesWorkspace.generate()}
+              onStop={() => void candidateImagesWorkspace.stopGeneration()}
               onOpenBrowser={() =>
                 void candidateImagesWorkspace.openBrowser()
               }

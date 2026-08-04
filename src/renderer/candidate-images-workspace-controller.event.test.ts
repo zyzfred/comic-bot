@@ -151,10 +151,146 @@ test("bursts of shot events coalesce to one active and one trailing snapshot rel
   expect(getEpisodeCandidateImages).toHaveBeenCalledTimes(3);
 });
 
-function CandidateWorkspaceHarness() {
+test("stop remains concurrent with generation and ignores duplicate requests", async () => {
+  let resolveStop!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const stopResult = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveStop = resolve;
+  });
+  const boundary = {
+    getEpisodeCandidateImages: vi.fn().mockResolvedValue({
+      ok: true,
+      value: candidateSnapshot(false),
+    }),
+    generateEpisodeCandidateImages: vi
+      .fn()
+      .mockReturnValue(new Promise<never>(() => {})),
+    stopEpisodeCandidateImages: vi.fn().mockReturnValue(stopResult),
+    onProductionEvent: vi.fn(() => () => {}),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () => root.render(createElement(CandidateWorkspaceHarness)));
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.candidateCount).toBe("0"),
+  );
+  await act(async () => generateButton().click());
+  await vi.waitFor(() =>
+    expect(boundary.generateEpisodeCandidateImages).toHaveBeenCalledOnce(),
+  );
+
+  await act(async () => {
+    stopButton().click();
+    stopButton().click();
+  });
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.stopping).toBe("true"),
+  );
+  expect(boundary.stopEpisodeCandidateImages).toHaveBeenCalledOnce();
+  expect(boundary.stopEpisodeCandidateImages).toHaveBeenCalledWith({
+    episodeId: "episode_first",
+  });
+
+  await act(async () =>
+    resolveStop({ ok: true, value: candidateSnapshot(true) }),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.stopping).toBe("false"),
+  );
+  expect(controllerState().dataset.candidateCount).toBe("1");
+});
+
+test("a late stop response cannot overwrite a newer operation after leaving and returning to the Episode", async () => {
+  let resolveStop!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const stopResult = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveStop = resolve;
+  });
+  const boundary = {
+    getEpisodeCandidateImages: vi.fn(
+      async ({ episodeId }: { episodeId: string }) => ({
+        ok: true as const,
+        value: {
+          ...candidateSnapshot(false),
+          episodeId,
+        },
+      }),
+    ),
+    generateEpisodeCandidateImages: vi
+      .fn()
+      .mockReturnValue(new Promise<never>(() => {})),
+    stopEpisodeCandidateImages: vi.fn().mockReturnValue(stopResult),
+    onProductionEvent: vi.fn(() => () => {}),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () => root.render(createElement(CandidateWorkspaceHarness)));
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => generateButton().click());
+  await act(async () => stopButton().click());
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.stopping).toBe("true"),
+  );
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, {
+        projectRevision: "b".repeat(64),
+        selectedEpisodeId: "episode_second",
+      }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_second"),
+  );
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, {
+        projectRevision: "c".repeat(64),
+        selectedEpisodeId: "episode_first",
+      }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  expect(controllerState().dataset.operation).toBe("none");
+  await act(async () => generateButton().click());
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.operation).toBe("generate"),
+  );
+
+  await act(async () =>
+    resolveStop({ ok: true, value: candidateSnapshot(true) }),
+  );
+  await Promise.resolve();
+  expect(controllerState().dataset.episodeId).toBe("episode_first");
+  expect(controllerState().dataset.candidateCount).toBe("0");
+  expect(controllerState().dataset.operation).toBe("generate");
+});
+
+function CandidateWorkspaceHarness({
+  projectRevision = "a".repeat(64),
+  selectedEpisodeId = "episode_first",
+}: {
+  projectRevision?: string;
+  selectedEpisodeId?: string;
+}) {
   const controller = useCandidateImagesWorkspace({
-    projectRevision: "a".repeat(64),
-    selectedEpisodeId: "episode_first",
+    projectRevision,
+    selectedEpisodeId,
     onProjectStateChanged: async () => {},
   });
   const shot = controller.snapshot?.shots[0];
@@ -165,6 +301,10 @@ function CandidateWorkspaceHarness() {
       id: "generate-candidates",
       onClick: () => void controller.generate(),
     }),
+    createElement("button", {
+      id: "stop-candidates",
+      onClick: () => void controller.stopGeneration(),
+    }),
     createElement("div", {
       id: "candidate-controller-state",
       "data-candidate-count": String(shot?.candidates.length ?? 0),
@@ -172,6 +312,8 @@ function CandidateWorkspaceHarness() {
         ? `${shot.selection.candidateId}:${shot.selection.mode}`
         : "none",
       "data-operation": controller.operation?.kind ?? "none",
+      "data-stopping": String(controller.stopping),
+      "data-episode-id": controller.snapshot?.episodeId ?? "none",
     }),
   );
 }
@@ -182,6 +324,10 @@ function controllerState(): HTMLDivElement {
 
 function generateButton(): HTMLButtonElement {
   return container.querySelector("#generate-candidates")!;
+}
+
+function stopButton(): HTMLButtonElement {
+  return container.querySelector("#stop-candidates")!;
 }
 
 function candidateSnapshot(completed: boolean): EpisodeCandidateImagesSnapshot {

@@ -42,6 +42,59 @@ const waitingSnapshot = {
   },
 } satisfies EpisodeCandidateImagesSnapshot;
 
+test("生图运行时显示停止按钮，停止请求进行中显示单一状态", () => {
+  const runningSnapshot = {
+    ...waitingSnapshot,
+    status: "running" as const,
+    interaction: null,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "running" as const,
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const baseProps = {
+    snapshot: runningSnapshot,
+    episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+    selectedEpisodeId: "episode_fixture",
+    loading: false,
+    operation: { kind: "generate" as const },
+    problemCode: null,
+    problemContext: null,
+    onSelectEpisode: vi.fn(),
+    onChangeProjectImageModel: vi.fn(),
+    onCompilePrompts: vi.fn(),
+    onOpenAgentSettings: vi.fn(),
+    onGenerate: vi.fn(),
+    onStop: vi.fn(),
+    onOpenBrowser: vi.fn(),
+    onContinue: vi.fn(),
+    onReload: vi.fn(),
+    onReopenProject: vi.fn(),
+    onRetryFailures: vi.fn(),
+    onRetryShot: vi.fn(),
+    onSelectCandidate: vi.fn(),
+  };
+
+  const ready = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      ...baseProps,
+      stopping: false,
+    } as never),
+  );
+  const stopping = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      ...baseProps,
+      stopping: true,
+    } as never),
+  );
+
+  expect(ready).toContain(">停止生图<");
+  expect(stopping).toContain(">正在停止…<");
+  expect(stopping.match(/正在停止…/gu)).toHaveLength(1);
+});
+
 test("即梦登录接管明确要求在专用 Chrome 登录且不会混入安全验证", () => {
   const onOpenBrowser = vi.fn();
   const markup = renderToStaticMarkup(

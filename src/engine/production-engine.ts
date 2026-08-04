@@ -448,10 +448,14 @@ export type ProductionCommand =
   | {
       type: "production.cancel";
       commandId: string;
-      input: {
-        target: { kind: "script_analysis"; sourceId: string };
-        expectedRunId: string;
-      };
+      input:
+        | {
+            target: { kind: "script_analysis"; sourceId: string };
+            expectedRunId: string;
+          }
+        | {
+            target: { kind: "candidate_images"; episodeId: string };
+          };
     };
 
 export type ProductionQuery =

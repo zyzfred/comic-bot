@@ -349,6 +349,43 @@ test("重试失败项遇到浏览器验证接管后立即停止队列", async ()
   expect(result).toEqual({ ok: true, value: takeover });
 });
 
+test("重试失败项收到停止请求后不启动下一个镜头", async () => {
+  const failedShot = (shotId: string) => ({
+    shotId,
+    prompt: `${shotId} 提示词`,
+    negativePrompt: "模糊",
+    model: "jimeng-4.6" as const,
+    sourceRatio: "9:16" as const,
+    generationInputSha256: "b".repeat(64),
+    status: "failed" as const,
+    attempts: 1,
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    problem: { code: "images.generation_failed", retryable: true },
+  });
+  const initial = {
+    ...snapshot,
+    status: "failed" as const,
+    totalShotCount: 2,
+    shots: [failedShot("shot_first"), failedShot("shot_second")],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  let stopRequested = false;
+  const retryEpisodeCandidateImageShot = vi.fn().mockImplementation(async () => {
+    stopRequested = true;
+    return { ok: true, value: initial } as const;
+  });
+
+  const result = await retryFailedCandidateImageShots(
+    { retryEpisodeCandidateImageShot },
+    initial,
+    () => stopRequested,
+  );
+
+  expect(retryEpisodeCandidateImageShot).toHaveBeenCalledOnce();
+  expect(result).toEqual({ ok: true, value: initial });
+});
+
 test("批量重试后续失败时携带前序已成功的最新快照", async () => {
   const failedShot = (shotId: string) => ({
     shotId,

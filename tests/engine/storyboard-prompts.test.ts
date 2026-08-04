@@ -494,6 +494,115 @@ test("completed WebP candidates are published byte-for-byte and default-selected
   ).toHaveLength(1);
 });
 
+test("stopping Candidate Image generation preserves published candidates and resumes the submitted Shot", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.blockSubmittedShotId = "shot_002";
+  browser.candidateOrdinalsByShot.set("shot_001", [1, 2, 3, 4]);
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  const generation = fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_start_cancellable_candidate_images",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  await browser.waitForSubmittedBlock();
+  const beforeStop = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(beforeStop.shots[0]!.selection).toMatchObject({
+    ordinal: 1,
+    mode: "default",
+  });
+  const firstShot = beforeStop.shots[0]!;
+  const manualCandidate = firstShot.candidates.find(
+    ({ ordinal }) => ordinal === 4,
+  )!;
+  await fixture.engine.execute({
+    type: "episode.images.selection.set",
+    commandId: "command_select_before_stopping_candidate_images",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: firstShot.shotId,
+      generationInputSha256: firstShot.generationInputSha256,
+      candidateId: manualCandidate.id,
+      candidateOrdinal: manualCandidate.ordinal,
+      candidateArtifactSha256: manualCandidate.sha256,
+      expectedProjectRevision: beforeStop.projectRevision,
+      expectedCandidateManifestRevision:
+        beforeStop.candidateManifestRevision!,
+      expectedSelectionManifestRevision:
+        beforeStop.selectionManifestRevision!,
+    },
+  });
+  const cancelResult = await fixture.engine
+    .execute({
+      type: "production.cancel",
+      commandId: "command_stop_candidate_images",
+      input: {
+        target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      },
+    } as never)
+    .then(
+      () => "accepted" as const,
+      (error: unknown) => error,
+    );
+  await generation;
+
+  expect(cancelResult).toBe("accepted");
+  const stopped = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stopped.shots[0]).toMatchObject({
+    status: "ready",
+    selection: {
+      candidateId: manualCandidate.id,
+      ordinal: 4,
+      mode: "manual",
+    },
+  });
+  expect(stopped.shots[1]).toMatchObject({
+    status: "failed",
+    problem: { code: "images.interrupted", retryable: true },
+  });
+  expect(
+    browser.generateCalls.some(({ shotId }) => shotId === "shot_003"),
+  ).toBe(false);
+
+  const callsBeforeResume = browser.generateCalls.length;
+  await fixture.engine.execute({
+    type: "episode.images.shot.retry",
+    commandId: "command_resume_stopped_candidate_image",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: stopped.projectRevision,
+      expectedPromptManifestRevision: stopped.promptManifestRevision!,
+    },
+  });
+  expect(browser.generateCalls.slice(callsBeforeResume)).toEqual([
+    {
+      shotId: "shot_002",
+      submissionId: "submission_fixture_shot_002",
+    },
+  ]);
+});
+
 test("Candidate selection defaults to ordinal one and a manual choice changes only P130", async () => {
   const candidateImageStorageWork: CandidateImageStorageWorkObservation[] = [];
   const projectStore = new ProjectStore({
@@ -4925,6 +5034,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   requiresShotOneVerification = true;
   failsFirstShotTwoAttempt = true;
   candidateMediaType: "image/png" | "image/webp" = "image/png";
+  blockSubmittedShotId: string | null = null;
   readonly generateCalls: Array<{
     shotId: string;
     submissionId: string | null;
@@ -4937,6 +5047,14 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   >();
   private shot2Attempts = 0;
   private readonly verificationReturned = new Set<string>();
+  private resolveSubmittedBlock!: () => void;
+  private readonly submittedBlock = new Promise<void>((resolve) => {
+    this.resolveSubmittedBlock = resolve;
+  });
+
+  waitForSubmittedBlock(): Promise<void> {
+    return this.submittedBlock;
+  }
 
   async open() {
     return { status: this.humanReady ? "ready" : "login_required" } as const;
@@ -4949,6 +5067,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   async generate(
     request: BrowserImageGenerationRequest,
     checkpoint?: BrowserImageGenerationCheckpoint,
+    signal?: AbortSignal,
   ): Promise<BrowserImageGenerationOutcome> {
     this.requests.push(structuredClone(request));
     this.generateCalls.push({
@@ -5001,6 +5120,30 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
     ) {
       this.verificationReturned.add(request.shotId);
       return { status: "verification_required", checkpoint };
+    }
+    if (
+      checkpoint.phase === "submitted" &&
+      request.shotId === this.blockSubmittedShotId
+    ) {
+      this.resolveSubmittedBlock();
+      await new Promise<void>((_resolve, reject) => {
+        const timeout = setTimeout(
+          () =>
+            reject(
+              new BrowserImageGeneratorProblem(
+                "browser.generation_failed",
+                true,
+              ),
+            ),
+          1_000,
+        );
+        const abort = () => {
+          clearTimeout(timeout);
+          this.blockSubmittedShotId = null;
+          reject(new BrowserImageGeneratorProblem("browser.aborted", true));
+        };
+        signal?.addEventListener("abort", abort, { once: true });
+      });
     }
     const candidateOrdinals = this.candidateOrdinalsByShot.get(request.shotId) ?? [1];
     return {

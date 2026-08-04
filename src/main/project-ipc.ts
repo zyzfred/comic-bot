@@ -47,6 +47,7 @@ import type {
   GenerateNarrationLedEpisodeBeatMapRequest,
   GenerateEpisodeStoryboardRequest,
   GenerateEpisodeCandidateImagesRequest,
+  StopEpisodeCandidateImagesRequest,
   CompileEpisodeCandidateImagePromptsRequest,
   InvalidateNarrationMasterRequest,
   LockNarrationRequest,
@@ -1024,6 +1025,39 @@ export function registerProjectIpc(
         };
       } catch (error) {
         return problemResult(error, "images.generate_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImagesStop,
+    async (
+      event,
+      request: StopEpisodeCandidateImagesRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isEpisodeCandidateImagesRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "production.cancel",
+          commandId: `command_${randomUUID()}`,
+          input: {
+            target: {
+              kind: "candidate_images",
+              episodeId: request.episodeId,
+            },
+          },
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.stop_failed");
       }
     },
   );

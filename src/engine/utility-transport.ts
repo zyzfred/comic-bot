@@ -27,16 +27,24 @@ export function isProductionCancelCommand(
     value.type !== "production.cancel" ||
     !isTransportIdentifier(value.commandId) ||
     !isRecord(value.input) ||
-    !hasExactKeys(value.input, ["expectedRunId", "target"]) ||
-    !isAgentRunIdentifier(value.input.expectedRunId) ||
-    !isRecord(value.input.target) ||
-    !hasExactKeys(value.input.target, ["kind", "sourceId"]) ||
-    value.input.target.kind !== "script_analysis" ||
-    !isSourceIdentifier(value.input.target.sourceId)
+    !isRecord(value.input.target)
   ) {
     return false;
   }
-  return true;
+  if (value.input.target.kind === "candidate_images") {
+    return (
+      hasExactKeys(value.input, ["target"]) &&
+      hasExactKeys(value.input.target, ["episodeId", "kind"]) &&
+      isEpisodeIdentifier(value.input.target.episodeId)
+    );
+  }
+  return (
+    hasExactKeys(value.input, ["expectedRunId", "target"]) &&
+    hasExactKeys(value.input.target, ["kind", "sourceId"]) &&
+    value.input.target.kind === "script_analysis" &&
+    isAgentRunIdentifier(value.input.expectedRunId) &&
+    isSourceIdentifier(value.input.target.sourceId)
+  );
 }
 
 export type ProductionUtilityRequestBody =
@@ -400,5 +408,13 @@ function isSourceIdentifier(value: unknown): value is string {
   return (
     typeof value === "string" &&
     /^source_[A-Za-z0-9_-]{1,153}$/u.test(value)
+  );
+}
+
+function isEpisodeIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^episode_[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value) &&
+    value.length <= 160
   );
 }

@@ -108,6 +108,7 @@ export const desktopChannels = {
     "episode.candidate-images.prompts-compile",
   episodeCandidateImageBrowserOpen: "episode.candidate-images.browser-open",
   episodeCandidateImagesGenerate: "episode.candidate-images.generate",
+  episodeCandidateImagesStop: "episode.candidate-images.stop",
   episodeCandidateImagesContinue: "episode.candidate-images.continue",
   episodeCandidateImageShotRetry: "episode.candidate-images.shot-retry",
   episodeCandidateImageSelect: "episode.candidate-images.select",
@@ -343,6 +344,8 @@ export interface GenerateEpisodeCandidateImagesRequest
   expectedProjectRevision: string;
   expectedPromptManifestRevision: number;
 }
+
+export type StopEpisodeCandidateImagesRequest = EpisodeCandidateImagesRequest;
 
 export interface RetryEpisodeCandidateImageShotRequest
   extends GenerateEpisodeCandidateImagesRequest {
@@ -657,6 +660,9 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
   generateEpisodeCandidateImages(
     request: GenerateEpisodeCandidateImagesRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  stopEpisodeCandidateImages(
+    request: StopEpisodeCandidateImagesRequest
   ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
   continueEpisodeCandidateImages(
     request: GenerateEpisodeCandidateImagesRequest

@@ -61,6 +61,7 @@ export type CandidateImagesProblemContext =
   | "load"
   | "open_browser"
   | "generate"
+  | "stop"
   | "continue"
   | "retry_failures"
   | "retry"
@@ -76,6 +77,11 @@ type CandidateImagesLoadBoundary = Pick<
 type CandidateImagesGenerateBoundary = Pick<
   StaticComicDesktopApi,
   "generateEpisodeCandidateImages"
+>;
+
+type CandidateImagesStopBoundary = Pick<
+  StaticComicDesktopApi,
+  "stopEpisodeCandidateImages"
 >;
 
 type CandidateImageModelBoundary = Pick<
@@ -123,6 +129,13 @@ export function startCandidateImageGeneration(
   return request === null
     ? missingPromptManifest()
     : boundary.generateEpisodeCandidateImages(request);
+}
+
+export function stopCandidateImageGeneration(
+  boundary: CandidateImagesStopBoundary,
+  episodeId: string,
+): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> {
+  return boundary.stopEpisodeCandidateImages({ episodeId });
 }
 
 export function updateCandidateImageModel(
@@ -181,6 +194,7 @@ export function retryCandidateImageShot(
 export async function retryFailedCandidateImageShots(
   boundary: CandidateImageRetryBoundary,
   snapshot: EpisodeCandidateImagesSnapshot,
+  shouldStop: () => boolean = () => false,
 ): Promise<RetryFailedCandidateImageShotsResult> {
   const retryableShotIds = [
     ...new Set(
@@ -194,6 +208,7 @@ export async function retryFailedCandidateImageShots(
   ];
   let currentSnapshot = snapshot;
   for (const shotId of retryableShotIds) {
+    if (shouldStop()) break;
     if (currentSnapshot.interaction !== null) break;
     const stillRetryable = currentSnapshot.shots.some(
       (shot) =>
@@ -283,6 +298,7 @@ export interface CandidateImagesWorkspaceController {
   snapshot: EpisodeCandidateImagesSnapshot | null;
   loading: boolean;
   operation: CandidateImagesOperation;
+  stopping: boolean;
   problemCode: string | null;
   problemContext: CandidateImagesProblemContext | null;
   reload(): Promise<void>;
@@ -290,6 +306,7 @@ export interface CandidateImagesWorkspaceController {
   compilePrompts(): Promise<void>;
   openBrowser(): Promise<void>;
   generate(): Promise<void>;
+  stopGeneration(): Promise<void>;
   continueGeneration(): Promise<void>;
   retryFailures(): Promise<void>;
   retryShot(shotId: string): Promise<void>;
@@ -311,6 +328,7 @@ export function useCandidateImagesWorkspace({
     useState<EpisodeCandidateImagesSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [operation, setOperation] = useState<CandidateImagesOperation>(null);
+  const [stopping, setStopping] = useState(false);
   const [problemCode, setProblemCode] = useState<string | null>(null);
   const [problemContext, setProblemContext] =
     useState<CandidateImagesProblemContext | null>(null);
@@ -328,6 +346,11 @@ export function useCandidateImagesWorkspace({
   );
   const eventRefreshRunningRef = useRef(false);
   const eventRefreshPendingRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const stopRequestedRef = useRef(false);
+  const stoppingOwnerRef = useRef<CandidateImagesOperationIdentity | null>(
+    null,
+  );
   const problemOwnerRef = useRef<CandidateImagesOperationIdentity | null>(null);
   const projectStateChangedRef = useRef(onProjectStateChanged);
   const nextWorkspaceIdentity = {
@@ -545,12 +568,72 @@ export function useCandidateImagesWorkspace({
     ) {
       return;
     }
+    stopRequestedRef.current = false;
     await execute(
       { kind: "generate" },
       () => startCandidateImageGeneration(window.staticComic, visibleSnapshot),
       "images.generate_failed",
     );
   }, [execute, visibleOperation, visibleSnapshot]);
+
+  const stopGeneration = useCallback(async () => {
+    const operationIsCancellable =
+      visibleOperation?.kind === "generate" ||
+      visibleOperation?.kind === "continue" ||
+      visibleOperation?.kind === "retry_failures" ||
+      visibleOperation?.kind === "retry";
+    if (
+      visibleSnapshot === null ||
+      !operationIsCancellable ||
+      (stoppingRef.current &&
+        identityOwnerIsCurrent(stoppingOwnerRef.current))
+    ) {
+      return;
+    }
+    const started = currentOperationIdentity(operationRequestRef.current);
+    const episodeId = visibleSnapshot.episodeId;
+    stopRequestedRef.current = true;
+    stoppingRef.current = true;
+    stoppingOwnerRef.current = started;
+    setStopping(true);
+    setProblemCode(null);
+    setProblemContext(null);
+    try {
+      const result = await stopCandidateImageGeneration(
+        window.staticComic,
+        episodeId,
+      );
+      if (!operationIsCurrent(started)) return;
+      if (!result.ok) {
+        problemOwnerRef.current = started;
+        setProblemCode(result.problem.code);
+        setProblemContext("stop");
+        return;
+      }
+      adopt(result.value);
+      await notifyProjectStateChanged();
+    } catch {
+      if (operationIsCurrent(started)) {
+        problemOwnerRef.current = started;
+        setProblemCode("images.stop_failed");
+        setProblemContext("stop");
+      }
+    } finally {
+      if (stoppingOwnerRef.current === started) {
+        stoppingOwnerRef.current = null;
+        stoppingRef.current = false;
+        setStopping(false);
+      }
+    }
+  }, [
+    adopt,
+    currentOperationIdentity,
+    identityOwnerIsCurrent,
+    notifyProjectStateChanged,
+    operationIsCurrent,
+    visibleOperation,
+    visibleSnapshot,
+  ]);
 
   const updateModel = useCallback(
     async (model: CandidateImageBrowserModel) => {
@@ -616,6 +699,7 @@ export function useCandidateImagesWorkspace({
     ) {
       return;
     }
+    stopRequestedRef.current = false;
     await execute(
       { kind: "continue" },
       () =>
@@ -636,6 +720,7 @@ export function useCandidateImagesWorkspace({
       ) {
         return;
       }
+      stopRequestedRef.current = false;
       await execute(
         { kind: "retry", shotId },
         () =>
@@ -664,6 +749,7 @@ export function useCandidateImagesWorkspace({
     ) {
       return;
     }
+    stopRequestedRef.current = false;
     let partialSnapshot: EpisodeCandidateImagesSnapshot | null = null;
     let partialSnapshotAdopted = false;
     await execute(
@@ -672,6 +758,7 @@ export function useCandidateImagesWorkspace({
         const result = await retryFailedCandidateImageShots(
           window.staticComic,
           visibleSnapshot,
+          () => stopRequestedRef.current,
         );
         if (
           !result.ok &&
@@ -747,6 +834,8 @@ export function useCandidateImagesWorkspace({
     snapshot: visibleSnapshot,
     loading,
     operation: visibleOperation,
+    stopping:
+      stopping && identityOwnerIsCurrent(stoppingOwnerRef.current),
     problemCode: problemIsVisible ? problemCode : null,
     problemContext: problemIsVisible ? problemContext : null,
     reload,
@@ -754,6 +843,7 @@ export function useCandidateImagesWorkspace({
     compilePrompts,
     openBrowser,
     generate,
+    stopGeneration,
     continueGeneration,
     retryFailures,
     retryShot,

@@ -68,6 +68,38 @@ it("strictly validates the maximum Source ID at the production cancel boundary",
   );
 });
 
+it("strictly validates Candidate Image cancellation at the concurrent utility boundary", () => {
+  const command = {
+    type: "production.cancel",
+    commandId: "command_cancel_candidate_images",
+    input: {
+      target: {
+        kind: "candidate_images",
+        episodeId: "episode_fixture",
+      },
+    },
+  };
+
+  expect(isProductionCancelCommand(command)).toBe(true);
+  expect(
+    isProductionCancelCommand({
+      ...command,
+      input: {
+        ...command.input,
+        expectedRunId: "agent_run_must_not_cross_candidate_cancel",
+      },
+    }),
+  ).toBe(false);
+  expect(
+    isProductionCancelCommand({
+      ...command,
+      input: {
+        target: { ...command.input.target, episodeId: "../episode" },
+      },
+    }),
+  ).toBe(false);
+});
+
 class FakeUtilityProcess extends EventEmitter {
   readonly posted: unknown[] = [];
   killed = false;

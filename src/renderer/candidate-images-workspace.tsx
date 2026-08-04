@@ -53,6 +53,7 @@ export interface CandidateImagesWorkspaceProps {
   selectedEpisodeId: string | null;
   loading: boolean;
   operation: CandidateImagesOperation;
+  stopping?: boolean;
   problemCode: string | null;
   problemContext: CandidateImagesProblemContext | null;
   onSelectEpisode(episodeId: string): void;
@@ -60,6 +61,7 @@ export interface CandidateImagesWorkspaceProps {
   onCompilePrompts(): void;
   onOpenAgentSettings(): void;
   onGenerate(): void;
+  onStop?(): void;
   onOpenBrowser(): void;
   onContinue(): void;
   onReload(): void;
@@ -498,6 +500,13 @@ function problemPresentation(
       action: null,
     };
   }
+  if (context === "stop" || code === "images.stop_failed") {
+    return {
+      title: "images.problem.stop.title",
+      body: "images.problem.stop.body",
+      action: "reload",
+    };
+  }
   if (code === "images.resource_limit") {
     return {
       title: "images.problem.resourceLimit.title",
@@ -738,6 +747,7 @@ export function CandidateImagesWorkspace({
   episodeOptions,
   loading,
   operation,
+  stopping = false,
   problemCode,
   problemContext,
   onSelectEpisode,
@@ -745,6 +755,7 @@ export function CandidateImagesWorkspace({
   onCompilePrompts,
   onOpenAgentSettings,
   onGenerate,
+  onStop = () => undefined,
   onOpenBrowser,
   onContinue,
   onReload,
@@ -784,6 +795,11 @@ export function CandidateImagesWorkspace({
     snapshot.promptManifestRevision === null &&
     snapshot.interaction === null &&
     snapshot.status === "not_started";
+  const canStopGeneration =
+    operation?.kind === "generate" ||
+    operation?.kind === "continue" ||
+    operation?.kind === "retry_failures" ||
+    operation?.kind === "retry";
   const hasContactSheet =
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&
@@ -1136,6 +1152,16 @@ export function CandidateImagesWorkspace({
                   {operation?.kind === "generate"
                     ? text("images.generating")
                     : text("action.startImages")}
+                </button>
+              ) : null}
+              {canStopGeneration ? (
+                <button
+                  type="button"
+                  disabled={stopping}
+                  aria-busy={stopping}
+                  onClick={onStop}
+                >
+                  {stopping ? text("images.stopping") : text("images.stop")}
                 </button>
               ) : null}
               <button
