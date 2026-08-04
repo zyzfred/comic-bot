@@ -223,7 +223,7 @@
         },
         "relativePath": { "$ref": "#/$defs/relativePath" },
         "sha256": { "$ref": "#/$defs/sha256" },
-        "mediaType": { "enum": ["image/png", "image/jpeg"] },
+        "mediaType": { "enum": ["image/png", "image/jpeg", "image/webp"] },
         "bytes": {
           "type": "integer",
           "minimum": 1,

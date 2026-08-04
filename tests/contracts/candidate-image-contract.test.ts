@@ -395,7 +395,7 @@ test.each([
         document.shots[0]!.candidates[0]!.artifact as unknown as {
           mediaType: string;
         }
-      ).mediaType = "image/webp";
+      ).mediaType = "image/gif";
     },
   ],
   [

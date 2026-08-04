@@ -1467,7 +1467,11 @@ function decimalSeconds(durationFrames: number, fps: 30): string {
 }
 
 function isSupportedImageMediaType(value: string): boolean {
-  return value === "image/png" || value === "image/jpeg";
+  return (
+    value === "image/png" ||
+    value === "image/jpeg" ||
+    value === "image/webp"
+  );
 }
 
 function isSha256(value: string): boolean {

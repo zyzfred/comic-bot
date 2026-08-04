@@ -24,6 +24,19 @@ test("a Candidate Image rejects a JPEG with an invalid Start of Scan header", ()
   expect(inspectCandidateImage(invalidScanHeader)).toBeNull();
 });
 
+test("a Candidate Image rejects WebP metadata followed by an invalid image chunk", () => {
+  const riff = Buffer.alloc(48);
+  riff.write("RIFF", 0, "ascii");
+  riff.writeUInt32LE(riff.byteLength - 8, 4);
+  riff.write("WEBP", 8, "ascii");
+  riff.write("VP8X", 12, "ascii");
+  riff.writeUInt32LE(10, 16);
+  riff.write("VP8 ", 30, "ascii");
+  riff.writeUInt32LE(10, 34);
+
+  expect(inspectCandidateImage(riff)).toBeNull();
+});
+
 function solidOneBitPng(width: number, height: number): Buffer {
   const signature = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,

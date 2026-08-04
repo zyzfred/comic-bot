@@ -6,10 +6,28 @@ import type {
 } from "../shared/candidate-image-api";
 import type {
   DesktopProblem,
+  DesktopProductionEvent,
   DesktopResult,
   GenerateEpisodeCandidateImagesRequest,
   StaticComicDesktopApi,
 } from "../shared/desktop-api";
+
+const candidateImagesRefreshEvents = new Set([
+  "images.shot.completed",
+  "images.shot.failed",
+  "images.waiting_for_user",
+]);
+
+export function shouldRefreshCandidateImagesForProductionEvent(
+  event: DesktopProductionEvent,
+  selectedEpisodeId: string | null,
+): boolean {
+  return (
+    selectedEpisodeId !== null &&
+    event.episodeId === selectedEpisodeId &&
+    candidateImagesRefreshEvents.has(event.type)
+  );
+}
 
 export type RetryFailedCandidateImageShotsResult =
   | { ok: true; value: EpisodeCandidateImagesSnapshot }
@@ -308,6 +326,8 @@ export function useCandidateImagesWorkspace({
   const operationOwnerRef = useRef<CandidateImagesOperationIdentity | null>(
     null,
   );
+  const eventRefreshRunningRef = useRef(false);
+  const eventRefreshPendingRef = useRef(false);
   const problemOwnerRef = useRef<CandidateImagesOperationIdentity | null>(null);
   const projectStateChangedRef = useRef(onProjectStateChanged);
   const nextWorkspaceIdentity = {
@@ -407,6 +427,34 @@ export function useCandidateImagesWorkspace({
     operationOwnerRef.current = null;
     void reload();
   }, [projectRevision, reload, selectedEpisodeId]);
+
+  useEffect(
+    () =>
+      window.staticComic.onProductionEvent((event) => {
+        if (
+          !shouldRefreshCandidateImagesForProductionEvent(
+            event,
+            workspaceIdentityRef.current.episodeId,
+          )
+        ) {
+          return;
+        }
+        eventRefreshPendingRef.current = true;
+        if (eventRefreshRunningRef.current) return;
+        eventRefreshRunningRef.current = true;
+        void (async () => {
+          try {
+            while (eventRefreshPendingRef.current) {
+              eventRefreshPendingRef.current = false;
+              await reload();
+            }
+          } finally {
+            eventRefreshRunningRef.current = false;
+          }
+        })();
+      }),
+    [reload],
+  );
 
   const notifyProjectStateChanged = useCallback(async () => {
     try {

@@ -19,7 +19,7 @@ export const CANDIDATE_IMAGE_CONTRACT_LIMITS = {
   aggregateStringCharacters: 8_000_000,
 } as const;
 
-export type CandidateImageMediaType = "image/png" | "image/jpeg";
+export type CandidateImageMediaType = "image/png" | "image/jpeg" | "image/webp";
 export type CandidateImageOrdinal = 1 | 2 | 3 | 4;
 
 export interface CandidateImageArtifact {
@@ -369,8 +369,7 @@ function candidateManifestSemanticIssues(
       ) {
         issues.push(`artifacts.identity:${candidate.artifact.artifactId}`);
       }
-      const extension =
-        candidate.artifact.mediaType === "image/png" ? "png" : "jpg";
+      const extension = candidateImageExtension(candidate.artifact.mediaType);
       const expectedPath =
         `episodes/${document.episodeId}/images/${shot.shotId}/` +
         `candidate_${ordinal}.${candidate.artifact.sha256}.${extension}`;
@@ -380,4 +379,12 @@ function candidateManifestSemanticIssues(
     }
   }
   return issues;
+}
+
+export function candidateImageExtension(
+  mediaType: CandidateImageMediaType,
+): "png" | "jpg" | "webp" {
+  if (mediaType === "image/png") return "png";
+  if (mediaType === "image/webp") return "webp";
+  return "jpg";
 }

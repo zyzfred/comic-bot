@@ -118,10 +118,10 @@
         "relativePath": {
           "type": "string",
           "maxLength": 512,
-          "pattern": "^episodes/episode_[A-Za-z0-9][A-Za-z0-9._-]*/images/shot_[A-Za-z0-9][A-Za-z0-9._-]*/candidate_0[1-4]\\.[a-f0-9]{64}\\.(?:png|jpg)$"
+          "pattern": "^episodes/episode_[A-Za-z0-9][A-Za-z0-9._-]*/images/shot_[A-Za-z0-9][A-Za-z0-9._-]*/candidate_0[1-4]\\.[a-f0-9]{64}\\.(?:png|jpg|webp)$"
         },
         "sha256": { "$ref": "#/$defs/sha256" },
-        "mediaType": { "enum": ["image/png", "image/jpeg"] },
+        "mediaType": { "enum": ["image/png", "image/jpeg", "image/webp"] },
         "bytes": {
           "type": "integer",
           "minimum": 1,

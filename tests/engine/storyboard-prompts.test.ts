@@ -428,6 +428,72 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).rejects.toMatchObject({ code: "candidate_manifest.invalid" });
 });
 
+test("completed WebP candidates are published byte-for-byte and default-selected without resubmission", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.candidateMediaType = "image/webp";
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_publish_webp_candidate_images",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+
+  const snapshot = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const firstShot = snapshot.shots[0]!;
+  const firstCandidate = firstShot.candidates[0]!;
+  expect(firstShot).toMatchObject({
+    shotId: "shot_001",
+    status: "partial",
+    selection: { ordinal: 1, mode: "default" },
+  });
+  expect(firstCandidate).toMatchObject({
+    ordinal: 1,
+    mediaType: "image/webp",
+    sha256: createHash("sha256").update(candidateFixtureWebp).digest("hex"),
+  });
+  const persistedBytes = await readFile(
+    join(
+      fixture.packagePath,
+      "episodes",
+      fixture.episodeId,
+      "images",
+      firstShot.shotId,
+      `candidate_01.${firstCandidate.sha256}.webp`,
+    ),
+  );
+  expect(persistedBytes).toEqual(candidateFixtureWebp);
+  expect(
+    browser.generateCalls.filter(
+      ({ shotId, submissionId }) =>
+        shotId === firstShot.shotId && submissionId === null,
+    ),
+  ).toHaveLength(2);
+  expect(
+    browser.generateCalls.filter(
+      ({ shotId, submissionId }) =>
+        shotId === firstShot.shotId && submissionId !== null,
+    ),
+  ).toHaveLength(1);
+});
+
 test("Candidate selection defaults to ordinal one and a manual choice changes only P130", async () => {
   const candidateImageStorageWork: CandidateImageStorageWorkObservation[] = [];
   const projectStore = new ProjectStore({
@@ -4766,6 +4832,11 @@ const candidateFixturePng = Buffer.from(
   "base64",
 );
 
+const candidateFixtureWebp = Buffer.from(
+  "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+  "base64",
+);
+
 class PackageFixtureRenderAdapter implements RenderAdapter {
   readonly renderVersion = "package-fixture-render/v1";
   renderCalls = 0;
@@ -4853,6 +4924,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   humanReady = false;
   requiresShotOneVerification = true;
   failsFirstShotTwoAttempt = true;
+  candidateMediaType: "image/png" | "image/webp" = "image/png";
   readonly generateCalls: Array<{
     shotId: string;
     submissionId: string | null;
@@ -4958,15 +5030,20 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
     const root = await mkdtemp(join(tmpdir(), "static-comic-image-stage-"));
     temporaryRoots.push(root);
     const stagingToken = `image_stage_${shotId}_${ordinal}_${this.generateCalls.length}`;
-    const stagingPath = join(root, `${stagingToken}.png`);
-    await writeFile(stagingPath, candidateFixturePng, { mode: 0o600 });
+    const bytes =
+      this.candidateMediaType === "image/webp"
+        ? candidateFixtureWebp
+        : candidateFixturePng;
+    const extension = this.candidateMediaType === "image/webp" ? "webp" : "png";
+    const stagingPath = join(root, `${stagingToken}.${extension}`);
+    await writeFile(stagingPath, bytes, { mode: 0o600 });
     return {
       ordinal,
       stagingToken,
       stagingPath,
-      byteLength: candidateFixturePng.byteLength,
-      sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
-      mediaType: "image/png" as const,
+      byteLength: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      mediaType: this.candidateMediaType,
       width: 1,
       height: 1,
     };

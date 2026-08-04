@@ -2,9 +2,10 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 import finalTimelineSchema from "../../docs/schemas/final-timeline.schema.json";
 import renderManifestSchema from "../../docs/schemas/render-manifest.schema.json";
-import type {
-  CandidateImageArtifact,
-  CandidateManifestDocument,
+import {
+  candidateImageExtension,
+  type CandidateImageArtifact,
+  type CandidateManifestDocument,
 } from "./candidate-image-contract";
 import type { SelectionManifestDocument } from "./candidate-selection-contract";
 import type { EpisodeTimelineDocument } from "./episode-timeline-contract";
@@ -1062,7 +1063,7 @@ function selectedImagePathIsExact(
   episodeId: string,
   shot: FinalTimelineShot,
 ): boolean {
-  const extension = shot.selectedImage.mediaType === "image/png" ? "png" : "jpg";
+  const extension = candidateImageExtension(shot.selectedImage.mediaType);
   return (
     shot.selectedImage.relativePath ===
     `episodes/${episodeId}/images/${shot.shotId}/candidate_0${shot.selectedImage.ordinal}.${shot.selectedImage.sha256}.${extension}`

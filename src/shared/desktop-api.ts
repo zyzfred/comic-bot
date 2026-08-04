@@ -372,7 +372,7 @@ export interface EpisodeCandidateImagePreviewRequest
 
 export interface EpisodeCandidateImagePreviewHandle {
   mediaUrl: string;
-  mediaType: "image/png" | "image/jpeg";
+  mediaType: "image/png" | "image/jpeg" | "image/webp";
   byteLength: number;
 }
 

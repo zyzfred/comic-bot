@@ -121,7 +121,10 @@ import {
   isStoryboardShotPatch,
 } from "../shared/storyboard-api";
 import { assertValidEpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
-import { CANDIDATE_IMAGE_CONTRACT_LIMITS } from "../shared/candidate-image-contract";
+import {
+  CANDIDATE_IMAGE_CONTRACT_LIMITS,
+  candidateImageExtension,
+} from "../shared/candidate-image-contract";
 import {
   assertValidEpisodeRenderMediaReference,
   assertValidEpisodeRenderSnapshot,
@@ -4168,7 +4171,9 @@ function candidateImageMediaAuthorityProjection(
     !isPositiveSafeInteger(value.candidateManifestRevision) ||
     typeof value.sha256 !== "string" ||
     !sha256Pattern.test(value.sha256) ||
-    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    (value.mediaType !== "image/png" &&
+      value.mediaType !== "image/jpeg" &&
+      value.mediaType !== "image/webp") ||
     !isPositiveSafeInteger(value.bytes) ||
     value.bytes > CANDIDATE_IMAGE_CONTRACT_LIMITS.artifactBytes ||
     typeof value.relativePath !== "string"
@@ -4176,7 +4181,7 @@ function candidateImageMediaAuthorityProjection(
     throw new TypeError("Invalid Candidate Image media authority projection.");
   }
   const ordinal = value.candidateId.slice(-2);
-  const extension = value.mediaType === "image/png" ? "png" : "jpg";
+  const extension = candidateImageExtension(value.mediaType);
   const expectedPath =
     `episodes/${value.episodeId}/images/${value.shotId}/` +
     `candidate_${ordinal}.${value.sha256}.${extension}`;
@@ -4244,7 +4249,9 @@ function candidateImagePreviewHandleProjection(
     !hasExactObjectKeys(value, ["byteLength", "mediaType", "mediaUrl"]) ||
     typeof value.mediaUrl !== "string" ||
     !/^static-comic-media:\/\/image\/[a-f0-9]{32}$/u.test(value.mediaUrl) ||
-    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    (value.mediaType !== "image/png" &&
+      value.mediaType !== "image/jpeg" &&
+      value.mediaType !== "image/webp") ||
     value.mediaType !== authority.mediaType ||
     typeof value.byteLength !== "number" ||
     value.byteLength !== authority.bytes

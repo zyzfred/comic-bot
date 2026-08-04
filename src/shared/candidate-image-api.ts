@@ -382,7 +382,8 @@ function assertCandidateImage(
     !isCandidateOrdinal(candidate.ordinal) ||
     !isSha256(candidate.sha256) ||
     (candidate.mediaType !== "image/png" &&
-      candidate.mediaType !== "image/jpeg") ||
+      candidate.mediaType !== "image/jpeg" &&
+      candidate.mediaType !== "image/webp") ||
     !Number.isSafeInteger(candidate.bytes) ||
     Number(candidate.bytes) < 1 ||
     Number(candidate.bytes) > 32 * 1024 * 1024 ||

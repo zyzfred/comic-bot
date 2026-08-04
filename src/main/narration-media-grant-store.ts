@@ -10,7 +10,11 @@ import { Readable } from "node:stream";
 import { inspectCandidateImage } from "../images/candidate-image-file";
 import { maximumNarrationTransportAudioBytes } from "../narration/narration-adapter";
 import { readBoundedRegularFileBytesWithIdentity } from "../node/bounded-regular-file";
-import { CANDIDATE_IMAGE_CONTRACT_LIMITS } from "../shared/candidate-image-contract";
+import {
+  CANDIDATE_IMAGE_CONTRACT_LIMITS,
+  candidateImageExtension,
+  type CandidateImageMediaType,
+} from "../shared/candidate-image-contract";
 
 export const narrationMediaScheme = "static-comic-media";
 // Renderer/window/app cleanup is authoritative. This day-long timeout is only
@@ -55,7 +59,7 @@ export interface CandidateImageMediaGrantInput {
   candidateId: string;
   relativePath: string;
   sha256: string;
-  mediaType: "image/png" | "image/jpeg";
+  mediaType: CandidateImageMediaType;
   bytes: number;
 }
 
@@ -1039,7 +1043,7 @@ function assertCandidateImageReference(
   ) {
     throw new Error("Invalid Candidate Image authority.");
   }
-  const extension = input.mediaType === "image/png" ? "png" : "jpg";
+  const extension = candidateImageExtension(input.mediaType);
   const shotSuffix = input.shotId.slice("shot_".length);
   for (const ordinal of [1, 2, 3, 4] as const) {
     const paddedOrdinal = String(ordinal).padStart(2, "0");

@@ -153,6 +153,7 @@ import {
 import {
   CANDIDATE_IMAGE_CONTRACT_LIMITS,
   assertValidCandidateManifestDocument,
+  candidateImageExtension,
   candidateGenerationInputHashes,
   type CandidateGenerationInputHashes,
   type CandidateImage,
@@ -4599,8 +4600,7 @@ export class ProjectStore {
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
       for (const [index, shot] of finalTimeline.shots.entries()) {
-        const extension =
-          shot.selectedImage.mediaType === "image/png" ? "png" : "jpg";
+        const extension = candidateImageExtension(shot.selectedImage.mediaType);
         const stagedRelativePath = `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`;
         await copyBoundedRegularFile({
           sourcePath: join(
@@ -4626,8 +4626,7 @@ export class ProjectStore {
 
     const shots = await Promise.all(
       finalTimeline.shots.map(async (shot, index) => {
-        const extension =
-          shot.selectedImage.mediaType === "image/png" ? "png" : "jpg";
+        const extension = candidateImageExtension(shot.selectedImage.mediaType);
         return {
           shotId: shot.shotId,
           inputIdentity: await renderShotInputSha256({
@@ -6250,8 +6249,7 @@ export class ProjectStore {
     });
     for (const shot of candidateManifest.document.shots) {
       for (const candidate of shot.candidates) {
-        const extension =
-          candidate.artifact.mediaType === "image/png" ? "png" : "jpg";
+        const extension = candidateImageExtension(candidate.artifact.mediaType);
         await add({
           sourceRelativePath: candidate.artifact.relativePath,
           relativePath:
@@ -18249,7 +18247,7 @@ export async function persistStagedCandidateImageArtifact(
   await createOrVerifyRealDirectory(join(imagesDirectory, input.shotId));
 
   const paddedOrdinal = String(input.ordinal).padStart(2, "0");
-  const extension = input.staged.mediaType === "image/png" ? "png" : "jpg";
+  const extension = candidateImageExtension(input.staged.mediaType);
   const relativePath =
     `episodes/${input.episodeId}/images/${input.shotId}/` +
     `candidate_${paddedOrdinal}.${actualSha256}.${extension}`;

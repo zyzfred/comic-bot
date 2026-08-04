@@ -39,6 +39,7 @@ import type {
   StoryboardShotPatch,
 } from "../shared/storyboard-api";
 import type { EpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
+import type { CandidateImageMediaType } from "../shared/candidate-image-contract";
 import type {
   CancelEpisodeRenderInput,
   EpisodeRenderMediaReference,
@@ -547,7 +548,7 @@ export interface EpisodeCandidateImageMediaReference {
   candidateManifestRevision: number;
   relativePath: string;
   sha256: string;
-  mediaType: "image/png" | "image/jpeg";
+  mediaType: CandidateImageMediaType;
   bytes: number;
 }
 

@@ -3638,7 +3638,9 @@ function decodeCandidateImageMediaReference(
     !isSha256(value.projectRevision) ||
     !isPositiveSafeInteger(value.candidateManifestRevision) ||
     !isSha256(value.sha256) ||
-    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    (value.mediaType !== "image/png" &&
+      value.mediaType !== "image/jpeg" &&
+      value.mediaType !== "image/webp") ||
     typeof value.bytes !== "number" ||
     !Number.isSafeInteger(value.bytes) ||
     value.bytes <= 0 ||
@@ -3650,7 +3652,12 @@ function decodeCandidateImageMediaReference(
   if (ordinal === null) {
     throw invalidCandidateImageMediaResponse();
   }
-  const extension = value.mediaType === "image/png" ? "png" : "jpg";
+  const extension =
+    value.mediaType === "image/png"
+      ? "png"
+      : value.mediaType === "image/webp"
+        ? "webp"
+        : "jpg";
   const relativePath =
     `episodes/${expected.episodeId}/images/${expected.shotId}/` +
     `candidate_${String(ordinal).padStart(2, "0")}.${value.sha256}.${extension}`;

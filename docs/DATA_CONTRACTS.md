@@ -59,7 +59,7 @@ ProjectName.staticcomic/
 │       │   ├── candidate-manifest.<sha256>.json
 │       │   ├── selection-manifest.<sha256>.json
 │       │   └── shot_<id>/
-│       │       ├── candidate_01.<sha256>.png
+│       │       ├── candidate_01.<sha256>.<png|jpg|webp>
 │       │       └── ...
 │       ├── renders/
 │       │   ├── preview.mp4
@@ -148,7 +148,7 @@ flowchart LR
 - Storyboard Shots cover the visual range without gaps once the Storyboard stage is complete.
 - Every completed Storyboard Shot has exactly one motion.
 - Storyboard and Prompt Manifest references publish with their matching DAG success state through one rollback-capable Project mutation. A failed publication never exposes a manifest reference that the DAG did not accept.
-- Candidate Images publish through an immutable, content-addressed Candidate Manifest. Each Shot preserves successful ordinals `1`–`4`, image hashes, dimensions, byte lengths, and the exact generation-input hash; a missing ordinal never renumbers another candidate.
+- Candidate Images publish through an immutable, content-addressed Candidate Manifest. PNG, JPEG, and WebP provider artifacts are validated and preserved byte-for-byte. Each Shot preserves successful ordinals `1`–`4`, image hashes, dimensions, byte lengths, and the exact generation-input hash; a missing ordinal never renumbers another candidate.
 - Candidate choices publish through a separate immutable Selection Manifest bound to the exact Candidate Manifest revision and SHA-256. Every Shot with a successful candidate has exactly one selection; a default selection is the numerically smallest successful ordinal, while a still-valid manual selection survives later Candidate Manifest revisions. Changing a selection never rewrites Candidate or base Timeline authority.
 - A semantic Shot edit may temporarily move the previous Candidate Manifest reference to the Episode's inactive `candidateRebaseSource` while active Prompt/Candidate authority is absent. Its bound Selection Manifest remains attached to that inactive source. The next explicit Prompt publication validates both once, carries forward only unchanged generation-input lineages and still-valid manual choices, then consumes the recovery source. Missing or damaged recovery data is never adopted and cannot invalidate the new Storyboard or Prompt authority.
 - Browser submission checkpoints persist `submitting` before the paid click and `submitted` immediately after one unique new task is observed. An unbound CAPTCHA can attach to either a `submitting` or `submitted` checkpoint; the checkpoint contains no click authority. Restart may inspect or adopt durable provider work but never derives a new click permit from disk, and zero or multiple new tasks become `recovery_required` for human inspection. Project reference bytes remain Main-only until Playwright uploads copied in-memory `FilePayload` values; they never enter Utility transport, Renderer, Project metadata, or DAG state. One call admits at most 16 reference capabilities and 128 MiB in aggregate.

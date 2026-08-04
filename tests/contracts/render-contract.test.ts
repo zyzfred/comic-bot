@@ -104,6 +104,24 @@ test("Final Timeline binds every render authority and resolves one same-Shot sel
   ]);
 });
 
+test("Final Timeline preserves a selected WebP Candidate for render staging", async () => {
+  const input = finalTimelineInput();
+  const artifact =
+    input.candidateManifest.document.shots[0]!.candidates[0]!.artifact;
+  artifact.mediaType = "image/webp";
+  artifact.relativePath = artifact.relativePath.replace(/\.png$/u, ".webp");
+
+  const document = await buildFinalTimelineDocument(input);
+
+  expect(document.shots[0]!.selectedImage).toMatchObject({
+    mediaType: "image/webp",
+    relativePath: artifact.relativePath,
+  });
+  await expect(assertValidFinalTimelineDocument(document, input)).resolves.toEqual(
+    document,
+  );
+});
+
 test("Final Timeline may bind the locked Narration Master when no BGM mix exists", async () => {
   const input = finalTimelineInput();
   input.roughMix = {

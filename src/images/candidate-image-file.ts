@@ -12,7 +12,11 @@ export interface InspectedCandidateImage {
 export function inspectCandidateImage(
   bytes: Buffer,
 ): InspectedCandidateImage | null {
-  return inspectCandidatePng(bytes) ?? inspectCandidateJpeg(bytes);
+  return (
+    inspectCandidatePng(bytes) ??
+    inspectCandidateJpeg(bytes) ??
+    inspectCandidateWebp(bytes)
+  );
 }
 
 function inspectCandidatePng(
@@ -180,6 +184,95 @@ function candidateJpegMarkerIsStartOfFrame(marker: number): boolean {
     marker >= 0xc0 &&
     marker <= 0xcf &&
     ![0xc4, 0xc8, 0xcc].includes(marker)
+  );
+}
+
+function inspectCandidateWebp(
+  bytes: Buffer,
+): { mediaType: "image/webp"; width: number; height: number } | null {
+  if (
+    bytes.length < 30 ||
+    bytes.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    bytes.subarray(8, 12).toString("ascii") !== "WEBP" ||
+    bytes.readUInt32LE(4) !== bytes.length - 8
+  ) {
+    return null;
+  }
+  let offset = 12;
+  let dimensions: { width: number; height: number } | null = null;
+  let sawImageData = false;
+  while (offset < bytes.length) {
+    if (offset + 8 > bytes.length) return null;
+    const type = bytes.subarray(offset, offset + 4).toString("ascii");
+    const size = bytes.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + size;
+    const chunkEnd = dataEnd + (size % 2);
+    if (dataEnd < dataStart || chunkEnd > bytes.length) return null;
+    let next: { width: number; height: number } | null = null;
+    if (type === "VP8 ") {
+      next = candidateVp8Dimensions(bytes.subarray(dataStart, dataEnd));
+      if (next === null) return null;
+      sawImageData = true;
+    } else if (type === "VP8L") {
+      next = candidateVp8lDimensions(bytes.subarray(dataStart, dataEnd));
+      if (next === null) return null;
+      sawImageData = true;
+    } else if (type === "VP8X") {
+      if (size !== 10) return null;
+      next = {
+        width: 1 + candidateReadUInt24LE(bytes, dataStart + 4),
+        height: 1 + candidateReadUInt24LE(bytes, dataStart + 7),
+      };
+    }
+    if (
+      next !== null &&
+      (!validCandidateImageDimensions(next.width, next.height) ||
+        (dimensions !== null &&
+          (dimensions.width !== next.width ||
+            dimensions.height !== next.height)))
+    ) {
+      return null;
+    }
+    if (next !== null) dimensions = next;
+    offset = chunkEnd;
+  }
+  return offset === bytes.length && sawImageData && dimensions !== null
+    ? { mediaType: "image/webp", ...dimensions }
+    : null;
+}
+
+function candidateVp8Dimensions(
+  bytes: Buffer,
+): { width: number; height: number } | null {
+  if (
+    bytes.length < 10 ||
+    bytes[3] !== 0x9d ||
+    bytes[4] !== 0x01 ||
+    bytes[5] !== 0x2a
+  ) {
+    return null;
+  }
+  return {
+    width: bytes.readUInt16LE(6) & 0x3fff,
+    height: bytes.readUInt16LE(8) & 0x3fff,
+  };
+}
+
+function candidateVp8lDimensions(
+  bytes: Buffer,
+): { width: number; height: number } | null {
+  if (bytes.length < 5 || bytes[0] !== 0x2f) return null;
+  return {
+    width: 1 + bytes[1]! + ((bytes[2]! & 0x3f) << 8),
+    height:
+      1 + (bytes[2]! >> 6) + (bytes[3]! << 2) + ((bytes[4]! & 0x0f) << 10),
+  };
+}
+
+function candidateReadUInt24LE(bytes: Buffer, offset: number): number {
+  return (
+    bytes[offset]! + (bytes[offset + 1]! << 8) + (bytes[offset + 2]! << 16)
   );
 }
 
