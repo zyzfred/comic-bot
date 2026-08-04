@@ -3632,6 +3632,108 @@ test("P120 refreshes a browser takeover without leaving the persisted waiting st
   ]);
 });
 
+test("P120 resumes a submitted historical task at the legacy attempt cap without consuming another attempt", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_images_submitted_cap";
+  const sourceId = "source_images_submitted_cap";
+  const episodeId = "episode_images_submitted_cap";
+  const store = new DagStateStore({
+    now: () => "2026-08-04T13:00:00.000Z",
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  await store.reconcileEpisodeStoryboardAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    storyboardAuthority(episodeId),
+  );
+  const promptManifestSha256 = "d".repeat(64);
+  const inputHashes = imageGenerationInputHashes("1");
+  await store.reconcileEpisodeImageGenerationNodes(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    promptManifestSha256,
+    [{ shotId: "shot_001", inputHashes, outputs: [] }],
+  );
+  const checkpoint: DagImageGenerationCheckpoint = {
+    schemaVersion: 1,
+    baselineProjectRevision: "a".repeat(64),
+    promptManifestRevision: 1,
+    promptManifestSha256,
+    shotId: "shot_001",
+    generationInputSha256: inputHashes.generation_input_sha256,
+    browser: {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitted",
+      shotId: "shot_001",
+      generationInputSha256: inputHashes.generation_input_sha256,
+      submissionId: "submission_existing_shot_001",
+    },
+  };
+  await store.markEpisodeImageGenerationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    checkpoint,
+  );
+  await store.markEpisodeImageGenerationFailed(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    {
+      code: "images.generation_failed",
+      messageKey: "images.problem.generationFailed.body",
+      severity: "error",
+      retryable: true,
+    },
+  );
+
+  const statePath = join(packagePath, "dag/state.json");
+  const historical = JSON.parse(
+    await readFile(statePath, "utf8"),
+  ) as DagStateDocument;
+  const imageNode = historical.nodes.find(
+    (node) =>
+      node.type === "images.generate" && node.scope.shotId === "shot_001",
+  )!;
+  imageNode.attempts = imageNode.maxAttempts;
+  await writeFile(statePath, canonicalJson(historical), "utf8");
+
+  const resumed = await store.markEpisodeImageGenerationRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    "shot_001",
+    inputHashes,
+    checkpoint,
+  );
+
+  expect(
+    resumed.nodes.find(
+      (node) =>
+        node.type === "images.generate" && node.scope.shotId === "shot_001",
+    ),
+  ).toMatchObject({
+    status: "running",
+    attempts: 3,
+    checkpoint,
+  });
+});
+
 test("P120 checkpoints one browser takeover and retries only the failed Shot", async () => {
   const packagePath = await createProjectPackage();
   const projectId = "project_images_dag";

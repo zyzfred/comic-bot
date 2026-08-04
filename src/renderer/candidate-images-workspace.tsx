@@ -68,6 +68,7 @@ export interface CandidateImagesWorkspaceProps {
   onReopenProject(): void;
   onRetryFailures(): void;
   onRetryShot(shotId: string): void;
+  onRegenerateShot?(shotId: string): void;
   onSelectCandidate(shotId: string, candidateId: string): void;
 }
 
@@ -161,6 +162,7 @@ interface CandidateShotRowProps {
   focusedCandidate: CandidateGalleryFocus | null;
   tabbableCandidateKey: string | null;
   onRetryShot(shotId: string): void;
+  onRegenerateShot(shotId: string): void;
   onSelectCandidate(shotId: string, candidateId: string): void;
   onFocusCandidate(shotId: string, candidateId: string): void;
   onCandidateKeyDown(
@@ -182,6 +184,7 @@ const CandidateShotRow = memo(function CandidateShotRow({
   focusedCandidate,
   tabbableCandidateKey,
   onRetryShot,
+  onRegenerateShot,
   onSelectCandidate,
   onFocusCandidate,
   onCandidateKeyDown,
@@ -225,7 +228,25 @@ const CandidateShotRow = memo(function CandidateShotRow({
               {operation?.kind === "retry" &&
               operation.shotId === shot.shotId
                 ? text("images.retrying")
-                : text("images.shot.retry")}
+                : text(
+                    shot.problem.code === "images.recovery_available"
+                      ? "images.shot.resume"
+                      : "images.shot.retry",
+                  )}
+            </button>
+          ) : null}
+          {shot.status !== "running" &&
+          shot.status !== "waiting_for_user" &&
+          shot.status !== "not_started" ? (
+            <button
+              type="button"
+              disabled={operation !== null || generationBlocked}
+              onClick={() => onRegenerateShot(shot.shotId)}
+            >
+              {operation?.kind === "regenerate" &&
+              operation.shotId === shot.shotId
+                ? text("images.regenerating")
+                : text("images.shot.regenerate")}
             </button>
           ) : null}
         </div>
@@ -521,11 +542,25 @@ function problemPresentation(
       action: "reload",
     };
   }
+  if (code === "images.recovery_available") {
+    return {
+      title: "images.problem.recoveryAvailable.title",
+      body: "images.problem.recoveryAvailable.body",
+      action: null,
+    };
+  }
+  if (code === "images.regeneration_required") {
+    return {
+      title: "images.problem.regenerationRequired.title",
+      body: "images.problem.regenerationRequired.body",
+      action: null,
+    };
+  }
   if (code === "images.retry_limit") {
     return {
-      title: "images.problem.retryLimit.title",
-      body: "images.problem.retryLimit.body",
-      action: null,
+      title: "images.problem.regenerationRequired.title",
+      body: "images.problem.regenerationRequired.body",
+      action: "reload",
     };
   }
   if (context === "select" || code === "images.selection_stale") {
@@ -762,6 +797,7 @@ export function CandidateImagesWorkspace({
   onReopenProject,
   onRetryFailures,
   onRetryShot,
+  onRegenerateShot = () => undefined,
   onSelectCandidate,
 }: CandidateImagesWorkspaceProps) {
   const contactSheetRef = useRef<HTMLDivElement | null>(null);
@@ -1270,6 +1306,7 @@ export function CandidateImagesWorkspace({
                           focusedCandidate={effectiveFocusedCandidate}
                           tabbableCandidateKey={tabbableCandidateKey}
                           onRetryShot={onRetryShot}
+                          onRegenerateShot={onRegenerateShot}
                           onSelectCandidate={selectCandidate}
                           onFocusCandidate={focusCandidate}
                           onCandidateKeyDown={handleCandidateKeyDown}

@@ -411,6 +411,16 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "episode.images.shot.regenerate";
+      commandId: string;
+      input: {
+        episodeId: string;
+        shotId: string;
+        expectedProjectRevision: string;
+        expectedPromptManifestRevision: number;
+      };
+    }
+  | {
       type: "episode.images.selection.set";
       commandId: string;
       input: {

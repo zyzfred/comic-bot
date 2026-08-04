@@ -54,6 +54,7 @@ export type CandidateImagesOperation =
     }
   | { kind: "retry_failures" }
   | { kind: "retry"; shotId: string }
+  | { kind: "regenerate"; shotId: string }
   | { kind: "select"; shotId: string; candidateId: string }
   | null;
 
@@ -65,6 +66,7 @@ export type CandidateImagesProblemContext =
   | "continue"
   | "retry_failures"
   | "retry"
+  | "regenerate"
   | "select"
   | "update_model"
   | "compile_prompts";
@@ -107,6 +109,11 @@ type CandidateImagesContinueBoundary = Pick<
 type CandidateImageRetryBoundary = Pick<
   StaticComicDesktopApi,
   "retryEpisodeCandidateImageShot"
+>;
+
+type CandidateImageRegenerateBoundary = Pick<
+  StaticComicDesktopApi,
+  "regenerateEpisodeCandidateImageShot"
 >;
 
 type CandidateImageSelectBoundary = Pick<
@@ -191,6 +198,17 @@ export function retryCandidateImageShot(
     : boundary.retryEpisodeCandidateImageShot({ ...request, shotId });
 }
 
+export function regenerateCandidateImageShot(
+  boundary: CandidateImageRegenerateBoundary,
+  snapshot: EpisodeCandidateImagesSnapshot,
+  shotId: string,
+): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> {
+  const request = generationRequestFor(snapshot);
+  return request === null
+    ? missingPromptManifest()
+    : boundary.regenerateEpisodeCandidateImageShot({ ...request, shotId });
+}
+
 export async function retryFailedCandidateImageShots(
   boundary: CandidateImageRetryBoundary,
   snapshot: EpisodeCandidateImagesSnapshot,
@@ -207,6 +225,7 @@ export async function retryFailedCandidateImageShots(
     ),
   ];
   let currentSnapshot = snapshot;
+  let firstProblem: DesktopProblem | null = null;
   for (const shotId of retryableShotIds) {
     if (shouldStop()) break;
     if (currentSnapshot.interaction !== null) break;
@@ -223,11 +242,14 @@ export async function retryFailedCandidateImageShots(
       shotId,
     );
     if (!result.ok) {
-      return { ...result, latestSnapshot: currentSnapshot };
+      firstProblem ??= result.problem;
+      continue;
     }
     currentSnapshot = result.value;
   }
-  return { ok: true, value: currentSnapshot };
+  return firstProblem === null
+    ? { ok: true, value: currentSnapshot }
+    : { ok: false, problem: firstProblem, latestSnapshot: currentSnapshot };
 }
 
 export function selectCandidateImage(
@@ -310,6 +332,7 @@ export interface CandidateImagesWorkspaceController {
   continueGeneration(): Promise<void>;
   retryFailures(): Promise<void>;
   retryShot(shotId: string): Promise<void>;
+  regenerateShot(shotId: string): Promise<void>;
   selectCandidate(shotId: string, candidateId: string): Promise<void>;
 }
 
@@ -581,7 +604,8 @@ export function useCandidateImagesWorkspace({
       visibleOperation?.kind === "generate" ||
       visibleOperation?.kind === "continue" ||
       visibleOperation?.kind === "retry_failures" ||
-      visibleOperation?.kind === "retry";
+      visibleOperation?.kind === "retry" ||
+      visibleOperation?.kind === "regenerate";
     if (
       visibleSnapshot === null ||
       !operationIsCancellable ||
@@ -785,6 +809,37 @@ export function useCandidateImagesWorkspace({
     visibleSnapshot,
   ]);
 
+  const regenerateShot = useCallback(
+    async (shotId: string) => {
+      if (
+        visibleSnapshot === null ||
+        visibleOperation !== null ||
+        visibleSnapshot.promptManifestRevision === null ||
+        visibleSnapshot.interaction !== null ||
+        !visibleSnapshot.shots.some(
+          (shot) =>
+            shot.shotId === shotId &&
+            shot.status !== "running" &&
+            shot.status !== "waiting_for_user",
+        )
+      ) {
+        return;
+      }
+      stopRequestedRef.current = false;
+      await execute(
+        { kind: "regenerate", shotId },
+        () =>
+          regenerateCandidateImageShot(
+            window.staticComic,
+            visibleSnapshot,
+            shotId,
+          ),
+        "images.shot_regenerate_failed",
+      );
+    },
+    [execute, visibleOperation, visibleSnapshot],
+  );
+
   const selectCandidate = useCallback(
     async (shotId: string, candidateId: string) => {
       if (
@@ -847,6 +902,7 @@ export function useCandidateImagesWorkspace({
     continueGeneration,
     retryFailures,
     retryShot,
+    regenerateShot,
     selectCandidate,
   };
 }

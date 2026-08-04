@@ -111,6 +111,8 @@ export const desktopChannels = {
   episodeCandidateImagesStop: "episode.candidate-images.stop",
   episodeCandidateImagesContinue: "episode.candidate-images.continue",
   episodeCandidateImageShotRetry: "episode.candidate-images.shot-retry",
+  episodeCandidateImageShotRegenerate:
+    "episode.candidate-images.shot-regenerate",
   episodeCandidateImageSelect: "episode.candidate-images.select",
   episodeCandidateImagePreview: "episode.candidate-images.preview",
   episodeCandidateImagePreviewRelease:
@@ -351,6 +353,9 @@ export interface RetryEpisodeCandidateImageShotRequest
   extends GenerateEpisodeCandidateImagesRequest {
   shotId: string;
 }
+
+export type RegenerateEpisodeCandidateImageShotRequest =
+  RetryEpisodeCandidateImageShotRequest;
 
 export interface SelectEpisodeCandidateImageRequest
   extends EpisodeCandidateImagesRequest {
@@ -669,6 +674,9 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
   retryEpisodeCandidateImageShot(
     request: RetryEpisodeCandidateImageShotRequest
+  ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
+  regenerateEpisodeCandidateImageShot(
+    request: RegenerateEpisodeCandidateImageShotRequest
   ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>>;
   selectEpisodeCandidateImage(
     request: SelectEpisodeCandidateImageRequest

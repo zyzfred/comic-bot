@@ -60,6 +60,7 @@ import type {
   ReleaseEpisodeBgmAudioRequest,
   RetryEpisodeStoryboardShotRequest,
   RetryEpisodeCandidateImageShotRequest,
+  RegenerateEpisodeCandidateImageShotRequest,
   EpisodeCandidateImagePreviewHandle,
   EpisodeCandidateImagePreviewRequest,
   EpisodeRenderRequest,
@@ -1114,6 +1115,34 @@ export function registerProjectIpc(
         };
       } catch (error) {
         return problemResult(error, "images.shot_retry_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeCandidateImageShotRegenerate,
+    async (
+      event,
+      request: RegenerateEpisodeCandidateImageShotRequest,
+    ): Promise<DesktopResult<EpisodeCandidateImagesSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRetryEpisodeCandidateImageShotRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.images.shot.regenerate",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectEpisodeCandidateImages(engine, request),
+        };
+      } catch (error) {
+        return problemResult(error, "images.shot_regenerate_failed");
       }
     },
   );

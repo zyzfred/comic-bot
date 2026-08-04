@@ -578,7 +578,7 @@ test("stopping Candidate Image generation preserves published candidates and res
   });
   expect(stopped.shots[1]).toMatchObject({
     status: "failed",
-    problem: { code: "images.interrupted", retryable: true },
+    problem: { code: "images.recovery_available", retryable: true },
   });
   expect(
     browser.generateCalls.some(({ shotId }) => shotId === "shot_003"),
@@ -2117,6 +2117,204 @@ test("reopening preserves paid running checkpoints without consuming retry attem
     phase: "submitting",
   });
   expect(browser.received.every(({ phase }) => phase !== null)).toBe(true);
+});
+
+test("a user can recover a submitted historical Candidate Image task at the legacy attempt cap", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new ResumeCheckpointBrowserGenerator();
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const initialImages = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const prepared = await projectStore.prepareEpisodeCandidateGeneration(
+    fixture.episodeId,
+    initialImages.projectRevision,
+    storyboard.promptManifestRevision!,
+  );
+  await projectStore.reconcileEpisodeImageGenerationNodes(
+    fixture.episodeId,
+    prepared.shotGenerationInputs.map(({ shotId, inputHashes }) => ({
+      shotId,
+      inputHashes,
+      outputs: [],
+    })),
+  );
+  const shotInput = prepared.shotGenerationInputs.find(
+    ({ shotId }) => shotId === "shot_001",
+  )!;
+  const checkpoint = {
+    schemaVersion: 1 as const,
+    baselineProjectRevision: prepared.projectRevision,
+    promptManifestRevision: prepared.promptManifest.document.revision,
+    promptManifestSha256: prepared.promptManifest.sha256,
+    shotId: "shot_001",
+    generationInputSha256: shotInput.inputHashes.generation_input_sha256,
+    browser: {
+      adapterVersion: "jimeng-browser/v1" as const,
+      phase: "submitted" as const,
+      shotId: "shot_001",
+      generationInputSha256: shotInput.inputHashes.generation_input_sha256,
+      submissionId: "submission_existing_shot_001",
+    },
+  };
+  await projectStore.markEpisodeImageGenerationRunning(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    checkpoint,
+  );
+  await projectStore.markEpisodeImageGenerationFailed(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    {
+      code: "images.generation_failed",
+      messageKey: "images.problem.generationFailed.body",
+      severity: "error",
+      retryable: true,
+    },
+  );
+  const statePath = join(fixture.packagePath, "dag/state.json");
+  const historical = JSON.parse(await readFile(statePath, "utf8")) as {
+    nodes: Array<{
+      type: string;
+      scope: { shotId?: string };
+      attempts: number;
+      maxAttempts: number;
+    }>;
+  };
+  const imageNode = historical.nodes.find(
+    (node) =>
+      node.type === "images.generate" && node.scope.shotId === "shot_001",
+  )!;
+  imageNode.attempts = imageNode.maxAttempts;
+  await writeFile(
+    statePath,
+    `${JSON.stringify(historical, null, 2)}\n`,
+    "utf8",
+  );
+
+  const failed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.images.shot.retry",
+    commandId: "command_recover_submitted_candidate_at_legacy_cap",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: failed.projectRevision,
+      expectedPromptManifestRevision: failed.promptManifestRevision!,
+    },
+  });
+
+  const recovered = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(recovered.shots[0]).toMatchObject({
+    shotId: "shot_001",
+    status: "partial",
+    attempts: 3,
+    selection: { ordinal: 1, mode: "default" },
+  });
+  expect(browser.received).toEqual([
+    { shotId: "shot_001", phase: "submitted" },
+  ]);
+});
+
+test("a user can explicitly regenerate a completed Candidate Image Shot after its legacy attempt budget is exhausted", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_before_explicit_regeneration",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const statePath = join(fixture.packagePath, "dag/state.json");
+  const historical = JSON.parse(await readFile(statePath, "utf8")) as {
+    nodes: Array<{
+      type: string;
+      scope: { shotId?: string };
+      attempts: number;
+      maxAttempts: number;
+    }>;
+  };
+  const imageNode = historical.nodes.find(
+    (node) =>
+      node.type === "images.generate" && node.scope.shotId === "shot_001",
+  )!;
+  imageNode.attempts = imageNode.maxAttempts;
+  await writeFile(
+    statePath,
+    `${JSON.stringify(historical, null, 2)}\n`,
+    "utf8",
+  );
+  const shotOneCallsBefore = browser.generateCalls.filter(
+    ({ shotId }) => shotId === "shot_001",
+  ).length;
+
+  await fixture.engine.execute({
+    type: "episode.images.shot.regenerate",
+    commandId: "command_explicitly_regenerate_candidate_at_legacy_cap",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: before.projectRevision,
+      expectedPromptManifestRevision: before.promptManifestRevision!,
+    },
+  });
+
+  const regenerated = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated.shots[0]).toMatchObject({
+    shotId: "shot_001",
+    status: "partial",
+    attempts: 1,
+    selection: { ordinal: 1 },
+  });
+  expect(
+    browser.generateCalls
+      .filter(({ shotId }) => shotId === "shot_001")
+      .slice(shotOneCallsBefore),
+  ).toEqual([
+    { shotId: "shot_001", submissionId: null },
+    { shotId: "shot_001", submissionId: null },
+    {
+      shotId: "shot_001",
+      submissionId: "submission_fixture_shot_001",
+    },
+  ]);
 });
 
 test("all successful JiMeng candidates survive a local partial persistence failure without resubmitting paid work", async () => {

@@ -428,3 +428,57 @@ test("批量重试后续失败时携带前序已成功的最新快照", async ()
     latestSnapshot: afterFirst,
   });
 });
+
+test("批量重试不会让一个镜头错误阻止后续镜头恢复", async () => {
+  const failedShot = (shotId: string) => ({
+    shotId,
+    prompt: `${shotId} 提示词`,
+    negativePrompt: "模糊",
+    model: "jimeng-4.6" as const,
+    sourceRatio: "9:16" as const,
+    generationInputSha256: "b".repeat(64),
+    status: "failed" as const,
+    attempts: 3,
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    problem: { code: "images.generation_failed", retryable: true },
+  });
+  const initial = {
+    ...snapshot,
+    status: "failed" as const,
+    totalShotCount: 2,
+    shots: [failedShot("shot_first"), failedShot("shot_second")],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const afterSecond = {
+    ...initial,
+    projectRevision: "c".repeat(64),
+    status: "partial" as const,
+    completedShotCount: 1,
+    shots: [
+      failedShot("shot_first"),
+      {
+        ...failedShot("shot_second"),
+        status: "partial" as const,
+        problem: null,
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const firstProblem = { code: "images.page_changed", retryable: true };
+  const retryEpisodeCandidateImageShot = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, problem: firstProblem })
+    .mockResolvedValueOnce({ ok: true, value: afterSecond });
+
+  const result = await retryFailedCandidateImageShots(
+    { retryEpisodeCandidateImageShot },
+    initial,
+  );
+
+  expect(retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(2);
+  expect(result).toEqual({
+    ok: false,
+    problem: firstProblem,
+    latestSnapshot: afterSecond,
+  });
+});

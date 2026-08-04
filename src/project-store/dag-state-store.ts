@@ -4957,9 +4957,16 @@ export class DagStateStore {
           return document;
         }
         const retriesCurrentInput = equalJson(node.inputHashes, inputHashes);
+        const resumesCurrentProviderWork =
+          retriesCurrentInput &&
+          checkpoint.browser !== undefined &&
+          node.checkpoint !== undefined &&
+          equalJson(node.checkpoint, checkpoint);
         if (
           !["ready", "failed", "stale", "cancelled"].includes(node.status) ||
-          (retriesCurrentInput && node.attempts >= node.maxAttempts)
+          (retriesCurrentInput &&
+            !resumesCurrentProviderWork &&
+            node.attempts >= node.maxAttempts)
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
@@ -4970,7 +4977,11 @@ export class DagStateStore {
           inputHashes: { ...inputHashes },
           cacheKey: hashCanonical(inputHashes),
           outputs: [],
-          attempts: retriesCurrentInput ? node.attempts + 1 : 1,
+          attempts: retriesCurrentInput
+            ? resumesCurrentProviderWork
+              ? node.attempts
+              : node.attempts + 1
+            : 1,
           startedAt,
           checkpoint: structuredClone(checkpoint),
         };
@@ -4981,6 +4992,66 @@ export class DagStateStore {
           ...document,
           revision: nextRevision(document.revision),
           updatedAt: startedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== node.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async resetEpisodeImageGenerationForUser(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        if (
+          !equalJson(node.inputHashes, inputHashes) ||
+          node.status === "running"
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const reset: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "ready",
+          inputHashes: { ...inputHashes },
+          outputs: [],
+          attempts: 0,
+        };
+        const nodes = replaceAndStaleTransitiveNodes(
+          document.nodes,
+          new Map([[node.id, reset]]),
+        );
+        const updatedAt = this.now();
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
           nodes,
           pendingInteractions: document.pendingInteractions.filter(
             ({ nodeId }) => nodeId !== node.id,

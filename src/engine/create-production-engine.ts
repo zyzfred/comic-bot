@@ -520,6 +520,9 @@ class LocalProductionEngine implements ProductionEngine {
       case "episode.images.shot.retry":
         await this.candidateImageCoordinator.retry(command.input);
         break;
+      case "episode.images.shot.regenerate":
+        await this.candidateImageCoordinator.regenerate(command.input);
+        break;
       case "episode.images.selection.set":
         await this.candidateSelectionCoordinator.select(command.input);
         break;

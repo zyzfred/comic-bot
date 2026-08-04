@@ -87,7 +87,7 @@ test("Storyboard IPC inspects and generates one revision-bound Episode workspace
   expect(execute).not.toHaveBeenCalled();
 });
 
-test("Candidate Images IPC exposes only bounded metadata and maps browser open, generate, stop, continue, and Shot retry commands", async () => {
+test("Candidate Images IPC exposes only bounded metadata and maps browser open, generate, stop, continue, Shot recovery, and regeneration commands", async () => {
   const snapshot = candidateImagesSnapshot();
   const execute = vi.fn().mockResolvedValue({
     commandId: "command_candidate_images",
@@ -132,6 +132,12 @@ test("Candidate Images IPC exposes only bounded metadata and maps browser open, 
       shotId: "shot_fixture_001",
     }),
   ).resolves.toEqual({ ok: true, value: snapshot });
+  await expect(
+    handler(desktopChannels.episodeCandidateImageShotRegenerate)({}, {
+      ...generationRequest,
+      shotId: "shot_fixture_001",
+    }),
+  ).resolves.toEqual({ ok: true, value: snapshot });
 
   expect(execute.mock.calls.map(([command]) => command)).toEqual([
     {
@@ -171,6 +177,11 @@ test("Candidate Images IPC exposes only bounded metadata and maps browser open, 
       commandId: expect.stringMatching(/^command_/u),
       input: { ...generationRequest, shotId: "shot_fixture_001" },
     },
+    {
+      type: "episode.images.shot.regenerate",
+      commandId: expect.stringMatching(/^command_/u),
+      input: { ...generationRequest, shotId: "shot_fixture_001" },
+    },
   ]);
   expect(inspect).toHaveBeenCalledWith({
     type: "episode.candidate_images",
@@ -190,6 +201,16 @@ test("Candidate Images IPC exposes only bounded metadata and maps browser open, 
   await expect(
     handler(desktopChannels.episodeCandidateImagesGenerate)({}, {
       ...generationRequest,
+      packagePath: "/Users/private/project.staticcomic",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  await expect(
+    handler(desktopChannels.episodeCandidateImageShotRegenerate)({}, {
+      ...generationRequest,
+      shotId: "shot_fixture_001",
       packagePath: "/Users/private/project.staticcomic",
     }),
   ).resolves.toEqual({

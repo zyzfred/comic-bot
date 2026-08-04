@@ -75,6 +75,7 @@ test("the preload exposes Candidate Images through provider-neutral model, promp
   await api!.stopEpisodeCandidateImages(episode);
   await api!.continueEpisodeCandidateImages(generation);
   await api!.retryEpisodeCandidateImageShot(retry);
+  await api!.regenerateEpisodeCandidateImageShot(retry);
   await api!.selectEpisodeCandidateImage(selection);
   await api!.getEpisodeCandidateImagePreview(preview);
   await api!.releaseEpisodeCandidateImagePreview(release);
@@ -88,6 +89,7 @@ test("the preload exposes Candidate Images through provider-neutral model, promp
     [desktopChannels.episodeCandidateImagesStop, episode],
     [desktopChannels.episodeCandidateImagesContinue, generation],
     [desktopChannels.episodeCandidateImageShotRetry, retry],
+    [desktopChannels.episodeCandidateImageShotRegenerate, retry],
     [desktopChannels.episodeCandidateImageSelect, selection],
     [desktopChannels.episodeCandidateImagePreview, preview],
     [desktopChannels.episodeCandidateImagePreviewRelease, release],

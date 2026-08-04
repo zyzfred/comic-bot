@@ -4667,6 +4667,9 @@ function ProjectWorkspace({
               onRetryShot={(shotId) =>
                 void candidateImagesWorkspace.retryShot(shotId)
               }
+              onRegenerateShot={(shotId) =>
+                void candidateImagesWorkspace.regenerateShot(shotId)
+              }
               onSelectCandidate={(shotId, candidateId) =>
                 void candidateImagesWorkspace.selectCandidate(
                   shotId,

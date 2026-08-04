@@ -511,6 +511,55 @@ test("不可重试的失败镜头显示具体中文恢复指引且不消耗重�
   expect(markup).not.toContain("images.page_changed");
 });
 
+test("历史任务恢复与用户主动重新生成是两个始终可执行的镜头动作", () => {
+  const snapshot = {
+    ...waitingSnapshot,
+    status: "failed" as const,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "failed" as const,
+        candidates: [],
+        failedOrdinals: [],
+        problem: { code: "images.recovery_available", retryable: true },
+      },
+    ],
+    interaction: null,
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: null,
+      problemCode: null,
+      problemContext: null,
+      onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
+      onGenerate: vi.fn(),
+      onStop: vi.fn(),
+      stopping: false,
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onRegenerateShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    } as never),
+  );
+
+  expect(markup).toContain("已有即梦任务等待获取结果");
+  expect(markup).toContain(">继续获取已有结果<");
+  expect(markup).toContain(">重新生成本镜<");
+  expect(markup).not.toContain("达到重试上限");
+  expect(markup).not.toContain("修改分镜");
+});
+
 test("加载、空状态与读取失败只暴露可行动的中文文案", () => {
   const renderState = (
     input: Pick<

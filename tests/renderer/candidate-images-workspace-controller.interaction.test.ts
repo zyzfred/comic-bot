@@ -284,6 +284,85 @@ test("批量重试部分成功后仍采纳最新快照并呈现后续失败", as
   expect(onProjectStateChanged).toHaveBeenCalledOnce();
 });
 
+test("用户主动重新生成单镜时穿透 Renderer 边界并采纳逐镜快照", async () => {
+  const failedSnapshot = {
+    ...initialSnapshot,
+    status: "failed" as const,
+    promptManifestRevision: 3,
+    totalShotCount: 1,
+    shots: [
+      {
+        shotId: "shot_first",
+        prompt: "云海山门",
+        negativePrompt: "模糊",
+        model: "jimeng-4.6" as const,
+        sourceRatio: "9:16" as const,
+        generationInputSha256: "b".repeat(64),
+        status: "failed" as const,
+        attempts: 3,
+        candidates: [],
+        failedOrdinals: [],
+        selection: null,
+        problem: { code: "images.regeneration_required", retryable: false },
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const regeneratedSnapshot = {
+    ...failedSnapshot,
+    projectRevision: "c".repeat(64),
+    status: "partial" as const,
+    candidateManifestRevision: 1,
+    selectionManifestRevision: 1,
+    completedShotCount: 1,
+    shots: [
+      {
+        ...failedSnapshot.shots[0]!,
+        status: "partial" as const,
+        attempts: 1,
+        candidates: [],
+        problem: null,
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const onProjectStateChanged = vi.fn();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: failedSnapshot }),
+    regenerateEpisodeCandidateImageShot: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: regeneratedSnapshot }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+  await controller.regenerateShot("shot_first");
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+
+  expect(boundary.regenerateEpisodeCandidateImageShot).toHaveBeenCalledWith({
+    episodeId: failedSnapshot.episodeId,
+    shotId: "shot_first",
+    expectedProjectRevision: failedSnapshot.projectRevision,
+    expectedPromptManifestRevision: failedSnapshot.promptManifestRevision,
+  });
+  expect(controller.snapshot).toEqual(regeneratedSnapshot);
+  expect(onProjectStateChanged).toHaveBeenCalledOnce();
+});
+
 function renderController({
   projectRevision,
   episodeId,

@@ -39,6 +39,8 @@ export interface RetryCandidateImageShotInput
   shotId: string;
 }
 
+export type RegenerateCandidateImageShotInput = RetryCandidateImageShotInput;
+
 type DriveResult = "completed" | "failed" | "waiting";
 
 interface ActiveCandidateImageGeneration {
@@ -219,13 +221,59 @@ export class CandidateImageCoordinator {
         "Only a failed Candidate Image Shot can be retried.",
       );
     }
-    if (shot.node.attempts >= shot.node.maxAttempts) {
+    if (
+      shot.node.attempts >= shot.node.maxAttempts &&
+      !hasPersistedProviderWork(shot.node)
+    ) {
       throw new ProductionProblem(
         "images.retry_limit",
         "The Candidate Image Shot reached its retry limit.",
       );
     }
     await this.driveReadyShot(prepared, input.shotId, shot.node, false, signal);
+  }
+
+  async regenerate(input: RegenerateCandidateImageShotInput): Promise<void> {
+    await this.withActiveGeneration(input.episodeId, (signal) =>
+      this.regenerateActive(input, signal),
+    );
+  }
+
+  private async regenerateActive(
+    input: RegenerateCandidateImageShotInput,
+    signal: AbortSignal,
+  ): Promise<void> {
+    this.assertAvailable();
+    await this.assertPromptAuthorityReady(input.episodeId);
+    const prepared = await this.prepareAndReconcile(input);
+    const dag = await this.projectStore.inspectEpisodeImageGenerationDagState(
+      input.episodeId,
+    );
+    if (!dag.shots.some(({ shotId }) => shotId === input.shotId)) {
+      throw new ProductionProblem(
+        "images.shot_not_found",
+        "The Candidate Image Shot could not be found.",
+      );
+    }
+    const shotInput = authoritativeShotInput(prepared, input.shotId);
+    const reset = await this.projectStore.resetEpisodeImageGenerationForUser(
+      prepared.episodeId,
+      input.shotId,
+      shotInput.inputHashes,
+    );
+    const resetNode = reset.nodes.find(
+      (node) =>
+        node.type === "images.generate" &&
+        node.scope.episodeId === prepared.episodeId &&
+        node.scope.shotId === input.shotId,
+    );
+    if (resetNode === undefined) {
+      throw new ProductionProblem(
+        "images.state_invalid",
+        "The Candidate Image Shot could not be reset for regeneration.",
+      );
+    }
+    await this.driveReadyShot(prepared, input.shotId, resetNode, false, signal);
   }
 
   async inspect(episodeId: string): Promise<EpisodeCandidateImagesSnapshot> {
@@ -328,13 +376,7 @@ export class CandidateImageCoordinator {
                 )
               : [],
           selection: null,
-          problem:
-            currentDagShot?.node.problem === undefined
-              ? null
-              : {
-                  code: currentDagShot.node.problem.code,
-                  retryable: currentDagShot.node.problem.retryable,
-                },
+          problem: projectedImageProblem(currentDagShot?.node),
         };
       },
     );
@@ -472,7 +514,7 @@ export class CandidateImageCoordinator {
   ): Promise<DriveResult> {
     const browser = this.assertAvailable();
     const shotInput = authoritativeShotInput(prepared, shotId);
-    if (node.attempts >= node.maxAttempts) {
+    if (node.attempts >= node.maxAttempts && !hasPersistedProviderWork(node)) {
       throw new ProductionProblem(
         "images.retry_limit",
         "The Candidate Image Shot reached its retry limit.",
@@ -878,6 +920,24 @@ function imageCheckpoint(node: DagStateNode): DagImageGenerationCheckpoint {
     );
   }
   return structuredClone(checkpoint);
+}
+
+function hasPersistedProviderWork(node: DagStateNode): boolean {
+  const checkpoint = node.checkpoint as DagImageGenerationCheckpoint | undefined;
+  return checkpoint?.browser !== undefined;
+}
+
+function projectedImageProblem(
+  node: DagStateNode | undefined,
+): CandidateImageShotProjection["problem"] {
+  if (node?.problem === undefined) return null;
+  if (hasPersistedProviderWork(node)) {
+    return { code: "images.recovery_available", retryable: true };
+  }
+  if (node.attempts >= node.maxAttempts) {
+    return { code: "images.regeneration_required", retryable: false };
+  }
+  return { code: node.problem.code, retryable: node.problem.retryable };
 }
 
 function browserRequest(

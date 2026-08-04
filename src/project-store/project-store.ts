@@ -7995,6 +7995,23 @@ export class ProjectStore {
     );
   }
 
+  async resetEpisodeImageGenerationForUser(
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+  ): Promise<DagStateDocument> {
+    const { openProject, episode } =
+      await this.episodeImageGenerationAuthority(episodeId);
+    return this.dagStateStore.resetEpisodeImageGenerationForUser(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      shotId,
+      inputHashes,
+    );
+  }
+
   async checkpointEpisodeImageGenerationSubmission(
     episodeId: string,
     shotId: string,
