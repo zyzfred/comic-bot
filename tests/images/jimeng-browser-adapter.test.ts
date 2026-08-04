@@ -629,8 +629,11 @@ test("production selectors recover a submitted workspace from its matching recen
   }
 }, 30_000);
 
-test("production selectors recover a submitted workspace from its matching dedicated-browser history", async () => {
-  const fixture = await startCurrentWorkspaceFixture({ actionIcon: true });
+test("production selectors recover clickable workspace results from matching dedicated-browser history", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    actionIcon: true,
+    clickableCandidates: true,
+  });
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-jimeng-current-workspace-browser-history-"),
   );
@@ -672,7 +675,7 @@ test("production selectors recover a submitted workspace from its matching dedic
 
     expect(completed.status).toBe("completed");
     if (completed.status !== "completed") {
-      throw new Error("expected recovered current workspace images");
+      throw new Error("expected clickable recovered workspace images");
     }
     expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
       1, 2, 3, 4,
@@ -2008,6 +2011,7 @@ async function startCurrentWorkspaceFixture(
     actionIcon?: boolean;
     candidateBody?: Buffer;
     candidateMediaType?: "image/png" | "image/webp";
+    clickableCandidates?: boolean;
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
@@ -2666,6 +2670,7 @@ function currentWorkspaceStartHtml(
 function currentWorkspaceResultHtml(
   options: {
     actionIcon?: boolean;
+    clickableCandidates?: boolean;
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
@@ -2677,7 +2682,11 @@ function currentWorkspaceResultHtml(
   const delayedCandidates = options.delayedCandidates
     ? [2, 3, 4]
         .map((ordinal) =>
-          workspaceCandidateHtml(ordinal, options.duplicateTaskCards),
+          workspaceCandidateHtml(
+            ordinal,
+            options.duplicateTaskCards,
+            options.clickableCandidates,
+          ),
         )
         .join("")
     : "";
@@ -2704,7 +2713,11 @@ function currentWorkspaceResultHtml(
       <div class="current-workspace-candidates-production-fixture">
         ${initiallyVisibleCandidates
           .map((ordinal) =>
-            workspaceCandidateHtml(ordinal, options.duplicateTaskCards),
+            workspaceCandidateHtml(
+              ordinal,
+              options.duplicateTaskCards,
+              options.clickableCandidates,
+            ),
           )
           .join("")}
       </div>
@@ -2730,11 +2743,15 @@ function currentWorkspaceResultHtml(
 function workspaceCandidateHtml(
   ordinal: number,
   duplicateTaskCards: boolean | undefined,
+  clickableCandidate: boolean | undefined,
 ): string {
   const image = `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`;
-  return duplicateTaskCards
-    ? `<div class="result-card-production-fixture" data-task-id="workspace-current-1">${image}</div>`
+  const candidate = clickableCandidate
+    ? `<button type="button" class="clickable-result-production-fixture">${image}</button>`
     : image;
+  return duplicateTaskCards
+    ? `<div class="result-card-production-fixture" data-task-id="workspace-current-1">${candidate}</div>`
+    : candidate;
 }
 
 function generationRequest() {

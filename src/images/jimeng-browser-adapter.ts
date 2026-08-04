@@ -2673,7 +2673,6 @@ async function visibleWorkspaceCandidateItems(
     const isCandidate = await item.evaluate(
       (node, minimumDimension) => {
         if (!(node instanceof HTMLImageElement)) return false;
-        if (node.closest("button, [role='button']") !== null) return false;
         const bounds = node.getBoundingClientRect();
         return (
           bounds.width >= minimumDimension &&
