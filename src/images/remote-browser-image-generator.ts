@@ -8,6 +8,7 @@ import type {
   ProductionUtilityBrowserImageStagedCandidateRelease,
 } from "../engine/utility-transport";
 import { productionUtilityProtocolVersion } from "../engine/utility-transport";
+import { isBrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
 import {
   BrowserImageGeneratorProblem,
   type BrowserImageCandidateDownload,
@@ -156,7 +157,13 @@ export class RemoteBrowserImageGenerator implements BrowserImageGenerator {
         ? (message.problem.code as BrowserImageGeneratorProblem["code"])
         : "browser.chrome_unavailable";
       pending.reject(
-        new BrowserImageGeneratorProblem(code, message.problem.retryable),
+        new BrowserImageGeneratorProblem(code, message.problem.retryable, {
+          recoveryStage: isBrowserImageRecoveryStage(
+            message.problem.recoveryStage,
+          )
+            ? message.problem.recoveryStage
+            : "unknown",
+        }),
       );
       return;
     }
@@ -669,7 +676,9 @@ function sanitizeCandidate(value: unknown): BrowserImageCandidateDownload {
     value.byteLength > 32 * 1024 * 1024 ||
     typeof value.sha256 !== "string" ||
     !/^[a-f0-9]{64}$/u.test(value.sha256) ||
-    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    (value.mediaType !== "image/png" &&
+      value.mediaType !== "image/jpeg" &&
+      value.mediaType !== "image/webp") ||
     typeof value.width !== "number" ||
     !Number.isSafeInteger(value.width) ||
     value.width < 1 ||
@@ -734,7 +743,9 @@ function isBrowserImageResponse(
       (isRecord(value.problem) &&
         typeof value.problem.code === "string" &&
         typeof value.problem.message === "string" &&
-        typeof value.problem.retryable === "boolean"))
+        typeof value.problem.retryable === "boolean" &&
+        (!Object.hasOwn(value.problem, "recoveryStage") ||
+          isBrowserImageRecoveryStage(value.problem.recoveryStage))))
   );
 }
 

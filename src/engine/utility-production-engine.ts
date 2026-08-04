@@ -36,6 +36,7 @@ import type {
   CharacterReferenceGenerationProjection,
   CharacterReferenceImageModel,
 } from "../shared/character-reference-generation-contract";
+import type { BrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
 import { isProjectId } from "../shared/project-id";
 import {
   assertValidEpisodeRenderMediaReference,
@@ -3238,7 +3239,9 @@ function sanitizeBrowserImageCandidate(
     value.byteLength > maximumBrowserImageCandidateBytes ||
     typeof value.sha256 !== "string" ||
     !/^[a-f0-9]{64}$/u.test(value.sha256) ||
-    (value.mediaType !== "image/png" && value.mediaType !== "image/jpeg") ||
+    (value.mediaType !== "image/png" &&
+      value.mediaType !== "image/jpeg" &&
+      value.mediaType !== "image/webp") ||
     typeof value.width !== "number" ||
     !Number.isSafeInteger(value.width) ||
     value.width < 1 ||
@@ -3395,12 +3398,14 @@ function asBrowserImageProblem(error: unknown): {
   code: BrowserImageGeneratorProblem["code"];
   message: string;
   retryable: boolean;
+  recoveryStage: BrowserImageRecoveryStage;
 } {
   if (error instanceof BrowserImageGeneratorProblem) {
     return {
       code: error.code,
       message: error.code,
       retryable: error.retryable,
+      recoveryStage: error.recoveryStage,
     };
   }
   if (error instanceof Error && error.name === "AbortError") {
@@ -3408,12 +3413,14 @@ function asBrowserImageProblem(error: unknown): {
       code: "browser.aborted",
       message: "browser.aborted",
       retryable: true,
+      recoveryStage: "unknown",
     };
   }
   return {
     code: "browser.chrome_unavailable",
     message: "browser.chrome_unavailable",
     retryable: true,
+    recoveryStage: "unknown",
   };
 }
 
@@ -3926,6 +3933,7 @@ function decodeCharacterReferenceGenerations(
         "negativePrompt",
         "problem",
         "prompt",
+        "recoveryStage",
         "status",
       ]) ||
       !isCharacterReferenceImageModel(candidate.model) ||
@@ -3946,7 +3954,15 @@ function decodeCharacterReferenceGenerations(
       (candidate.interaction !== null &&
         candidate.interaction !== "login_required" &&
         candidate.interaction !== "verification_required" &&
-        candidate.interaction !== "recovery_required")
+        candidate.interaction !== "recovery_required") ||
+      (candidate.recoveryStage !== null &&
+        candidate.recoveryStage !== "workspace_lookup" &&
+        candidate.recoveryStage !== "completion_detection" &&
+        candidate.recoveryStage !== "candidate_collection" &&
+        candidate.recoveryStage !== "candidate_attribute" &&
+        candidate.recoveryStage !== "candidate_download" &&
+        candidate.recoveryStage !== "project_persistence" &&
+        candidate.recoveryStage !== "unknown")
     ) {
       return undefined;
     }
@@ -3974,6 +3990,7 @@ function decodeCharacterReferenceGenerations(
       attempts: candidate.attempts,
       generatedReferenceCount: candidate.generatedReferenceCount,
       interaction: candidate.interaction,
+      recoveryStage: candidate.recoveryStage,
       problem,
     });
   }

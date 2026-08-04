@@ -2,6 +2,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
 import characterReferenceGenerationSchema from "../../docs/schemas/character-reference-generation.schema.json";
+import type { BrowserImageRecoveryStage } from "./browser-image-recovery-stage";
 
 export type CharacterReferenceGenerationStatus =
   "running" | "waiting_for_user" | "succeeded" | "failed";
@@ -62,6 +63,7 @@ export interface CharacterReferenceGenerationDocument {
   finishedAt?: string;
   checkpoint?: CharacterReferenceGenerationCheckpoint;
   interaction?: CharacterReferenceGenerationInteraction;
+  recoveryStage?: BrowserImageRecoveryStage;
   problem?: CharacterReferenceGenerationProblem;
   generatedReferenceIds?: string[];
 }
@@ -77,6 +79,7 @@ export interface CharacterReferenceGenerationProjection {
   attempts: 0 | 1;
   generatedReferenceCount: number;
   interaction: CharacterReferenceGenerationInteraction | null;
+  recoveryStage?: BrowserImageRecoveryStage | null;
   problem: CharacterReferenceGenerationProblem | null;
 }
 

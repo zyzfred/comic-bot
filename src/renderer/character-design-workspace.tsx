@@ -11,6 +11,7 @@ import type {
   ProtagonistState,
   TextIdentity,
 } from "../shared/character-design-contract";
+import type { BrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
 import { characterReferenceGenerationPrompt } from "../shared/character-reference-prompt";
 import { selectedCharacterReferenceId } from "../shared/character-reference-selection";
 import { isKnownPreSubmissionCharacterReferenceProblem } from "../shared/character-reference-generation-problem";
@@ -803,6 +804,16 @@ function CharacterStateCard({
               >
                 {text(referenceWaitingMessage)}
               </p>
+              {referenceGeneration.interaction === "recovery_required" &&
+              referenceGeneration.recoveryStage != null ? (
+                <p className="character-reference-generation-status">
+                  {text(
+                    characterReferenceRecoveryStageCopyKey(
+                      referenceGeneration.recoveryStage,
+                    ),
+                  )}
+                </p>
+              ) : null}
               <button
                 className="button button-primary"
                 type="button"
@@ -1001,6 +1012,27 @@ function CharacterStateCard({
       </div>
     </article>
   );
+}
+
+function characterReferenceRecoveryStageCopyKey(
+  stage: BrowserImageRecoveryStage,
+): CopyKey {
+  switch (stage) {
+    case "workspace_lookup":
+      return "characters.referenceGeneration.recoveryStage.workspaceLookup";
+    case "completion_detection":
+      return "characters.referenceGeneration.recoveryStage.completionDetection";
+    case "candidate_collection":
+      return "characters.referenceGeneration.recoveryStage.candidateCollection";
+    case "candidate_attribute":
+      return "characters.referenceGeneration.recoveryStage.candidateAttribute";
+    case "candidate_download":
+      return "characters.referenceGeneration.recoveryStage.candidateDownload";
+    case "project_persistence":
+      return "characters.referenceGeneration.recoveryStage.projectPersistence";
+    case "unknown":
+      return "characters.referenceGeneration.recoveryStage.unknown";
+  }
 }
 
 function ManualCharacterCreateControl({

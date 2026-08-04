@@ -623,6 +623,7 @@ test("角色参考图恢复时明确检查已有任务，不把检查说成再�
         attempts: 1,
         generatedReferenceCount: 0,
         interaction: "recovery_required",
+        recoveryStage: "candidate_collection",
         problem: null,
       },
     ],
@@ -632,6 +633,7 @@ test("角色参考图恢复时明确检查已有任务，不把检查说成再�
   });
 
   expect(textContent(tree)).toContain("检查角色图任务状态后继续");
+  expect(textContent(tree)).toContain("安全诊断：候选图收集");
   expect(textContent(tree)).not.toContain("生成角色参考图");
   clickButton(tree, "检查即梦任务");
   expect(continueReference).toHaveBeenCalledWith("character_design_young");

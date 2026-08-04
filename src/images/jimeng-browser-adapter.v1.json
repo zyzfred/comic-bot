@@ -29,7 +29,7 @@
   "workspaceResult": {
     "pathPrefix": "/ai-tool/generate",
     "idParameter": "workspace",
-    "completedMarker": "button:has-text(\"重新编辑\")",
+    "completedMarker": ":text-is(\"重新编辑\"):visible",
     "candidateItem": "img[src]",
     "recoveryLink": "[href*='/ai-tool/generate'][href*='workspace=']"
   }

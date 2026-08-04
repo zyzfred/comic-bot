@@ -1,3 +1,5 @@
+import type { BrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
+
 export type BrowserImageModel =
   | "jimeng-4.0"
   | "jimeng-4.1"
@@ -6,6 +8,8 @@ export type BrowserImageModel =
 
 export type BrowserImageSourceRatio = "9:16" | "16:9" | "21:9" | "3:4" | "4:3";
 export type BrowserImageMediaType = "image/png" | "image/jpeg" | "image/webp";
+
+export type { BrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
 
 /** Portable Project identity. Main resolves the package path from its open Project. */
 export interface BrowserImageProjectIdentity {
@@ -160,6 +164,8 @@ export interface JimengBrowserAutomation {
 }
 
 export class BrowserImageGeneratorProblem extends Error {
+  readonly recoveryStage: BrowserImageRecoveryStage;
+
   constructor(
     readonly code:
       | "browser.profile_invalid"
@@ -176,9 +182,10 @@ export class BrowserImageGeneratorProblem extends Error {
       | "browser.resource_limit"
       | "browser.aborted",
     readonly retryable: boolean,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { recoveryStage?: BrowserImageRecoveryStage },
   ) {
     super(code, options);
     this.name = "BrowserImageGeneratorProblem";
+    this.recoveryStage = options?.recoveryStage ?? "unknown";
   }
 }

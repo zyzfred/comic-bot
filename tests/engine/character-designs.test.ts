@@ -742,6 +742,217 @@ test("a Character Reference failure that may have reached JiMeng never submits a
   expect(submissions).toBe(1);
 });
 
+test("a submitted Character Reference keeps only its fixed recovery stage", async () => {
+  let calls = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => ({ status: "ready" }),
+    generate: async (request, checkpoint) => {
+      calls += 1;
+      if (checkpoint === undefined) {
+        return {
+          status: "submitting",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitting",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            baselineSubmissionIds: [],
+            startedAt: "2026-08-04T00:00:00.000Z",
+          },
+        };
+      }
+      if (checkpoint.phase === "submitting") {
+        return {
+          status: "submitted",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitted",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            submissionId: "submission_character_reference_stage_001",
+          },
+        };
+      }
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
+        recoveryStage: "candidate_collection",
+      });
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图安全恢复阶段",
+    undefined,
+    undefined,
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_for_safe_recovery_stage",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_character_for_safe_recovery_stage",
+    input: {
+      sourceId: fixture.source.id,
+      characterDesignId: "character_design_young",
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 2,
+    },
+  });
+
+  expect(calls).toBe(3);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        status: "waiting_for_user",
+        interaction: "recovery_required",
+        recoveryStage: "candidate_collection",
+      },
+    ],
+  });
+  const generationDirectory = join(
+    fixture.packagePath,
+    "characters/reference-generations",
+    fixture.source.id,
+  );
+  const generationStateName = (await readdir(generationDirectory))[0]!;
+  const generationState = JSON.parse(
+    await readFile(join(generationDirectory, generationStateName), "utf8"),
+  ) as Record<string, unknown>;
+  expect(generationState).toMatchObject({
+    status: "waiting_for_user",
+    interaction: "recovery_required",
+    recoveryStage: "candidate_collection",
+  });
+  expect(Object.keys(generationState).sort()).toEqual(
+    expect.arrayContaining(["recoveryStage"]),
+  );
+});
+
+test("completed Character Reference candidates classify a Project persistence failure", async () => {
+  let calls = 0;
+  const browser: BrowserImageGenerator = {
+    adapterVersion: "jimeng-browser/v1",
+    open: async () => ({ status: "ready" }),
+    acknowledgeHumanTakeover: async () => ({ status: "ready" }),
+    generate: async (request, checkpoint) => {
+      calls += 1;
+      if (checkpoint === undefined) {
+        return {
+          status: "submitting",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitting",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            baselineSubmissionIds: [],
+            startedAt: "2026-08-04T00:00:00.000Z",
+          },
+        };
+      }
+      if (checkpoint.phase === "submitting") {
+        return {
+          status: "submitted",
+          checkpoint: {
+            adapterVersion: "jimeng-browser/v1",
+            phase: "submitted",
+            shotId: request.shotId,
+            generationInputSha256: request.generationInputSha256,
+            submissionId: "submission_character_reference_persist_001",
+          },
+        };
+      }
+      return {
+        status: "completed",
+        submissionId: checkpoint.submissionId,
+        candidates: [
+          {
+            ordinal: 1,
+            stagingToken: "staging_character_reference_persist_001",
+            stagingPath: "/fixture/generated-reference.png",
+            byteLength: validReferencePng.byteLength,
+            sha256: createHash("sha256").update(validReferencePng).digest("hex"),
+            mediaType: "image/png",
+            width: 1,
+            height: 1,
+          },
+        ],
+        failedOrdinals: [],
+      };
+    },
+    releaseStagedCandidate: async () => {},
+    close: async () => {},
+  };
+  const fixture = await createGeneratedCharacterProject(
+    "角色参考图项目写入分类",
+    undefined,
+    new FailGeneratedReferenceImportProjectStore(),
+    browser,
+  );
+  let project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.catalog.change",
+    commandId: "command_approve_character_for_persist_stage",
+    input: {
+      sourceId: fixture.source.id,
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 1,
+      change: {
+        type: "character_design.set",
+        characterDesignId: "character_design_young",
+        approvalStatus: "approved",
+      },
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
+    type: "characters.reference.generate",
+    commandId: "command_generate_character_for_persist_stage",
+    input: {
+      sourceId: fixture.source.id,
+      characterDesignId: "character_design_young",
+      expectedProjectRevision: project.revision,
+      expectedCatalogRevision: 2,
+    },
+  });
+
+  expect(calls).toBe(3);
+  await expect(
+    fixture.engine.inspect({
+      type: "source.character_designs",
+      input: { sourceId: fixture.source.id },
+    }),
+  ).resolves.toMatchObject({
+    referenceGenerations: [
+      {
+        status: "waiting_for_user",
+        interaction: "recovery_required",
+        recoveryStage: "project_persistence",
+      },
+    ],
+  });
+});
+
 test("an unclaimed Character Reference recovery can be explicitly ended without submitting again", async () => {
   let browserCalls = 0;
   const browser: BrowserImageGenerator = {
@@ -3838,6 +4049,14 @@ class FailFirstReferenceCatalogPersistProjectStore extends ProjectStore {
       catalog,
       expectedProjectRevision,
     );
+  }
+}
+
+class FailGeneratedReferenceImportProjectStore extends ProjectStore {
+  override async importCharacterReference(
+    ..._args: Parameters<ProjectStore["importCharacterReference"]>
+  ): ReturnType<ProjectStore["importCharacterReference"]> {
+    throw new Error("fixture generated reference import failed");
   }
 }
 

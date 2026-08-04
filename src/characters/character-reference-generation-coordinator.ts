@@ -7,6 +7,7 @@ import {
   type BrowserImageGenerationOutcome,
   type BrowserImageGenerationRequest,
   type BrowserImageGenerator,
+  type BrowserImageRecoveryStage,
 } from "../images/browser-image-generator";
 import type { ProjectStore } from "../project-store/project-store";
 import {
@@ -237,6 +238,7 @@ export class CharacterReferenceGenerationCoordinator {
       },
     };
     delete failed.interaction;
+    delete failed.recoveryStage;
     delete failed.generatedReferenceIds;
     await this.projectStore.writeCharacterReferenceGeneration(failed);
     this.emit("character_reference.abandoned", prepared.sourceId);
@@ -375,6 +377,7 @@ export class CharacterReferenceGenerationCoordinator {
         checkpoint: structuredClone(outcome.checkpoint),
       };
       delete next.interaction;
+      delete next.recoveryStage;
       await this.projectStore.writeCharacterReferenceGeneration(next);
       await this.drive(prepared, next);
       return;
@@ -440,11 +443,18 @@ export class CharacterReferenceGenerationCoordinator {
       };
       delete succeeded.checkpoint;
       delete succeeded.interaction;
+      delete succeeded.recoveryStage;
       delete succeeded.problem;
       await this.projectStore.writeCharacterReferenceGeneration(succeeded);
       this.emit("character_reference.completed", prepared.sourceId);
     } catch (error) {
-      await this.recoverOrFail(current, error);
+      await this.recoverOrFail(
+        current,
+        new BrowserImageGeneratorProblem("browser.result_invalid", true, {
+          cause: error,
+          recoveryStage: "project_persistence",
+        }),
+      );
     } finally {
       await Promise.allSettled(
         candidates.map(({ stagingToken }) =>
@@ -512,12 +522,19 @@ export class CharacterReferenceGenerationCoordinator {
   private async waitForUser(
     current: CharacterReferenceGenerationDocument,
     reason: CharacterReferenceGenerationInteraction,
+    recoveryStage?: BrowserImageRecoveryStage,
   ): Promise<void> {
     const waiting: CharacterReferenceGenerationDocument = {
       ...current,
       status: "waiting_for_user",
       interaction: reason,
     };
+    if (reason === "recovery_required") {
+      waiting.recoveryStage =
+        recoveryStage ?? current.recoveryStage ?? "unknown";
+    } else {
+      delete waiting.recoveryStage;
+    }
     delete waiting.finishedAt;
     delete waiting.problem;
     await this.projectStore.writeCharacterReferenceGeneration(waiting);
@@ -533,7 +550,15 @@ export class CharacterReferenceGenerationCoordinator {
       (error instanceof BrowserImageGeneratorProblem &&
         error.code === "browser.operation_in_progress")
     ) {
-      await this.waitForUser(current, "recovery_required");
+      if (error instanceof BrowserImageGeneratorProblem) {
+        await this.waitForUser(
+          current,
+          "recovery_required",
+          error.recoveryStage,
+        );
+      } else {
+        await this.waitForUser(current, "recovery_required", "unknown");
+      }
       return;
     }
     await this.fail(current, error);
@@ -551,6 +576,7 @@ export class CharacterReferenceGenerationCoordinator {
       problem,
     };
     delete failed.interaction;
+    delete failed.recoveryStage;
     await this.projectStore.writeCharacterReferenceGeneration(failed);
     this.emit("character_reference.failed", current.sourceId);
   }
@@ -664,6 +690,7 @@ function projectGeneration(
         ),
       ).length ?? 0,
     interaction: document.interaction ?? null,
+    recoveryStage: document.recoveryStage ?? null,
     problem: document.problem ?? null,
   };
 }
@@ -685,6 +712,7 @@ function notStartedGeneration(
     attempts: 0,
     generatedReferenceCount: 0,
     interaction: null,
+    recoveryStage: null,
     problem: null,
   };
 }
@@ -721,6 +749,7 @@ function resumeRunningGeneration(
   };
   delete running.finishedAt;
   delete running.interaction;
+  delete running.recoveryStage;
   delete running.problem;
   delete running.generatedReferenceIds;
   return running;

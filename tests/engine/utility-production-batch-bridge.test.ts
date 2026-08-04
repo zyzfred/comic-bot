@@ -609,6 +609,7 @@ it.each([
         attempts: 1,
         generatedReferenceCount: 0,
         interaction: null,
+        recoveryStage: null,
         problem: {
           code: "character_reference.result_invalid",
           retryable: false,

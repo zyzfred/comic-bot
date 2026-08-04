@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CharacterDesignDesktopMutationResult,
   CharacterReferenceImageRequest,
+  DesktopProductionEvent,
   DesktopResult,
   StaticComicDesktopApi,
 } from "../shared/desktop-api";
@@ -54,6 +55,24 @@ type CharacterReferencePreviewBoundary = Pick<
   StaticComicDesktopApi,
   "getCharacterReferenceImage"
 >;
+
+const characterReferenceRefreshEvents = new Set([
+  "character_reference.completed",
+  "character_reference.failed",
+  "character_reference.waiting_for_user",
+  "character_reference.abandoned",
+]);
+
+function isCharacterReferenceRefreshEvent(
+  event: DesktopProductionEvent,
+  sourceId: string | null,
+): boolean {
+  return (
+    sourceId !== null &&
+    event.sourceId === sourceId &&
+    characterReferenceRefreshEvents.has(event.type)
+  );
+}
 
 export interface CommitCharacterDesignChangeRequest {
   sourceId: string;
@@ -485,6 +504,29 @@ export function useCharacterDesignWorkspace({
       }
     }
   }, [presentSnapshot]);
+
+  useEffect(
+    () =>
+      window.staticComic.onProductionEvent((event) => {
+        if (
+          !isCharacterReferenceRefreshEvent(
+            event,
+            workspaceContextRef.current.sourceId,
+          )
+        ) {
+          return;
+        }
+        void (async () => {
+          try {
+            await projectStateChangedRef.current();
+          } catch {
+            // Reload still projects the latest Character Reference state.
+          }
+          await reload();
+        })();
+      }),
+    [reload],
+  );
 
   useEffect(() => {
     void reload();

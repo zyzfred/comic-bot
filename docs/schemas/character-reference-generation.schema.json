@@ -38,6 +38,17 @@
     "interaction": {
       "enum": ["login_required", "verification_required", "recovery_required"]
     },
+    "recoveryStage": {
+      "enum": [
+        "workspace_lookup",
+        "completion_detection",
+        "candidate_collection",
+        "candidate_attribute",
+        "candidate_download",
+        "project_persistence",
+        "unknown"
+      ]
+    },
     "problem": { "$ref": "#/$defs/problem" },
     "generatedReferenceIds": {
       "type": "array",
@@ -60,6 +71,7 @@
         "properties": {
           "finishedAt": false,
           "interaction": false,
+          "recoveryStage": false,
           "problem": false,
           "generatedReferenceIds": false
         }
@@ -89,6 +101,7 @@
         "properties": {
           "checkpoint": false,
           "interaction": false,
+          "recoveryStage": false,
           "problem": false
         }
       }
@@ -102,6 +115,7 @@
         "required": ["finishedAt", "problem"],
         "properties": {
           "interaction": false,
+          "recoveryStage": false,
           "generatedReferenceIds": false
         }
       }

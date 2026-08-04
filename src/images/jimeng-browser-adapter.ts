@@ -33,6 +33,7 @@ import {
   type BrowserImageGenerationOutcome,
   type BrowserImageSubmittingCheckpoint,
   type BrowserImageMediaType,
+  type BrowserImageRecoveryStage,
   type BrowserImageReferenceUploadCapability,
   type BrowserImageReferenceUploadGrant,
   type BrowserImageReferenceUploadId,
@@ -70,6 +71,13 @@ const productionAuthenticationSettleMs = 1_500;
 
 export const JIMENG_PRODUCTION_START_URL =
   "https://jimeng.jianying.com/ai-tool/home/?type=image";
+export const JIMENG_PRODUCTION_CANDIDATE_ORIGINS = [
+  "https://jimeng.jianying.com",
+  "https://p3-dreamina-sign.byteimg.com",
+  "https://p9-dreamina-sign.byteimg.com",
+  "https://p11-dreamina-sign.byteimg.com",
+  "https://p26-dreamina-sign.byteimg.com",
+] as const;
 
 export interface JimengBrowserSelectorPack {
   adapterVersion: "jimeng-browser/v1";
@@ -164,12 +172,7 @@ export function createProductionJimengBrowserImageGenerator(
   );
   return new InternalJimengBrowserImageGeneratorAdapter({
     allowProfileRootCreation: true,
-    allowedDownloadOrigins: [
-      "https://jimeng.jianying.com",
-      "https://p3-dreamina-sign.byteimg.com",
-      "https://p9-dreamina-sign.byteimg.com",
-      "https://p26-dreamina-sign.byteimg.com",
-    ],
+    allowedDownloadOrigins: JIMENG_PRODUCTION_CANDIDATE_ORIGINS,
     chromeExecutablePath: options.trustedChromeExecutablePath,
     ...(options.pollIntervalMs === undefined
       ? {}
@@ -478,6 +481,8 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     throwIfBrowserAborted(signal);
     assertGenerationRequest(request);
     assertCheckpoint(request, checkpoint);
+    let recoveryStage: BrowserImageRecoveryStage =
+      checkpoint?.phase === "submitted" ? "workspace_lookup" : "unknown";
     const page = await this.ensurePage(signal);
     const workspaceOrigin = normalizedHttpOrigin(this.options.startUrl);
     try {
@@ -747,11 +752,13 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         throw new BrowserImageGeneratorProblem(
           "browser.generation_failed",
           true,
+          { recoveryStage: "workspace_lookup" },
         );
       }
       if (activeWorkspaceSubmissionId === null) {
         await this.loadStartPage(page, signal);
       }
+      recoveryStage = "completion_detection";
       const state = (
         await this.waitForGenerationState(
           page,
@@ -778,6 +785,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       if (state.submissionId !== checkpoint.submissionId) {
         throw invalidResult();
       }
+      recoveryStage = "candidate_collection";
       return await readCompletedGeneration(
         page,
         state.submissionId,
@@ -798,12 +806,21 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         throw abortedProblem(signal.reason);
       }
       if (error instanceof BrowserImageGeneratorProblem) {
+        if (
+          error.recoveryStage === "unknown" &&
+          recoveryStage !== "unknown"
+        ) {
+          throw new BrowserImageGeneratorProblem(error.code, error.retryable, {
+            cause: error,
+            recoveryStage,
+          });
+        }
         throw error;
       }
       throw new BrowserImageGeneratorProblem(
         "browser.generation_failed",
         true,
-        { cause: error },
+        { cause: error, recoveryStage },
       );
     }
   }
@@ -1324,7 +1341,14 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       }
       await abortable(page.waitForTimeout(this.pollIntervalMs), signal);
     }
-    throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+    throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
+      recoveryStage: await classifyWorkspaceRecoveryStage(
+        page,
+        expectedSubmissionId,
+        this.options.selectorPack,
+        normalizedHttpOrigin(this.options.startUrl),
+      ),
+    });
   }
 
   private async closeBrowserForAbort(): Promise<void> {
@@ -2469,6 +2493,11 @@ async function readCompletedGeneration(
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
 ): Promise<BrowserImageGenerationOutcome> {
+  const activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+    page.url(),
+    selectors,
+    workspaceOrigin,
+  );
   const workspaceCandidates = await workspaceCompletedCandidateItems(
     page,
     submissionId,
@@ -2482,6 +2511,20 @@ async function readCompletedGeneration(
       stageCandidate,
       releaseCandidate,
     );
+  }
+  if (activeWorkspaceSubmissionId === submissionId) {
+    const completedMarkerCount =
+      selectors.workspaceResult === undefined
+        ? 0
+        : await page
+            .locator(selectors.workspaceResult.completedMarker)
+            .count();
+    throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
+      recoveryStage:
+        completedMarkerCount === 0
+          ? "completion_detection"
+          : "candidate_collection",
+    });
   }
   const candidates: BrowserImageCandidateDownload[] = [];
   const failedOrdinals: Array<1 | 2 | 3 | 4> = [];
@@ -2539,7 +2582,10 @@ async function readCompletedGeneration(
       }
     }
     if (candidates.length === 0) {
-      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
+        recoveryStage:
+          count === 0 ? "candidate_collection" : "candidate_download",
+      });
     }
   } catch (error) {
     await Promise.allSettled(
@@ -2609,6 +2655,43 @@ async function workspaceCompletedCandidateCount(
   return candidates?.length ?? 0;
 }
 
+async function classifyWorkspaceRecoveryStage(
+  page: Page,
+  expectedSubmissionId: string | undefined,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+): Promise<BrowserImageRecoveryStage> {
+  if (expectedSubmissionId === undefined) {
+    return "unknown";
+  }
+  try {
+    const activeSubmissionId = currentWorkspaceSubmissionId(
+      page.url(),
+      selectors,
+      workspaceOrigin,
+    );
+    if (activeSubmissionId !== expectedSubmissionId) {
+      return "workspace_lookup";
+    }
+    const workspace = selectors.workspaceResult;
+    if (workspace === undefined) {
+      return "unknown";
+    }
+    if ((await page.locator(workspace.completedMarker).count()) === 0) {
+      return "completion_detection";
+    }
+    const candidateCount = await workspaceCompletedCandidateCount(
+      page,
+      expectedSubmissionId,
+      selectors,
+      workspaceOrigin,
+    );
+    return candidateCount === 4 ? "unknown" : "candidate_collection";
+  } catch {
+    return "unknown";
+  }
+}
+
 async function readWorkspaceCompletedGeneration(
   items: readonly Locator[],
   submissionId: string,
@@ -2620,6 +2703,7 @@ async function readWorkspaceCompletedGeneration(
 ): Promise<BrowserImageGenerationOutcome> {
   const candidates: BrowserImageCandidateDownload[] = [];
   const failedOrdinals: Array<1 | 2 | 3 | 4> = [];
+  let failedStage: BrowserImageRecoveryStage | null = null;
   const count = items.length;
   if (count !== 4) {
     throw invalidResult();
@@ -2632,6 +2716,7 @@ async function readWorkspaceCompletedGeneration(
         (await item.getAttribute("src")) ?? (await item.getAttribute("href"));
       if (href === null || href.length === 0) {
         failedOrdinals.push(ordinal);
+        failedStage ??= "candidate_attribute";
         continue;
       }
       try {
@@ -2644,10 +2729,13 @@ async function readWorkspaceCompletedGeneration(
           throw error;
         }
         failedOrdinals.push(ordinal);
+        failedStage ??= "candidate_download";
       }
     }
     if (candidates.length !== 4 || failedOrdinals.length > 0) {
-      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
+        recoveryStage: failedStage ?? "candidate_collection",
+      });
     }
   } catch (error) {
     await Promise.allSettled(

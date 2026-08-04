@@ -75,6 +75,7 @@ test("Main resolves a portable Project reference into a capability-only browser 
   };
   const child = new FakeUtilityProcess(identity);
   const automation = new FixtureJimengAutomation();
+  automation.generationOutcome = fixtureCompletedWebpOutcome();
   mocks.fork.mockReturnValue(child);
   const engine = new UtilityProductionEngine(
     "/app/production-utility.js",
@@ -156,7 +157,8 @@ test("Main resolves a portable Project reference into a capability-only browser 
           {
             ordinal: 1,
             stagingToken: "image_stage_fixture",
-            stagingPath: "/private/tmp/image_stage_fixture.png",
+            stagingPath: "/private/tmp/image_stage_fixture.webp",
+            mediaType: "image/webp",
           },
         ],
         failedOrdinals: [2, 3, 4],
@@ -194,15 +196,16 @@ test("Utility exposes the browser generator as a portable cancellable remote ada
     payload: { request },
   });
   expect(JSON.stringify(sent)).not.toContain("packagePath");
+  const completed = fixtureCompletedWebpOutcome();
   remote.receive({
     kind: "browser-image-response",
     protocolVersion: productionUtilityProtocolVersion,
     id: sent.id,
     ok: true,
-    value: fixtureCompletedOutcome(),
+    value: completed,
   });
 
-  await expect(generation).resolves.toEqual(fixtureCompletedOutcome());
+  await expect(generation).resolves.toEqual(completed);
   await remote.releaseStagedCandidate("image_stage_fixture");
   expect(outbound).toContainEqual({
     kind: "browser-image-staged-candidate-release",
@@ -225,6 +228,34 @@ test("Utility exposes the browser generator as a portable cancellable remote ada
     value: null,
   });
   await closing;
+});
+
+test("browser recovery transports only a fixed safe stage across the Utility boundary", async () => {
+  const outbound: unknown[] = [];
+  const remote = new RemoteBrowserImageGenerator((message) => {
+    outbound.push(message);
+  });
+  const generation = remote.generate(fixturePortableRequest());
+  const request = outbound[0] as Record<string, unknown>;
+
+  remote.receive({
+    kind: "browser-image-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: request.id,
+    ok: false,
+    problem: {
+      code: "browser.generation_failed",
+      message: "browser.generation_failed",
+      retryable: true,
+      recoveryStage: "candidate_collection",
+    },
+  });
+
+  await expect(generation).rejects.toMatchObject({
+    code: "browser.generation_failed",
+    retryable: true,
+    recoveryStage: "candidate_collection",
+  });
 });
 
 test("submitting and submitted checkpoints cross Utility and Main with exact validated keys", async () => {
@@ -1603,6 +1634,26 @@ function fixtureCompletedOutcome(): BrowserImageGenerationOutcome {
         mediaType: "image/png",
         width: 2_560,
         height: 1_440,
+      },
+    ],
+    failedOrdinals: [2, 3, 4],
+  };
+}
+
+function fixtureCompletedWebpOutcome(): BrowserImageGenerationOutcome {
+  return {
+    status: "completed",
+    submissionId: "submission_fixture",
+    candidates: [
+      {
+        ordinal: 1,
+        stagingToken: "image_stage_fixture",
+        stagingPath: "/private/tmp/image_stage_fixture.webp",
+        byteLength: 10_454,
+        sha256: "d".repeat(64),
+        mediaType: "image/webp",
+        width: 203,
+        height: 360,
       },
     ],
     failedOrdinals: [2, 3, 4],

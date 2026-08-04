@@ -13,6 +13,7 @@ import type {
   BrowserImageGenerationCheckpoint,
   BrowserImageGenerationRequest,
 } from "../images/browser-image-generator";
+import type { BrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
 import type { DeliverySecretScanFileDescriptor } from "../shared/delivery-secret-scan";
 
 export const productionUtilityProtocolVersion = 20 as const;
@@ -257,6 +258,7 @@ export type ProductionUtilityBrowserImageResponse =
         code: string;
         message: string;
         retryable: boolean;
+        recoveryStage?: BrowserImageRecoveryStage;
       };
     };
 

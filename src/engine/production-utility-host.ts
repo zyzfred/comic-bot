@@ -14,6 +14,7 @@ import type {
   ProductionUtilityResponse,
   ProductionUtilitySubscribe,
 } from "./utility-transport";
+import { isBrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
 import {
   isProductionCancelCommand,
   productionUtilityProtocolVersion,
@@ -394,7 +395,9 @@ function isParentMessage(
           "message" in value.problem &&
           typeof value.problem.message === "string" &&
           "retryable" in value.problem &&
-          typeof value.problem.retryable === "boolean")
+          typeof value.problem.retryable === "boolean" &&
+          (!("recoveryStage" in value.problem) ||
+            isBrowserImageRecoveryStage(value.problem.recoveryStage)))
     );
   }
   if (value.kind === "delivery-secret-scan-response") {

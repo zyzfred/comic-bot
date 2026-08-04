@@ -24,6 +24,7 @@ import fixtureSelectors from "./fixtures/jimeng-browser-adapter.fixture.v1.json"
 import productionSelectors from "../../src/images/jimeng-browser-adapter.v1.json";
 import {
   createJimengBrowserImageGeneratorForTesting,
+  JIMENG_PRODUCTION_CANDIDATE_ORIGINS,
   type JimengBrowserSelectorPack,
 } from "../../src/images/jimeng-browser-adapter";
 import type { JimengBrowserAutomationGenerationRequest } from "../../src/images/browser-image-generator";
@@ -72,6 +73,15 @@ afterEach(async () => {
 test("production selectors never reuse the local fixture data attributes", () => {
   expect(JSON.stringify(productionSelectors)).not.toContain("data-jimeng-");
   expect(productionSelectors.adapterVersion).toBe("jimeng-browser/v1");
+});
+
+test("production download origins include the current JiMeng p11 CDN shard", () => {
+  expect(JIMENG_PRODUCTION_CANDIDATE_ORIGINS).toContain(
+    "https://p11-dreamina-sign.byteimg.com",
+  );
+  expect(JIMENG_PRODUCTION_CANDIDATE_ORIGINS).not.toContain(
+    "https://byteimg.com",
+  );
 });
 
 test("production selectors wait for the rendered unauthenticated page and recognize its editor", async () => {
@@ -327,6 +337,38 @@ test("production selectors retain all four current JiMeng workspace results with
   }
 }, 30_000);
 
+test("production selectors accept the exact visible completion label outside a button", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    completedMarkerTag: "span",
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-marker-label-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    250,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await runPaidGeneration(adapter, generationRequest());
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected four images under the visible completion label");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3, 4,
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors ignore a current JiMeng result action icon while retaining its four images", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     actionIcon: true,
@@ -491,6 +533,76 @@ test("production selectors wait for all four current JiMeng workspace results be
       1, 2, 3, 4,
     ]);
     expect(completed.failedOrdinals).toEqual([]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production recovery classifies an incomplete current workspace as candidate collection", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateOrdinals: [1, 2, 3],
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-incomplete-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    250,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    await expect(
+      adapter.generate(request, submitted.checkpoint),
+    ).rejects.toMatchObject({
+      code: "browser.generation_failed",
+      recoveryStage: "candidate_collection",
+    });
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production recovery classifies rejected current workspace image bytes as candidate download", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateBody: freshReferencePng,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-download-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    await expect(
+      runPaidGeneration(adapter, generationRequest()),
+    ).rejects.toMatchObject({
+      code: "browser.generation_failed",
+      recoveryStage: "candidate_download",
+    });
   } finally {
     await adapter.close();
     await fixture.close();
@@ -2009,9 +2121,11 @@ interface CurrentWorkspaceFixture {
 async function startCurrentWorkspaceFixture(
   options: {
     actionIcon?: boolean;
+    candidateOrdinals?: readonly number[];
     candidateBody?: Buffer;
     candidateMediaType?: "image/png" | "image/webp";
     clickableCandidates?: boolean;
+    completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
@@ -2670,15 +2784,16 @@ function currentWorkspaceStartHtml(
 function currentWorkspaceResultHtml(
   options: {
     actionIcon?: boolean;
+    candidateOrdinals?: readonly number[];
     clickableCandidates?: boolean;
+    completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
   } = {},
 ): string {
-  const initiallyVisibleCandidates = options.delayedCandidates
-    ? [1]
-    : [1, 2, 3, 4];
+  const initiallyVisibleCandidates = options.candidateOrdinals ??
+    (options.delayedCandidates ? [1] : [1, 2, 3, 4]);
   const delayedCandidates = options.delayedCandidates
     ? [2, 3, 4]
         .map((ordinal) =>
@@ -2695,6 +2810,10 @@ function currentWorkspaceResultHtml(
       ? ""
       : `<div class="captcha-production-fixture">完成验证</div>
          <script>setTimeout(() => document.querySelector('.captcha-production-fixture')?.remove(), ${options.verificationDelayMs});</script>`;
+  const completionMarker =
+    options.completedMarkerTag === "span"
+      ? "<span>重新编辑</span>"
+      : '<button type="button">重新编辑</button>';
   return `<!doctype html><html><body>
     <style>
       .current-workspace-candidates-production-fixture img {
@@ -2727,7 +2846,7 @@ function currentWorkspaceResultHtml(
             ? '<img src="/candidate/current-workspace/action-icon.png" alt="操作图标">'
             : ""
         }
-        <button type="button">重新编辑</button>
+        ${completionMarker}
       </div>
       <button type="button">再次生成</button>
     </article>
