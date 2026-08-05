@@ -1,7 +1,7 @@
 # 35 — 修复测试项目3生成谱系并完成真实验收
 
 **Category:** bug
-**Status:** in-progress
+**Status:** complete
 **Blocked by:** 33 — 解除候选图恢复与主动重新生成死锁；34 — 按锁定旁白规划约五秒分镜
 
 ## Problem
@@ -41,4 +41,7 @@
   JiMeng 4.0 prompts use the configured prefix and an empty negative prompt.
 - Real JiMeng: five shots succeeded, each saved four checksum-valid WebP
   candidates and default-selected candidate 1; generation stopped with no running
-  task. Final rebuilt UI inspection pending Mac unlock.
+  task.
+- Final rebuilt UI: Storyboard remains complete; the image page shows 5/56,
+  the configured style and all five default selections; image and character pages
+  expose no negative-prompt or exclusion-description controls.
