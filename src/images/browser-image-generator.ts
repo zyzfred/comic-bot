@@ -4,7 +4,8 @@ export type BrowserImageModel =
   | "jimeng-4.0"
   | "jimeng-4.1"
   | "jimeng-4.5"
-  | "jimeng-4.6";
+  | "jimeng-4.6"
+  | "jimeng-5.0-lite";
 
 export type BrowserImageSourceRatio = "9:16" | "16:9" | "21:9" | "3:4" | "4:3";
 export type BrowserImageMediaType = "image/png" | "image/jpeg" | "image/webp";

@@ -4,6 +4,7 @@ import {
   STORYBOARD_CROP_GEOMETRY_TOLERANCE,
   StoryboardContractProblem,
   assertValidPromptWriterOutput,
+  assertValidStoryboardDocument,
   assertValidStoryboardDirectorOutput,
   createPromptManifest,
   createCropSafeStoryboardMotion,
@@ -488,7 +489,8 @@ test("Prompt compilation ignores a legacy per-shot image model override", () => 
   });
   (
     storyboard.shots[0] as unknown as { imageModelOverride?: string }
-  ).imageModelOverride = "jimeng-4.5";
+  ).imageModelOverride = "jimeng-5.0-lite";
+  assertValidStoryboardDocument(storyboard);
   const characterCatalog: CharacterDesignCatalogDocument = {
     schemaVersion: 1,
     projectId: storyboard.projectId,

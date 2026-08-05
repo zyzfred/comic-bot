@@ -3034,6 +3034,69 @@ test("changing the Project JiMeng model recompiles all prompts without regenerat
   expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
 });
 
+test("JiMeng 5.0 Lite prompt compilation remains fixed at 2K", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const generated = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "project.image_generation.model.update",
+    commandId: "command_update_project_to_jimeng_5_lite",
+    input: {
+      expectedProjectRevision: generated.projectRevision,
+      model: "jimeng-5.0-lite",
+    },
+  });
+  const stale = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.prompts.compile",
+    commandId: "command_compile_jimeng_5_lite_prompts",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: stale.projectRevision,
+    },
+  });
+
+  const compiled = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(compiled.projectImageModel).toBe("jimeng-5.0-lite");
+  expect(
+    compiled.shots.every(
+      ({ imageModel }) => imageModel === "jimeng-5.0-lite",
+    ),
+  ).toBe(true);
+  const projectDocument = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      promptManifest?: { relativePath: string };
+    }>;
+  };
+  const promptManifestPath = projectDocument.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )?.promptManifest?.relativePath;
+  if (promptManifestPath === undefined) {
+    throw new Error("Expected the JiMeng 5.0 Lite Prompt Manifest.");
+  }
+  const promptManifest = JSON.parse(
+    await readFile(join(fixture.packagePath, promptManifestPath), "utf8"),
+  ) as { prompts: Array<{ imageModel: string; quality: string }> };
+  expect(
+    promptManifest.prompts.every(
+      ({ imageModel, quality }) =>
+        imageModel === "jimeng-5.0-lite" && quality === "2k",
+    ),
+  ).toBe(true);
+});
+
 test("a failed Prompt Writer recompilation never exposes the stale Prompt Manifest as editable", async () => {
   const fixture = await createStoryboardFixture();
   await generateStoryboard(fixture);

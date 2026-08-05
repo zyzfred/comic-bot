@@ -12,7 +12,11 @@ export type CharacterReferenceGenerationInteraction =
 
 /** The Project-wide JiMeng choice is shared with Storyboard candidate images. */
 export type CharacterReferenceImageModel =
-  "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6";
+  | "jimeng-4.0"
+  | "jimeng-4.1"
+  | "jimeng-4.5"
+  | "jimeng-4.6"
+  | "jimeng-5.0-lite";
 
 export type CharacterReferenceGenerationProblemCode =
   | "character_reference.browser_unavailable"

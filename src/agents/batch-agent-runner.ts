@@ -546,7 +546,8 @@ function isImageGenerationConfiguration(
     (candidate.model === "jimeng-4.0" ||
       candidate.model === "jimeng-4.1" ||
       candidate.model === "jimeng-4.5" ||
-      candidate.model === "jimeng-4.6") &&
+      candidate.model === "jimeng-4.6" ||
+      candidate.model === "jimeng-5.0-lite") &&
     candidate.quality === "2k" &&
     isImageStylePrefix(candidate.stylePrefix) &&
     isAllowedSourceRatios(candidate.allowedSourceRatios)

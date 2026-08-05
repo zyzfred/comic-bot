@@ -26,7 +26,7 @@
     },
     "generationInputSha256": { "$ref": "#/$defs/sha256" },
     "model": {
-      "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"]
+      "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6", "jimeng-5.0-lite"]
     },
     "status": {
       "enum": ["running", "waiting_for_user", "succeeded", "failed"]

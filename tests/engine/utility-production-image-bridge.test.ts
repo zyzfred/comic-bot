@@ -100,7 +100,7 @@ test("Main resolves a portable Project reference into a capability-only browser 
           },
           shotId: "shot_1",
           generationInputSha256: "b".repeat(64),
-          model: "jimeng-4.6",
+          model: "jimeng-5.0-lite",
           quality: "2k",
           sourceRatio: "16:9",
           prompt: "雨夜中的霓虹街道",
@@ -128,7 +128,7 @@ test("Main resolves a portable Project reference into a capability-only browser 
       {
         shotId: "shot_1",
         generationInputSha256: "b".repeat(64),
-        model: "jimeng-4.6",
+        model: "jimeng-5.0-lite",
         quality: "2k",
         sourceRatio: "16:9",
         prompt: "雨夜中的霓虹街道",
@@ -307,6 +307,38 @@ test("Utility exposes the browser generator as a portable cancellable remote ada
     value: null,
   });
   await closing;
+});
+
+test("Utility transports JiMeng 5.0 Lite with fixed 2K quality", async () => {
+  const outbound: unknown[] = [];
+  const remote = new RemoteBrowserImageGenerator((message) => {
+    outbound.push(message);
+  });
+  const request = {
+    ...fixturePortableRequest(),
+    model: "jimeng-5.0-lite" as const,
+  };
+
+  const generation = remote.generate(request);
+  const sent = outbound[0] as Record<string, unknown>;
+  expect(sent).toMatchObject({
+    kind: "browser-image-request",
+    payload: {
+      request: {
+        model: "jimeng-5.0-lite",
+        quality: "2k",
+      },
+    },
+  });
+  remote.receive({
+    kind: "browser-image-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: sent.id,
+    ok: true,
+    value: fixtureCompletedWebpOutcome(),
+  });
+
+  await expect(generation).resolves.toMatchObject({ status: "completed" });
 });
 
 test("Utility accepts one exact storyboard candidate as a portable continuity reference", async () => {

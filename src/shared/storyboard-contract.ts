@@ -57,7 +57,11 @@ export const STORYBOARD_CONTRACT_LIMITS = {
 
 export type StoryboardApprovalStatus = "unapproved" | "approved";
 export type StoryboardImageModel =
-  "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6";
+  | "jimeng-4.0"
+  | "jimeng-4.1"
+  | "jimeng-4.5"
+  | "jimeng-4.6"
+  | "jimeng-5.0-lite";
 
 export interface StoryboardDirectorShot {
   id: string;
@@ -1007,7 +1011,8 @@ function isStoryboardImageModel(value: unknown): value is StoryboardImageModel {
     value === "jimeng-4.0" ||
     value === "jimeng-4.1" ||
     value === "jimeng-4.5" ||
-    value === "jimeng-4.6"
+    value === "jimeng-4.6" ||
+    value === "jimeng-5.0-lite"
   );
 }
 

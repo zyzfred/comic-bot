@@ -50,7 +50,7 @@ export interface ProjectShape {
   };
   imageGeneration: {
     provider: "jimeng_chrome";
-    model: "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6";
+    model: "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6" | "jimeng-5.0-lite";
     quality: "2k";
     requestedCandidates: 4;
     selectionPolicy: "first_successful";

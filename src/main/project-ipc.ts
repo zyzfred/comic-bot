@@ -2677,7 +2677,8 @@ function isUpdateEpisodeCandidateImageModelRequest(
     (value.model === "jimeng-4.0" ||
       value.model === "jimeng-4.1" ||
       value.model === "jimeng-4.5" ||
-      value.model === "jimeng-4.6")
+      value.model === "jimeng-4.6" ||
+      value.model === "jimeng-5.0-lite")
   );
 }
 

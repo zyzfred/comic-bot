@@ -150,7 +150,7 @@
         "characterDesignIds": { "$ref": "#/$defs/idList" },
         "localReferenceIds": { "$ref": "#/$defs/localReferenceIds" },
         "sourceRatio": { "enum": ["9:16", "16:9", "21:9", "3:4", "4:3"] },
-        "imageModel": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"] },
+        "imageModel": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6", "jimeng-5.0-lite"] },
         "quality": { "const": "2k" },
         "userEdited": { "type": "boolean" }
       }

@@ -113,6 +113,56 @@ describe("portable Project lifecycle", () => {
     });
   });
 
+  test("a Project saves and reopens JiMeng 5.0 Lite at the fixed 2K quality", async () => {
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-jimeng-5-lite-"),
+    );
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "即梦5-Lite.staticcomic");
+    const creatingEngine = createProductionEngine();
+
+    await creatingEngine.execute({
+      type: "project.create",
+      commandId: "command_create_jimeng_5_lite_project",
+      input: {
+        packagePath,
+        title: "即梦 5.0 Lite",
+        primaryAspectRatio: "16:9",
+      },
+    });
+    const created = await creatingEngine.inspect({ type: "project.snapshot" });
+    await creatingEngine.execute({
+      type: "project.image_generation.model.update",
+      commandId: "command_select_jimeng_5_lite",
+      input: {
+        expectedProjectRevision: created.revision,
+        model: "jimeng-5.0-lite",
+      },
+    });
+    await creatingEngine.execute({
+      type: "project.close",
+      commandId: "command_close_jimeng_5_lite_project",
+    });
+
+    const reopenedEngine = createProductionEngine();
+    await reopenedEngine.execute({
+      type: "project.open",
+      commandId: "command_reopen_jimeng_5_lite_project",
+      input: { packagePath },
+    });
+    const reopenedDocument = JSON.parse(
+      await readFile(join(packagePath, "project.json"), "utf8"),
+    ) as { imageGeneration: Record<string, unknown> };
+    expect(reopenedDocument.imageGeneration).toMatchObject({
+      model: "jimeng-5.0-lite",
+      quality: "2k",
+    });
+    await reopenedEngine.execute({
+      type: "project.close",
+      commandId: "command_close_reopened_jimeng_5_lite_project",
+    });
+  });
+
   test("a future Project clears prior event replay without ending existing subscriptions", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "static-comic-event-isolation-"));
     temporaryRoots.push(rootPath);

@@ -486,6 +486,15 @@ test("a confirmed Character Design uses the selected Project image model and def
   );
   let project = await fixture.engine.inspect({ type: "project.snapshot" });
   await fixture.engine.execute({
+    type: "project.image_generation.model.update",
+    commandId: "command_select_jimeng_5_lite_for_character_reference",
+    input: {
+      expectedProjectRevision: project.revision,
+      model: "jimeng-5.0-lite",
+    },
+  });
+  project = await fixture.engine.inspect({ type: "project.snapshot" });
+  await fixture.engine.execute({
     type: "characters.catalog.change",
     commandId: "command_approve_character_for_reference_generation",
     input: {
@@ -514,7 +523,7 @@ test("a confirmed Character Design uses the selected Project image model and def
 
   expect(requests).toHaveLength(3);
   expect(requests[0]).toMatchObject({
-    model: "jimeng-4.6",
+    model: "jimeng-5.0-lite",
     quality: "2k",
     sourceRatio: "9:16",
     requestedCandidates: 4,
@@ -548,7 +557,7 @@ test("a confirmed Character Design uses the selected Project image model and def
       {
         characterDesignId: "character_design_young",
         status: "succeeded",
-        model: "jimeng-4.6",
+        model: "jimeng-5.0-lite",
         generatedReferenceCount: 4,
       },
     ],

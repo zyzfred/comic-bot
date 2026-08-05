@@ -12813,7 +12813,8 @@ export class ProjectStore {
       model !== "jimeng-4.0" &&
       model !== "jimeng-4.1" &&
       model !== "jimeng-4.5" &&
-      model !== "jimeng-4.6"
+      model !== "jimeng-4.6" &&
+      model !== "jimeng-5.0-lite"
     ) {
       throw new ProductionProblem(
         "storyboard.image_model_invalid",

@@ -1860,7 +1860,10 @@ async function selectCurrentToolbarModel(
   selectors: JimengBrowserSelectorPack,
   timeoutMs: number,
 ): Promise<void> {
-  const requestedLabel = `图片 ${model.slice("jimeng-".length)}`;
+  const requestedLabel =
+    model === "jimeng-5.0-lite"
+      ? "图片 5.0 Lite"
+      : `图片 ${model.slice("jimeng-".length)}`;
   const control = page.locator(selectors.controls.model).first();
   if ((await control.innerText()).trim().startsWith(requestedLabel)) {
     return;
@@ -2931,9 +2934,13 @@ function assertGenerationRequest(
 ): void {
   if (
     !/^shot_[A-Za-z0-9_.-]{1,154}$/u.test(request.shotId) ||
-    !["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"].includes(
-      request.model,
-    ) ||
+    ![
+      "jimeng-4.0",
+      "jimeng-4.1",
+      "jimeng-4.5",
+      "jimeng-4.6",
+      "jimeng-5.0-lite",
+    ].includes(request.model) ||
     request.quality !== "2k" ||
     !["9:16", "16:9", "21:9", "3:4", "4:3"].includes(request.sourceRatio) ||
     request.requestedCandidates !== 4 ||

@@ -2497,7 +2497,8 @@ function isBrowserImageGenerationRequest(
     (value.model !== "jimeng-4.0" &&
       value.model !== "jimeng-4.1" &&
       value.model !== "jimeng-4.5" &&
-      value.model !== "jimeng-4.6") ||
+      value.model !== "jimeng-4.6" &&
+      value.model !== "jimeng-5.0-lite") ||
     value.quality !== "2k" ||
     (value.sourceRatio !== "9:16" &&
       value.sourceRatio !== "16:9" &&
@@ -4009,7 +4010,8 @@ function isCharacterReferenceImageModel(
     value === "jimeng-4.0" ||
     value === "jimeng-4.1" ||
     value === "jimeng-4.5" ||
-    value === "jimeng-4.6"
+    value === "jimeng-4.6" ||
+    value === "jimeng-5.0-lite"
   );
 }
 

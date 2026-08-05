@@ -337,9 +337,13 @@ function cloneAndValidateGenerationRequest(
     !/^shot_[A-Za-z0-9_.-]{1,154}$/u.test(request.shotId) ||
     typeof request.generationInputSha256 !== "string" ||
     !/^[a-f0-9]{64}$/u.test(request.generationInputSha256) ||
-    !["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"].includes(
-      request.model,
-    ) ||
+    ![
+      "jimeng-4.0",
+      "jimeng-4.1",
+      "jimeng-4.5",
+      "jimeng-4.6",
+      "jimeng-5.0-lite",
+    ].includes(request.model) ||
     request.quality !== "2k" ||
     !["9:16", "16:9", "21:9", "3:4", "4:3"].includes(
       request.sourceRatio,

@@ -123,7 +123,17 @@ const candidateImageModels = [
   "jimeng-4.1",
   "jimeng-4.5",
   "jimeng-4.6",
+  "jimeng-5.0-lite",
 ] as const satisfies readonly CandidateImageBrowserModel[];
+const candidateImageModelLabels: Readonly<
+  Record<CandidateImageBrowserModel, string>
+> = {
+  "jimeng-4.0": "即梦 4.0",
+  "jimeng-4.1": "即梦 4.1",
+  "jimeng-4.5": "即梦 4.5",
+  "jimeng-4.6": "即梦 4.6",
+  "jimeng-5.0-lite": "即梦 5.0 Lite",
+};
 const candidateGalleryListRowHeight = 190;
 const candidateGalleryGridRowHeight = 232;
 const candidateGalleryOverscanRows = 2;
@@ -1095,7 +1105,7 @@ export function CandidateImagesWorkspace({
             >
               {candidateImageModels.map((model) => (
                 <option key={model} value={model}>
-                  {model}
+                  {candidateImageModelLabels[model]}
                 </option>
               ))}
             </select>

@@ -8,7 +8,8 @@ export type CandidateImageBrowserModel =
   | "jimeng-4.0"
   | "jimeng-4.1"
   | "jimeng-4.5"
-  | "jimeng-4.6";
+  | "jimeng-4.6"
+  | "jimeng-5.0-lite";
 export type CandidateImageSourceRatio =
   | "9:16"
   | "16:9"
@@ -499,7 +500,8 @@ function browserModel(value: unknown): value is CandidateImageBrowserModel {
     value === "jimeng-4.0" ||
     value === "jimeng-4.1" ||
     value === "jimeng-4.5" ||
-    value === "jimeng-4.6"
+    value === "jimeng-4.6" ||
+    value === "jimeng-5.0-lite"
   );
 }
 

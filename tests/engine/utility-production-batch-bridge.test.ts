@@ -633,7 +633,7 @@ it.each([
     [
       {
         characterDesignId: "character_design_young",
-        model: "jimeng-4.0",
+        model: "jimeng-5.0-lite",
         inputMatchesCurrent: true,
         status: "failed",
         prompt: "2D 中国仙侠风，白色背景，正面全身。",
@@ -2225,7 +2225,7 @@ function promptWriterBatchPayload() {
       characterDesigns,
       imageGenerationConfigurationSha256: "5".repeat(64),
       imageGeneration: {
-        model: "jimeng-4.5" as const,
+        model: "jimeng-5.0-lite" as const,
         quality: "2k" as const,
         stylePrefix: "二次元仙侠世界",
         allowedSourceRatios: [...allowedSourceRatios],

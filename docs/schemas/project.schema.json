@@ -94,7 +94,7 @@
       "required": ["provider", "model", "quality", "requestedCandidates", "selectionPolicy", "allowedSourceRatios"],
       "properties": {
         "provider": { "const": "jimeng_chrome" },
-        "model": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"] },
+        "model": { "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6", "jimeng-5.0-lite"] },
         "quality": { "const": "2k" },
         "requestedCandidates": { "const": 4 },
         "selectionPolicy": { "const": "first_successful" },

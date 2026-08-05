@@ -48,6 +48,22 @@ test("the Candidate Images desktop snapshot requires a supported Project JiMeng 
   }
 });
 
+test("the Candidate Images desktop snapshot accepts JiMeng 5.0 Lite", () => {
+  const snapshot = candidateImagesSnapshot();
+  snapshot.projectImageModel = "jimeng-5.0-lite";
+  snapshot.shots[0]!.model = "jimeng-5.0-lite";
+
+  expect(
+    assertValidEpisodeCandidateImagesSnapshot(
+      snapshot,
+      "episode_candidate_api",
+    ),
+  ).toMatchObject({
+    projectImageModel: "jimeng-5.0-lite",
+    shots: [{ model: "jimeng-5.0-lite" }],
+  });
+});
+
 test("the Candidate Images desktop snapshot rejects an ordinal reported as both saved and failed", () => {
   const snapshot = candidateImagesSnapshot();
   snapshot.shots[0]!.failedOrdinals = [1];

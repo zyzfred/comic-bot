@@ -255,6 +255,9 @@ test("候选图阶段在提交前呈现即梦模型选择", () => {
 
   expect(markup).toContain('name="candidate-image-model"');
   expect(markup).toContain("即梦模型");
+  expect(markup).toContain(
+    '<option value="jimeng-5.0-lite">即梦 5.0 Lite</option>',
+  );
 });
 
 test("候选画廊工具栏只在存在可重试的失败镜头时启用批量重试", () => {

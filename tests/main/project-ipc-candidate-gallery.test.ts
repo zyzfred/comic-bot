@@ -60,7 +60,7 @@ test("Candidate Images IPC saves the Project JiMeng model before any image submi
   const snapshot = {
     ...candidateImagesSnapshot(),
     projectRevision: "c".repeat(64),
-    projectImageModel: "jimeng-4.0",
+    projectImageModel: "jimeng-5.0-lite",
     promptManifestRevision: null,
     candidateManifestRevision: null,
     selectionManifestRevision: null,
@@ -81,7 +81,7 @@ test("Candidate Images IPC saves the Project JiMeng model before any image submi
   const request = {
     episodeId: "episode_fixture_001",
     expectedProjectRevision: "a".repeat(64),
-    model: "jimeng-4.0" as const,
+    model: "jimeng-5.0-lite" as const,
   };
 
   await expect(

@@ -236,7 +236,13 @@
         "textIdentityIds": { "$ref": "#/$defs/textIdentityIds" },
         "sourceRatio": { "$ref": "#/$defs/sourceRatio" },
         "imageModelOverride": {
-          "enum": ["jimeng-4.0", "jimeng-4.1", "jimeng-4.5", "jimeng-4.6"]
+          "enum": [
+            "jimeng-4.0",
+            "jimeng-4.1",
+            "jimeng-4.5",
+            "jimeng-4.6",
+            "jimeng-5.0-lite"
+          ]
         },
         "motion": { "$ref": "#/$defs/motion" },
         "promptOverride": { "$ref": "#/$defs/promptOverride" },

@@ -203,6 +203,53 @@ test("production selectors accept the current preconfigured JiMeng image toolbar
   }
 }, 30_000);
 
+test("production selectors submit JiMeng 5.0 Lite with the free 2K setting", async () => {
+  const fixture = await startJimengFixture({
+    currentToolbarControls: true,
+    currentToolbarRequestedModelOption: "图片 5.0 Lite",
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-5-lite-toolbar-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await fixture.setLoginReady();
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = {
+      ...generationRequest(),
+      model: "jimeng-5.0-lite" as const,
+    };
+    const submitting = await adapter.generate(request);
+    expect(submitting.status).toBe("submitting");
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    await expect(
+      adapter.generate(request, submitting.checkpoint),
+    ).resolves.toMatchObject({ status: "submitted" });
+    expect(fixture.submissions).toEqual([
+      {
+        model: "图片 5.0 Lite",
+        quality: "高清 2K",
+        sourceRatio: "9:16",
+        requestedCandidates: "4",
+        prompt: "玄衣剑客立于雪夜城楼",
+      },
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors dismiss a current JiMeng promotion before configuring the toolbar", async () => {
   const fixture = await startJimengFixture({
     currentToolbarControls: true,
@@ -2231,6 +2278,7 @@ async function startJimengFixture(
     currentToolbarLegacyTask?: string;
     currentToolbarModelOptionOverlay?: boolean;
     currentToolbarPromotionOverlay?: boolean;
+    currentToolbarRequestedModelOption?: string;
     initialStateDelayMs?: number;
     transientReadyDisappearMs?: number;
   } = {},
@@ -2456,6 +2504,8 @@ async function startJimengFixture(
               alreadyConfigured:
                 options.currentToolbarAlreadyConfigured === true,
               promotionOverlay: options.currentToolbarPromotionOverlay === true,
+              requestedModelOption:
+                options.currentToolbarRequestedModelOption ?? "图片 4.6",
               verificationRequired,
             }),
           );
@@ -2642,10 +2692,13 @@ function currentToolbarFixtureHtml(state: {
   legacyTask: string | null;
   modelOptionOverlay: boolean;
   promotionOverlay: boolean;
+  requestedModelOption: string;
   verificationRequired: boolean;
 }): string {
   const model = state.alreadyConfigured ? "图片 4.0" : "图片 5.0 Pro";
-  const modelOption = state.alreadyConfigured ? "图片 4.0" : "图片 4.6";
+  const modelOption = state.alreadyConfigured
+    ? "图片 4.0"
+    : state.requestedModelOption;
   const settings = state.alreadyConfigured ? "9:16 2K 4" : "智能比例 2K 2";
   return `<!doctype html><html><body>
     <div class="dimension-layout-production-fixture default-layout-production-fixture">
