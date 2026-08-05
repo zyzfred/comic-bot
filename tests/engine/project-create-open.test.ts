@@ -101,10 +101,11 @@ describe("portable Project lifecycle", () => {
     });
     const projectDocument = JSON.parse(
       await readFile(join(packagePath, "project.json"), "utf8"),
-    ) as { imageGeneration: { stylePrefix?: string } };
-    expect(projectDocument.imageGeneration.stylePrefix).toBe(
-      "水墨二次元仙侠世界",
-    );
+    ) as { imageGeneration: Record<string, unknown> };
+    expect(projectDocument.imageGeneration).not.toHaveProperty("stylePrefix");
+    await expect(
+      readFile(join(packagePath, "config/image-generation.json"), "utf8"),
+    ).resolves.toContain('"stylePrefix": "水墨二次元仙侠世界"');
 
     await restartedProcess.execute({
       type: "project.close",

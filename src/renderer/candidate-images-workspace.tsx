@@ -1071,6 +1071,14 @@ export function CandidateImagesWorkspace({
           </select>
         </label>
         {snapshot === null ? null : (
+          <div className="candidate-images-style">
+            <span>{text("images.style.label")}</span>
+            <strong>
+              {snapshot.projectImageStylePrefix ?? "二次元仙侠世界"}
+            </strong>
+          </div>
+        )}
+        {snapshot === null ? null : (
           <label>
             <span>{text("images.model.label")}</span>
             <select

@@ -2,6 +2,7 @@ import type {
   CandidateImageMediaType,
   CandidateImageOrdinal,
 } from "./candidate-image-contract";
+import { isImageStylePrefix } from "./image-generation-style";
 
 export type CandidateImageBrowserModel =
   | "jimeng-4.0"
@@ -74,6 +75,7 @@ export interface CandidateImagesHumanInteraction {
 export interface EpisodeCandidateImagesSnapshot {
   projectRevision: string;
   projectImageModel: CandidateImageBrowserModel;
+  projectImageStylePrefix?: string;
   episodeId: string;
   promptManifestRevision: number | null;
   candidateManifestRevision: number | null;
@@ -92,23 +94,42 @@ export function assertValidEpisodeCandidateImagesSnapshot(
 ): EpisodeCandidateImagesSnapshot {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, [
-      "candidateManifestRevision",
-      "completedShotCount",
-      "episodeId",
-      "interaction",
-      "projectImageModel",
-      "projectRevision",
-      "promptManifestRevision",
-      "requestedCandidates",
-      "selectionManifestRevision",
-      "shots",
-      "status",
-      "totalShotCount",
-    ]) ||
+    ![
+      [
+        "candidateManifestRevision",
+        "completedShotCount",
+        "episodeId",
+        "interaction",
+        "projectImageModel",
+        "projectRevision",
+        "promptManifestRevision",
+        "requestedCandidates",
+        "selectionManifestRevision",
+        "shots",
+        "status",
+        "totalShotCount",
+      ],
+      [
+        "candidateManifestRevision",
+        "completedShotCount",
+        "episodeId",
+        "interaction",
+        "projectImageModel",
+        "projectImageStylePrefix",
+        "projectRevision",
+        "promptManifestRevision",
+        "requestedCandidates",
+        "selectionManifestRevision",
+        "shots",
+        "status",
+        "totalShotCount",
+      ],
+    ].some((keys) => hasExactKeys(value, keys)) ||
     !/^episode_[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(expectedEpisodeId) ||
     !isSha256(value.projectRevision) ||
     !browserModel(value.projectImageModel) ||
+    ("projectImageStylePrefix" in value &&
+      !isImageStylePrefix(value.projectImageStylePrefix)) ||
     value.episodeId !== expectedEpisodeId ||
     value.requestedCandidates !== 4 ||
     !Number.isSafeInteger(value.totalShotCount) ||
@@ -193,6 +214,9 @@ export function assertValidEpisodeCandidateImagesSnapshot(
   return {
     projectRevision: value.projectRevision,
     projectImageModel: value.projectImageModel,
+    ...("projectImageStylePrefix" in value
+      ? { projectImageStylePrefix: value.projectImageStylePrefix as string }
+      : {}),
     episodeId: value.episodeId,
     promptManifestRevision: value.promptManifestRevision as number | null,
     candidateManifestRevision: value.candidateManifestRevision as number | null,
@@ -273,8 +297,7 @@ function assertCandidateShot(
     typeof shot.prompt !== "string" ||
     shot.prompt.length < 1 ||
     shot.prompt.length > 8_192 ||
-    typeof shot.negativePrompt !== "string" ||
-    shot.negativePrompt.length > 8_192 ||
+    shot.negativePrompt !== "" ||
     !browserModel(shot.model) ||
     !sourceRatio(shot.sourceRatio) ||
     !shotStatus(shot.status) ||

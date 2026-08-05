@@ -1498,9 +1498,6 @@ function TextIdentityCard({
   onSelectIdentity(selection: CharacterIdentitySelection): void;
 }) {
   const [description, setDescription] = useState(identity.description);
-  const [negativeDescription, setNegativeDescription] = useState(
-    identity.negativeDescription ?? "",
-  );
   return (
     <article className={`text-identity-card${selected ? " is-selected" : ""}`}>
       <button
@@ -1528,7 +1525,7 @@ function TextIdentityCard({
             type: "text_identity.set",
             textIdentityId: identity.id,
             description: description.trim(),
-            negativeDescription: optionalText(negativeDescription),
+            negativeDescription: null,
           });
         }}
       >
@@ -1544,19 +1541,6 @@ function TextIdentityCard({
             onChange={(event) => setDescription(event.currentTarget.value)}
           />
         </label>
-        <label>
-          <span>{text("characters.identity.negative")}</span>
-          <textarea
-            name="identity-negative-description"
-            rows={2}
-            maxLength={4096}
-            value={negativeDescription}
-            disabled={mutating}
-            onChange={(event) =>
-              setNegativeDescription(event.currentTarget.value)
-            }
-          />
-        </label>
         <div className="character-form-actions">
           <button className="button button-secondary" disabled={mutating}>
             {text("characters.identity.save")}
@@ -1570,7 +1554,7 @@ function TextIdentityCard({
                 type: "text_identity.set",
                 textIdentityId: identity.id,
                 description: description.trim(),
-                negativeDescription: optionalText(negativeDescription),
+                negativeDescription: null,
                 approvalStatus: "approved",
               })
             }

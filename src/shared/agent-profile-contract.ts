@@ -205,6 +205,7 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
       "- 每个主角状态只描述可持续的年龄、服装或形态变化，并选择一个唯一 Character Design。",
       "- 每个 Character Design 必须以二次元中国仙侠风在 visualProfile 中准确填写身高、职业、气质、性格、年龄、面部特征、服化道七项；不得用空泛占位词代替剧本证据。面部特征必须交代发色、肤色或皮肤质感等可见信息；服化道必须交代服装颜色、面料质感、道具和鞋履或裸足状态。",
       "- identityPrompt 只用于分镜中的角色身份一致性，必须短而不重复 visualProfile；白色背景、正面全身等角色参考图构图由应用基于 visualProfile 确定性生成，不得写入分镜身份提示词。",
+      '- negativePrompt 与 negativeDescription 必须返回 null；不要生成任何否定句、避免项或排除描述。',
       "- 瞬时姿势、表情、动作和镜头变化不得新建主角状态。",
       "- 配角、场景和道具只能输出 Text Identity，不得输出 Character Design 或参考图。",
       "- 所有 evidence 使用原始 sourceText 的 JavaScript UTF-16 索引，且不得越出原文。",
@@ -257,7 +258,7 @@ export const defaultProjectSkillFiles: readonly DefaultProjectFile[] = [
 ];
 
 export const characterDesignerPromptTemplate =
-  "仅提取主角及其可持续的年龄、服装或形态状态；配角、场景和道具只作为 Text Identity。为每个主角状态填写完整 visualProfile，明确发色、肤色或皮肤质感、服装颜色与面料、道具及鞋履或裸足状态；identityPrompt 不得重复 visualProfile，严格按输出 Schema 返回。";
+  '仅提取主角及其可持续的年龄、服装或形态状态；配角、场景和道具只作为 Text Identity。为每个主角状态填写完整 visualProfile，明确发色、肤色或皮肤质感、服装颜色与面料、道具及鞋履或裸足状态；identityPrompt 不得重复 visualProfile；negativePrompt 与 negativeDescription 必须返回 null，不得生成否定句或排除描述；严格按输出 Schema 返回。';
 
 export function createDefaultAgentProfiles(
   skills: ReadonlyMap<string, string>,

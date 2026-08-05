@@ -24,6 +24,7 @@ import {
   type JimengBrowserAutomation,
   type JimengBrowserAutomationGenerationRequest,
 } from "../images/browser-image-generator";
+import { isAllowedBrowserImageReferencePath } from "../images/browser-image-reference-path";
 import { assertProjectDocument } from "../project-store/project-document";
 import {
   assertValidCharacterDesignCatalog,
@@ -2506,8 +2507,7 @@ function isBrowserImageGenerationRequest(
     typeof value.prompt !== "string" ||
     value.prompt.length < 1 ||
     value.prompt.length > 8_192 ||
-    typeof value.negativePrompt !== "string" ||
-    value.negativePrompt.length > 8_192 ||
+    value.negativePrompt !== "" ||
     value.requestedCandidates !== 4 ||
     !Array.isArray(value.referenceArtifacts) ||
     value.referenceArtifacts.length > maximumBrowserImageReferences ||
@@ -3031,24 +3031,13 @@ function resolveProjectReferencePath(
   packagePath: string,
   artifact: BrowserImageReferenceArtifact,
 ): string {
-  const expectedExtension =
-    artifact.mediaType === "image/png"
-      ? "png"
-      : artifact.mediaType === "image/jpeg"
-        ? "jpg"
-        : "webp";
   const segments = artifact.relativePath.split("/");
   if (
-    segments.length !== 4 ||
-    segments[0] !== "characters" ||
-    segments[1] !== "references" ||
-    segments[2] === "." ||
-    segments[2] === ".." ||
-    !/^[A-Za-z0-9_.-]{1,192}$/u.test(segments[2] ?? "") ||
-    segments[3] !== `${artifact.sha256}.${expectedExtension}` ||
-    artifact.relativePath.includes("\\") ||
-    artifact.relativePath.includes("\u0000") ||
-    isAbsolute(artifact.relativePath)
+    !isAllowedBrowserImageReferencePath(
+      artifact.relativePath,
+      artifact.sha256,
+      artifact.mediaType,
+    )
   ) {
     throw browserReferenceProblem();
   }
@@ -3947,7 +3936,7 @@ function decodeCharacterReferenceGenerations(
       typeof candidate.characterDesignId !== "string" ||
       seenDesignIds.has(candidate.characterDesignId) ||
       !isCharacterReferenceProjectionText(candidate.prompt) ||
-      !isCharacterReferenceProjectionText(candidate.negativePrompt) ||
+      candidate.negativePrompt !== "" ||
       typeof candidate.inputMatchesCurrent !== "boolean" ||
       (candidate.status !== "not_started" &&
         candidate.status !== "running" &&

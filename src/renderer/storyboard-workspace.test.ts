@@ -50,7 +50,7 @@ const snapshot: EpisodeStoryboardSnapshot = {
       },
       promptId: "prompt_cliff",
       prompt: "低机位仰视碎骨崖",
-      negativePrompt: "现代服饰",
+      negativePrompt: "",
       promptStatus: "ready",
       userEdited: false,
       problem: null,
@@ -229,8 +229,8 @@ test("Codex 认证失效时明确引导重新登录", () => {
     }),
   );
 
-  expect(markup).toContain("Codex 需要登录");
-  expect(markup).toContain("请先在终端完成 Codex 登录，然后回到这里再试一次。");
+  expect(markup).toContain("Agent 需要登录");
+  expect(markup).toContain("请先在终端完成 Agent 登录，然后回到这里再试一次。");
   expect(markup).toContain("再试一次");
   expect(markup).not.toContain("agent.batch_authentication_required");
 });

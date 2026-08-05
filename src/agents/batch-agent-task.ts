@@ -53,6 +53,7 @@ export function buildBatchAgentPrompt(
     "For storyboard pans, pan_horizontal may change only x and pan_vertical may change only y; the other crop coordinates and dimensions must remain exactly equal between startCrop and endCrop.",
     "当 taskContext.kind 为 storyboard 时，每次图片生成都是无状态请求；每个 Shot 只写最终画面可见的信息与核心视觉锚点，不得写否定句、避免项、流程说明或画面外背景。连续场景必须让相邻 Shot 复用同一个 setting Text Identity。",
     "当 taskContext.kind 为 storyboard 时，composition 必须明确景别与符合台词情绪的角度；空镜或场景建立用远景，其余使用中景、中近景、近景、特写或大特写。相邻镜头不得只切换一个景别层级；特写用于关键信息或表情，大特写用于关键细节。",
+    "当 taskContext.kind 为 character_design 时，negativePrompt 与 negativeDescription 必须返回 null，不得生成任何否定句、避免项或排除描述。",
     "当 taskContext.kind 为 prompt_compilation 时，prompt 必须以 taskContext.imageGeneration.stylePrefix 开头，只组织画面风格与二次元质感、光线、构图、场景、人物设定动作和核心视觉锚点；negativePrompt 必须严格返回空字符串 \"\"。",
     "When OUTPUT_SCHEMA.json defines storyBeats and boundaryCandidates, return at least one story beat and one boundary candidate; an ending boundary must reference the final canonical section ID.",
     "Return one JSON value that conforms to OUTPUT_SCHEMA.json. Do not wrap it in Markdown.",

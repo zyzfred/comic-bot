@@ -104,7 +104,7 @@ test("Main resolves a portable Project reference into a capability-only browser 
           quality: "2k",
           sourceRatio: "16:9",
           prompt: "雨夜中的霓虹街道",
-          negativePrompt: "水印",
+          negativePrompt: "",
           requestedCandidates: 4,
           referenceArtifacts: [
             {
@@ -132,7 +132,7 @@ test("Main resolves a portable Project reference into a capability-only browser 
         quality: "2k",
         sourceRatio: "16:9",
         prompt: "雨夜中的霓虹街道",
-        negativePrompt: "水印",
+        negativePrompt: "",
         requestedCandidates: 4,
         referenceUploads: [
           {
@@ -175,6 +175,85 @@ test("Main resolves a portable Project reference into a capability-only browser 
         "image_stage_fixture",
       ]),
     );
+  } finally {
+    await engine.shutdown();
+  }
+});
+
+test("Main authorizes one exact storyboard candidate as a continuity reference", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-utility-continuity-bridge-"),
+  );
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "连续画面.staticcomic");
+  const sha256 = createHash("sha256").update(validReferencePng).digest("hex");
+  const relativePath = `episodes/episode_001/images/shot_001/candidate_01.${sha256}.png`;
+  const referencePath = join(packagePath, ...relativePath.split("/"));
+  await mkdir(join(referencePath, ".."), { recursive: true });
+  await writeFile(referencePath, validReferencePng, { mode: 0o600 });
+  const projectMetadata = await lstat(packagePath, { bigint: true });
+  const identity = {
+    schemaVersion: 2,
+    projectId: "project_continuity_bridge",
+    packagePath,
+    device: projectMetadata.dev.toString(),
+    inode: projectMetadata.ino.toString(),
+  };
+  const child = new FakeUtilityProcess(identity);
+  const automation = new FixtureJimengAutomation();
+  automation.generationOutcome = fixtureCompletedWebpOutcome();
+  mocks.fork.mockReturnValue(child);
+  const engine = new UtilityProductionEngine(
+    "/app/production-utility.js",
+    undefined,
+    undefined,
+    async () => automation,
+  );
+
+  try {
+    await startAndAuthorize(engine, child, packagePath);
+    child.emit("message", {
+      kind: "browser-image-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: "browser_generate_continuity",
+      operation: "generate",
+      payload: {
+        request: {
+          projectIdentity: {
+            projectId: identity.projectId,
+            device: identity.device,
+            inode: identity.inode,
+          },
+          shotId: "shot_002",
+          generationInputSha256: "c".repeat(64),
+          model: "jimeng-4.6",
+          quality: "2k",
+          sourceRatio: "16:9",
+          prompt: "二次元仙侠世界，延续上一个画面，少年抬头看向山门",
+          negativePrompt: "",
+          requestedCandidates: 4,
+          referenceArtifacts: [
+            {
+              artifactId: "artifact_shot_001_candidate_01",
+              relativePath,
+              sha256,
+              bytes: validReferencePng.byteLength,
+              mediaType: "image/png",
+            },
+          ],
+        },
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        browserResponse(child, "browser_generate_continuity"),
+      ).toBeDefined(),
+    );
+    expect(browserResponse(child, "browser_generate_continuity")).toMatchObject(
+      { ok: true, value: { status: "completed" } },
+    );
+    expect(automation.authorizedReferenceBytes).toEqual(validReferencePng);
   } finally {
     await engine.shutdown();
   }
@@ -228,6 +307,62 @@ test("Utility exposes the browser generator as a portable cancellable remote ada
     value: null,
   });
   await closing;
+});
+
+test("Utility accepts one exact storyboard candidate as a portable continuity reference", async () => {
+  const outbound: unknown[] = [];
+  const remote = new RemoteBrowserImageGenerator((message) => {
+    outbound.push(message);
+  });
+  const sha256 = "c".repeat(64);
+  const request = {
+    ...fixturePortableRequest(),
+    referenceArtifacts: [
+      {
+        artifactId: "continuity_shot_001_candidate_01",
+        relativePath:
+          `episodes/episode_001/images/shot_001/` +
+          `candidate_01.${sha256}.png`,
+        sha256,
+        bytes: validReferencePng.byteLength,
+        mediaType: "image/png" as const,
+      },
+    ],
+  };
+
+  const generation = remote.generate(request);
+  const sent = outbound[0] as Record<string, unknown>;
+  expect(sent).toMatchObject({
+    kind: "browser-image-request",
+    payload: { request },
+  });
+  const completed = fixtureCompletedWebpOutcome();
+  remote.receive({
+    kind: "browser-image-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: sent.id,
+    ok: true,
+    value: completed,
+  });
+
+  await expect(generation).resolves.toEqual(completed);
+});
+
+test("Utility rejects a non-empty negative Prompt before browser transport", async () => {
+  const outbound: unknown[] = [];
+  const remote = new RemoteBrowserImageGenerator((message) => {
+    outbound.push(message);
+  });
+  const request = {
+    ...fixturePortableRequest(),
+    negativePrompt: "水印",
+  };
+
+  await expect(remote.generate(request)).rejects.toMatchObject({
+    code: "browser.request_invalid",
+    retryable: false,
+  });
+  expect(outbound).toEqual([]);
 });
 
 test("browser recovery transports only a fixed safe stage across the Utility boundary", async () => {
@@ -1543,7 +1678,7 @@ function fixturePortableRequest() {
     quality: "2k" as const,
     sourceRatio: "16:9" as const,
     prompt: "雨夜中的霓虹街道",
-    negativePrompt: "水印",
+    negativePrompt: "",
     requestedCandidates: 4 as const,
     referenceArtifacts: [],
   };

@@ -945,85 +945,70 @@ export class StoryboardCoordinator {
           : [storyboardRetryWindow(prepared, retryTarget)];
       const results: Array<AgentStageResult<StoryboardDirectorOutputDocument>> = [];
       for (const window of windows) {
-        let contractRetriesRemaining =
-          execution.profile.profile.retryLimit ?? 0;
-        while (true) {
-          try {
-            const result = await this.runAgentStage<StoryboardDirectorOutputDocument>({
-          prepared,
-          profileId,
-          role: "storyboard_director",
-          execution,
-          cacheKey: storyboardWindowCacheKey(cacheKey, window, retryTarget),
-          contractHash: storyboardContractHash,
-          outputSchemaId: STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID,
-          sourceText: storyboardWindowSourceText(window),
-          taskContext: {
-            kind: "storyboard",
-            timelineSha256: prepared.timelineSha256,
-            timeline: storyboardTimelineAuthority(prepared),
-            beatMapSha256: prepared.beatMapSha256,
-            characterDesignsSha256: prepared.characterDesignsSha256,
-            characterDesigns: prepared.characterCatalog,
-            allowedSourceRatios: [...prepared.allowedSourceRatios],
-            cadence: {
-              targetShotCount: cadence.targetShotCount,
-              targetShotFrames: cadence.targetShotFrames,
+        const result =
+          await this.runAgentStage<StoryboardDirectorOutputDocument>({
+            prepared,
+            profileId,
+            role: "storyboard_director",
+            execution,
+            cacheKey: storyboardWindowCacheKey(cacheKey, window, retryTarget),
+            contractHash: storyboardContractHash,
+            outputSchemaId: STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID,
+            sourceText: storyboardWindowSourceText(window),
+            taskContext: {
+              kind: "storyboard",
+              timelineSha256: prepared.timelineSha256,
+              timeline: storyboardTimelineAuthority(prepared),
+              beatMapSha256: prepared.beatMapSha256,
+              characterDesignsSha256: prepared.characterDesignsSha256,
+              characterDesigns: prepared.characterCatalog,
+              allowedSourceRatios: [...prepared.allowedSourceRatios],
+              cadence: {
+                targetShotCount: cadence.targetShotCount,
+                targetShotFrames: cadence.targetShotFrames,
+              },
+              window: structuredClone(window),
+              ...(retryTarget === undefined
+                ? {}
+                : { retryTarget: structuredClone(retryTarget) }),
             },
-            window: structuredClone(window),
-            ...(retryTarget === undefined
-              ? {}
-              : { retryTarget: structuredClone(retryTarget) }),
-          },
-          auditInputHashes: {
-            timeline: prepared.timelineSha256,
-            beatMap: prepared.beatMapSha256,
-            characterDesigns: prepared.characterDesignsSha256,
-            cadence: sha256Canonical(cadence),
-            window: sha256Canonical(window.shotSlots),
-          },
-          force,
-          readCached: (run) =>
-            this.readCachedStoryboardOutput(
-              run,
-              window,
-              retryTarget === undefined,
-            ),
-          validate: (value, runId) => {
-            const structured = assertValidStoryboardDirectorOutputSchema(value);
-            const normalized = normalizeStoryboardWindowOutput(
-              structured,
-              prepared,
-              runId,
-              window,
-              retryTarget,
-            );
-            return assertValidStoryboardDirectorOutput(
-              normalized,
-              storyboardExpectations(prepared, runId, window),
-            );
-          },
-          persist: (output, runId) =>
-            this.projectStore.persistStoryboardDirectorOutput(
-              output,
-              runId,
-              storyboardCadenceWindowExpectations(window),
-            ),
-            });
-            results.push(result);
-            break;
-          } catch (error) {
-            const problem = asStoryboardProblem(error, "storyboard.failed");
-            if (
-              contractRetriesRemaining <= 0 ||
-              (problem.code !== "storyboard_director.schema_invalid" &&
-                problem.code !== "storyboard_director.semantic_invalid")
-            ) {
-              throw error;
-            }
-            contractRetriesRemaining -= 1;
-          }
-        }
+            auditInputHashes: {
+              timeline: prepared.timelineSha256,
+              beatMap: prepared.beatMapSha256,
+              characterDesigns: prepared.characterDesignsSha256,
+              cadence: sha256Canonical(cadence),
+              window: sha256Canonical(window.shotSlots),
+            },
+            force,
+            readCached: (run) =>
+              this.readCachedStoryboardOutput(
+                run,
+                window,
+                retryTarget === undefined,
+              ),
+            validate: (value, runId) => {
+              const structured =
+                assertValidStoryboardDirectorOutputSchema(value);
+              const normalized = normalizeStoryboardWindowOutput(
+                structured,
+                prepared,
+                runId,
+                window,
+                retryTarget,
+              );
+              return assertValidStoryboardDirectorOutput(
+                normalized,
+                storyboardExpectations(prepared, runId, window),
+              );
+            },
+            persist: (output, runId) =>
+              this.projectStore.persistStoryboardDirectorOutput(
+                output,
+                runId,
+                storyboardCadenceWindowExpectations(window),
+              ),
+          });
+        results.push(result);
       }
       const mergedOutput = mergeStoryboardWindowOutputs(results);
       if (retryTarget === undefined) {

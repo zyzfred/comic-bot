@@ -3510,7 +3510,8 @@ export class DagStateStore {
             "stale",
             "cancelled",
             "waiting_for_user",
-          ].includes(storyboard.status)
+          ].includes(storyboard.status) ||
+          (retriesCurrentInput && storyboard.attempts >= 10_000)
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
@@ -3523,7 +3524,7 @@ export class DagStateStore {
           cacheKey: hashCanonical(inputHashes),
           outputs: [],
           attempts,
-          maxAttempts: Math.max(storyboard.maxAttempts, attempts),
+          maxAttempts: 10_000,
           startedAt,
           checkpoint: structuredClone(checkpoint),
         };
@@ -9364,7 +9365,7 @@ function storyboardGenerationNode(
     inputHashes: {},
     outputs: [],
     attempts: 0,
-    maxAttempts: 3,
+    maxAttempts: 10_000,
   };
 }
 

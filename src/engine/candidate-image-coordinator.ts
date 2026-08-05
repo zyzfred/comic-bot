@@ -360,6 +360,7 @@ export class CandidateImageCoordinator {
       return {
         projectRevision: open.revision,
         projectImageModel: open.manifest.imageGeneration.model,
+        projectImageStylePrefix: open.imageStylePrefix,
         episodeId,
         promptManifestRevision: null,
         candidateManifestRevision: null,
@@ -485,6 +486,7 @@ export class CandidateImageCoordinator {
     return {
       projectRevision: current.revision,
       projectImageModel: current.manifest.imageGeneration.model,
+      projectImageStylePrefix: current.imageStylePrefix,
       episodeId,
       promptManifestRevision: prepared.promptManifest.document.revision,
       candidateManifestRevision:
@@ -938,9 +940,11 @@ export class CandidateImageCoordinator {
   private staleSnapshot(
     prepared: PreparedEpisodeCandidateGeneration,
   ): EpisodeCandidateImagesSnapshot {
+    const open = this.projectStore.inspect();
     return {
-      projectRevision: this.projectStore.inspect().revision,
-      projectImageModel: this.projectStore.inspect().manifest.imageGeneration.model,
+      projectRevision: open.revision,
+      projectImageModel: open.manifest.imageGeneration.model,
+      projectImageStylePrefix: open.imageStylePrefix,
       episodeId: prepared.episodeId,
       promptManifestRevision: prepared.promptManifest.document.revision,
       candidateManifestRevision:

@@ -98,13 +98,6 @@
         "quality": { "const": "2k" },
         "requestedCandidates": { "const": 4 },
         "selectionPolicy": { "const": "first_successful" },
-        "stylePrefix": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200,
-          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
-          "default": "二次元仙侠世界"
-        },
         "allowedSourceRatios": {
           "type": "array",
           "uniqueItems": true,
@@ -268,11 +261,6 @@
         "storyboard": { "$ref": "#/$defs/episodeStoryboardRef" },
         "promptManifest": { "$ref": "#/$defs/episodePromptManifestRef" },
         "candidateManifest": { "$ref": "#/$defs/episodeCandidateManifestRef" },
-        "candidateHistory": {
-          "type": "array",
-          "maxItems": 4096,
-          "items": { "$ref": "#/$defs/episodeCandidateManifestRef" }
-        },
         "candidateRebaseSource": { "$ref": "#/$defs/episodeCandidateManifestRef" },
         "selectionManifest": { "$ref": "#/$defs/episodeSelectionManifestRef" }
       }

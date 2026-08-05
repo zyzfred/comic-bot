@@ -2939,7 +2939,7 @@ function assertGenerationRequest(
     request.requestedCandidates !== 4 ||
     request.prompt.length < 1 ||
     request.prompt.length > 8_192 ||
-    request.negativePrompt.length > 8_192 ||
+    request.negativePrompt !== "" ||
     !/^[a-f0-9]{64}$/u.test(request.generationInputSha256) ||
     request.referenceUploads.length > maximumReferenceImages
   ) {

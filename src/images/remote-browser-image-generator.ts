@@ -9,6 +9,7 @@ import type {
 } from "../engine/utility-transport";
 import { productionUtilityProtocolVersion } from "../engine/utility-transport";
 import { isBrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
+import { isAllowedBrowserImageReferencePath } from "./browser-image-reference-path";
 import {
   BrowserImageGeneratorProblem,
   type BrowserImageCandidateDownload,
@@ -346,8 +347,7 @@ function cloneAndValidateGenerationRequest(
     typeof request.prompt !== "string" ||
     request.prompt.length < 1 ||
     request.prompt.length > 8_192 ||
-    typeof request.negativePrompt !== "string" ||
-    request.negativePrompt.length > 8_192 ||
+    request.negativePrompt !== "" ||
     request.requestedCandidates !== 4 ||
     !Array.isArray(request.referenceArtifacts) ||
     request.referenceArtifacts.length > 16
@@ -424,32 +424,7 @@ function validPortableReferencePath(
   sha256: unknown,
   mediaType: unknown,
 ): boolean {
-  if (typeof sha256 !== "string" || typeof mediaType !== "string") {
-    return false;
-  }
-  const extension =
-    mediaType === "image/png"
-      ? "png"
-      : mediaType === "image/jpeg"
-        ? "jpg"
-        : mediaType === "image/webp"
-          ? "webp"
-          : null;
-  const segments = relativePath.split("/");
-  return (
-    extension !== null &&
-    relativePath.length <= 1_024 &&
-    !isAbsolute(relativePath) &&
-    !relativePath.includes("\\") &&
-    !relativePath.includes("\u0000") &&
-    segments.length === 4 &&
-    segments[0] === "characters" &&
-    segments[1] === "references" &&
-    segments[2] !== "." &&
-    segments[2] !== ".." &&
-    /^[A-Za-z0-9_.-]{1,192}$/u.test(segments[2] ?? "") &&
-    segments[3] === `${sha256}.${extension}`
-  );
+  return isAllowedBrowserImageReferencePath(relativePath, sha256, mediaType);
 }
 
 function cloneAndValidateCheckpoint(

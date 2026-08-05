@@ -536,8 +536,7 @@ async function createCandidateAuthorityFixture(
   const generationConfigurationSha256 = canonicalSha256({
     model: open.manifest.imageGeneration.model,
     quality: open.manifest.imageGeneration.quality,
-    stylePrefix:
-      open.manifest.imageGeneration.stylePrefix ?? "二次元仙侠世界",
+    stylePrefix: open.imageStylePrefix,
     allowedSourceRatios: open.manifest.imageGeneration.allowedSourceRatios,
   });
   const promptManifest: PromptManifestDocument = createPromptManifest(
@@ -567,10 +566,8 @@ async function createCandidateAuthorityFixture(
       projectImageGeneration: {
         model: open.manifest.imageGeneration.model,
         quality: "2k",
-        stylePrefix:
-          open.manifest.imageGeneration.stylePrefix ?? "二次元仙侠世界",
-        allowedSourceRatios:
-          open.manifest.imageGeneration.allowedSourceRatios,
+        stylePrefix: open.imageStylePrefix,
+        allowedSourceRatios: open.manifest.imageGeneration.allowedSourceRatios,
       },
     },
   );

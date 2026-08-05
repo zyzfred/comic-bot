@@ -2865,6 +2865,16 @@ test("a Codex-style Character Designer inference result is hydrated before proje
       ],
     },
   });
+  const snapshot = await fixture.engine.inspect({
+    type: "source.character_designs",
+    input: { sourceId: fixture.source.id },
+  });
+  expect(snapshot.catalog?.characterDesigns[0]).not.toHaveProperty(
+    "negativePrompt",
+  );
+  expect(snapshot.catalog?.textIdentities[0]).not.toHaveProperty(
+    "negativeDescription",
+  );
   expect(fixture.runner.characterRunCount).toBe(1);
 });
 
@@ -3828,7 +3838,7 @@ class CharacterFixtureRunner implements BatchAgentRunner {
                     stateDescription: "十五岁",
                     evidenceSectionIds: ["section_1"],
                     identityPrompt: "清瘦少年，束发，青布短衫",
-                    negativePrompt: null,
+                    negativePrompt: "现代服装",
                     visualProfile: {
                       height: "一米七五",
                       occupation: "外门剑修",
@@ -3848,7 +3858,7 @@ class CharacterFixtureRunner implements BatchAgentRunner {
                 name: "守门人",
                 aliases: ["老守卫"],
                 description: "年长守卫，左眉有疏。",
-                negativeDescription: null,
+                negativeDescription: "盔甲",
                 evidenceSectionIds: ["section_1"],
               },
             ],

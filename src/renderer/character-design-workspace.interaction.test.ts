@@ -191,12 +191,10 @@ test("角色参考图提示词单独保存，且不会改写分镜身份提示�
   ]);
 });
 
-test("批准文字身份会保存当前描述而不会恢复旧文本", () => {
+test("批准文字身份只保存正向描述并清除旧排除描述", () => {
   const changes: CharacterDesignCatalogChange[] = [];
   let tree = renderWorkspace(initialSnapshot, changes);
   changeControl(tree, "identity-description", "左眉有疏的年迈守门人");
-  tree = renderWorkspace(initialSnapshot, changes);
-  changeControl(tree, "identity-negative-description", "无盔甲，无现代服饰");
   tree = renderWorkspace(initialSnapshot, changes);
   clickButton(tree, "确认身份");
 
@@ -205,7 +203,7 @@ test("批准文字身份会保存当前描述而不会恢复旧文本", () => {
       type: "text_identity.set",
       textIdentityId: "identity_guard",
       description: "左眉有疏的年迈守门人",
-      negativeDescription: "无盔甲，无现代服饰",
+      negativeDescription: null,
       approvalStatus: "approved",
     },
   ]);

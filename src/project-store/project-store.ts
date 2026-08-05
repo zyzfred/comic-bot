@@ -301,10 +301,14 @@ import {
 
 export type { CandidateImageStorageWorkObservation } from "./candidate-image-artifact-verifier";
 
+const projectImageGenerationConfigurationPath = "config/image-generation.json";
+const maximumProjectImageGenerationConfigurationBytes = 1_024;
+
 export interface OpenProject {
   packagePath: string;
   manifest: ProjectManifest;
   revision: string;
+  imageStylePrefix: string;
 }
 
 export type ProjectAccess =
@@ -464,7 +468,9 @@ export interface PreparedEpisodeStoryboardGeneration {
   roughMixSha256: string;
   primaryAspectRatio: PrimaryAspectRatio;
   allowedSourceRatios: StoryboardSourceRatio[];
-  imageGeneration: ProjectManifest["imageGeneration"];
+  imageGeneration: ProjectManifest["imageGeneration"] & {
+    stylePrefix: string;
+  };
   imageGenerationConfigurationSha256: string;
   storyboard: StoredStoryboardArtifact<StoryboardDocument> | null;
   promptManifest: StoredStoryboardArtifact<PromptManifestDocument> | null;
@@ -1061,16 +1067,17 @@ export class ProjectStore {
         "Image style must contain between 1 and 200 characters.",
       );
     }
-    const manifest = createProjectManifest(
-      title,
-      input.primaryAspectRatio,
-      input.stylePrefix,
-    );
+    const stylePrefix = effectiveImageStylePrefix(input.stylePrefix);
+    const manifest = createProjectManifest(title, input.primaryAspectRatio);
     assertProjectDocument(manifest);
 
     try {
       await mkdir(temporaryPackagePath);
       await createPackageDirectories(temporaryPackagePath);
+      await atomicWriteFile(
+        join(temporaryPackagePath, projectImageGenerationConfigurationPath),
+        serializeProjectImageGenerationConfiguration(stylePrefix),
+      );
       await ensureDefaultAgentProfiles(
         temporaryPackagePath,
         this.fileSystemBoundary,
@@ -1271,10 +1278,13 @@ export class ProjectStore {
           },
         );
       }
+      const imageStylePrefix =
+        await readProjectImageStylePrefix(canonicalPackagePath);
       this.currentProject = {
         packagePath: canonicalPackagePath,
         manifest: value,
         revision: projectRevision(serializeProject(value)),
+        imageStylePrefix,
       };
       this.projectRecoveryRequired = false;
       this.currentProjectRootIdentity = rootIdentity;
@@ -3694,9 +3704,10 @@ export class ProjectStore {
         "The Project changed while Storyboard inputs were prepared.",
       );
     }
-    const imageGeneration = structuredClone(
-      openProject.manifest.imageGeneration,
-    );
+    const imageGeneration = {
+      ...structuredClone(openProject.manifest.imageGeneration),
+      stylePrefix: openProject.imageStylePrefix,
+    };
     const allowedSourceRatios = storyboardSourceRatiosForPrimaryAspectRatio(
       openProject.manifest.primaryAspectRatio,
       openProject.manifest.imageGeneration.allowedSourceRatios,
@@ -7216,9 +7227,10 @@ export class ProjectStore {
         throw candidateManifestInvalidProblem();
       }
       const imageGenerationConfigurationSha256 =
-        episodeImageGenerationConfigurationSha256(
-          openProject.manifest.imageGeneration,
-        );
+        episodeImageGenerationConfigurationSha256({
+          ...openProject.manifest.imageGeneration,
+          stylePrefix: openProject.imageStylePrefix,
+        });
       if (
         promptReference.imageGenerationConfigurationSha256 !==
           imageGenerationConfigurationSha256 ||
@@ -7551,7 +7563,6 @@ export class ProjectStore {
       stored: Readonly<StoredCandidateManifestArtifact>,
       selection: Readonly<StoredSelectionManifestArtifact>,
     ) => Promise<unknown>,
-    options: { archivePreviousGeneration?: boolean } = {},
   ): Promise<StoredCandidateManifestArtifact> {
     const prepared = await this.prepareEpisodeCandidateGeneration(
       document.episodeId,
@@ -7657,20 +7668,6 @@ export class ProjectStore {
           if (episode.id !== validated.episodeId) return episode;
           return {
             ...episode,
-            ...(options.archivePreviousGeneration === true &&
-            episode.candidateManifest !== undefined
-              ? {
-                  candidateHistory: [
-                    ...(episode.candidateHistory ?? []).filter(
-                      ({ relativePath, sha256 }) =>
-                        relativePath !==
-                          episode.candidateManifest!.relativePath ||
-                        sha256 !== episode.candidateManifest!.sha256,
-                    ),
-                    structuredClone(episode.candidateManifest),
-                  ],
-                }
-              : {}),
             candidateManifest: {
               relativePath: artifact.relativePath,
               sha256: artifact.sha256,
@@ -8077,7 +8074,6 @@ export class ProjectStore {
         nextGeneration,
         openProject.revision,
         resetDag,
-        { archivePreviousGeneration: true },
       );
     } else {
       await resetDag();
@@ -13548,6 +13544,7 @@ export class ProjectStore {
       packagePath: openProject.packagePath,
       manifest,
       revision: projectRevision(serialized),
+      imageStylePrefix: openProject.imageStylePrefix,
     };
     return this.currentProject.revision;
   }
@@ -13583,6 +13580,7 @@ export class ProjectStore {
       packagePath: previousProject.packagePath,
       manifest,
       revision: projectRevision(serializedManifest),
+      imageStylePrefix: previousProject.imageStylePrefix,
     };
     const previousDagRevision = (
       await this.dagStateStore.inspect(
@@ -13776,7 +13774,6 @@ export class ProjectStore {
 function createProjectManifest(
   title: string,
   primaryAspectRatio: PrimaryAspectRatio,
-  stylePrefix = DEFAULT_IMAGE_STYLE_PREFIX,
 ): ProjectManifest {
   const timestamp = new Date().toISOString();
   const output =
@@ -13826,7 +13823,6 @@ function createProjectManifest(
       quality: "2k",
       requestedCandidates: 4,
       selectionPolicy: "first_successful",
-      stylePrefix: effectiveImageStylePrefix(stylePrefix),
       allowedSourceRatios: [...allowedSourceRatios],
       maxAttemptsPerShot: 3,
     },
@@ -15407,13 +15403,6 @@ function storyboardStageState(
     [...nodes.baseTimeline.entries()].map(
       ([episodeId, timeline]): ProductionStageState => {
         if (timeline.status !== "succeeded") return "notStarted";
-        const prompt = indexedDagValue(
-          nodes.prompt,
-          episodeId,
-          work,
-          "episode",
-        );
-        if (prompt !== undefined) return dagNodeStageState(prompt);
         const storyboard = indexedDagValue(
           nodes.storyboard,
           episodeId,
@@ -15421,6 +15410,13 @@ function storyboardStageState(
           "episode",
         );
         if (storyboard !== undefined) return dagNodeStageState(storyboard);
+        const prompt = indexedDagValue(
+          nodes.prompt,
+          episodeId,
+          work,
+          "episode",
+        );
+        if (prompt !== undefined) return dagNodeStageState(prompt);
         return rhythmEpisodeIsComplete(nodes, episodeId, work)
           ? "ready"
           : "notStarted";
@@ -15534,6 +15530,7 @@ function aggregateStageStates(
 
 async function createPackageDirectories(packagePath: string): Promise<void> {
   const directories = [
+    "config",
     "sources/analysis",
     "sources/narration",
     "characters/references",
@@ -15552,6 +15549,52 @@ async function createPackageDirectories(packagePath: string): Promise<void> {
       mkdir(join(packagePath, relativePath), { recursive: true }),
     ),
   );
+}
+
+function serializeProjectImageGenerationConfiguration(
+  stylePrefix: string,
+): string {
+  return `${JSON.stringify({ schemaVersion: 1, stylePrefix }, null, 2)}\n`;
+}
+
+async function readProjectImageStylePrefix(
+  packagePath: string,
+): Promise<string> {
+  const configurationPath = join(
+    packagePath,
+    projectImageGenerationConfigurationPath,
+  );
+  try {
+    if (!(await realFileExists(configurationPath))) {
+      return DEFAULT_IMAGE_STYLE_PREFIX;
+    }
+    const serialized = await readBoundedRegularFileUtf8(
+      configurationPath,
+      maximumProjectImageGenerationConfigurationBytes,
+      { requireSingleLink: true },
+    );
+    const value: unknown = JSON.parse(serialized);
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      Array.isArray(value) ||
+      Object.keys(value).sort().join(",") !== "schemaVersion,stylePrefix" ||
+      !("schemaVersion" in value) ||
+      value.schemaVersion !== 1 ||
+      !("stylePrefix" in value) ||
+      !isImageStylePrefix(value.stylePrefix)
+    ) {
+      throw new Error("Invalid image generation configuration.");
+    }
+    return value.stylePrefix;
+  } catch (error) {
+    if (error instanceof ProductionProblem) throw error;
+    throw new ProductionProblem(
+      "project.image_style_invalid",
+      "The Project image style configuration is invalid.",
+      { cause: error },
+    );
+  }
 }
 
 async function ensureDefaultAgentProfiles(
@@ -19289,12 +19332,14 @@ function sortCanonicalValue(value: unknown): unknown {
 }
 
 function episodeImageGenerationConfigurationSha256(
-  imageGeneration: ProjectManifest["imageGeneration"],
+  imageGeneration: ProjectManifest["imageGeneration"] & {
+    stylePrefix: string;
+  },
 ): string {
   return sha256Canonical({
     model: imageGeneration.model,
     quality: imageGeneration.quality,
-    stylePrefix: effectiveImageStylePrefix(imageGeneration.stylePrefix),
+    stylePrefix: imageGeneration.stylePrefix,
     allowedSourceRatios: imageGeneration.allowedSourceRatios,
   });
 }

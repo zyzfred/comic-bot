@@ -637,7 +637,7 @@ it.each([
         inputMatchesCurrent: true,
         status: "failed",
         prompt: "2D 中国仙侠风，白色背景，正面全身。",
-        negativePrompt: "无文字，无水印",
+        negativePrompt: "",
         attempts: 1,
         generatedReferenceCount: 0,
         interaction: null,

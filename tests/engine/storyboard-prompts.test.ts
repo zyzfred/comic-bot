@@ -284,7 +284,7 @@ test("a continuous scene carries the selected previous Shot image into the next 
   ]);
 });
 
-test("a transient semantically invalid Storyboard window is retried in place before later windows continue", async () => {
+test("a semantically invalid Storyboard window waits for one explicit user retry", async () => {
   const narrationSentences = Array.from(
     { length: 192 },
     (_, index) => `第${index + 1}段旁白。`,
@@ -297,9 +297,25 @@ test("a transient semantically invalid Storyboard window is retried in place bef
   });
   fixture.agentRunner.semanticInvalidStoryboardRunAt = 1;
 
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_fail_semantically_invalid_storyboard_window",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "storyboard_director.semantic_invalid",
+    retryable: true,
+  });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+
   await fixture.engine.execute({
     type: "production.run",
-    commandId: "command_retry_semantically_invalid_storyboard_window",
+    commandId: "command_user_retry_semantically_invalid_storyboard_window",
     input: {
       target: { kind: "storyboard", episodeId: fixture.episodeId },
       expectedProjectRevision: fixture.rhythm.projectRevision,
@@ -2639,20 +2655,14 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
     attempts: 1,
     selection: { ordinal: 1 },
   });
-  const projectAfterRegeneration = JSON.parse(
-    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
-  ) as {
-    episodes: Array<{
-      id: string;
-      candidateHistory?: Array<{ relativePath: string; sha256: string }>;
-    }>;
-  };
-  const archivedGeneration = projectAfterRegeneration.episodes.find(
-    ({ id }) => id === fixture.episodeId,
-  )!.candidateHistory?.at(-1);
-  expect(archivedGeneration).toEqual(candidateManifestBeforeRegeneration);
   await expect(
-    readFile(join(fixture.packagePath, archivedGeneration!.relativePath), "utf8"),
+    readFile(
+      join(
+        fixture.packagePath,
+        candidateManifestBeforeRegeneration.relativePath,
+      ),
+      "utf8",
+    ),
   ).resolves.toBe(candidateDocumentBeforeRegeneration);
   expect(
     browser.generateCalls
@@ -2958,6 +2968,14 @@ test("changing the Project JiMeng model recompiles all prompts without regenerat
   expect(
     stale.shots.every(({ promptStatus }) => promptStatus === "missing"),
   ).toBe(true);
+  await expect(
+    fixture.engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
+    stageStates: {
+      "stage.storyboard": "complete",
+      "stage.images": "stale",
+    },
+  });
 
   await fixture.engine.execute({
     type: "episode.prompts.compile",

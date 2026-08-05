@@ -259,7 +259,7 @@ test("Storyboard IPC saves one atomic Shot patch without exposing Timeline hash 
       endFrame: 300,
       visualDescription: "低机位看少年攀上碎骨崖。",
       prompt: "仙侠写实漫画，少年攀崖，低机位中景",
-      negativePrompt: "文字，水印，模糊",
+      negativePrompt: "",
       motion: {
         type: "slow_push_in" as const,
         startCrop: { x: 0, y: 0, width: 1, height: 1 },
@@ -509,7 +509,7 @@ function storyboardSnapshot() {
         },
         promptId: "prompt_fixture_001",
         prompt: "仙侠写实漫画，少年踏入山门",
-        negativePrompt: "文字，水印，模糊",
+        negativePrompt: "",
         promptStatus: "ready",
         userEdited: false,
         problem: null,
@@ -535,7 +535,7 @@ function candidateImagesSnapshot() {
       {
         shotId: "shot_fixture_001",
         prompt: "仙侠写实漫画，少年踏入山门",
-        negativePrompt: "文字，水印，模糊",
+        negativePrompt: "",
         model: "jimeng-4.5",
         sourceRatio: "9:16",
         generationInputSha256: "c".repeat(64),

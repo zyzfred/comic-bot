@@ -1546,7 +1546,7 @@ test("a dedicated JiMeng fixture pauses for login and verification, retains part
       quality: "2k" as const,
       sourceRatio: "9:16" as const,
       prompt: "玄衣剑客立于雪夜城楼",
-      negativePrompt: "模糊，水印",
+      negativePrompt: "",
       referenceUploads: [referenceUpload],
       requestedCandidates: 4 as const,
     };
@@ -1600,7 +1600,7 @@ test("a dedicated JiMeng fixture pauses for login and verification, retains part
     expect(fixture.submissions).toEqual([
       {
         model: "jimeng-4.6",
-        negativePrompt: "模糊，水印",
+        negativePrompt: "",
         prompt: "玄衣剑客立于雪夜城楼",
         quality: "2k",
         referenceCount: 1,
@@ -1609,7 +1609,7 @@ test("a dedicated JiMeng fixture pauses for login and verification, retains part
       },
       {
         model: "jimeng-4.6",
-        negativePrompt: "模糊，水印",
+        negativePrompt: "",
         prompt: "玄衣剑客立于雪夜城楼",
         quality: "2k",
         referenceCount: 1,
@@ -2881,7 +2881,7 @@ function generationRequest() {
     quality: "2k" as const,
     sourceRatio: "9:16" as const,
     prompt: "玄衣剑客立于雪夜城楼",
-    negativePrompt: "模糊，水印",
+    negativePrompt: "",
     referenceUploads: [],
     requestedCandidates: 4 as const,
   };

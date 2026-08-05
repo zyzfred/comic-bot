@@ -24,6 +24,7 @@ test("500 个 Shot 的首屏只挂载可见行与两行预载范围", () => {
       snapshot: {
         projectRevision: "a".repeat(64),
         projectImageModel: "jimeng-4.6",
+        projectImageStylePrefix: "水墨二次元仙侠世界",
         episodeId: "episode_fixture",
         promptManifestRevision: 1,
         candidateManifestRevision: null,
@@ -57,6 +58,8 @@ test("500 个 Shot 的首屏只挂载可见行与两行预载范围", () => {
   );
 
   const mountedShots = markup.match(/data-shot-status=/g) ?? [];
+  expect(markup).toContain("画面风格");
+  expect(markup).toContain("水墨二次元仙侠世界");
   expect(mountedShots).toHaveLength(5);
   expect(markup).toContain('data-virtual-row="0"');
   expect(markup).toContain('data-virtual-row="4"');

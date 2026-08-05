@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/image-generation-config.schema.json",
+  "title": "Project Image Generation Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "stylePrefix"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "stylePrefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    }
+  }
+}

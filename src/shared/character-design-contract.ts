@@ -222,17 +222,6 @@ export function hydrateCharacterDesignerCanonicalFields(
                     state.identityPrompt,
                     4_096,
                   ),
-                  ...(normalizeNullableCharacterDesignerText(
-                    state.negativePrompt,
-                    4_096,
-                  ) === undefined
-                    ? {}
-                    : {
-                        negativePrompt: normalizeNullableCharacterDesignerText(
-                          state.negativePrompt,
-                          4_096,
-                        ),
-                      }),
                   visualProfile: normalizeCharacterVisualProfile(
                     state.visualProfile,
                   ),
@@ -251,17 +240,6 @@ export function hydrateCharacterDesignerCanonicalFields(
           identity.description,
           4_096,
         ),
-        ...(normalizeNullableCharacterDesignerText(
-          identity.negativeDescription,
-          4_096,
-        ) === undefined
-          ? {}
-          : {
-              negativeDescription: normalizeNullableCharacterDesignerText(
-                identity.negativeDescription,
-                4_096,
-              ),
-            }),
         evidence: characterDesignerInferenceEvidence(
           identity.evidenceSectionIds,
           inference.sectionsById,

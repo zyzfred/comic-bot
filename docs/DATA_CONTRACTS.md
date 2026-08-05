@@ -163,6 +163,7 @@ flowchart LR
 ## 5. Schema inventory
 
 - `project.schema.json` — frozen Project v2 configuration and manifest.
+- `image-generation-config.schema.json` — optional portable Project-local image style configuration at `config/image-generation.json`; absence means the fixed default `二次元仙侠世界`.
 - `project-v1.schema.json` — read-only compatibility input for supported development Project v1 manifests; it is never a write target.
 - `script-analysis.schema.json` — Agent extraction from one Source Script.
 - `narration-master.schema.json` — explicitly locked source-level narration authority.
@@ -273,6 +274,8 @@ flowchart LR
 ## 12. Migration
 
 `project.json` is frozen at `schemaVersion: 2`. This version number belongs only to the Project manifest: `dag/state.json` deliberately remains `schemaVersion: 1` with `graphVersion: static-comic-production-v1`. A Project migration must not rewrite the production graph version or infer that every document in the package shares the Project manifest's version.
+
+The image style is deliberately not added to frozen Project v2. New Projects persist one closed `image-generation-config/v1` companion at `config/image-generation.json`; older Projects without it deterministically use `二次元仙侠世界`. The Prompt Manifest and its image-generation configuration hash bind the effective style used for generated prompts.
 
 The supported Project v1 frontier is finite and fixture-backed. It includes the exact empty Ticket 01 manifest with its five provisional `profile_*` IDs, plus the writer-produced BGM, Storyboard, and Ticket 12 final manifest shapes. Migration maps only those five exact provisional IDs to their `agent_profile_*` successors. Final-shape v1 Projects retain the same Agent Profile IDs and all other authority fields. Ticket 03 and Ticket 04 could persist up to 10,000 Source Scripts, so the v1 reader and v2 compatibility reader retain that historical ceiling. New imports are capped separately at 128 Source Scripts; widening the reader does not reopen the old writer limit.
 

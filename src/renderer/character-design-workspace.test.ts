@@ -138,6 +138,14 @@ test("an empty Character Designs workspace explains the gate and offers one gene
   expect(markup).not.toContain("Kimi");
 });
 
+test("角色与文字身份界面不显示反向提示词或排除描述", () => {
+  const markup = renderWorkspace({ snapshot: unapprovedSnapshot });
+
+  expect(markup).not.toContain("排除描述");
+  expect(markup).not.toContain("反向提示词");
+  expect(markup).not.toContain("identity-negative-description");
+});
+
 test("generation stays gated until the selected script analysis is complete", () => {
   const markup = renderWorkspace({ generationReady: false });
 

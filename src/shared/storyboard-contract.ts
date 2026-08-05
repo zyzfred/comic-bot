@@ -380,24 +380,25 @@ export function createPromptManifest(
     const resolvedDesigns = designs.filter(
       (design): design is NonNullable<typeof design> => design !== undefined,
     );
-    const localReferenceIds = resolvedDesigns.flatMap((design) => {
-      const referenceId = selectedCharacterReferenceId(design);
-      return referenceId === null ? [] : [referenceId];
-    });
-    if (
-      localReferenceIds.length >
-      STORYBOARD_CONTRACT_LIMITS.localReferenceIdsPerPrompt
-    ) {
-      throw new StoryboardContractProblem("prompt_manifest.resource_limit", [
-        "prompts.localReferenceIds",
-      ]);
-    }
     const previousShot = context.storyboard.shots[index - 1];
     const continuityReferenceShotId =
       previousShot !== undefined &&
       sharesSettingIdentity(previousShot, shot, textIdentityById)
         ? previousShot.id
         : undefined;
+    const localReferenceIds = resolvedDesigns.flatMap((design) => {
+      const referenceId = selectedCharacterReferenceId(design);
+      return referenceId === null ? [] : [referenceId];
+    });
+    if (
+      localReferenceIds.length >
+      STORYBOARD_CONTRACT_LIMITS.localReferenceIdsPerPrompt -
+        (continuityReferenceShotId === undefined ? 0 : 1)
+    ) {
+      throw new StoryboardContractProblem("prompt_manifest.resource_limit", [
+        "prompts.localReferenceIds",
+      ]);
+    }
     return {
       ...structuredClone(prompt),
       prompt: compileSimpleJimengVisualPrompt({
@@ -782,18 +783,19 @@ function promptManifestSemanticIssues(
       const resolvedDesigns = designs.filter(
         (design): design is NonNullable<typeof design> => design !== undefined,
       );
+      const expectedLocalReferenceIds = resolvedDesigns.flatMap((design) => {
+        const referenceId = selectedCharacterReferenceId(design);
+        return referenceId === null ? [] : [referenceId];
+      });
       return (
         !sameSequence(
           prompt.characterDesignIds,
           resolvedDesigns.map(({ id }) => id),
         ) ||
-        !sameSequence(
-          prompt.localReferenceIds,
-          resolvedDesigns.flatMap((design) => {
-            const referenceId = selectedCharacterReferenceId(design);
-            return referenceId === null ? [] : [referenceId];
-          }),
-        ) ||
+        !sameSequence(prompt.localReferenceIds, expectedLocalReferenceIds) ||
+        expectedLocalReferenceIds.length +
+          (prompt.continuityReferenceShotId === undefined ? 0 : 1) >
+          STORYBOARD_CONTRACT_LIMITS.localReferenceIdsPerPrompt ||
         prompt.sourceRatio !== shot.sourceRatio ||
         prompt.imageModel !== expectations.defaultImageModel ||
         prompt.quality !== expectations.quality

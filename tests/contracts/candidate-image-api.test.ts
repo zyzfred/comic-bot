@@ -301,7 +301,7 @@ function candidateImagesSnapshot(): EpisodeCandidateImagesSnapshot {
       {
         shotId: "shot_candidate_api",
         prompt: "雪夜城楼上的玄衣剑客",
-        negativePrompt: "文字，水印",
+        negativePrompt: "",
         model: "jimeng-4.6",
         sourceRatio: "9:16",
         generationInputSha256: "2".repeat(64),

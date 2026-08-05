@@ -21,6 +21,7 @@ import type {
   StoryboardSourceRatio,
 } from "../shared/storyboard-contract";
 import { assertValidStoryboardDocument } from "../shared/storyboard-contract";
+import { isImageStylePrefix } from "../shared/image-generation-style";
 
 export type BatchAgentTaskContext =
   | {
@@ -547,10 +548,7 @@ function isImageGenerationConfiguration(
       candidate.model === "jimeng-4.5" ||
       candidate.model === "jimeng-4.6") &&
     candidate.quality === "2k" &&
-    typeof candidate.stylePrefix === "string" &&
-    candidate.stylePrefix.length >= 1 &&
-    candidate.stylePrefix.length <= 200 &&
-    candidate.stylePrefix.trim() === candidate.stylePrefix &&
+    isImageStylePrefix(candidate.stylePrefix) &&
     isAllowedSourceRatios(candidate.allowedSourceRatios)
   );
 }

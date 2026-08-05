@@ -5354,7 +5354,7 @@ test("an explicit Storyboard retry extends its audit budget instead of permanent
   );
   expect(
     retried.nodes.find(({ type }) => type === "storyboard.generate"),
-  ).toMatchObject({ status: "running", attempts: 4, maxAttempts: 4 });
+  ).toMatchObject({ status: "running", attempts: 4, maxAttempts: 10_000 });
 });
 
 test("reconciling a completed rough mix atomically unlocks the Storyboard lifecycle", async () => {

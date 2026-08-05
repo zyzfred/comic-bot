@@ -539,7 +539,7 @@ function candidateImagesSnapshot() {
       {
         shotId: "shot_fixture_001",
         prompt: "仙侠写实漫画，少年踏入山门",
-        negativePrompt: "文字，水印，模糊",
+        negativePrompt: "",
         model: "jimeng-4.5",
         sourceRatio: "3:4",
         generationInputSha256: "c".repeat(64),
