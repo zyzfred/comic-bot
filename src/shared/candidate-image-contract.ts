@@ -83,6 +83,7 @@ export interface CandidateGenerationInputHashes extends Record<string, string> {
 export interface CandidateGenerationInputHashRequest {
   promptItem: PromptManifestItem;
   referenceArtifacts: readonly LocalReference[];
+  continuityReferenceArtifact?: LocalReference;
   imageGenerationConfigurationSha256: string;
   adapterVersion: "jimeng-browser/v1";
   requestedCandidates: 4;
@@ -109,16 +110,36 @@ const validateCandidateManifest =
 export async function candidateGenerationInputHashes(
   input: Readonly<CandidateGenerationInputHashRequest>,
 ): Promise<CandidateGenerationInputHashes> {
-  const expectedReferenceIds = input.promptItem.localReferenceIds;
+  const expectedReferenceIds = [
+    ...input.promptItem.localReferenceIds,
+    ...(input.continuityReferenceArtifact === undefined
+      ? []
+      : [input.continuityReferenceArtifact.id]),
+  ];
+  if (
+    (input.promptItem.continuityReferenceShotId === undefined) !==
+    (input.continuityReferenceArtifact === undefined)
+  ) {
+    throw new CandidateImageContractProblem(
+      "candidate_manifest.semantic_invalid",
+      ["generationInput.continuityReference"],
+    );
+  }
+  const referenceArtifacts = [
+    ...input.referenceArtifacts,
+    ...(input.continuityReferenceArtifact === undefined
+      ? []
+      : [input.continuityReferenceArtifact]),
+  ];
   const referenceById = new Map(
-    input.referenceArtifacts.map((reference) => [reference.id, reference]),
+    referenceArtifacts.map((reference) => [reference.id, reference]),
   );
   if (
     !/^[a-f0-9]{64}$/u.test(input.imageGenerationConfigurationSha256) ||
     input.adapterVersion !== "jimeng-browser/v1" ||
     input.requestedCandidates !== 4 ||
     new Set(expectedReferenceIds).size !== expectedReferenceIds.length ||
-    referenceById.size !== input.referenceArtifacts.length ||
+    referenceById.size !== referenceArtifacts.length ||
     referenceById.size !== expectedReferenceIds.length ||
     expectedReferenceIds.some((id) => !referenceById.has(id))
   ) {

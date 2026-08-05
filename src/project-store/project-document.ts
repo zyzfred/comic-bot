@@ -267,8 +267,30 @@ function hasValidEpisodeStoryboardReferences(
   const storyboard = episode.storyboard;
   const promptManifest = episode.promptManifest;
   const candidateManifest = episode.candidateManifest;
+  const candidateHistory = episode.candidateHistory ?? [];
   const candidateRebaseSource = episode.candidateRebaseSource;
   const selectionManifest = episode.selectionManifest;
+  const candidateHistoryKeys = new Set<string>();
+  if (
+    candidateHistory.length > 4_096 ||
+    candidateHistory.some((reference) => {
+      const key = `${reference.sha256}:${reference.relativePath}`;
+      if (
+        candidateHistoryKeys.has(key) ||
+        !hasValidEpisodeCandidateManifestArtifactPath(
+          episode.id,
+          reference.sha256,
+          reference.relativePath,
+        )
+      ) {
+        return true;
+      }
+      candidateHistoryKeys.add(key);
+      return false;
+    })
+  ) {
+    return false;
+  }
   if (storyboard === undefined) {
     return (
       promptManifest === undefined &&

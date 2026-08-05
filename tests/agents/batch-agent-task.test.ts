@@ -67,7 +67,14 @@ test("batch prompt explicitly invokes only Skills bound as explicit", () => {
   );
   expect(prompt).toContain("takes precedence over any staged Skill");
   expect(prompt).toContain("return exactly one Shot for each window.shotSlots item");
+  expect(prompt).toContain("slow_push_in must end with a smaller crop area");
+  expect(prompt).toContain(
+    "pan_horizontal may change only x and pan_vertical may change only y",
+  );
   expect(prompt).toContain(
     "at least one story beat and one boundary candidate",
   );
+  expect(prompt).toContain("每次图片生成都是无状态请求");
+  expect(prompt).toContain("相邻镜头不得只切换一个景别层级");
+  expect(prompt).toContain('negativePrompt 必须严格返回空字符串 ""');
 });

@@ -30,6 +30,13 @@
     "beatMapSha256": { "$ref": "#/$defs/sha256" },
     "characterDesignsSha256": { "$ref": "#/$defs/sha256" },
     "agentRunId": { "$ref": "#/$defs/agentRunId" },
+    "agentRunIds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/agentRunId" }
+    },
     "revision": {
       "type": "integer",
       "minimum": 1,

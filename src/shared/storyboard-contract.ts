@@ -6,6 +6,7 @@ import promptManifestSchema from "../../docs/schemas/prompt-manifest.schema.json
 import promptWriterOutputSchema from "../../docs/schemas/prompt-writer-output.schema.json";
 import type { CharacterDesignCatalogDocument } from "./character-design-contract";
 import { selectedCharacterReferenceId } from "./character-reference-selection";
+import { effectiveImageStylePrefix } from "./image-generation-style";
 import {
   storyboardCropMatchesPrimaryAspectRatio,
   storyboardMotionHasCoherentGeometry,
@@ -36,8 +37,13 @@ export const STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID =
 export const STORYBOARD_SCHEMA_ID = "storyboard/v1";
 export const STORYBOARD_CONTRACT_VERSION =
   `${STORYBOARD_SCHEMA_ID}:storyboard-cadence/v1`;
+export const STORYBOARD_LEGACY_CONTRACT_VERSIONS = [
+  STORYBOARD_SCHEMA_ID,
+] as const;
 export const PROMPT_WRITER_OUTPUT_SCHEMA_ID = "prompt-writer-output/v1";
 export const PROMPT_MANIFEST_SCHEMA_ID = "prompt-manifest/v1";
+export const PROMPT_COMPILATION_CONTRACT_VERSION =
+  `${PROMPT_MANIFEST_SCHEMA_ID}:jimeng-simple-visual/v1`;
 
 export const STORYBOARD_CONTRACT_LIMITS = {
   shots: 4_096,
@@ -101,6 +107,7 @@ export interface StoryboardDocument extends Omit<
   StoryboardDirectorOutputDocument,
   "shots"
 > {
+  agentRunIds?: string[];
   revision: number;
   approvalStatus: StoryboardApprovalStatus;
   shots: StoryboardShot[];
@@ -150,6 +157,7 @@ export interface PromptWriterOutputDocument {
 }
 
 export interface PromptManifestItem extends PromptWriterPrompt {
+  continuityReferenceShotId?: string;
   characterDesignIds: string[];
   localReferenceIds: string[];
   sourceRatio: StoryboardSourceRatio;
@@ -189,6 +197,7 @@ export interface PromptManifestValidationExpectations extends Omit<
 export interface StoryboardImageGenerationConfiguration {
   model: StoryboardImageModel;
   quality: "2k";
+  stylePrefix: string;
   allowedSourceRatios: readonly StoryboardSourceRatio[];
 }
 
@@ -234,18 +243,25 @@ export function assertValidStoryboardDirectorOutput(
   value: unknown,
   expectations: StoryboardValidationExpectations,
 ): StoryboardDirectorOutputDocument {
+  const document = assertValidStoryboardDirectorOutputSchema(value);
+  const issues = storyboardSemanticIssues(document, expectations);
+  if (issues.length > 0) {
+    throw new StoryboardContractProblem(
+      "storyboard_director.semantic_invalid",
+      issues,
+    );
+  }
+  return document;
+}
+
+export function assertValidStoryboardDirectorOutputSchema(
+  value: unknown,
+): StoryboardDirectorOutputDocument {
   assertStoryboardCollectionBudgets(value, "storyboard_director");
   if (!validateStoryboardDirectorOutput(value)) {
     throw new StoryboardContractProblem(
       "storyboard_director.schema_invalid",
       schemaIssues(validateStoryboardDirectorOutput.errors),
-    );
-  }
-  const issues = storyboardSemanticIssues(value, expectations);
-  if (issues.length > 0) {
-    throw new StoryboardContractProblem(
-      "storyboard_director.semantic_invalid",
-      issues,
     );
   }
   return value;
@@ -340,7 +356,13 @@ export function createPromptManifest(
   const shotById = new Map(
     context.storyboard.shots.map((shot) => [shot.id, shot]),
   );
-  const prompts = output.prompts.map((prompt): PromptManifestItem => {
+  const textIdentityById = new Map(
+    context.characterCatalog.textIdentities.map((identity) => [
+      identity.id,
+      identity,
+    ]),
+  );
+  const prompts = output.prompts.map((prompt, index): PromptManifestItem => {
     const shot = shotById.get(prompt.shotId);
     if (shot === undefined) {
       throw new StoryboardContractProblem("prompt_writer.semantic_invalid", [
@@ -370,8 +392,30 @@ export function createPromptManifest(
         "prompts.localReferenceIds",
       ]);
     }
+    const previousShot = context.storyboard.shots[index - 1];
+    const continuityReferenceShotId =
+      previousShot !== undefined &&
+      sharesSettingIdentity(previousShot, shot, textIdentityById)
+        ? previousShot.id
+        : undefined;
     return {
       ...structuredClone(prompt),
+      prompt: compileSimpleJimengVisualPrompt({
+        stylePrefix: context.projectImageGeneration.stylePrefix,
+        shot,
+        continuesPreviousShot: continuityReferenceShotId !== undefined,
+        protagonistIdentityPrompts: resolvedDesigns.map(
+          ({ identityPrompt }) => identityPrompt,
+        ),
+        textIdentities: prompt.textIdentityIds.flatMap((id) => {
+          const identity = textIdentityById.get(id);
+          return identity === undefined ? [] : [identity];
+        }),
+      }),
+      negativePrompt: "",
+      ...(continuityReferenceShotId === undefined
+        ? {}
+        : { continuityReferenceShotId }),
       characterDesignIds: resolvedDesigns.map(({ id }) => id),
       localReferenceIds,
       sourceRatio: shot.sourceRatio,
@@ -387,11 +431,99 @@ export function createPromptManifest(
   };
 }
 
+const jimengAnimeQuality =
+  "二次元国风动画电影质感，精细线稿，清晰人物轮廓，细腻材质，层次丰富";
+
+function compileSimpleJimengVisualPrompt(input: {
+  stylePrefix: string;
+  shot: StoryboardShot;
+  continuesPreviousShot: boolean;
+  protagonistIdentityPrompts: readonly string[];
+  textIdentities: readonly CharacterDesignCatalogDocument["textIdentities"][number][];
+}): string {
+  const settingAnchors = input.textIdentities.filter(
+    ({ kind }) => kind === "setting",
+  );
+  const supportingCharacterAnchors = input.textIdentities.filter(
+    ({ kind }) => kind === "supporting_character",
+  );
+  const propAnchors = input.textIdentities.filter(({ kind }) => kind === "prop");
+  const stylePrefix = effectiveImageStylePrefix(input.stylePrefix);
+  const parts = [
+    input.continuesPreviousShot
+      ? `${stylePrefix}，延续上一个画面，${input.shot.visualDescription}`
+      : `${stylePrefix}，${jimengAnimeQuality}`,
+    ...(input.continuesPreviousShot
+      ? [jimengAnimeQuality]
+      : []),
+    `光线：${input.shot.lighting}`,
+    `构图：${input.shot.composition}`,
+    `场景：${input.shot.scene}`,
+    promptPart("主角设定", input.protagonistIdentityPrompts),
+    promptPart("人物", input.shot.characters),
+    `动作：${input.shot.action}`,
+    `表情：${input.shot.expression}`,
+    promptPart("道具", input.shot.props),
+    input.continuesPreviousShot
+      ? null
+      : `核心画面：${input.shot.visualDescription}`,
+    promptPart("场景锚点", identityDescriptions(settingAnchors)),
+    promptPart("配角锚点", identityDescriptions(supportingCharacterAnchors)),
+    promptPart("道具锚点", identityDescriptions(propAnchors)),
+  ].filter((part): part is string => part !== null);
+  return boundedPrompt(parts, STORYBOARD_CONTRACT_LIMITS.promptCharacters);
+}
+
+function sharesSettingIdentity(
+  previousShot: Readonly<StoryboardShot>,
+  shot: Readonly<StoryboardShot>,
+  textIdentityById: ReadonlyMap<
+    string,
+    CharacterDesignCatalogDocument["textIdentities"][number]
+  >,
+): boolean {
+  const previousSettingIds = new Set(
+    previousShot.textIdentityIds.filter(
+      (id) => textIdentityById.get(id)?.kind === "setting",
+    ),
+  );
+  return shot.textIdentityIds.some((id) => previousSettingIds.has(id));
+}
+
+function identityDescriptions(
+  identities: readonly CharacterDesignCatalogDocument["textIdentities"][number][],
+): string[] {
+  return identities.map(({ name, description }) => `${name}，${description}`);
+}
+
+function promptPart(label: string, values: readonly string[]): string | null {
+  return values.length === 0 ? null : `${label}：${values.join("、")}`;
+}
+
+function boundedPrompt(parts: readonly string[], maximum: number): string {
+  let result = "";
+  for (const part of parts) {
+    const separator = result.length === 0 ? "" : "；";
+    const remaining = maximum - result.length - separator.length;
+    if (remaining <= 0) break;
+    result += separator + part.slice(0, remaining).trimEnd();
+  }
+  return result;
+}
+
 function storyboardSemanticIssues(
   document: StoryboardDirectorOutputDocument | StoryboardDocument,
   expectations?: StoryboardValidationExpectations,
 ): string[] {
   const issues: string[] = [];
+  const agentRunIds =
+    "agentRunIds" in document ? document.agentRunIds : undefined;
+  if (
+    agentRunIds !== undefined &&
+    agentRunIds.at(-1) !== document.agentRunId
+  ) {
+    issues.push("agent_runs");
+  }
   if (expectations !== undefined) {
     if (
       document.projectId !== expectations.projectId ||
@@ -609,6 +741,30 @@ function promptManifestSemanticIssues(
     ...expectations,
     agentRunId: document.agentRunId,
   });
+  if (document.prompts.some(({ negativePrompt }) => negativePrompt !== "")) {
+    issues.push("prompts.negativePrompt");
+  }
+  const textIdentityById = new Map(
+    expectations.characterCatalog.textIdentities.map((identity) => [
+      identity.id,
+      identity,
+    ]),
+  );
+  if (
+    document.prompts.some((prompt, index) => {
+      const shot = expectations.storyboard.shots[index];
+      const previousShot = expectations.storyboard.shots[index - 1];
+      const expectedReference =
+        shot !== undefined &&
+        previousShot !== undefined &&
+        sharesSettingIdentity(previousShot, shot, textIdentityById)
+          ? previousShot.id
+          : undefined;
+      return prompt.continuityReferenceShotId !== expectedReference;
+    })
+  ) {
+    issues.push("prompts.continuityReferenceShotId");
+  }
   const stateToDesign = new Map(
     expectations.characterCatalog.characterDesigns.map((design) => [
       design.stateId,

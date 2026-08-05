@@ -133,7 +133,6 @@ test("批准形象会保存当前提示词，并保留同卡片未保存的状�
       type: "character_design.set",
       characterDesignId: "character_design_young",
       identityPrompt: "黑色高束发，深青劲装",
-      negativePrompt: null,
       approvalStatus: "approved",
     },
   ]);
@@ -186,7 +185,6 @@ test("角色参考图提示词单独保存，且不会改写分镜身份提示�
       type: "character_design.set",
       characterDesignId: "character_design_young",
       identityPrompt: "黑色束发，靛青短衫",
-      negativePrompt: null,
       referencePrompt:
         "2D 中国仙侠风，白色背景，正面，全身，完整双脚，居中，无文字。",
     },

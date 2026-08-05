@@ -55,6 +55,33 @@ test("时间槽优先贴合字幕与节拍语义边界，而不是机械均分",
   ]);
 });
 
+test("极短时间线仍生成正帧、连续且完整覆盖的最少三个镜头", () => {
+  const timeline = timelineFixture(30, 1);
+  const plan = createStoryboardCadencePlan(timeline, narrationLedBeatMap());
+
+  expect(plan.targetShotCount).toBe(3);
+  expect(plan.slots.map(({ startFrame, endFrame }) => [startFrame, endFrame])).toEqual([
+    [0, 10],
+    [10, 20],
+    [20, 30],
+  ]);
+});
+
+test("不足三个帧的时间线不会规划出空镜头", () => {
+  const timeline = timelineFixture(1, 1);
+  const plan = createStoryboardCadencePlan(timeline, narrationLedBeatMap());
+
+  expect(plan.targetShotCount).toBe(1);
+  expect(plan.slots).toEqual([
+    {
+      ordinal: 1,
+      startFrame: 0,
+      endFrame: 1,
+      narrationSegmentIds: ["narration_segment_1"],
+    },
+  ]);
+});
+
 function timelineFixture(
   durationFrames: number,
   narrationSegmentCount: number,

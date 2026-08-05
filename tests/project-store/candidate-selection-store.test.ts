@@ -19,6 +19,7 @@ import type {
   PromptManifestDocument,
   StoryboardDocument,
 } from "../../src/shared/storyboard-contract";
+import { createPromptManifest } from "../../src/shared/storyboard-contract";
 
 const temporaryRoots: string[] = [];
 const openStores: ProjectStore[] = [];
@@ -403,6 +404,7 @@ function stubCandidateGenerationPreparation(
       },
     ],
     referenceArtifactsById: {},
+    continuityReferenceArtifactsByShotId: {},
     candidateManifest: {
       document: fixture.candidateManifest,
       relativePath: fixture.candidateManifestRelativePath,
@@ -534,35 +536,44 @@ async function createCandidateAuthorityFixture(
   const generationConfigurationSha256 = canonicalSha256({
     model: open.manifest.imageGeneration.model,
     quality: open.manifest.imageGeneration.quality,
+    stylePrefix:
+      open.manifest.imageGeneration.stylePrefix ?? "二次元仙侠世界",
     allowedSourceRatios: open.manifest.imageGeneration.allowedSourceRatios,
   });
-  const promptManifest: PromptManifestDocument = {
-    schemaVersion: 1,
-    projectId,
-    sourceId,
-    episodeId,
-    storyboardSha256,
-    characterDesignsSha256,
-    imageGenerationConfigurationSha256: generationConfigurationSha256,
-    agentRunId: "agent_run_selection_store_prompt",
-    revision: 1,
-    prompts: [
-      {
-        id: "prompt_selection_store_001",
-        shotId,
-        prompt: "静态漫画，黑发少年身穿青色长衫，站在山门前。",
-        negativePrompt: "文字，水印",
-        characterStateIds: [characterStateId],
-        textIdentityIds: [],
-        characterDesignIds: [characterDesignId],
-        localReferenceIds: [],
-        sourceRatio: "9:16",
-        imageModel: open.manifest.imageGeneration.model,
+  const promptManifest: PromptManifestDocument = createPromptManifest(
+    {
+      schemaVersion: 1,
+      projectId,
+      sourceId,
+      episodeId,
+      storyboardSha256,
+      characterDesignsSha256,
+      imageGenerationConfigurationSha256: generationConfigurationSha256,
+      agentRunId: "agent_run_selection_store_prompt",
+      prompts: [
+        {
+          id: "prompt_selection_store_001",
+          shotId,
+          prompt: "黑发少年身穿青色长衫，站在山门前。",
+          negativePrompt: "",
+          characterStateIds: [characterStateId],
+          textIdentityIds: [],
+        },
+      ],
+    },
+    {
+      storyboard,
+      characterCatalog,
+      projectImageGeneration: {
+        model: open.manifest.imageGeneration.model,
         quality: "2k",
-        userEdited: false,
+        stylePrefix:
+          open.manifest.imageGeneration.stylePrefix ?? "二次元仙侠世界",
+        allowedSourceRatios:
+          open.manifest.imageGeneration.allowedSourceRatios,
       },
-    ],
-  };
+    },
+  );
   const serializedPromptManifest =
     `${JSON.stringify(promptManifest, null, 2)}\n`;
   const promptManifestSha256 = sha256(serializedPromptManifest);

@@ -66,6 +66,13 @@ export function createStoryboardCadencePlan(
     );
   }
   const boundaryPriorities = semanticBoundaryPriorities(timeline, beatMap);
+  const feasibleMinimumSlotFrames = Math.max(
+    1,
+    Math.min(
+      minimumSlotFrames,
+      Math.floor(timeline.durationFrames / targetShotCount),
+    ),
+  );
   const boundaries = [0];
   for (let index = 1; index < targetShotCount; index += 1) {
     const ideal = Math.round(
@@ -73,9 +80,9 @@ export function createStoryboardCadencePlan(
     );
     const previous = boundaries[index - 1]!;
     const remainingSlots = targetShotCount - index;
-    const minimum = previous + minimumSlotFrames;
+    const minimum = previous + feasibleMinimumSlotFrames;
     const maximum =
-      timeline.durationFrames - remainingSlots * minimumSlotFrames;
+      timeline.durationFrames - remainingSlots * feasibleMinimumSlotFrames;
     const snapped = [...boundaryPriorities.entries()]
       .filter(
         ([frame]) =>

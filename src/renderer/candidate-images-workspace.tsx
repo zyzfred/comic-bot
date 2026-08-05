@@ -835,7 +835,8 @@ export function CandidateImagesWorkspace({
     operation?.kind === "generate" ||
     operation?.kind === "continue" ||
     operation?.kind === "retry_failures" ||
-    operation?.kind === "retry";
+    operation?.kind === "retry" ||
+    operation?.kind === "regenerate";
   const hasContactSheet =
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&

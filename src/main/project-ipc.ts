@@ -17,6 +17,7 @@ import {
   supportedProjectSchemaVersion,
 } from "../engine/production-engine";
 import { readLocalReferenceCandidate } from "../characters/local-reference-import";
+import { isImageStylePrefix } from "../shared/image-generation-style";
 import {
   CharacterLibraryProblem,
   CharacterLibraryService,
@@ -320,6 +321,9 @@ export function registerProjectIpc(
             packagePath,
             title: request.title,
             primaryAspectRatio: request.primaryAspectRatio,
+            ...(request.stylePrefix === undefined
+              ? {}
+              : { stylePrefix: request.stylePrefix }),
           },
         });
         options.narrationMediaGrants?.revokeAll();
@@ -2533,11 +2537,15 @@ function isCreateProjectRequest(value: unknown): value is CreateProjectRequest {
   return (
     typeof value === "object" &&
     value !== null &&
-    Object.keys(value).sort().join(",") === "primaryAspectRatio,title" &&
+    (Object.keys(value).sort().join(",") === "primaryAspectRatio,title" ||
+      Object.keys(value).sort().join(",") ===
+        "primaryAspectRatio,stylePrefix,title") &&
     "title" in value &&
     typeof value.title === "string" &&
     "primaryAspectRatio" in value &&
-    (value.primaryAspectRatio === "9:16" || value.primaryAspectRatio === "16:9")
+    (value.primaryAspectRatio === "9:16" ||
+      value.primaryAspectRatio === "16:9") &&
+    (!("stylePrefix" in value) || isImageStylePrefix(value.stylePrefix))
   );
 }
 

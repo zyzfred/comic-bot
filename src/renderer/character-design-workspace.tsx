@@ -481,9 +481,6 @@ function CharacterStateCard({
     state.formDescription ?? "",
   );
   const [identityPrompt, setIdentityPrompt] = useState(design.identityPrompt);
-  const [negativePrompt, setNegativePrompt] = useState(
-    design.negativePrompt ?? "",
-  );
   const [referencePrompt, setReferencePrompt] = useState(
     design.referencePrompt ?? "",
   );
@@ -495,7 +492,6 @@ function CharacterStateCard({
     optionalText(formDescription) !== (state.formDescription ?? null);
   const hasUnsavedVisualDraft =
     identityPrompt.trim() !== design.identityPrompt ||
-    optionalText(negativePrompt) !== (design.negativePrompt ?? null) ||
     optionalText(referencePrompt) !== (design.referencePrompt ?? null);
   const hasUnsavedCardDraft = hasUnsavedStateDraft || hasUnsavedVisualDraft;
   const referenceGenerationActive =
@@ -573,7 +569,6 @@ function CharacterStateCard({
       type: "character_design.set",
       characterDesignId: design.id,
       identityPrompt: identityPrompt.trim(),
-      negativePrompt: optionalText(negativePrompt),
       ...referencePromptChange(design.referencePrompt, referencePrompt),
     });
   };
@@ -712,16 +707,6 @@ function CharacterStateCard({
             />
           </label>
           <label>
-            <span>{text("characters.prompt.negative")}</span>
-            <textarea
-              rows={2}
-              maxLength={4096}
-              value={negativePrompt}
-              disabled={editingLocked}
-              onChange={(event) => setNegativePrompt(event.currentTarget.value)}
-            />
-          </label>
-          <label>
             <span>{text("characters.prompt.reference")}</span>
             <textarea
               name="reference-prompt"
@@ -753,7 +738,6 @@ function CharacterStateCard({
                   type: "character_design.set",
                   characterDesignId: design.id,
                   identityPrompt: identityPrompt.trim(),
-                  negativePrompt: optionalText(negativePrompt),
                   ...referencePromptChange(
                     design.referencePrompt,
                     referencePrompt,
@@ -1136,7 +1120,6 @@ function ManualCharacterCreateControl({
   const [formDescription, setFormDescription] = useState("");
   const [identityPrompt, setIdentityPrompt] = useState("");
   const [referencePrompt, setReferencePrompt] = useState("");
-  const [negativePrompt, setNegativePrompt] = useState("");
   const [visualDetailsMissing, setVisualDetailsMissing] = useState(false);
 
   const create = (event: FormEvent) => {
@@ -1171,9 +1154,6 @@ function ManualCharacterCreateControl({
       ...(form === null ? {} : { formDescription: form }),
       identityPrompt: prompt,
       referencePrompt: reference,
-      ...(optionalText(negativePrompt) === null
-        ? {}
-        : { negativePrompt: optionalText(negativePrompt)! }),
     });
   };
 
@@ -1304,17 +1284,6 @@ function ManualCharacterCreateControl({
           <small className="character-reference-prompt-hint">
             {text("characters.manual.referenceHint")}
           </small>
-        </label>
-        <label className="is-wide">
-          <span>{text("characters.prompt.negative")}</span>
-          <textarea
-            name="manual-negative-prompt"
-            rows={2}
-            maxLength={4096}
-            value={negativePrompt}
-            disabled={disabled}
-            onChange={(event) => setNegativePrompt(event.currentTarget.value)}
-          />
         </label>
       </div>
       {visualDetailsMissing ? (

@@ -234,7 +234,11 @@ function isStoryboardTaskContext(
   }
   try {
     const timeline = storyboardTimelineAuthority(value.timeline);
-    const window = storyboardWindow(value.window, timeline.durationFrames);
+    const window = storyboardWindow(
+      value.window,
+      timeline.durationFrames,
+      Object.hasOwn(value, "retryTarget"),
+    );
     const cadence = storyboardCadence(value.cadence);
     const narrationSegmentIds = new Set(
       window.narrationSegments.map(({ id }) => id),
@@ -345,6 +349,7 @@ function storyboardCadence(value: unknown): StoryboardBatchAgentTaskContext["cad
 function storyboardWindow(
   value: unknown,
   durationFrames: number,
+  allowReferencedNarrationOutsideWindow = false,
 ): StoryboardBatchAgentTaskContext["window"] {
   if (typeof value !== "object" || value === null) {
     throw new Error("storyboard.window.invalid");
@@ -383,14 +388,25 @@ function storyboardWindow(
   const startFrame = Number(candidate.startFrame);
   const endFrame = Number(candidate.endFrame);
   const narrationSegments = candidate.narrationSegments as Array<Record<string, unknown>>;
+  const referencedNarrationIds = new Set(
+    (candidate.shotSlots as Array<Record<string, unknown>>).flatMap((slot) =>
+      Array.isArray(slot.narrationSegmentIds)
+        ? slot.narrationSegmentIds.filter(
+            (id): id is string => typeof id === "string",
+          )
+        : [],
+    ),
+  );
   if (
     narrationSegments.some(
       (segment) =>
         !validId(segment.id, "narration_segment_") ||
         !nonNegativeSafeInteger(segment.startFrame) ||
         !positiveSafeInteger(segment.endFrame) ||
-        Number(segment.endFrame) <= startFrame ||
-        Number(segment.startFrame) >= endFrame ||
+        ((Number(segment.endFrame) <= startFrame ||
+          Number(segment.startFrame) >= endFrame) &&
+          (!allowReferencedNarrationOutsideWindow ||
+            !referencedNarrationIds.has(String(segment.id)))) ||
         typeof segment.spokenText !== "string" ||
         segment.spokenText.length === 0,
     )
@@ -520,12 +536,21 @@ function isImageGenerationConfiguration(
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
   return (
-    hasExactKeys(candidate, ["allowedSourceRatios", "model", "quality"]) &&
+    hasExactKeys(candidate, [
+      "allowedSourceRatios",
+      "model",
+      "quality",
+      "stylePrefix",
+    ]) &&
     (candidate.model === "jimeng-4.0" ||
       candidate.model === "jimeng-4.1" ||
       candidate.model === "jimeng-4.5" ||
       candidate.model === "jimeng-4.6") &&
     candidate.quality === "2k" &&
+    typeof candidate.stylePrefix === "string" &&
+    candidate.stylePrefix.length >= 1 &&
+    candidate.stylePrefix.length <= 200 &&
+    candidate.stylePrefix.trim() === candidate.stylePrefix &&
     isAllowedSourceRatios(candidate.allowedSourceRatios)
   );
 }

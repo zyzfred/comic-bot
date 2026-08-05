@@ -1773,9 +1773,7 @@ async function configureGeneration(
       await dismissCurrentToolbarSettingsPopover(page);
       await page
         .locator(selectors.controls.prompt)
-        .fill(`${request.prompt}。避免：${request.negativePrompt}`, {
-          timeout: timeoutMs,
-        });
+        .fill(request.prompt, { timeout: timeoutMs });
       if (authorizedReferenceFiles.length > 0) {
         await page
           .locator(selectors.controls.references)
@@ -1801,7 +1799,7 @@ async function configureGeneration(
     });
     await page
       .locator(selectors.controls.negativePrompt)
-      .fill(request.negativePrompt, {
+      .fill("", {
         timeout: timeoutMs,
       });
     await page

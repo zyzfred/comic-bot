@@ -2227,6 +2227,7 @@ function promptWriterBatchPayload() {
       imageGeneration: {
         model: "jimeng-4.5" as const,
         quality: "2k" as const,
+        stylePrefix: "二次元仙侠世界",
         allowedSourceRatios: [...allowedSourceRatios],
       },
     },

@@ -108,7 +108,7 @@ test("a failed Codex turn reports only safe process, protocol, and failure-class
   );
 
   await expect(context.runner.run(context.request)).rejects.toEqual(
-    new LocalBatchAgentProblem("agent.batch_process_failed", false),
+    new LocalBatchAgentProblem("agent.batch_authentication_required", true),
   );
   expect(diagnostics).toEqual([
     {

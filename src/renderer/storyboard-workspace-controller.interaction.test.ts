@@ -150,15 +150,12 @@ test("保存前规范化单值分镜文本的首尾空白", async () => {
 
   await controller.saveShot();
 
-  expect(saveEpisodeStoryboardShot).toHaveBeenCalledWith(
-    expect.objectContaining({
-      patch: expect.objectContaining({
-        visualDescription: "少年走向山口",
-        prompt: "少年走向寒冷山口",
-        negativePrompt: "现代建筑",
-      }),
-    }),
-  );
+  const saved = saveEpisodeStoryboardShot.mock.calls[0]?.[0];
+  expect(saved.patch).toMatchObject({
+    visualDescription: "少年走向山口",
+    prompt: "少年走向寒冷山口",
+  });
+  expect(saved.patch).not.toHaveProperty("negativePrompt");
 });
 
 test("单镜重试返回 Agent 错误时保留重试语境", async () => {

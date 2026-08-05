@@ -141,10 +141,14 @@ import {
   assertValidPromptWriterOutput,
   assertValidStoryboardDirectorOutput,
   assertValidStoryboardDocument,
+  PROMPT_MANIFEST_SCHEMA_ID,
+  PROMPT_COMPILATION_CONTRACT_VERSION,
   STORYBOARD_CONTRACT_VERSION,
+  STORYBOARD_LEGACY_CONTRACT_VERSIONS,
   storyboardSourceRatiosForPrimaryAspectRatio,
   StoryboardContractProblem,
   type PromptManifestDocument,
+  type PromptManifestItem,
   type PromptWriterOutputDocument,
   type StoryboardDocument,
   type StoryboardDirectorOutputDocument,
@@ -289,6 +293,11 @@ import {
   CandidateImageArtifactVerifier,
   type CandidateImageStorageWorkObservation,
 } from "./candidate-image-artifact-verifier";
+import {
+  DEFAULT_IMAGE_STYLE_PREFIX,
+  effectiveImageStylePrefix,
+  isImageStylePrefix,
+} from "../shared/image-generation-style";
 
 export type { CandidateImageStorageWorkObservation } from "./candidate-image-artifact-verifier";
 
@@ -330,6 +339,7 @@ interface CreateProjectInput {
   packagePath: string;
   title: string;
   primaryAspectRatio: PrimaryAspectRatio;
+  stylePrefix?: string;
 }
 
 interface ImportSourceScriptInput {
@@ -874,6 +884,10 @@ export interface PreparedEpisodeCandidateGeneration {
     inputHashes: CandidateGenerationInputHashes;
   }>;
   referenceArtifactsById: Record<string, CandidateReferenceArtifact>;
+  continuityReferenceArtifactsByShotId: Record<
+    string,
+    CandidateReferenceArtifact
+  >;
   candidateManifest: StoredCandidateManifestArtifact | null;
 }
 
@@ -1038,7 +1052,20 @@ export class ProjectStore {
 
     await assertPathMissing(packagePath);
     const temporaryPackagePath = `${packagePath}.tmp-${randomUUID()}`;
-    const manifest = createProjectManifest(title, input.primaryAspectRatio);
+    if (
+      input.stylePrefix !== undefined &&
+      !isImageStylePrefix(input.stylePrefix)
+    ) {
+      throw new ProductionProblem(
+        "project.image_style_invalid",
+        "Image style must contain between 1 and 200 characters.",
+      );
+    }
+    const manifest = createProjectManifest(
+      title,
+      input.primaryAspectRatio,
+      input.stylePrefix,
+    );
     assertProjectDocument(manifest);
 
     try {
@@ -3973,46 +4000,32 @@ export class ProjectStore {
         "Complete the Prompt Manifest before generating Candidate Images.",
       );
     }
-    const allReferences = new Map<string, LocalReference>();
-    for (const design of storyboardPrepared.characterCatalog.characterDesigns) {
-      for (const reference of design.localReferences) {
-        if (allReferences.has(reference.id)) {
-          throw candidateManifestInvalidProblem();
-        }
-        allReferences.set(reference.id, reference);
-      }
-    }
-    const usedReferenceIds = new Set(
-      promptManifest.document.prompts.flatMap(
-        ({ localReferenceIds }) => localReferenceIds,
-      ),
-    );
-    const referenceArtifactsById: PreparedEpisodeCandidateGeneration["referenceArtifactsById"] =
-      {};
-    for (const referenceId of usedReferenceIds) {
-      const reference = allReferences.get(referenceId);
-      if (reference === undefined) throw candidateManifestInvalidProblem();
-      referenceArtifactsById[referenceId] =
-        await inspectProjectCandidateReferenceArtifact(
-          openProject.packagePath,
-          reference,
-        );
-    }
-    const shotGenerationInputs = await Promise.all(
-      promptManifest.document.prompts.map(async (promptItem) => ({
-        shotId: promptItem.shotId,
-        inputHashes: await candidateGenerationInputHashes({
-          promptItem,
-          referenceArtifacts: promptItem.localReferenceIds.map(
-            (referenceId) => referenceArtifactsById[referenceId]!,
+    const storedCandidateManifest =
+      await this.readEpisodeCandidateManifestStoredAuthority(
+        openProject,
+        episode,
+        artifactVerification,
+      );
+    const {
+      referenceArtifactsById,
+      continuityReferenceArtifactsByShotId,
+      shotGenerationInputs,
+    } = await prepareCandidateGenerationInputAuthority({
+      packagePath: openProject.packagePath,
+      promptManifest: promptManifest.document,
+      characterCatalog: storyboardPrepared.characterCatalog,
+      imageGenerationConfigurationSha256:
+        storyboardPrepared.imageGenerationConfigurationSha256,
+      candidateManifest: storedCandidateManifest?.document ?? null,
+      lockedGenerationInputsByShotId:
+        lockedCandidateGenerationInputs(
+          await this.dagStateStore.inspect(
+            openProject.packagePath,
+            openProject.manifest.id,
           ),
-          imageGenerationConfigurationSha256:
-            storyboardPrepared.imageGenerationConfigurationSha256,
-          adapterVersion: "jimeng-browser/v1",
-          requestedCandidates: 4,
-        }),
-      })),
-    );
+          episode.id,
+        ),
+    });
     const rootIdentity = this.currentProjectRootIdentity;
     if (rootIdentity === null) {
       throw new ProductionProblem(
@@ -4020,13 +4033,10 @@ export class ProjectStore {
         "No Project is currently open.",
       );
     }
-    const candidateManifest =
-      await this.readEpisodeCandidateManifestWithAuthority(
-        openProject,
-        episode,
-        shotGenerationInputs,
-        artifactVerification,
-      );
+    const candidateManifest = validatePreparedCandidateManifestInputs(
+      storedCandidateManifest,
+      shotGenerationInputs,
+    );
     if (
       (await this.inspectVerifiedProject()).revision !== expectedProjectRevision
     ) {
@@ -4050,6 +4060,7 @@ export class ProjectStore {
         episode.promptManifest.imageGenerationConfigurationSha256,
       shotGenerationInputs,
       referenceArtifactsById,
+      continuityReferenceArtifactsByShotId,
       candidateManifest,
     };
   }
@@ -7231,54 +7242,34 @@ export class ProjectStore {
         defaultImageModel: openProject.manifest.imageGeneration.model,
         quality: "2k",
       });
-      const allReferences = new Map<string, LocalReference>();
-      for (const design of characterCatalog.characterDesigns) {
-        for (const localReference of design.localReferences) {
-          if (allReferences.has(localReference.id)) {
-            throw candidateManifestInvalidProblem();
-          }
-          allReferences.set(localReference.id, localReference);
-        }
-      }
-      const usedReferenceIds = new Set(
-        promptManifest.document.prompts.flatMap(
-          ({ localReferenceIds }) => localReferenceIds,
-        ),
-      );
-      const referenceArtifactsById: Record<string, CandidateReferenceArtifact> =
-        {};
-      for (const referenceId of usedReferenceIds) {
-        const localReference = allReferences.get(referenceId);
-        if (localReference === undefined) {
-          throw candidateManifestInvalidProblem();
-        }
-        referenceArtifactsById[referenceId] =
-          await inspectProjectCandidateReferenceArtifact(
-            openProject.packagePath,
-            localReference,
-          );
-      }
-      const shotGenerationInputs = await Promise.all(
-        promptManifest.document.prompts.map(async (promptItem) => ({
-          shotId: promptItem.shotId,
-          inputHashes: await candidateGenerationInputHashes({
-            promptItem,
-            referenceArtifacts: promptItem.localReferenceIds.map(
-              (referenceId) => referenceArtifactsById[referenceId]!,
-            ),
-            imageGenerationConfigurationSha256,
-            adapterVersion: "jimeng-browser/v1",
-            requestedCandidates: 4,
-          }),
-        })),
-      );
-      const candidateManifest =
-        await this.readEpisodeCandidateManifestWithAuthority(
+      const storedCandidateManifest =
+        await this.readEpisodeCandidateManifestStoredAuthority(
           openProject,
           episode,
-          shotGenerationInputs,
           artifactVerification,
         );
+      if (storedCandidateManifest === null) {
+        throw candidateManifestInvalidProblem();
+      }
+      const { shotGenerationInputs } =
+        await prepareCandidateGenerationInputAuthority({
+          packagePath: openProject.packagePath,
+          promptManifest: promptManifest.document,
+          characterCatalog,
+          imageGenerationConfigurationSha256,
+          candidateManifest: storedCandidateManifest.document,
+          lockedGenerationInputsByShotId: lockedCandidateGenerationInputs(
+            await this.dagStateStore.inspect(
+              openProject.packagePath,
+              openProject.manifest.id,
+            ),
+            episode.id,
+          ),
+        });
+      const candidateManifest = validatePreparedCandidateManifestInputs(
+        storedCandidateManifest,
+        shotGenerationInputs,
+      );
       if (candidateManifest === null) {
         throw candidateManifestInvalidProblem();
       }
@@ -7407,15 +7398,46 @@ export class ProjectStore {
       kind: "all",
     },
   ): Promise<StoredCandidateManifestArtifact | null> {
+    const stored = await this.readEpisodeCandidateManifestStoredAuthority(
+      openProject,
+      episode,
+      artifactVerification,
+    );
+    if (stored === null) return null;
+    try {
+      assertValidCandidateManifestDocument(stored.document, {
+        projectId: openProject.manifest.id,
+        sourceId: episode.sourceId,
+        episodeId: episode.id,
+        revision: stored.document.revision,
+        promptManifestRevision: stored.document.promptManifestRevision,
+        promptManifestSha256: stored.document.promptManifestSha256,
+        imageGenerationConfigurationSha256:
+          stored.document.imageGenerationConfigurationSha256,
+        shotGenerationInputs: shotGenerationInputs.map(
+          ({ shotId, inputHashes }) => ({
+            shotId,
+            generationInputSha256: inputHashes.generation_input_sha256,
+          }),
+        ),
+      });
+      return stored;
+    } catch (error) {
+      throw asProjectProblem("candidate_manifest.invalid", error);
+    }
+  }
+
+  private async readEpisodeCandidateManifestStoredAuthority(
+    openProject: OpenProject,
+    episode: ProjectManifest["episodes"][number],
+    artifactVerification: Readonly<CandidateImageArtifactVerification> = {
+      kind: "all",
+    },
+  ): Promise<StoredCandidateManifestArtifact | null> {
     const reference = episode.candidateManifest;
     if (reference === undefined) return null;
     const promptReference = episode.promptManifest;
-    if (promptReference === undefined) {
-      throw new ProductionProblem(
-        "candidate_manifest.invalid",
-        "The Candidate Manifest has no active Prompt authority.",
-      );
-    }
+    if (promptReference === undefined) throw candidateManifestInvalidProblem();
     try {
       assertEpisodeCandidateManifestArtifactPath(
         episode.id,
@@ -7430,28 +7452,25 @@ export class ProjectStore {
         "candidate_manifest",
         this.fileSystemBoundary,
       );
-      if (serialized === null) {
-        throw candidateManifestInvalidProblem();
-      }
-      const document = assertValidCandidateManifestDocument(
-        JSON.parse(serialized),
-        {
-          projectId: openProject.manifest.id,
-          sourceId: episode.sourceId,
-          episodeId: episode.id,
-          revision: reference.revision,
-          promptManifestRevision: promptReference.revision,
-          promptManifestSha256: promptReference.sha256,
-          imageGenerationConfigurationSha256:
-            promptReference.imageGenerationConfigurationSha256,
-          shotGenerationInputs: shotGenerationInputs.map(
-            ({ shotId, inputHashes }) => ({
-              shotId,
-              generationInputSha256: inputHashes.generation_input_sha256,
-            }),
-          ),
-        },
-      );
+      if (serialized === null) throw candidateManifestInvalidProblem();
+      const value = JSON.parse(serialized) as Partial<CandidateManifestDocument>;
+      const shotGenerationInputs = Array.isArray(value.shots)
+        ? value.shots.map((shot) => ({
+            shotId: shot.shotId,
+            generationInputSha256: shot.generationInputSha256,
+          }))
+        : [];
+      const document = assertValidCandidateManifestDocument(value, {
+        projectId: openProject.manifest.id,
+        sourceId: episode.sourceId,
+        episodeId: episode.id,
+        revision: reference.revision,
+        promptManifestRevision: promptReference.revision,
+        promptManifestSha256: promptReference.sha256,
+        imageGenerationConfigurationSha256:
+          promptReference.imageGenerationConfigurationSha256,
+        shotGenerationInputs,
+      });
       if (artifactVerification.kind === "all") {
         await this.verifyCandidateManifestArtifacts(
           openProject.packagePath,
@@ -7532,6 +7551,7 @@ export class ProjectStore {
       stored: Readonly<StoredCandidateManifestArtifact>,
       selection: Readonly<StoredSelectionManifestArtifact>,
     ) => Promise<unknown>,
+    options: { archivePreviousGeneration?: boolean } = {},
   ): Promise<StoredCandidateManifestArtifact> {
     const prepared = await this.prepareEpisodeCandidateGeneration(
       document.episodeId,
@@ -7637,6 +7657,20 @@ export class ProjectStore {
           if (episode.id !== validated.episodeId) return episode;
           return {
             ...episode,
+            ...(options.archivePreviousGeneration === true &&
+            episode.candidateManifest !== undefined
+              ? {
+                  candidateHistory: [
+                    ...(episode.candidateHistory ?? []).filter(
+                      ({ relativePath, sha256 }) =>
+                        relativePath !==
+                          episode.candidateManifest!.relativePath ||
+                        sha256 !== episode.candidateManifest!.sha256,
+                    ),
+                    structuredClone(episode.candidateManifest),
+                  ],
+                }
+              : {}),
             candidateManifest: {
               relativePath: artifact.relativePath,
               sha256: artifact.sha256,
@@ -8001,17 +8035,60 @@ export class ProjectStore {
     episodeId: string,
     shotId: string,
     inputHashes: DagImageGenerationInputHashes,
-  ): Promise<DagStateDocument> {
+  ): Promise<{ dag: DagStateDocument; projectRevision: string }> {
     const { openProject, episode } =
       await this.episodeImageGenerationAuthority(episodeId);
-    return this.dagStateStore.resetEpisodeImageGenerationForUser(
-      openProject.packagePath,
-      openProject.manifest.id,
-      episode.sourceId,
+    const prepared = await this.prepareEpisodeCandidateGeneration(
       episode.id,
-      shotId,
-      inputHashes,
+      openProject.revision,
+      episode.promptManifest!.revision,
     );
+    let dag: DagStateDocument | undefined;
+    const resetDag = async () => {
+      dag = await this.dagStateStore.resetEpisodeImageGenerationForUser(
+        openProject.packagePath,
+        openProject.manifest.id,
+        episode.sourceId,
+        episode.id,
+        shotId,
+        inputHashes,
+      );
+    };
+    if (prepared.candidateManifest !== null) {
+      const resetShotIds = new Set([shotId]);
+      for (const prompt of prepared.promptManifest.document.prompts) {
+        if (
+          prompt.continuityReferenceShotId !== undefined &&
+          resetShotIds.has(prompt.continuityReferenceShotId)
+        ) {
+          resetShotIds.add(prompt.shotId);
+        }
+      }
+      const nextGeneration: CandidateManifestDocument = {
+        ...structuredClone(prepared.candidateManifest.document),
+        revision: prepared.candidateManifest.document.revision + 1,
+        shots: prepared.candidateManifest.document.shots.map((shot) =>
+          resetShotIds.has(shot.shotId)
+            ? { ...structuredClone(shot), candidates: [] }
+            : structuredClone(shot),
+        ),
+      };
+      await this.publishEpisodeCandidateManifest(
+        nextGeneration,
+        openProject.revision,
+        resetDag,
+        { archivePreviousGeneration: true },
+      );
+    } else {
+      await resetDag();
+    }
+    if (dag === undefined) {
+      throw new ProductionProblem(
+        "images.state_invalid",
+        "The Candidate Image Shot could not be reset for regeneration.",
+      );
+    }
+    return { dag, projectRevision: this.inspect().revision };
   }
 
   async checkpointEpisodeImageGenerationSubmission(
@@ -8106,6 +8183,23 @@ export class ProjectStore {
       shotId,
       inputHashes,
       outputs,
+    );
+  }
+
+  async markEpisodeImageGenerationRecoveredStale(
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+  ): Promise<DagStateDocument> {
+    const { openProject, episode } =
+      await this.episodeImageGenerationAuthority(episodeId);
+    return this.dagStateStore.markEpisodeImageGenerationRecoveredStale(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      shotId,
+      inputHashes,
     );
   }
 
@@ -8763,50 +8857,15 @@ export class ProjectStore {
       prepared.packagePath,
       previous.document,
     );
-    const allReferences = new Map<string, LocalReference>();
-    for (const design of prepared.characterCatalog.characterDesigns) {
-      for (const reference of design.localReferences) {
-        if (allReferences.has(reference.id)) {
-          throw candidateManifestInvalidProblem();
-        }
-        allReferences.set(reference.id, reference);
-      }
-    }
-    const usedReferenceIds = new Set(
-      promptManifest.prompts.flatMap(
-        ({ localReferenceIds }) => localReferenceIds,
-      ),
-    );
-    const referenceArtifactsById = new Map<
-      string,
-      CandidateReferenceArtifact
-    >();
-    for (const referenceId of usedReferenceIds) {
-      const reference = allReferences.get(referenceId);
-      if (reference === undefined) throw candidateManifestInvalidProblem();
-      referenceArtifactsById.set(
-        referenceId,
-        await inspectProjectCandidateReferenceArtifact(
-          prepared.packagePath,
-          reference,
-        ),
-      );
-    }
-    const shotGenerationInputs = await Promise.all(
-      promptManifest.prompts.map(async (promptItem) => ({
-        shotId: promptItem.shotId,
-        inputHashes: await candidateGenerationInputHashes({
-          promptItem,
-          referenceArtifacts: promptItem.localReferenceIds.map((referenceId) =>
-            referenceArtifactsById.get(referenceId)!,
-          ),
-          imageGenerationConfigurationSha256:
-            prepared.imageGenerationConfigurationSha256,
-          adapterVersion: "jimeng-browser/v1",
-          requestedCandidates: 4,
-        }),
-      })),
-    );
+    const { shotGenerationInputs } =
+      await prepareCandidateGenerationInputAuthority({
+        packagePath: prepared.packagePath,
+        promptManifest,
+        characterCatalog: prepared.characterCatalog,
+        imageGenerationConfigurationSha256:
+          prepared.imageGenerationConfigurationSha256,
+        candidateManifest: previous.document,
+      });
     const previousByShotId = new Map(
       previous.document.shots.map((shot) => [shot.shotId, shot]),
     );
@@ -11377,17 +11436,74 @@ export class ProjectStore {
       : null;
     for (const reference of openProject.manifest.episodes) {
       let authority: DagEpisodeStoryboardAuthority | null = null;
+      let recoverableImageGenerationProjection: EpisodeImageGenerationDagState | null =
+        null;
       try {
         const prepared = await this.prepareEpisodeStoryboardGeneration(
           reference.id,
           openProject.revision,
           reference.timelineRevision,
         );
+        if (prepared.promptManifest !== null) {
+          const imageGenerationProjection =
+            await this.inspectEpisodeImageGenerationDagState(reference.id);
+          const recoverableShots = imageGenerationProjection.shots.filter(
+            ({ node }) => {
+              const checkpoint = node.checkpoint as
+                | DagImageGenerationCheckpoint
+                | undefined;
+              return (
+                checkpoint?.browser !== undefined &&
+                checkpoint.promptManifestRevision ===
+                  prepared.promptManifest!.document.revision &&
+                checkpoint.promptManifestSha256 ===
+                  prepared.promptManifest!.sha256 &&
+                checkpoint.generationInputSha256 ===
+                  node.inputHashes.generation_input_sha256
+              );
+            },
+          );
+          if (recoverableShots.length > 0) {
+            recoverableImageGenerationProjection = {
+              shots: recoverableShots,
+            };
+          }
+        }
         const storyboardNode = prepared.dag.storyboard;
+        const persistedStoryboardInputHashes = storyboardNode?.inputHashes as
+          | DagStoryboardInputHashes
+          | undefined;
+        const legacyStoryboardContractSha256 =
+          STORYBOARD_LEGACY_CONTRACT_VERSIONS.map((version) =>
+            sha256(version),
+          ).find(
+            (contractSha256) =>
+              persistedStoryboardInputHashes?.contract_version ===
+              contractSha256,
+          );
+        const storyboardExecution =
+          legacyStoryboardContractSha256 !== undefined &&
+          storyboardNode !== null &&
+          persistedStoryboardInputHashes !== undefined
+            ? {
+                profileSha256:
+                  persistedStoryboardInputHashes.agent_profile_sha256,
+                outputSchemaSha256:
+                  persistedStoryboardInputHashes.output_schema_sha256,
+                runtimeExecutionFingerprint:
+                  persistedStoryboardInputHashes.runtime_execution_fingerprint,
+                contractSha256: legacyStoryboardContractSha256,
+              }
+            : storyboardConfiguration === null
+              ? null
+              : {
+                  ...storyboardConfiguration,
+                  contractSha256: sha256(STORYBOARD_CONTRACT_VERSION),
+                };
         if (
           prepared.storyboard !== null &&
           storyboardNode !== null &&
-          storyboardConfiguration !== null &&
+          storyboardExecution !== null &&
           storyboardDagAuthorityIsCurrent(
             storyboardNode,
             {
@@ -11401,19 +11517,43 @@ export class ProjectStore {
                 prepared.allowedSourceRatios,
               ),
             },
-            {
-              ...storyboardConfiguration,
-              contractSha256: sha256(STORYBOARD_CONTRACT_VERSION),
-            },
+            storyboardExecution,
           )
         ) {
           const storyboardInputHashes =
             storyboardNode.inputHashes as DagStoryboardInputHashes;
           const promptNode = prepared.dag.promptCompilation;
+          const persistedPromptInputHashes = promptNode?.inputHashes as
+            | DagPromptCompilationInputHashes
+            | undefined;
+          const promptExecution =
+            legacyStoryboardContractSha256 !== undefined &&
+            promptNode !== null &&
+            persistedPromptInputHashes !== undefined &&
+            persistedPromptInputHashes.contract_version ===
+              sha256(PROMPT_MANIFEST_SCHEMA_ID)
+              ? {
+                  profileSha256:
+                    persistedPromptInputHashes.agent_profile_sha256,
+                  outputSchemaSha256:
+                    persistedPromptInputHashes.output_schema_sha256,
+                  runtimeExecutionFingerprint:
+                    persistedPromptInputHashes.runtime_execution_fingerprint,
+                  contractSha256:
+                    persistedPromptInputHashes.contract_version,
+                }
+              : promptConfiguration === null
+                ? null
+                : {
+                    ...promptConfiguration,
+                    contractSha256: sha256(
+                      PROMPT_COMPILATION_CONTRACT_VERSION,
+                    ),
+                  };
           const promptAuthority =
             prepared.promptManifest !== null &&
             promptNode !== null &&
-            promptConfiguration !== null &&
+            promptExecution !== null &&
             promptDagAuthorityIsCurrent(
               promptNode,
               {
@@ -11422,10 +11562,7 @@ export class ProjectStore {
                 imageGenerationConfigurationSha256:
                   prepared.imageGenerationConfigurationSha256,
               },
-              {
-                ...promptConfiguration,
-                contractSha256: sha256("prompt-manifest/v1"),
-              },
+              promptExecution,
             )
               ? {
                   inputHashes:
@@ -11460,6 +11597,7 @@ export class ProjectStore {
         reference.sourceId,
         reference.id,
         authority,
+        recoverableImageGenerationProjection,
       );
     }
   }
@@ -13638,6 +13776,7 @@ export class ProjectStore {
 function createProjectManifest(
   title: string,
   primaryAspectRatio: PrimaryAspectRatio,
+  stylePrefix = DEFAULT_IMAGE_STYLE_PREFIX,
 ): ProjectManifest {
   const timestamp = new Date().toISOString();
   const output =
@@ -13687,6 +13826,7 @@ function createProjectManifest(
       quality: "2k",
       requestedCandidates: 4,
       selectionPolicy: "first_successful",
+      stylePrefix: effectiveImageStylePrefix(stylePrefix),
       allowedSourceRatios: [...allowedSourceRatios],
       maxAttemptsPerShot: 3,
     },
@@ -18184,6 +18324,202 @@ async function inspectStoredEpisodeRenderOutputs(
   return inspected;
 }
 
+async function prepareCandidateGenerationInputAuthority(input: {
+  packagePath: string;
+  promptManifest: Readonly<PromptManifestDocument>;
+  characterCatalog: Readonly<CharacterDesignCatalogDocument>;
+  imageGenerationConfigurationSha256: string;
+  candidateManifest: Readonly<CandidateManifestDocument> | null;
+  lockedGenerationInputsByShotId?: ReadonlyMap<
+    string,
+    CandidateGenerationInputHashes
+  >;
+}): Promise<{
+  referenceArtifactsById: Record<string, CandidateReferenceArtifact>;
+  continuityReferenceArtifactsByShotId: Record<
+    string,
+    CandidateReferenceArtifact
+  >;
+  shotGenerationInputs: PreparedEpisodeCandidateGeneration["shotGenerationInputs"];
+}> {
+  const localReferenceById = new Map<string, LocalReference>();
+  for (const design of input.characterCatalog.characterDesigns) {
+    for (const reference of design.localReferences) {
+      if (localReferenceById.has(reference.id)) {
+        throw candidateManifestInvalidProblem();
+      }
+      localReferenceById.set(reference.id, reference);
+    }
+  }
+  const usedReferenceIds = new Set(
+    input.promptManifest.prompts.flatMap(({ localReferenceIds }) =>
+      localReferenceIds,
+    ),
+  );
+  const referenceArtifactsById: Record<
+    string,
+    CandidateReferenceArtifact
+  > = {};
+  for (const referenceId of usedReferenceIds) {
+    const reference = localReferenceById.get(referenceId);
+    if (reference === undefined) throw candidateManifestInvalidProblem();
+    referenceArtifactsById[referenceId] =
+      await inspectProjectCandidateReferenceArtifact(input.packagePath, reference);
+  }
+
+  const storedShotById = new Map(
+    (input.candidateManifest?.shots ?? []).map((shot) => [shot.shotId, shot]),
+  );
+  const continuityReferenceArtifactsByShotId: Record<
+    string,
+    CandidateReferenceArtifact
+  > = {};
+  const generationInputSha256ByShotId = new Map<string, string>();
+  const shotGenerationInputs: PreparedEpisodeCandidateGeneration["shotGenerationInputs"] =
+    [];
+  for (const prompt of input.promptManifest.prompts) {
+    const continuityShotId = prompt.continuityReferenceShotId;
+    const storedContinuityShot =
+      continuityShotId === undefined
+        ? undefined
+        : storedShotById.get(continuityShotId);
+    const continuitySourceIsCurrent =
+      continuityShotId !== undefined &&
+      storedContinuityShot !== undefined &&
+      storedContinuityShot.generationInputSha256 ===
+        generationInputSha256ByShotId.get(continuityShotId);
+    const selectedCandidate = continuitySourceIsCurrent
+      ? [...storedContinuityShot.candidates].sort(
+          (left, right) => left.ordinal - right.ordinal,
+        )[0]
+      : undefined;
+    if (selectedCandidate !== undefined) {
+      continuityReferenceArtifactsByShotId[prompt.shotId] = {
+        id: selectedCandidate.artifact.artifactId,
+        artifactId: selectedCandidate.artifact.artifactId,
+        relativePath: selectedCandidate.artifact.relativePath,
+        sha256: selectedCandidate.artifact.sha256,
+        mediaType: selectedCandidate.artifact.mediaType,
+        bytes: selectedCandidate.artifact.bytes,
+      };
+    }
+    const lockedInputHashes = input.lockedGenerationInputsByShotId?.get(
+      prompt.shotId,
+    );
+    if (lockedInputHashes !== undefined) {
+      const inputHashes = structuredClone(lockedInputHashes);
+      shotGenerationInputs.push({ shotId: prompt.shotId, inputHashes });
+      generationInputSha256ByShotId.set(
+        prompt.shotId,
+        inputHashes.generation_input_sha256,
+      );
+      continue;
+    }
+    const continuityReferenceArtifact =
+      continuityReferenceArtifactsByShotId[prompt.shotId] ??
+      pendingContinuityReference(prompt);
+    const inputHashes = await candidateGenerationInputHashes({
+          promptItem: prompt,
+          referenceArtifacts: prompt.localReferenceIds.map(
+            (referenceId) => referenceArtifactsById[referenceId]!,
+          ),
+          ...(continuityReferenceArtifact === undefined
+            ? {}
+            : { continuityReferenceArtifact }),
+          imageGenerationConfigurationSha256:
+            input.imageGenerationConfigurationSha256,
+          adapterVersion: "jimeng-browser/v1",
+          requestedCandidates: 4,
+        });
+    shotGenerationInputs.push({ shotId: prompt.shotId, inputHashes });
+    generationInputSha256ByShotId.set(
+      prompt.shotId,
+      inputHashes.generation_input_sha256,
+    );
+  }
+  return {
+    referenceArtifactsById,
+    continuityReferenceArtifactsByShotId,
+    shotGenerationInputs,
+  };
+}
+
+function lockedCandidateGenerationInputs(
+  dag: Readonly<DagStateDocument>,
+  episodeId: string,
+): ReadonlyMap<string, CandidateGenerationInputHashes> {
+  const locked = new Map<string, CandidateGenerationInputHashes>();
+  for (const node of dag.nodes) {
+    const checkpoint = node.checkpoint as
+      | DagImageGenerationCheckpoint
+      | undefined;
+    if (
+      node.type !== "images.generate" ||
+      node.scope.episodeId !== episodeId ||
+      node.scope.shotId === undefined ||
+      checkpoint?.browser === undefined ||
+      node.inputHashes === undefined
+    ) {
+      continue;
+    }
+    locked.set(
+      node.scope.shotId,
+      structuredClone(node.inputHashes) as CandidateGenerationInputHashes,
+    );
+  }
+  return locked;
+}
+
+function pendingContinuityReference(
+  prompt: Readonly<PromptManifestItem>,
+): LocalReference | undefined {
+  const previousShotId = prompt.continuityReferenceShotId;
+  if (previousShotId === undefined) return undefined;
+  return {
+    id: `continuity_pending_${previousShotId}`,
+    relativePath: `pending/${previousShotId}`,
+    sha256: "0".repeat(64),
+    mediaType: "image/png",
+  };
+}
+
+function validatePreparedCandidateManifestInputs(
+  stored: StoredCandidateManifestArtifact | null,
+  shotGenerationInputs: PreparedEpisodeCandidateGeneration["shotGenerationInputs"],
+): StoredCandidateManifestArtifact | null {
+  if (stored === null) return null;
+  const expectedByShotId = new Map(
+    shotGenerationInputs.map(({ shotId, inputHashes }) => [
+      shotId,
+      inputHashes.generation_input_sha256,
+    ]),
+  );
+  if (
+    stored.document.shots.length !== expectedByShotId.size ||
+    stored.document.shots.some(
+      (shot) =>
+        !expectedByShotId.has(shot.shotId) ||
+        (shot.candidates.length > 0 &&
+          shot.generationInputSha256 !== expectedByShotId.get(shot.shotId)),
+    )
+  ) {
+    throw candidateManifestInvalidProblem();
+  }
+  return {
+    ...stored,
+    document: {
+      ...stored.document,
+      shots: stored.document.shots.map((shot) => ({
+        ...shot,
+        generationInputSha256:
+          shot.candidates.length === 0
+            ? expectedByShotId.get(shot.shotId)!
+            : shot.generationInputSha256,
+      })),
+    },
+  };
+}
+
 export async function inspectProjectCandidateReferenceArtifact(
   packagePath: string,
   reference: Readonly<LocalReference>,
@@ -18958,6 +19294,7 @@ function episodeImageGenerationConfigurationSha256(
   return sha256Canonical({
     model: imageGeneration.model,
     quality: imageGeneration.quality,
+    stylePrefix: effectiveImageStylePrefix(imageGeneration.stylePrefix),
     allowedSourceRatios: imageGeneration.allowedSourceRatios,
   });
 }

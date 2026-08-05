@@ -45,6 +45,7 @@ describe("portable Project lifecycle", () => {
         packagePath,
         title: "凡人静态漫",
         primaryAspectRatio: "9:16",
+        stylePrefix: "水墨二次元仙侠世界",
       },
     });
     const created = await firstProcess.inspect({ type: "project.snapshot" });
@@ -98,6 +99,12 @@ describe("portable Project lifecycle", () => {
       title: "凡人静态漫",
       primaryAspectRatio: "9:16",
     });
+    const projectDocument = JSON.parse(
+      await readFile(join(packagePath, "project.json"), "utf8"),
+    ) as { imageGeneration: { stylePrefix?: string } };
+    expect(projectDocument.imageGeneration.stylePrefix).toBe(
+      "水墨二次元仙侠世界",
+    );
 
     await restartedProcess.execute({
       type: "project.close",

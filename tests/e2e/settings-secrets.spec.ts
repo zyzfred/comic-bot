@@ -61,7 +61,7 @@ test("configuring a MiniMax secret exposes only status and leaves the Project po
       await minimaxRow.getByRole("button", { name: "配置" }).click();
 
       const dialog = page.getByRole("dialog", { name: "配置 MiniMax" });
-      await dialog.getByLabel("API Key").fill(sentinel);
+      await dialog.getByLabel("API 密钥").fill(sentinel);
       await dialog.getByRole("button", { name: "保存" }).click();
       await expect(dialog).toBeHidden();
       await expect(minimaxRow.getByText("已配置", { exact: true })).toBeVisible();

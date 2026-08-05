@@ -30,7 +30,7 @@ const executablePath = join(
 
 test.use({ screenshot: "off", trace: "off", video: "off" });
 
-test("a custom CLI can be bound portably and used through the packaged Agent console", async () => {
+test("a console-only custom CLI stays out of production Profiles and runs through the packaged Agent console", async () => {
   test.setTimeout(45_000);
   const temporaryRoot = await mkdtemp(
     join(tmpdir(), "static-comic-agent-profile-")
@@ -87,16 +87,15 @@ test("a custom CLI can be bound portably and used through the packaged Agent con
         exact: true
       });
       await expect(installationSelect).toHaveValue(
-        /^cli_installation_[A-Za-z0-9_-]+$/u,
+        "cli_installation_codex_default",
         { timeout: 10_000 }
       );
       await expect(installationSelect.locator("option:checked")).toContainText(
-        "fixture-agent · 1.0.0"
+        "Codex CLI"
       );
-      await agentSettings
-        .getByRole("button", { name: "保存 Agent 配置" })
-        .click();
-      await expect(agentSettings.getByText("Agent 配置已保存")).toBeVisible();
+      await expect(
+        agentSettings.getByRole("button", { name: "保存 Agent 配置" })
+      ).toBeDisabled();
 
       const publicSettings = await page.evaluate(async () => {
         const api = (
@@ -106,6 +105,12 @@ test("a custom CLI can be bound portably and used through the packaged Agent con
       });
       expect(JSON.stringify(publicSettings)).not.toContain("executablePath");
       expect(JSON.stringify(publicSettings)).not.toContain(fixturePath);
+      expect(
+        publicSettings.ok &&
+          publicSettings.value.installations.some(
+            ({ label }) => label === "fixture-agent"
+          )
+      ).toBe(true);
 
       const profilesText = await readFile(
         join(packagePath, "agents/profiles.json"),
@@ -123,6 +128,16 @@ test("a custom CLI can be bound portably and used through the packaged Agent con
       await expect(
         page.getByText("以下内容来自外部 CLI，请勿输入敏感信息")
       ).toBeVisible();
+      const consoleInstallationSelect = page.locator(
+        "#agent-console .agent-console-installation select"
+      );
+      const customConsoleOption = consoleInstallationSelect
+        .locator("option")
+        .filter({ hasText: "fixture-agent · 1.0.0" });
+      await expect(customConsoleOption).toHaveCount(1);
+      await consoleInstallationSelect.selectOption(
+        (await customConsoleOption.getAttribute("value")) ?? ""
+      );
       await page.getByRole("button", { name: "打开 CLI 会话" }).click();
       const output = page.getByRole("log", { name: "Agent 运行输出" });
       await expect(output).toContainText("READY", { timeout: 10_000 });

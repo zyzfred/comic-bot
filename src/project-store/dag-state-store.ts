@@ -3510,19 +3510,20 @@ export class DagStateStore {
             "stale",
             "cancelled",
             "waiting_for_user",
-          ].includes(storyboard.status) ||
-          (retriesCurrentInput && storyboard.attempts >= storyboard.maxAttempts)
+          ].includes(storyboard.status)
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
         const startedAt = this.now();
+        const attempts = retriesCurrentInput ? storyboard.attempts + 1 : 1;
         const desiredStoryboard: DagStateNode = {
           ...withoutDerivedExecutionState(storyboard),
           status: "running",
           inputHashes: { ...inputHashes },
           cacheKey: hashCanonical(inputHashes),
           outputs: [],
-          attempts: retriesCurrentInput ? storyboard.attempts + 1 : 1,
+          attempts,
+          maxAttempts: Math.max(storyboard.maxAttempts, attempts),
           startedAt,
           checkpoint: structuredClone(checkpoint),
         };
@@ -4937,12 +4938,6 @@ export class DagStateStore {
     return withDagStateMutation(packagePath, async () => {
       try {
         const document = await this.inspect(packagePath, projectId);
-        assertPromptManifestAuthority(
-          document,
-          sourceId,
-          episodeId,
-          checkpoint.promptManifestSha256,
-        );
         const node = imageGenerationNodeFor(
           document,
           sourceId,
@@ -4962,6 +4957,14 @@ export class DagStateStore {
           checkpoint.browser !== undefined &&
           node.checkpoint !== undefined &&
           equalJson(node.checkpoint, checkpoint);
+        if (!resumesCurrentProviderWork) {
+          assertPromptManifestAuthority(
+            document,
+            sourceId,
+            episodeId,
+            checkpoint.promptManifestSha256,
+          );
+        }
         if (
           !["ready", "failed", "stale", "cancelled"].includes(node.status) ||
           (retriesCurrentInput &&
@@ -5374,6 +5377,70 @@ export class DagStateStore {
           ...document,
           revision: nextRevision(document.revision),
           updatedAt: finishedAt,
+          nodes,
+          pendingInteractions: document.pendingInteractions.filter(
+            ({ nodeId }) => nodeId !== node.id,
+          ),
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
+  async markEpisodeImageGenerationRecoveredStale(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    episodeId: string,
+    shotId: string,
+    inputHashes: DagImageGenerationInputHashes,
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    assertEpisodeId(episodeId);
+    assertShotId(shotId);
+    assertImageGenerationInputHashes(inputHashes);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const node = imageGenerationNodeFor(
+          document,
+          sourceId,
+          episodeId,
+          shotId,
+        );
+        const checkpoint = node.checkpoint as
+          | DagImageGenerationCheckpoint
+          | undefined;
+        if (
+          node.status !== "running" ||
+          node.startedAt === undefined ||
+          !equalJson(node.inputHashes, inputHashes) ||
+          checkpoint?.browser === undefined
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const desired: DagStateNode = {
+          ...withoutDerivedExecutionState(node),
+          status: "stale",
+          inputHashes: { ...inputHashes },
+          outputs: [],
+          attempts: node.attempts,
+        };
+        const nodes = document.nodes.map((candidate) =>
+          candidate.id === node.id ? desired : candidate,
+        );
+        const updatedAt = this.now();
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
           nodes,
           pendingInteractions: document.pendingInteractions.filter(
             ({ nodeId }) => nodeId !== node.id,

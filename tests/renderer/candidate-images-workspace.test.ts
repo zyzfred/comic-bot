@@ -89,8 +89,16 @@ test("生图运行时显示停止按钮，停止请求进行中显示单一状�
       stopping: true,
     } as never),
   );
+  const regenerating = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      ...baseProps,
+      operation: { kind: "regenerate", shotId: "shot_first" },
+      stopping: false,
+    } as never),
+  );
 
   expect(ready).toContain(">停止生图<");
+  expect(regenerating).toContain(">停止生图<");
   expect(stopping).toContain(">正在停止…<");
   expect(stopping.match(/正在停止…/gu)).toHaveLength(1);
 });

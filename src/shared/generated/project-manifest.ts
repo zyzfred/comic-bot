@@ -54,6 +54,7 @@ export interface ProjectShape {
     quality: "2k";
     requestedCandidates: 4;
     selectionPolicy: "first_successful";
+    stylePrefix?: string;
     /**
      * @minItems 1
      */
@@ -113,6 +114,10 @@ export interface EpisodeRef {
   storyboard?: EpisodeStoryboardRef;
   promptManifest?: EpisodePromptManifestRef;
   candidateManifest?: EpisodeCandidateManifestRef;
+  /**
+   * @maxItems 4096
+   */
+  candidateHistory?: EpisodeCandidateManifestRef[];
   candidateRebaseSource?: EpisodeCandidateManifestRef;
   selectionManifest?: EpisodeSelectionManifestRef;
 }

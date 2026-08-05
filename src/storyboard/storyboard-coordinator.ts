@@ -46,12 +46,16 @@ import {
   assertValidPromptWriterOutput,
   assertValidStoryboardDocument,
   assertValidStoryboardDirectorOutput,
+  assertValidStoryboardDirectorOutputSchema,
+  createCropSafeStoryboardMotion,
   createPromptManifest,
   createStoryboardDocument,
   PROMPT_MANIFEST_SCHEMA_ID,
+  PROMPT_COMPILATION_CONTRACT_VERSION,
   PROMPT_WRITER_OUTPUT_SCHEMA_ID,
   storyboardSourceRatiosForPrimaryAspectRatio,
   STORYBOARD_CONTRACT_VERSION,
+  STORYBOARD_LEGACY_CONTRACT_VERSIONS,
   STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID,
   StoryboardContractProblem,
   type PromptManifestDocument,
@@ -62,6 +66,7 @@ import {
   type StoryboardValidationExpectations,
 } from "../shared/storyboard-contract";
 import { extractScriptStructure } from "../shared/script-analysis-contract";
+import { effectiveImageStylePrefix } from "../shared/image-generation-style";
 import {
   createStoryboardCadencePlan,
   createStoryboardGenerationWindows,
@@ -70,7 +75,12 @@ import {
 } from "./storyboard-cadence";
 
 const storyboardContractHash = sha256Text(STORYBOARD_CONTRACT_VERSION);
-const promptManifestContractHash = sha256Text(PROMPT_MANIFEST_SCHEMA_ID);
+const legacyStoryboardContractHashes = new Set(
+  STORYBOARD_LEGACY_CONTRACT_VERSIONS.map(sha256Text),
+);
+const promptManifestContractHash = sha256Text(
+  PROMPT_COMPILATION_CONTRACT_VERSION,
+);
 
 export interface RunEpisodeStoryboardInput {
   episodeId: string;
@@ -177,7 +187,20 @@ export class StoryboardCoordinator {
       bundle.timeline.narrationSegments.map((segment) => [segment.id, segment]),
     );
     const promptFailed = terminalFailed(dag.promptCompilation);
-    const problem = storyboardProblem(dag);
+    const cadenceNeedsUpdate =
+      storyboard !== null &&
+      dag.storyboard !== null &&
+      legacyStoryboardContractHashes.has(
+        (dag.storyboard.inputHashes as DagStoryboardInputHashes)
+          .contract_version,
+      );
+    const problem = cadenceNeedsUpdate
+      ? {
+          code: "storyboard.cadence_update_required",
+          messageKey: "storyboard.cadence_update_required",
+          retryable: true,
+        }
+      : storyboardProblem(dag);
     const shots = (storyboard?.document.shots ?? []).map((shot) => {
       const compiled = promptByShotId.get(shot.id);
       // Read legacy package fields without exposing or executing their stale model choice.
@@ -220,7 +243,9 @@ export class StoryboardCoordinator {
       timelineRevision: currentEpisode.timelineRevision,
       storyboardRevision: storyboard?.document.revision ?? null,
       promptManifestRevision: promptManifest?.document.revision ?? null,
-      status: storyboardStatus(storyboard?.document ?? null, promptManifest, dag),
+      status: cadenceNeedsUpdate
+        ? "needs_update"
+        : storyboardStatus(storyboard?.document ?? null, promptManifest, dag),
       approvalStatus: storyboard?.document.approvalStatus ?? null,
       fps: 30,
       durationFrames: bundle.timeline.durationFrames,
@@ -429,8 +454,7 @@ export class StoryboardCoordinator {
           );
     if (
       previousPromptManifest === null &&
-      (input.patch.prompt !== undefined ||
-        input.patch.negativePrompt !== undefined)
+      input.patch.prompt !== undefined
     ) {
       throw new ProductionProblem(
         "prompt_manifest.required",
@@ -671,6 +695,19 @@ export class StoryboardCoordinator {
         "The Storyboard changed before the Shot could be retried.",
       );
     }
+    if (
+      prepared.dag.storyboard !== null &&
+      legacyStoryboardContractHashes.has(
+        (prepared.dag.storyboard.inputHashes as DagStoryboardInputHashes)
+          .contract_version,
+      )
+    ) {
+      throw new ProductionProblem(
+        "storyboard.cadence_update_required",
+        "Regenerate the complete Storyboard before retrying one Shot.",
+        { retryable: true },
+      );
+    }
     const previousStoryboard = prepared.storyboard.document;
     const previousShot = previousStoryboard.shots.find(
       ({ id }) => id === input.shotId,
@@ -908,7 +945,11 @@ export class StoryboardCoordinator {
           : [storyboardRetryWindow(prepared, retryTarget)];
       const results: Array<AgentStageResult<StoryboardDirectorOutputDocument>> = [];
       for (const window of windows) {
-        const result = await this.runAgentStage<StoryboardDirectorOutputDocument>({
+        let contractRetriesRemaining =
+          execution.profile.profile.retryLimit ?? 0;
+        while (true) {
+          try {
+            const result = await this.runAgentStage<StoryboardDirectorOutputDocument>({
           prepared,
           profileId,
           role: "storyboard_director",
@@ -942,20 +983,47 @@ export class StoryboardCoordinator {
             window: sha256Canonical(window.shotSlots),
           },
           force,
-          readCached: (run) => this.readCachedStoryboardOutput(run, window),
-          validate: (value, runId) =>
-            assertValidStoryboardDirectorOutput(
-              value,
-              storyboardExpectations(prepared, runId, window),
+          readCached: (run) =>
+            this.readCachedStoryboardOutput(
+              run,
+              window,
+              retryTarget === undefined,
             ),
+          validate: (value, runId) => {
+            const structured = assertValidStoryboardDirectorOutputSchema(value);
+            const normalized = normalizeStoryboardWindowOutput(
+              structured,
+              prepared,
+              runId,
+              window,
+              retryTarget,
+            );
+            return assertValidStoryboardDirectorOutput(
+              normalized,
+              storyboardExpectations(prepared, runId, window),
+            );
+          },
           persist: (output, runId) =>
             this.projectStore.persistStoryboardDirectorOutput(
               output,
               runId,
               storyboardCadenceWindowExpectations(window),
             ),
-        });
-        results.push(result);
+            });
+            results.push(result);
+            break;
+          } catch (error) {
+            const problem = asStoryboardProblem(error, "storyboard.failed");
+            if (
+              contractRetriesRemaining <= 0 ||
+              (problem.code !== "storyboard_director.schema_invalid" &&
+                problem.code !== "storyboard_director.semantic_invalid")
+            ) {
+              throw error;
+            }
+            contractRetriesRemaining -= 1;
+          }
+        }
       }
       const mergedOutput = mergeStoryboardWindowOutputs(results);
       if (retryTarget === undefined) {
@@ -977,6 +1045,7 @@ export class StoryboardCoordinator {
       let document = createStoryboardDocument(mergedOutput, {
         approvalStatus,
       });
+      document.agentRunIds = results.map(({ runId }) => runId);
       if (active !== null) {
         document.revision = incrementRevision(active.document.revision);
       }
@@ -1132,6 +1201,9 @@ export class StoryboardCoordinator {
           imageGeneration: {
             model: prepared.imageGeneration.model,
             quality: "2k",
+            stylePrefix: effectiveImageStylePrefix(
+              prepared.imageGeneration.stylePrefix,
+            ),
             allowedSourceRatios: [...prepared.allowedSourceRatios],
           },
         },
@@ -1164,12 +1236,16 @@ export class StoryboardCoordinator {
         projectImageGeneration: {
           model: prepared.imageGeneration.model,
           quality: "2k",
+          stylePrefix: effectiveImageStylePrefix(
+            prepared.imageGeneration.stylePrefix,
+          ),
           allowedSourceRatios: [...prepared.allowedSourceRatios],
         },
       });
       manifest = applyStoryboardPromptOverrides(
         manifest,
         storyboard.document,
+        effectiveImageStylePrefix(prepared.imageGeneration.stylePrefix),
       );
       if (prepared.promptManifest !== null) {
         manifest.revision = incrementRevision(
@@ -1425,6 +1501,7 @@ export class StoryboardCoordinator {
   private async readCachedStoryboardOutput(
     run: AgentRunDocument,
     window: StoryboardGenerationWindow,
+    normalizeShotIds: boolean,
   ): Promise<StoryboardDirectorOutputDocument | null> {
     if (
       run.output === undefined ||
@@ -1438,7 +1515,10 @@ export class StoryboardCoordinator {
       run.output.sha256,
       storyboardCadenceWindowExpectations(window),
     );
-    return output?.agentRunId === run.id ? output : null;
+    if (output?.agentRunId !== run.id) return null;
+    return normalizeShotIds
+      ? normalizeStoryboardWindowShotIds(output, window)
+      : output;
   }
 
   private async readCachedPromptOutput(
@@ -1625,6 +1705,97 @@ function mergeStoryboardWindowOutputs(
   };
 }
 
+function normalizeStoryboardWindowOutput(
+  output: StoryboardDirectorOutputDocument,
+  prepared: PreparedEpisodeStoryboardGeneration,
+  runId: string,
+  window: StoryboardGenerationWindow,
+  retryTarget: Extract<
+    BatchAgentTaskContext,
+    { kind: "storyboard" }
+  >["retryTarget"],
+): StoryboardDirectorOutputDocument {
+  const sourceRatio = prepared.allowedSourceRatios[0];
+  if (sourceRatio === undefined) {
+    throw new ProductionProblem(
+      "storyboard.failed",
+      "The Project does not have a crop-safe Storyboard source ratio.",
+    );
+  }
+  const characterStateIds = new Set(
+    prepared.characterCatalog.protagonists.flatMap(({ states }) =>
+      states.map(({ id }) => id),
+    ),
+  );
+  const textIdentityIds = new Set(
+    prepared.characterCatalog.textIdentities.map(({ id }) => id),
+  );
+  const narrationSegmentIds = new Set(
+    prepared.timeline.narrationSegments.map(({ id }) => id),
+  );
+  return {
+    ...structuredClone(output),
+    projectId: prepared.projectId,
+    sourceId: prepared.source.id,
+    episodeId: prepared.episode.id,
+    timelineSha256: prepared.timelineSha256,
+    beatMapSha256: prepared.beatMapSha256,
+    characterDesignsSha256: prepared.characterDesignsSha256,
+    agentRunId: runId,
+    fps: 30,
+    durationFrames: prepared.timeline.durationFrames,
+    primaryAspectRatio: prepared.primaryAspectRatio,
+    allowedSourceRatios: [...prepared.allowedSourceRatios],
+    shots: output.shots.map((shot, index) => {
+      const slot = window.shotSlots[index];
+      if (slot === undefined) return structuredClone(shot);
+      const validNarrationSegmentIds = shot.narrationSegmentIds.filter((id) =>
+        narrationSegmentIds.has(id),
+      );
+      return {
+        ...structuredClone(shot),
+        ...(retryTarget === undefined
+          ? {
+              id: `shot_${String(slot.ordinal).padStart(3, "0")}`,
+              startFrame: slot.startFrame,
+              endFrame: slot.endFrame,
+            }
+          : {}),
+        narrationSegmentIds:
+          validNarrationSegmentIds.length > 0
+            ? validNarrationSegmentIds
+            : [...slot.narrationSegmentIds],
+        characterStateIds: shot.characterStateIds.filter((id) =>
+          characterStateIds.has(id),
+        ),
+        textIdentityIds: shot.textIdentityIds.filter((id) =>
+          textIdentityIds.has(id),
+        ),
+        sourceRatio,
+        motion: createCropSafeStoryboardMotion(
+          prepared.primaryAspectRatio,
+          sourceRatio,
+          shot.motion.type,
+          shot.motion.easing,
+        ),
+      };
+    }),
+  };
+}
+
+function normalizeStoryboardWindowShotIds(
+  output: StoryboardDirectorOutputDocument,
+  window: StoryboardGenerationWindow,
+): StoryboardDirectorOutputDocument {
+  return {
+    ...structuredClone(output),
+    shots: output.shots.map((shot, index) => ({
+      ...structuredClone(shot),
+      id: `shot_${String(window.shotSlots[index]!.ordinal).padStart(3, "0")}`,
+    })),
+  };
+}
+
 function storyboardCacheKey(
   prepared: PreparedEpisodeStoryboardGeneration,
   execution: StableExecution<StoryboardDirectorExecutionProfile>,
@@ -1651,7 +1822,7 @@ function promptCacheKey(
 ): string {
   return sha256Text(
     JSON.stringify({
-      contract: PROMPT_MANIFEST_SCHEMA_ID,
+      contract: PROMPT_COMPILATION_CONTRACT_VERSION,
       storyboardSha256,
       characterDesignsSha256: prepared.characterDesignsSha256,
       imageGenerationConfigurationSha256:
@@ -1861,19 +2032,14 @@ function applyShotPromptOverride(
   );
   if (previousPrompt === undefined) return;
   const override = structuredClone(shot.promptOverride ?? {});
+  delete override.negativePrompt;
   if (semanticInputsChanged && !positivePromptWasUpdated) {
     delete override.prompt;
   }
   if (positivePromptWasUpdated) {
     override.prompt = inputPrompt(patch.prompt);
   }
-  if (
-    patch.negativePrompt !== undefined &&
-    patch.negativePrompt !== previousPrompt.negativePrompt
-  ) {
-    override.negativePrompt = patch.negativePrompt;
-  }
-  if (override.prompt === undefined && override.negativePrompt === undefined) {
+  if (override.prompt === undefined) {
     delete shot.promptOverride;
   } else {
     shot.promptOverride = override;
@@ -1893,6 +2059,7 @@ function inputPrompt(value: string | undefined): string {
 function applyStoryboardPromptOverrides(
   manifest: PromptManifestDocument,
   storyboard: StoryboardDocument,
+  stylePrefix: string,
 ): PromptManifestDocument {
   const overrideByShotId = new Map(
     storyboard.shots
@@ -1908,14 +2075,27 @@ function applyStoryboardPromptOverrides(
         ...prompt,
         ...(override.prompt === undefined
           ? {}
-          : { prompt: override.prompt }),
-        ...(override.negativePrompt === undefined
-          ? {}
-          : { negativePrompt: override.negativePrompt }),
+          : {
+              prompt: promptWithRequiredStylePrefix(
+                override.prompt,
+                stylePrefix,
+              ),
+            }),
+        negativePrompt: "",
         userEdited: true,
       };
     }),
   };
+}
+
+function promptWithRequiredStylePrefix(
+  prompt: string,
+  stylePrefix: string,
+): string {
+  const normalized = prompt.trim();
+  return normalized.startsWith(stylePrefix)
+    ? normalized
+    : `${stylePrefix}，${normalized}`;
 }
 
 function rebuildPromptManifestAfterShotEdit(
@@ -1954,10 +2134,7 @@ function rebuildPromptManifestAfterShotEdit(
           selected && patch.prompt !== undefined
             ? patch.prompt
             : existing.prompt,
-        negativePrompt:
-          selected && patch.negativePrompt !== undefined
-            ? patch.negativePrompt
-            : existing.negativePrompt,
+        negativePrompt: "",
         characterStateIds: [...shot.characterStateIds],
         textIdentityIds: [...shot.textIdentityIds],
       };
@@ -1969,6 +2146,9 @@ function rebuildPromptManifestAfterShotEdit(
     projectImageGeneration: {
       model: prepared.imageGeneration.model,
       quality: "2k",
+      stylePrefix: effectiveImageStylePrefix(
+        prepared.imageGeneration.stylePrefix,
+      ),
       allowedSourceRatios: [...prepared.allowedSourceRatios],
     },
   });
@@ -1976,6 +2156,7 @@ function rebuildPromptManifestAfterShotEdit(
   const withOverrides = applyStoryboardPromptOverrides(
     document,
     storyboard.document,
+    effectiveImageStylePrefix(prepared.imageGeneration.stylePrefix),
   );
   withOverrides.prompts = withOverrides.prompts.map((prompt) => ({
     ...prompt,
@@ -2029,6 +2210,12 @@ function mergeRetriedStoryboardShot(
   const retried = matchingCandidates[0]!;
   return {
     ...generated,
+    agentRunIds: [
+      ...new Set([
+        ...(previous.agentRunIds ?? [previous.agentRunId]),
+        ...(generated.agentRunIds ?? [generated.agentRunId]),
+      ]),
+    ],
     shots: previous.shots.map((shot) =>
       shot.id === shotId
         ? {

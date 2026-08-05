@@ -118,6 +118,7 @@ export type ProductionCommand =
         packagePath: string;
         title: string;
         primaryAspectRatio: PrimaryAspectRatio;
+        stylePrefix?: string;
       };
     }
   | {

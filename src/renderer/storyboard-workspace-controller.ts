@@ -136,9 +136,6 @@ function storyboardDraftFor(
     textIdentityIds: [...shot.textIdentityIds],
     sourceRatio: shot.sourceRatio,
     ...(shot.prompt === undefined ? {} : { prompt: shot.prompt }),
-    ...(shot.negativePrompt === undefined
-      ? {}
-      : { negativePrompt: shot.negativePrompt }),
     motion: structuredClone(shot.motion),
   };
 }
@@ -146,7 +143,11 @@ function storyboardDraftFor(
 function storyboardPatchFromDraft(
   draft: StoryboardShotDraft,
 ): StoryboardShotPatch {
-  const { shotId: _shotId, ...patch } = draft;
+  const {
+    shotId: _shotId,
+    negativePrompt: _legacyNegativePrompt,
+    ...patch
+  } = draft;
   return {
     ...patch,
     ...(patch.narrativeBeat === undefined
@@ -167,9 +168,6 @@ function storyboardPatchFromDraft(
       ? {}
       : { lighting: patch.lighting.trim() }),
     ...(patch.prompt === undefined ? {} : { prompt: patch.prompt.trim() }),
-    ...(patch.negativePrompt === undefined
-      ? {}
-      : { negativePrompt: patch.negativePrompt.trim() }),
   };
 }
 

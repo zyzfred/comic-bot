@@ -144,6 +144,7 @@
         "shotId": { "$ref": "#/$defs/shotId" },
         "prompt": { "$ref": "#/$defs/promptText" },
         "negativePrompt": { "$ref": "#/$defs/negativePrompt" },
+        "continuityReferenceShotId": { "$ref": "#/$defs/shotId" },
         "characterStateIds": { "$ref": "#/$defs/characterStateIds" },
         "textIdentityIds": { "$ref": "#/$defs/textIdentityIds" },
         "characterDesignIds": { "$ref": "#/$defs/idList" },

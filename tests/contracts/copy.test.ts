@@ -13,6 +13,8 @@ const requiredTicketOneKeys = [
   "project.recent",
   "project.empty",
   "project.name",
+  "project.imageStyle",
+  "project.imageStyleHint",
   "project.location",
   "project.chooseLocation",
   "project.ratio.vertical",

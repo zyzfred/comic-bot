@@ -3,7 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 
 import type { EpisodeStoryboardSnapshot } from "../shared/storyboard-api";
-import { StoryboardWorkspace } from "./storyboard-workspace";
+import {
+  StoryboardShotInspector,
+  StoryboardWorkspace,
+} from "./storyboard-workspace";
 
 const snapshot: EpisodeStoryboardSnapshot = {
   projectRevision: "a".repeat(64),
@@ -90,6 +93,65 @@ test("镜头列表呈现时间、旁白、节拍、提示词、运镜、画幅�
   expect(markup).not.toContain("identity_broken_bone_cliff");
 });
 
+test("旧分镜保留历史内容并明确引导更新五秒节奏", () => {
+  const needsUpdateSnapshot: EpisodeStoryboardSnapshot = {
+    ...snapshot,
+    status: "needs_update",
+    problem: {
+      code: "storyboard.cadence_update_required",
+      messageKey: "storyboard.cadence_update_required",
+      retryable: true,
+    },
+  };
+  const markup = renderToStaticMarkup(
+    createElement(StoryboardWorkspace, {
+      snapshot: needsUpdateSnapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      selectedShotId: "shot_cliff",
+      draftDirty: false,
+      loading: false,
+      operation: null,
+      problemCode: "storyboard.cadence_update_required",
+      onSelectEpisode: vi.fn(),
+      onSelectShot: vi.fn(),
+      onGenerate: vi.fn(),
+      onReload: vi.fn(),
+      onRetryShot: vi.fn(),
+      onApprove: vi.fn(),
+    }),
+  );
+  const inspectorMarkup = renderToStaticMarkup(
+    createElement(StoryboardShotInspector, {
+      snapshot: needsUpdateSnapshot,
+      selectedShotId: "shot_cliff",
+      draft: null,
+      draftDirty: false,
+      operation: null,
+      problemCode: "storyboard.cadence_update_required",
+      onChangeDraft: vi.fn(),
+      onSave: vi.fn(),
+      onRetry: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("分镜节奏需要更新");
+  expect(markup).toContain("历史候选图与已提交任务仍保留");
+  expect(markup).toContain(">生成分镜<");
+  expect(markup).toContain("崖壁忽然出现在眼前。");
+  expect(markup).not.toContain("分镜数量过多");
+  expect(markup).not.toContain("storyboard.cadence_update_required");
+  expect(inspectorMarkup).toMatch(
+    /<textarea name="visual-description"[^>]*disabled=""/u,
+  );
+  expect(inspectorMarkup).toMatch(
+    /<button[^>]*disabled=""[^>]*>保存修改<\/button>/u,
+  );
+  expect(inspectorMarkup).toMatch(
+    /<button[^>]*disabled=""[^>]*>重新生成本镜<\/button>/u,
+  );
+});
+
 test("分镜读取失败只显示可恢复的中文问题与一个动作", () => {
   const markup = renderToStaticMarkup(
     createElement(StoryboardWorkspace, {
@@ -145,6 +207,32 @@ test("不可用的分镜或提示词生产 Agent 只引导打开 Agent 设置", 
   expect(markup).not.toContain(">再试一次<");
   expect(markup).toMatch(/<button[^>]*disabled[^>]*>生成分镜<\/button>/u);
   expect(markup).not.toContain("agent.cli_production_unavailable");
+});
+
+test("Codex 认证失效时明确引导重新登录", () => {
+  const markup = renderToStaticMarkup(
+    createElement(StoryboardWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      selectedShotId: "shot_cliff",
+      draftDirty: false,
+      loading: false,
+      operation: null,
+      problemCode: "agent.batch_authentication_required",
+      onSelectEpisode: vi.fn(),
+      onSelectShot: vi.fn(),
+      onGenerate: vi.fn(),
+      onReload: vi.fn(),
+      onRetryShot: vi.fn(),
+      onApprove: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("Codex 需要登录");
+  expect(markup).toContain("请先在终端完成 Codex 登录，然后回到这里再试一次。");
+  expect(markup).toContain("再试一次");
+  expect(markup).not.toContain("agent.batch_authentication_required");
 });
 
 test.each([

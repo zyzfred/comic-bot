@@ -84,7 +84,7 @@ test("the packaged fixture completes the production DAG, requires browser authen
       const minimaxSettings = page.getByRole("group", { name: "MiniMax" });
       await minimaxSettings.getByRole("button", { name: "配置" }).click();
       const secretDialog = page.getByRole("dialog", { name: "配置 MiniMax" });
-      await secretDialog.getByLabel("API Key").fill(secretSentinel);
+      await secretDialog.getByLabel("API 密钥").fill(secretSentinel);
       await secretDialog.getByRole("button", { name: "保存" }).click();
       await expect(secretDialog).toBeHidden();
       await expect(
@@ -136,10 +136,10 @@ test("the packaged fixture completes the production DAG, requires browser authen
         name: "角色设计工作区",
       });
       await expect(
-        characterWorkspace.getByRole("button", { name: "生成角色" }),
+        characterWorkspace.getByRole("button", { name: "从剧本提取" }),
       ).toBeEnabled();
       await characterWorkspace
-        .getByRole("button", { name: "生成角色" })
+        .getByRole("button", { name: "从剧本提取" })
         .click();
       let characters = await pollDesktop<CharacterDesignsSnapshot>(
         page,
@@ -192,8 +192,8 @@ test("the packaged fixture completes the production DAG, requires browser authen
       );
 
       await page
-        .getByRole("navigation", { name: "项目与制作" })
-        .getByRole("button", { name: "分集", exact: true })
+        .getByRole("navigation", { name: "制作阶段" })
+        .getByRole("button", { name: /^分集/ })
         .click();
       const episodeWorkspace = page.getByRole("region", {
         name: "分集与字幕工作区",

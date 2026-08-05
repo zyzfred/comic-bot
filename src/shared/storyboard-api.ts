@@ -13,9 +13,12 @@ export function storyboardTargetShotCount(
   durationFrames: number,
   fps: 30 = 30,
 ): number {
-  return Math.max(
-    STORYBOARD_MINIMUM_PLANNED_SHOTS,
-    Math.round(durationFrames / (fps * STORYBOARD_TARGET_SHOT_SECONDS)),
+  return Math.min(
+    Math.max(1, Math.floor(durationFrames)),
+    Math.max(
+      STORYBOARD_MINIMUM_PLANNED_SHOTS,
+      Math.round(durationFrames / (fps * STORYBOARD_TARGET_SHOT_SECONDS)),
+    ),
   );
 }
 
@@ -127,6 +130,7 @@ export type EpisodeStoryboardStatus =
   | "blocked"
   | "empty"
   | "running"
+  | "needs_update"
   | "waiting_approval"
   | "compiling_prompts"
   | "ready"
@@ -281,9 +285,14 @@ function hasValidSnapshotSemantics(
     return false;
   }
   if (shots.length === 0) {
-    return ["blocked", "empty", "running", "stale", "failed"].includes(
-      String(value.status),
-    );
+    return [
+      "blocked",
+      "empty",
+      "running",
+      "needs_update",
+      "stale",
+      "failed",
+    ].includes(String(value.status));
   }
   let expectedStartFrame = 0;
   for (const shot of shots) {
@@ -519,6 +528,7 @@ function isStoryboardStatus(value: unknown): boolean {
     value === "blocked" ||
     value === "empty" ||
     value === "running" ||
+    value === "needs_update" ||
     value === "waiting_approval" ||
     value === "compiling_prompts" ||
     value === "ready" ||

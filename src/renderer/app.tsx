@@ -15,6 +15,11 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
 import copy from "../../docs/copy.zh-CN.json";
+import {
+  DEFAULT_IMAGE_STYLE_PREFIX,
+  IMAGE_STYLE_PREFIX_MAX_LENGTH,
+  isImageStylePrefix,
+} from "../shared/image-generation-style";
 import type {
   AgentTerminalPublicEvent,
   AgentTerminalSessionProjection,
@@ -2428,6 +2433,7 @@ function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState("");
+  const [stylePrefix, setStylePrefix] = useState(DEFAULT_IMAGE_STYLE_PREFIX);
   const [directoryPath, setDirectoryPath] = useState<string | null>(null);
   const [ratio, setRatio] = useState<PrimaryAspectRatio | null>(null);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
@@ -2475,6 +2481,7 @@ function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
       const result = await window.staticComic.createProject({
         title,
         primaryAspectRatio: ratio,
+        stylePrefix: stylePrefix.trim(),
       });
       if (!result.ok) {
         setProblemCode(
@@ -2496,6 +2503,7 @@ function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
     !creating &&
     !choosingDirectory &&
     title.trim().length > 0 &&
+    isImageStylePrefix(stylePrefix.trim()) &&
     directoryPath !== null &&
     ratio !== null;
 
@@ -2542,6 +2550,21 @@ function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
             value={title}
             onChange={(event) => setTitle(event.target.value)}
           />
+        </label>
+
+        <label className="field">
+          <span>{text("project.imageStyle")}</span>
+          <input
+            name="style-prefix"
+            type="text"
+            maxLength={IMAGE_STYLE_PREFIX_MAX_LENGTH}
+            value={stylePrefix}
+            disabled={creating}
+            onChange={(event) => setStylePrefix(event.target.value)}
+          />
+          <small className="field-hint">
+            {text("project.imageStyleHint")}
+          </small>
         </label>
 
         <div className="field">

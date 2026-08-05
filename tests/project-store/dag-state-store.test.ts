@@ -5287,6 +5287,76 @@ test("P100 keeps its semantic cache key when only the P90 rough-mix audit gate c
   });
 });
 
+test("an explicit Storyboard retry extends its audit budget instead of permanently blocking the user", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_storyboard_user_retry";
+  const sourceId = "source_storyboard_user_retry";
+  const episodeId = "episode_storyboard_user_retry";
+  const store = new DagStateStore({
+    now: (() => {
+      let second = 0;
+      return () =>
+        `2026-07-29T02:20:${String(second++).padStart(2, "0")}.000Z`;
+    })(),
+  });
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(storyboardReadyDag(projectId, sourceId, episodeId)),
+    "utf8",
+  );
+  const inputHashes: DagStoryboardInputHashes = {
+    timeline_sha256: "7".repeat(64),
+    beat_map_sha256: "8".repeat(64),
+    character_designs_sha256: "6".repeat(64),
+    primary_aspect_ratio_sha256: "a".repeat(64),
+    allowed_source_ratios_sha256: "b".repeat(64),
+    agent_profile_sha256: "c".repeat(64),
+    output_schema_sha256: "d".repeat(64),
+    runtime_execution_fingerprint: "e".repeat(64),
+    contract_version: "f".repeat(64),
+  };
+  const checkpoint = {
+    schemaVersion: 1 as const,
+    baselineProjectRevision: "1".repeat(64),
+    roughMixSha256: "9".repeat(64),
+  };
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await store.markEpisodeStoryboardRunning(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      checkpoint,
+    );
+    await store.markEpisodeStoryboardFailed(
+      packagePath,
+      projectId,
+      sourceId,
+      episodeId,
+      inputHashes,
+      {
+        code: "storyboard_director.semantic_invalid",
+        messageKey: "storyboard.failed",
+        severity: "error",
+        retryable: true,
+      },
+    );
+  }
+
+  const retried = await store.markEpisodeStoryboardRunning(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    inputHashes,
+    checkpoint,
+  );
+  expect(
+    retried.nodes.find(({ type }) => type === "storyboard.generate"),
+  ).toMatchObject({ status: "running", attempts: 4, maxAttempts: 4 });
+});
+
 test("reconciling a completed rough mix atomically unlocks the Storyboard lifecycle", async () => {
   const packagePath = await createProjectPackage();
   const projectId = "project_storyboard_unlock";

@@ -151,8 +151,31 @@ export class CandidateImageCoordinator {
     signal: AbortSignal,
   ): Promise<void> {
     const browser = this.assertAvailable();
-    await this.assertPromptAuthorityReady(input.episodeId);
-    const prepared = await this.prepareAndReconcile(input);
+    const existingDag =
+      await this.projectStore.inspectEpisodeImageGenerationDagState(
+        input.episodeId,
+      );
+    const existingWaiting = existingDag.shots.find(
+      ({ node }) => node.status === "waiting_for_user",
+    );
+    const promptAuthorityReady = await this.promptAuthorityReady(
+      input.episodeId,
+    );
+    if (
+      existingWaiting === undefined ||
+      !hasPersistedProviderWork(existingWaiting.node)
+    ) {
+      if (!promptAuthorityReady) {
+        await this.assertPromptAuthorityReady(input.episodeId);
+      }
+    }
+    const prepared = promptAuthorityReady
+      ? await this.prepareAndReconcile(input)
+      : await this.projectStore.prepareEpisodeCandidateGeneration(
+          input.episodeId,
+          input.expectedProjectRevision,
+          input.expectedPromptManifestRevision,
+        );
     const dag = await this.projectStore.inspectEpisodeImageGenerationDagState(
       input.episodeId,
     );
@@ -189,7 +212,9 @@ export class CandidateImageCoordinator {
       signal,
     );
     if (result === "waiting") return;
-    await this.driveReadyShots(input.episodeId, true, signal);
+    if (promptAuthorityReady) {
+      await this.driveReadyShots(input.episodeId, true, signal);
+    }
   }
 
   async retry(input: RetryCandidateImageShotInput): Promise<void> {
@@ -203,8 +228,31 @@ export class CandidateImageCoordinator {
     signal: AbortSignal,
   ): Promise<void> {
     this.assertAvailable();
-    await this.assertPromptAuthorityReady(input.episodeId);
-    const prepared = await this.prepareAndReconcile(input);
+    const existingDag =
+      await this.projectStore.inspectEpisodeImageGenerationDagState(
+        input.episodeId,
+      );
+    const existingShot = existingDag.shots.find(
+      ({ shotId }) => shotId === input.shotId,
+    );
+    const promptAuthorityReady = await this.promptAuthorityReady(
+      input.episodeId,
+    );
+    if (
+      existingShot === undefined ||
+      !hasPersistedProviderWork(existingShot.node)
+    ) {
+      if (!promptAuthorityReady) {
+        await this.assertPromptAuthorityReady(input.episodeId);
+      }
+    }
+    const prepared = promptAuthorityReady
+      ? await this.prepareAndReconcile(input)
+      : await this.projectStore.prepareEpisodeCandidateGeneration(
+          input.episodeId,
+          input.expectedProjectRevision,
+          input.expectedPromptManifestRevision,
+        );
     const dag = await this.projectStore.inspectEpisodeImageGenerationDagState(
       input.episodeId,
     );
@@ -230,7 +278,16 @@ export class CandidateImageCoordinator {
         "The Candidate Image Shot reached its retry limit.",
       );
     }
-    await this.driveReadyShot(prepared, input.shotId, shot.node, false, signal);
+    const result = await this.driveReadyShot(
+      prepared,
+      input.shotId,
+      shot.node,
+      false,
+      signal,
+    );
+    if (result !== "waiting" && promptAuthorityReady) {
+      await this.driveReadyShots(input.episodeId, true, signal);
+    }
   }
 
   async regenerate(input: RegenerateCandidateImageShotInput): Promise<void> {
@@ -261,7 +318,15 @@ export class CandidateImageCoordinator {
       input.shotId,
       shotInput.inputHashes,
     );
-    const resetNode = reset.nodes.find(
+    const regeneratedPrepared =
+      reset.projectRevision === prepared.projectRevision
+        ? prepared
+        : await this.projectStore.prepareEpisodeCandidateGeneration(
+            prepared.episodeId,
+            reset.projectRevision,
+            prepared.promptManifest.document.revision,
+          );
+    const resetNode = reset.dag.nodes.find(
       (node) =>
         node.type === "images.generate" &&
         node.scope.episodeId === prepared.episodeId &&
@@ -273,7 +338,13 @@ export class CandidateImageCoordinator {
         "The Candidate Image Shot could not be reset for regeneration.",
       );
     }
-    await this.driveReadyShot(prepared, input.shotId, resetNode, false, signal);
+    await this.driveReadyShot(
+      regeneratedPrepared,
+      input.shotId,
+      resetNode,
+      false,
+      signal,
+    );
   }
 
   async inspect(episodeId: string): Promise<EpisodeCandidateImagesSnapshot> {
@@ -304,13 +375,24 @@ export class CandidateImageCoordinator {
     const promptAuthority =
       await this.projectStore.inspectEpisodeStoryboardDagState(episodeId);
     if (promptAuthority.promptCompilation?.status !== "succeeded") {
-      const prepared =
-        await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
+      const imageDag =
+        await this.projectStore.inspectEpisodeImageGenerationDagState(
           episodeId,
-          open.revision,
-          episode.promptManifest.revision,
         );
-      return this.staleSnapshot(prepared);
+      const hasRecoverableProviderWork = imageDag.shots.some(({ node }) =>
+        hasPersistedProviderWork(node),
+      );
+      const hasPersistedCandidates =
+        episode.candidateManifest !== undefined;
+      if (!hasRecoverableProviderWork && !hasPersistedCandidates) {
+        const prepared =
+          await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
+            episodeId,
+            open.revision,
+            episode.promptManifest.revision,
+          );
+        return this.staleSnapshot(prepared);
+      }
     }
     const prepared =
       await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
@@ -362,7 +444,7 @@ export class CandidateImageCoordinator {
         return {
           shotId: prompt.shotId,
           prompt: prompt.prompt,
-          negativePrompt: prompt.negativePrompt,
+          negativePrompt: "",
           model: prompt.imageModel,
           sourceRatio: prompt.sourceRatio,
           generationInputSha256,
@@ -435,22 +517,36 @@ export class CandidateImageCoordinator {
       if (promptAuthority.promptCompilation?.status !== "succeeded") {
         continue;
       }
-      const prepared = await this.prepareAndReconcile({
-        episodeId: episode.id,
-        expectedProjectRevision: this.projectStore.inspect().revision,
-        expectedPromptManifestRevision: episode.promptManifest.revision,
-      });
       const dag =
         await this.projectStore.inspectEpisodeImageGenerationDagState(
           episode.id,
         );
       for (const shot of dag.shots) {
         if (shot.node.status !== "running") continue;
+        const current = this.projectStore.inspect();
+        const currentEpisode = current.manifest.episodes.find(
+          ({ id }) => id === episode.id,
+        );
+        if (currentEpisode?.promptManifest === undefined) continue;
+        const prepared = await this.prepareAndReconcile({
+          episodeId: episode.id,
+          expectedProjectRevision: current.revision,
+          expectedPromptManifestRevision:
+            currentEpisode.promptManifest.revision,
+        });
+        const currentDag =
+          await this.projectStore.inspectEpisodeImageGenerationDagState(
+            episode.id,
+          );
+        const currentShot = currentDag.shots.find(
+          ({ shotId }) => shotId === shot.shotId,
+        );
+        if (currentShot?.node.status !== "running") continue;
         const inputHashes = authoritativeShotInput(
           prepared,
           shot.shotId,
         ).inputHashes;
-        const checkpoint = imageCheckpoint(shot.node);
+        const checkpoint = imageCheckpoint(currentShot.node);
         if (checkpoint.browser === undefined) {
           await this.projectStore.markEpisodeImageGenerationFailed(
             episode.id,
@@ -491,7 +587,14 @@ export class CandidateImageCoordinator {
         await this.projectStore.inspectEpisodeImageGenerationDagState(
           episodeId,
         );
-      const ready = dag.shots.find(({ node }) => node.status === "ready");
+      const ready = dag.shots.find(({ shotId, node }) => {
+        if (node.status !== "ready") return false;
+        const prompt = promptFor(prepared, shotId);
+        return (
+          prompt.continuityReferenceShotId === undefined ||
+          prepared.continuityReferenceArtifactsByShotId[shotId] !== undefined
+        );
+      });
       if (ready === undefined) return;
       const result = await this.driveReadyShot(
         prepared,
@@ -715,6 +818,9 @@ export class CandidateImageCoordinator {
       prepared,
       prompt.shotId,
     ).inputHashes;
+    const promptAuthorityReady = await this.promptAuthorityReady(
+      prepared.episodeId,
+    );
     try {
       await this.projectStore.publishEpisodeCandidateManifest(
         document,
@@ -728,6 +834,14 @@ export class CandidateImageCoordinator {
               "images.state_invalid",
               "The Candidate Manifest did not retain the completed Shot.",
             );
+          }
+          if (!promptAuthorityReady) {
+            await this.projectStore.markEpisodeImageGenerationRecoveredStale(
+              prepared.episodeId,
+              prompt.shotId,
+              inputHashes,
+            );
+            return;
           }
           await this.projectStore.markEpisodeImageGenerationSucceeded(
             prepared.episodeId,
@@ -807,14 +921,18 @@ export class CandidateImageCoordinator {
   }
 
   private async assertPromptAuthorityReady(episodeId: string): Promise<void> {
-    const dag =
-      await this.projectStore.inspectEpisodeStoryboardDagState(episodeId);
-    if (dag.promptCompilation?.status !== "succeeded") {
+    if (!(await this.promptAuthorityReady(episodeId))) {
       throw new ProductionProblem(
         "candidate_manifest.prompt_required",
         "Complete the current Prompt Manifest before generating Candidate Images.",
       );
     }
+  }
+
+  private async promptAuthorityReady(episodeId: string): Promise<boolean> {
+    const dag =
+      await this.projectStore.inspectEpisodeStoryboardDagState(episodeId);
+    return dag.promptCompilation?.status === "succeeded";
   }
 
   private staleSnapshot(
@@ -835,7 +953,7 @@ export class CandidateImageCoordinator {
       shots: prepared.promptManifest.document.prompts.map((prompt) => ({
         shotId: prompt.shotId,
         prompt: prompt.prompt,
-        negativePrompt: prompt.negativePrompt,
+        negativePrompt: "",
         model: prompt.imageModel,
         sourceRatio: prompt.sourceRatio,
         generationInputSha256:
@@ -945,9 +1063,21 @@ function browserRequest(
   prompt: PromptManifestItem,
   inputHashes: DagImageGenerationInputHashes,
 ): BrowserImageGenerationRequest {
+  const continuityReference =
+    prepared.continuityReferenceArtifactsByShotId[prompt.shotId];
+  if (
+    prompt.continuityReferenceShotId !== undefined &&
+    continuityReference === undefined
+  ) {
+    throw new ProductionProblem(
+      "images.reference_invalid",
+      "The previous Shot image is not available for this continuous scene.",
+    );
+  }
   return {
     projectIdentity: prepared.projectIdentity,
-    referenceArtifacts: prompt.localReferenceIds.map((id) => {
+    referenceArtifacts: [
+      ...prompt.localReferenceIds.map((id) => {
       const reference = prepared.referenceArtifactsById[id];
       if (reference === undefined) {
         throw new ProductionProblem(
@@ -962,14 +1092,26 @@ function browserRequest(
         bytes: reference.bytes,
         mediaType: reference.mediaType,
       };
-    }),
+      }),
+      ...(continuityReference === undefined
+        ? []
+        : [
+            {
+              artifactId: continuityReference.artifactId,
+              relativePath: continuityReference.relativePath,
+              sha256: continuityReference.sha256,
+              bytes: continuityReference.bytes,
+              mediaType: continuityReference.mediaType,
+            },
+          ]),
+    ],
     shotId: prompt.shotId,
     generationInputSha256: inputHashes.generation_input_sha256,
     model: prompt.imageModel,
     quality: prompt.quality,
     sourceRatio: prompt.sourceRatio,
     prompt: prompt.prompt,
-    negativePrompt: prompt.negativePrompt,
+    negativePrompt: "",
     requestedCandidates: 4,
   };
 }

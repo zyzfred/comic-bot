@@ -815,9 +815,7 @@ test("镜头检查器显示 30fps 时间码并以整数帧编辑可移动边界"
     4_096,
   );
   expect(controlByName(tree, "shot-prompt")?.props.maxLength).toBe(8_192);
-  expect(controlByName(tree, "shot-negative-prompt")?.props.maxLength).toBe(
-    8_192,
-  );
+  expect(controlByName(tree, "shot-negative-prompt")).toBeUndefined();
   changeControl(tree, "shot-start-frame", "120");
   expect(changeDraft).toHaveBeenCalledWith({ startFrame: 120 });
   changeControl(tree, "visual-description", "仰视暮色中的陡峭崖壁");
@@ -1035,9 +1033,7 @@ test("人工确认前保持提示词只读但仍可编辑分镜内容", () => {
 
   expect(controlByName(tree, "visual-description")?.props.disabled).toBe(false);
   expect(controlByName(tree, "shot-prompt")?.props.disabled).toBe(true);
-  expect(controlByName(tree, "shot-negative-prompt")?.props.disabled).toBe(
-    true,
-  );
+  expect(controlByName(tree, "shot-negative-prompt")).toBeUndefined();
 });
 
 test("提示词生成失败时只读提示词但仍可保存分镜修改", () => {
@@ -1084,7 +1080,7 @@ test("提示词生成失败时只读提示词但仍可保存分镜修改", () =>
 
   expect(controlByName(tree, "visual-description")?.props.disabled).toBe(false);
   expect(controlByName(tree, "shot-prompt")?.props.disabled).toBe(true);
-  expect(controlByName(tree, "shot-negative-prompt")?.props.disabled).toBe(true);
+  expect(controlByName(tree, "shot-negative-prompt")).toBeUndefined();
   expect(textContent(tree)).toContain("提示词生成失败，请重新生成分镜。");
   expect(saveButton?.props.disabled).toBe(false);
 });

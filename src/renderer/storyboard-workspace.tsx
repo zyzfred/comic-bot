@@ -109,6 +109,13 @@ function storyboardProblemPresentation(
   code: string,
   context: StoryboardProblemContext | null,
 ): StoryboardProblemPresentation {
+  if (code === "storyboard.cadence_update_required") {
+    return {
+      title: "storyboard.problem.cadenceUpdate.title",
+      body: "storyboard.problem.cadenceUpdate.body",
+      action: { kind: "generate", label: "action.generateStoryboard" },
+    };
+  }
   if (code === "project.recovery_required") {
     return {
       title: "storyboard.problem.recoveryRequired.title",
@@ -121,6 +128,13 @@ function storyboardProblemPresentation(
       title: "script.problem.productionCli.title",
       body: "script.problem.productionCli.body",
       action: { kind: "open_settings", label: "action.openAgentSettings" },
+    };
+  }
+  if (code === "agent.batch_authentication_required") {
+    return {
+      title: "storyboard.problem.authentication.title",
+      body: "storyboard.problem.authentication.body",
+      action: { kind: "generate", label: "action.tryAgain" },
     };
   }
   if (
@@ -712,6 +726,7 @@ export function StoryboardShotInspector({
   const writeBlocked =
     operation !== null ||
     snapshot.status === "stale" ||
+    snapshot.status === "needs_update" ||
     (snapshot.status === "failed" &&
       snapshot.promptManifestRevision !== null) ||
     problemCode === "project.recovery_required" ||
@@ -735,7 +750,6 @@ export function StoryboardShotInspector({
   const identityOptions = storyboardIdentityOptions(characterCatalog, snapshot);
   const sourceRatio = draft?.sourceRatio ?? shot.sourceRatio;
   const prompt = draft?.prompt ?? shot.prompt ?? "";
-  const negativePrompt = draft?.negativePrompt ?? shot.negativePrompt ?? "";
   const motion = draft?.motion ?? shot.motion;
   const timeValid =
     Number.isSafeInteger(startFrame) &&
@@ -1082,25 +1096,11 @@ export function StoryboardShotInspector({
             />
           </dd>
         </div>
-        <div>
-          <dt>{text("storyboard.inspector.negativePrompt")}</dt>
-          <dd>
-            <textarea
-              name="shot-negative-prompt"
-              value={negativePrompt}
-              maxLength={8_192}
-              disabled={writeBlocked || shot.promptStatus !== "ready"}
-              onChange={(event) =>
-                onChangeDraft({ negativePrompt: event.currentTarget.value })
-              }
-            />
-            {shot.promptStatus === "missing" ? (
-              <small>{text("storyboard.inspector.promptPending")}</small>
-            ) : shot.promptStatus === "failed" ? (
-              <small>{text("storyboard.inspector.promptFailed")}</small>
-            ) : null}
-          </dd>
-        </div>
+        {shot.promptStatus === "missing" ? (
+          <small>{text("storyboard.inspector.promptPending")}</small>
+        ) : shot.promptStatus === "failed" ? (
+          <small>{text("storyboard.inspector.promptFailed")}</small>
+        ) : null}
       </dl>
       <div className="storyboard-inspector-actions">
         <button

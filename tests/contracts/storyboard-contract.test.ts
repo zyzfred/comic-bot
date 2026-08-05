@@ -472,6 +472,7 @@ test("Prompt compilation sends only the creator-selected reference from all succ
     projectImageGeneration: {
       model: "jimeng-4.6",
       quality: "2k",
+      stylePrefix: "二次元仙侠世界",
       allowedSourceRatios: ["9:16"],
     },
   });
@@ -516,6 +517,7 @@ test("Prompt compilation ignores a legacy per-shot image model override", () => 
     projectImageGeneration: {
       model: "jimeng-4.0",
       quality: "2k",
+      stylePrefix: "二次元仙侠世界",
       allowedSourceRatios: ["9:16"],
     },
   });

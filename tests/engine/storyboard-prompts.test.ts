@@ -152,6 +152,7 @@ test("a 301.5 second Episode is generated through five bounded Storyboard window
     durationFrames: 9_046,
     spokenText: narrationSentences.join(""),
     narrationSentences,
+    useWindowLocalShotIds: true,
   });
 
   await fixture.engine.execute({
@@ -169,6 +170,12 @@ test("a 301.5 second Episode is generated through five bounded Storyboard window
     input: { episodeId: fixture.episodeId },
   });
   expect(storyboard.shots).toHaveLength(60);
+  expect(storyboard.shots.map(({ id }) => id)).toEqual(
+    Array.from(
+      { length: 60 },
+      (_, index) => `shot_${String(index + 1).padStart(3, "0")}`,
+    ),
+  );
   expect(fixture.agentRunner.storyboardRunCount).toBe(5);
   expect(fixture.agentRunner.storyboardTaskContexts).toHaveLength(5);
   expect(
@@ -184,6 +191,175 @@ test("a 301.5 second Episode is generated through five bounded Storyboard window
       (sourceText) => sourceText.length < narrationSentences.join("").length,
     ),
   ).toBe(true);
+  const project = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{ id: string; storyboard?: { relativePath: string } }>;
+  };
+  const storyboardRef = project.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!.storyboard!;
+  const storedStoryboard = JSON.parse(
+    await readFile(join(fixture.packagePath, storyboardRef.relativePath), "utf8"),
+  ) as { agentRunId: string; agentRunIds?: string[] };
+  expect(storedStoryboard.agentRunIds).toHaveLength(5);
+  expect(storedStoryboard.agentRunIds?.at(-1)).toBe(
+    storedStoryboard.agentRunId,
+  );
+});
+
+test("a JiMeng 4.0 Project compiles each approved Storyboard Shot into one simple style-locked visual prompt", async () => {
+  const fixture = await createStoryboardFixture();
+  await fixture.engine.execute({
+    type: "project.image_generation.model.update",
+    commandId: "command_select_jimeng_4_for_simple_visual_prompts",
+    input: {
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      model: "jimeng-4.0",
+    },
+  });
+  const configured = await fixture.engine.inspect({ type: "project.snapshot" });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_compile_simple_style_locked_visual_prompts",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: configured.revision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const images = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const first = images.shots[0]!;
+  expect(images.projectImageModel).toBe("jimeng-4.0");
+  expect(first.prompt).toMatch(
+    /^二次元仙侠世界，二次元国风动画电影质感，精细线稿，清晰人物轮廓，细腻材质，层次丰富；光线：清晨柔光；构图：中景，低角度，主体居中，保留纵向裁切空间；场景：云海中的山门；主角设定：少年，朴素青布短衫，束发；人物：少年；动作：少年抬头看向翻涌云海；表情：沉静而坚定；核心画面：shot_001 第 1 次生成的画面描述；场景锚点：山门，云海之间的古朴石质山门$/u,
+  );
+  expect(first.negativePrompt).toBe("");
+  expect(first.prompt).not.toMatch(/避免|不要|无文字|无水印/u);
+});
+
+test("a continuous scene carries the selected previous Shot image into the next stateless JiMeng request", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  const fixture = await createStoryboardFixture({ browserImageGenerator: browser });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_continuous_scene_with_previous_image_reference",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+
+  const secondShotRequest = browser.requests.find(
+    ({ shotId }) => shotId === "shot_002",
+  )!;
+  expect(secondShotRequest.prompt).toMatch(
+    /^二次元仙侠世界，延续上一个画面，shot_002 第 1 次生成的画面描述；/u,
+  );
+  expect(secondShotRequest.negativePrompt).toBe("");
+  expect(secondShotRequest.referenceArtifacts).toEqual([
+    expect.objectContaining({
+      artifactId: "artifact_shot_001_candidate_01",
+      relativePath: expect.stringMatching(
+        /\/images\/shot_001\/candidate_01\.[a-f0-9]{64}\.png$/u,
+      ),
+      sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+      mediaType: "image/png",
+    }),
+  ]);
+});
+
+test("a transient semantically invalid Storyboard window is retried in place before later windows continue", async () => {
+  const narrationSentences = Array.from(
+    { length: 192 },
+    (_, index) => `第${index + 1}段旁白。`,
+  );
+  const fixture = await createStoryboardFixture({
+    durationFrames: 9_046,
+    spokenText: narrationSentences.join(""),
+    narrationSentences,
+    useWindowLocalShotIds: true,
+  });
+  fixture.agentRunner.semanticInvalidStoryboardRunAt = 1;
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_retry_semantically_invalid_storyboard_window",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard.shots).toHaveLength(60);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(6);
+  expect(fixture.agentRunner.storyboardTaskContexts[0]?.window.index).toBe(1);
+  expect(fixture.agentRunner.storyboardTaskContexts[1]?.window.index).toBe(1);
+  expect(fixture.agentRunner.storyboardTaskContexts[2]?.window.index).toBe(2);
+});
+
+test("Engine-owned Storyboard cadence and motion geometry are repaired without another Agent run", async () => {
+  const narrationSentences = Array.from(
+    { length: 192 },
+    (_, index) => `第${index + 1}段旁白。`,
+  );
+  const fixture = await createStoryboardFixture({
+    durationFrames: 9_046,
+    spokenText: narrationSentences.join(""),
+    narrationSentences,
+    useWindowLocalShotIds: true,
+  });
+  fixture.agentRunner.repairableStoryboardDriftRunAt = 1;
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_repair_engine_owned_storyboard_fields",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard.shots).toHaveLength(60);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(5);
+  const firstPlannedSlot = fixture.agentRunner.storyboardTaskContexts[0]!
+    .window.shotSlots[0];
+  expect(storyboard.shots[0]).toMatchObject({
+    startFrame: firstPlannedSlot.startFrame,
+    endFrame: firstPlannedSlot.endFrame,
+    sourceRatio: "9:16",
+    characterStateIds: [],
+    textIdentityIds: [],
+    motion: { type: "slow_push_in" },
+  });
+  expect(storyboard.shots[0]!.motion.endCrop.width).toBeLessThan(
+    storyboard.shots[0]!.motion.startCrop.width,
+  );
 });
 
 test("Candidate Image generation resumes human takeover, preserves partial results, and retries only the failed Shot", async () => {
@@ -265,17 +441,17 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).not.toThrow();
   expect(partial).toMatchObject({
     status: "partial",
-    completedShotCount: 2,
+    completedShotCount: 1,
     interaction: null,
     shots: [
       { shotId: "shot_001", status: "partial", failedOrdinals: [2, 3, 4] },
       { shotId: "shot_002", status: "failed" },
-      { shotId: "shot_003", status: "partial", failedOrdinals: [2, 3, 4] },
+      { shotId: "shot_003", status: "not_started", failedOrdinals: [] },
     ],
   });
   expect(partial.shots[0]!.candidates).toHaveLength(1);
-  expect(partial.shots[2]!.candidates).toHaveLength(1);
-  expect(browser.releasedTokens).toHaveLength(2);
+  expect(partial.shots[2]!.candidates).toHaveLength(0);
+  expect(browser.releasedTokens).toHaveLength(1);
 
   const callsBeforeRetry = browser.generateCalls.length;
   await fixture.engine.execute({
@@ -307,6 +483,12 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     {
       shotId: "shot_002",
       submissionId: "submission_fixture_shot_002",
+    },
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
     },
   ]);
   expect(
@@ -348,24 +530,6 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
       sourceRatio: "9:16",
     },
     {
-      shotId: "shot_003",
-      model: "jimeng-4.6",
-      quality: "2k",
-      sourceRatio: "9:16",
-    },
-    {
-      shotId: "shot_003",
-      model: "jimeng-4.6",
-      quality: "2k",
-      sourceRatio: "9:16",
-    },
-    {
-      shotId: "shot_003",
-      model: "jimeng-4.6",
-      quality: "2k",
-      sourceRatio: "9:16",
-    },
-    {
       shotId: "shot_002",
       model: "jimeng-4.6",
       quality: "2k",
@@ -379,6 +543,24 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     },
     {
       shotId: "shot_002",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-4.6",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
       model: "jimeng-4.6",
       quality: "2k",
       sourceRatio: "9:16",
@@ -642,6 +824,12 @@ test("stopping Candidate Image generation preserves published candidates and res
     {
       shotId: "shot_002",
       submissionId: "submission_fixture_shot_002",
+    },
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
     },
   ]);
 });
@@ -1919,7 +2107,7 @@ test("an expired login preserves a submitting checkpoint and authorizes exactly 
     shots: [
       { shotId: "shot_001", status: "partial" },
       { shotId: "shot_002", status: "failed" },
-      { shotId: "shot_003", status: "failed" },
+      { shotId: "shot_003", status: "not_started" },
     ],
   });
   expect(browser.paidClickCount).toBe(1);
@@ -2233,6 +2421,7 @@ test("a user can recover a submitted historical Candidate Image task at the lega
       scope: { shotId?: string };
       attempts: number;
       maxAttempts: number;
+      inputHashes: Record<string, string>;
     }>;
   };
   const imageNode = historical.nodes.find(
@@ -2240,17 +2429,80 @@ test("a user can recover a submitted historical Candidate Image task at the lega
       node.type === "images.generate" && node.scope.shotId === "shot_001",
   )!;
   imageNode.attempts = imageNode.maxAttempts;
+  const storyboardNode = historical.nodes.find(
+    (node) => node.type === "storyboard.generate",
+  )!;
+  storyboardNode.inputHashes.contract_version = createHash("sha256")
+    .update("storyboard/v1")
+    .digest("hex");
   await writeFile(
     statePath,
     `${JSON.stringify(historical, null, 2)}\n`,
     "utf8",
   );
 
-  const failed = await fixture.engine.inspect({
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_legacy_cadence_candidate_project",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: {
+      resolve: (request) =>
+        request.profileId === "agent_profile_prompt_writer"
+          ? Promise.reject(new Error("fixture Prompt runtime unavailable"))
+          : fixture.agentRunner.resolve(request),
+      run: (request) => fixture.agentRunner.run(request),
+      cancel: (runId) => fixture.agentRunner.cancel(runId),
+    },
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_legacy_cadence_candidate_project",
+    input: { packagePath: fixture.packagePath },
+  });
+  const legacyStoryboard = await reopened.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(legacyStoryboard).toMatchObject({
+    status: "needs_update",
+    problem: {
+      code: "storyboard.cadence_update_required",
+      retryable: true,
+    },
+  });
+  expect(
+    assertValidEpisodeStoryboardSnapshot(
+      legacyStoryboard,
+      fixture.episodeId,
+    ),
+  ).toEqual(legacyStoryboard);
+  await expect(
+    reopened.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_reject_legacy_cadence_single_shot_retry",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_001",
+        expectedProjectRevision: legacyStoryboard.projectRevision,
+        expectedStoryboardRevision: legacyStoryboard.storyboardRevision!,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "storyboard.cadence_update_required" });
+
+  const failed = await reopened.inspect({
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
-  await fixture.engine.execute({
+  expect(failed.shots[0]).toMatchObject({
+    status: "failed",
+    attempts: 3,
+    problem: { code: "images.recovery_available", retryable: true },
+  });
+  await reopened.execute({
     type: "episode.images.shot.retry",
     commandId: "command_recover_submitted_candidate_at_legacy_cap",
     input: {
@@ -2261,7 +2513,7 @@ test("a user can recover a submitted historical Candidate Image task at the lega
     },
   });
 
-  const recovered = await fixture.engine.inspect({
+  const recovered = await reopened.inspect({
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
@@ -2302,6 +2554,21 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
+  const projectBeforeRegeneration = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      candidateManifest?: { relativePath: string; sha256: string };
+    }>;
+  };
+  const candidateManifestBeforeRegeneration = projectBeforeRegeneration.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!.candidateManifest!;
+  const candidateDocumentBeforeRegeneration = await readFile(
+    join(fixture.packagePath, candidateManifestBeforeRegeneration.relativePath),
+    "utf8",
+  );
   const statePath = join(fixture.packagePath, "dag/state.json");
   const historical = JSON.parse(await readFile(statePath, "utf8")) as {
     nodes: Array<{
@@ -2324,6 +2591,7 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
   const shotOneCallsBefore = browser.generateCalls.filter(
     ({ shotId }) => shotId === "shot_001",
   ).length;
+  browser.humanReady = false;
 
   await fixture.engine.execute({
     type: "episode.images.shot.regenerate",
@@ -2333,6 +2601,31 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
       shotId: "shot_001",
       expectedProjectRevision: before.projectRevision,
       expectedPromptManifestRevision: before.promptManifestRevision!,
+    },
+  });
+
+  const waitingForRegenerationLogin = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(waitingForRegenerationLogin.shots[0]).toMatchObject({
+    shotId: "shot_001",
+    status: "waiting_for_user",
+    candidates: [],
+  });
+  expect(waitingForRegenerationLogin.interaction).toMatchObject({
+    shotId: "shot_001",
+    kind: "login_required",
+  });
+  browser.humanReady = true;
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_explicit_regeneration_after_login",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: waitingForRegenerationLogin.projectRevision,
+      expectedPromptManifestRevision:
+        waitingForRegenerationLogin.promptManifestRevision!,
     },
   });
 
@@ -2346,6 +2639,21 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
     attempts: 1,
     selection: { ordinal: 1 },
   });
+  const projectAfterRegeneration = JSON.parse(
+    await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+  ) as {
+    episodes: Array<{
+      id: string;
+      candidateHistory?: Array<{ relativePath: string; sha256: string }>;
+    }>;
+  };
+  const archivedGeneration = projectAfterRegeneration.episodes.find(
+    ({ id }) => id === fixture.episodeId,
+  )!.candidateHistory?.at(-1);
+  expect(archivedGeneration).toEqual(candidateManifestBeforeRegeneration);
+  await expect(
+    readFile(join(fixture.packagePath, archivedGeneration!.relativePath), "utf8"),
+  ).resolves.toBe(candidateDocumentBeforeRegeneration);
   expect(
     browser.generateCalls
       .filter(({ shotId }) => shotId === "shot_001")
@@ -2381,6 +2689,7 @@ test("all successful JiMeng candidates survive a local partial persistence failu
   const browser = new CandidateFixtureBrowserGenerator();
   browser.candidateOrdinalsByShot.set("shot_003", [1, 2, 3, 4]);
   browser.humanReady = true;
+  browser.failsFirstShotTwoAttempt = false;
   const fixture = await createStoryboardFixture({
     browserImageGenerator: browser,
     projectStore,
@@ -2516,7 +2825,7 @@ test("a single Shot prompt and timing edit carries forward only unchanged Candid
   });
   const beforeByShotId = new Map(before.shots.map((shot) => [shot.shotId, shot]));
   const afterByShotId = new Map(after.shots.map((shot) => [shot.shotId, shot]));
-  for (const shotId of ["shot_001", "shot_003"]) {
+  for (const shotId of ["shot_001"]) {
     expect(afterByShotId.get(shotId)).toMatchObject({
       generationInputSha256: beforeByShotId.get(shotId)!.generationInputSha256,
       status: "ready",
@@ -2529,6 +2838,13 @@ test("a single Shot prompt and timing edit carries forward only unchanged Candid
   });
   expect(afterByShotId.get("shot_002")!.generationInputSha256).not.toBe(
     beforeByShotId.get("shot_002")!.generationInputSha256,
+  );
+  expect(afterByShotId.get("shot_003")).toMatchObject({
+    status: "not_started",
+    candidates: [],
+  });
+  expect(afterByShotId.get("shot_003")!.generationInputSha256).not.toBe(
+    beforeByShotId.get("shot_003")!.generationInputSha256,
   );
   expect(after.candidateManifestRevision).toBe(
     before.candidateManifestRevision! + 1,
@@ -2662,8 +2978,9 @@ test("changing the Project JiMeng model recompiles all prompts without regenerat
     projectImageModel: "jimeng-4.1",
   });
   expect(regenerated.shots[0]).toMatchObject({
-    prompt: "用户锁定的第一镜提示词，切换模型后仍必须保留",
-    negativePrompt: "用户锁定的反向提示词",
+    prompt:
+      "二次元仙侠世界，用户锁定的第一镜提示词，切换模型后仍必须保留",
+    negativePrompt: "",
     userEdited: true,
   });
   expect(() =>
@@ -3255,8 +3572,8 @@ test("saving one shot preserves Timeline boundaries and recompiles only its loca
   expect(saved.shots[1]).toMatchObject({
     id: "shot_002",
     visualDescription: "少年在云海前停步。",
-    prompt: "仙侠写实漫画，少年停在古朴山门前，云海翻涌",
-    negativePrompt: "文字，水印",
+    prompt: "二次元仙侠世界，仙侠写实漫画，少年停在古朴山门前，云海翻涌",
+    negativePrompt: "",
     imageModel: "jimeng-4.6",
     userEdited: true,
     motion: { type: "slow_pull_out" },
@@ -3506,7 +3823,7 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
   const afterByShotId = new Map(
     candidatesAfter.shots.map((shot) => [shot.shotId, shot]),
   );
-  for (const shotId of ["shot_001", "shot_003"]) {
+  for (const shotId of ["shot_001"]) {
     expect(afterByShotId.get(shotId)).toMatchObject({
       generationInputSha256: beforeByShotId.get(shotId)!.generationInputSha256,
       status: "ready",
@@ -3520,6 +3837,13 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
   expect(afterByShotId.get("shot_002")!.generationInputSha256).not.toBe(
     beforeByShotId.get("shot_002")!.generationInputSha256,
   );
+  expect(afterByShotId.get("shot_003")).toMatchObject({
+    status: "not_started",
+    candidates: [],
+  });
+  expect(afterByShotId.get("shot_003")!.generationInputSha256).not.toBe(
+    beforeByShotId.get("shot_003")!.generationInputSha256,
+  );
   expect(candidatesAfter.candidateManifestRevision).toBe(
     candidatesBefore.candidateManifestRevision! + 1,
   );
@@ -3529,10 +3853,7 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
     mode: "manual",
   });
   expect(candidatesAfter.shots[1]!.selection).toBeNull();
-  expect(candidatesAfter.shots[2]!.selection).toMatchObject({
-    ordinal: 1,
-    mode: "default",
-  });
+  expect(candidatesAfter.shots[2]!.selection).toBeNull();
   const rebasedDag = JSON.parse(
     await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
   ) as {
@@ -3549,10 +3870,10 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
     )?.status;
   expect(statusFor("images.generate", "shot_001")).toBe("succeeded");
   expect(statusFor("images.generate", "shot_002")).toBe("ready");
-  expect(statusFor("images.generate", "shot_003")).toBe("succeeded");
+  expect(statusFor("images.generate", "shot_003")).toBe("ready");
   expect(statusFor("images.select_default", "shot_001")).toBe("succeeded");
   expect(statusFor("images.select_default", "shot_002")).toBe("pending");
-  expect(statusFor("images.select_default", "shot_003")).toBe("succeeded");
+  expect(statusFor("images.select_default", "shot_003")).toBe("pending");
   expect(browser.generateCalls).toHaveLength(9);
 
   const regeneratedManifest = JSON.parse(
@@ -3789,15 +4110,15 @@ test("Prompt Agent and publication failures retain the Candidate rebase source f
   const beforeByShotId = new Map(
     candidatesBefore.shots.map((shot) => [shot.shotId, shot]),
   );
-  for (const shotId of ["shot_001", "shot_003"]) {
+  expect(candidatesAfter.shots.find(({ shotId }) => shotId === "shot_001"))
+    .toMatchObject({
+      status: "ready",
+      candidates: beforeByShotId.get("shot_001")!.candidates,
+    });
+  for (const shotId of ["shot_002", "shot_003"]) {
     expect(candidatesAfter.shots.find((shot) => shot.shotId === shotId))
-      .toMatchObject({
-        status: "ready",
-        candidates: beforeByShotId.get(shotId)!.candidates,
-      });
+      .toMatchObject({ status: "not_started", candidates: [] });
   }
-  expect(candidatesAfter.shots.find(({ shotId }) => shotId === "shot_002"))
-    .toMatchObject({ status: "not_started", candidates: [] });
   expect(await readRebaseSource()).not.toHaveProperty("candidateRebaseSource");
   expect(browser.generateCalls).toHaveLength(9);
 });
@@ -3856,7 +4177,7 @@ test("a semantic Shot edit cannot silently discard a saved user Prompt override"
   ).resolves.toEqual(before);
 });
 
-test("a negative Prompt override survives semantic invalidation and Prompt regeneration", async () => {
+test("a legacy negative Prompt edit is discarded and regeneration keeps the active negative Prompt empty", async () => {
   const fixture = await createStoryboardFixture();
   await generateStoryboard(fixture);
   const before = await fixture.engine.inspect({
@@ -3898,10 +4219,10 @@ test("a negative Prompt override survives semantic invalidation and Prompt regen
   });
   expect(regenerated.shots[1]).toMatchObject({
     action: "少年拔剑冲过山门",
-    negativePrompt: "用户保留的反向约束",
+    negativePrompt: "",
     userEdited: true,
   });
-  expect(regenerated.shots[1]!.prompt).toContain("第 2 次提示词");
+  expect(regenerated.shots[1]!.prompt).toContain("动作：少年拔剑冲过山门");
 });
 
 test("a failed Shot save restores an uncertain paid submission checkpoint", async () => {
@@ -4084,7 +4405,7 @@ test("a Prompt Manifest persistence failure restores the previous Storyboard Pro
   });
   expect(restored.shots).toEqual(before.shots);
   expect(restored.shots[0]!.prompt).toBe(
-    "用户锁定的第一镜提示词，不得被失败保存覆盖",
+    "二次元仙侠世界，用户锁定的第一镜提示词，不得被失败保存覆盖",
   );
   const candidatesAfter = await fixture.engine.inspect({
     type: "episode.candidate_images",
@@ -4324,6 +4645,20 @@ test("retrying one shot keeps every other shot stable while auditing fresh Agent
     type: "episode.storyboard",
     input: { episodeId: fixture.episodeId },
   });
+  const readStoredStoryboard = async () => {
+    const project = JSON.parse(
+      await readFile(join(fixture.packagePath, "project.json"), "utf8"),
+    ) as {
+      episodes: Array<{ id: string; storyboard?: { relativePath: string } }>;
+    };
+    const reference = project.episodes.find(
+      ({ id }) => id === fixture.episodeId,
+    )!.storyboard!;
+    return JSON.parse(
+      await readFile(join(fixture.packagePath, reference.relativePath), "utf8"),
+    ) as { agentRunId: string; agentRunIds?: string[] };
+  };
+  const storedBefore = await readStoredStoryboard();
 
   await fixture.engine.execute({
     type: "episode.storyboard.shot.retry",
@@ -4350,9 +4685,11 @@ test("retrying one shot keeps every other shot stable while auditing fresh Agent
   expect(retried.shots[1]).toMatchObject({
     id: "shot_002",
     visualDescription: "shot_002 第 2 次生成的画面描述",
-    prompt: "仙侠写实漫画，shot_002，第 2 次提示词，人物面部清晰",
     userEdited: false,
   });
+  expect(retried.shots[1]!.prompt).toMatch(
+    /^二次元仙侠世界，延续上一个画面，shot_002 第 2 次生成的画面描述；/u,
+  );
   expect(
     retried.shots.map(({ startFrame, endFrame }) => [startFrame, endFrame]),
   ).toEqual(
@@ -4360,6 +4697,11 @@ test("retrying one shot keeps every other shot stable while auditing fresh Agent
   );
   expect(fixture.agentRunner.storyboardRunCount).toBe(2);
   expect(fixture.agentRunner.promptCompilationRunCount).toBe(2);
+  const storedAfter = await readStoredStoryboard();
+  expect(storedAfter.agentRunIds).toEqual([
+    ...(storedBefore.agentRunIds ?? [storedBefore.agentRunId]),
+    storedAfter.agentRunId,
+  ]);
 });
 
 test("retrying one shot accepts a fresh Agent Shot id for the locked frame range", async () => {
@@ -4391,13 +4733,50 @@ test("retrying one shot accepts a fresh Agent Shot id for the locked frame range
   expect(retried.shots[1]).toMatchObject({
     id: "shot_002",
     visualDescription: "shot_retry_candidate_002 第 2 次生成的画面描述",
-    prompt: "仙侠写实漫画，shot_002，第 2 次提示词，人物面部清晰",
   });
+  expect(retried.shots[1]!.prompt).toMatch(
+    /^二次元仙侠世界，延续上一个画面，shot_retry_candidate_002 第 2 次生成的画面描述；/u,
+  );
   expect(fixture.agentRunner.storyboardTaskContexts.at(-1)).toMatchObject({
     retryTarget: {
       shotId: "shot_002",
       startFrame: 90,
       endFrame: 240,
+    },
+  });
+});
+
+test("retrying a Shot in a narration gap keeps its referenced narration context", async () => {
+  const fixture = await createStoryboardFixture({ narrationCoverageRatio: 0.2 });
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(before.shots[1]).toMatchObject({
+    id: "shot_002",
+    startFrame: 90,
+    endFrame: 240,
+  });
+
+  await expect(
+    fixture.engine.execute({
+      type: "episode.storyboard.shot.retry",
+      commandId: "command_retry_storyboard_shot_in_narration_gap",
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_002",
+        expectedProjectRevision: before.projectRevision,
+        expectedStoryboardRevision: before.storyboardRevision!,
+      },
+    }),
+  ).resolves.toBeDefined();
+  expect(fixture.agentRunner.storyboardTaskContexts.at(-1)).toMatchObject({
+    retryTarget: { shotId: "shot_002", startFrame: 90, endFrame: 240 },
+    window: {
+      narrationSegments: [
+        { id: before.shots[1]!.narrationSegmentIds[0], endFrame: 60 },
+      ],
     },
   });
 });
@@ -4518,7 +4897,7 @@ test("a Prompt Writer failure during Shot retry restores the complete previous a
   });
   expect(restored.shots).toEqual(before.shots);
   expect(restored.shots[0]!.prompt).toBe(
-    "用户锁定的第一镜提示词，不得被失败重试覆盖",
+    "二次元仙侠世界，用户锁定的第一镜提示词，不得被失败重试覆盖",
   );
 });
 
@@ -4876,6 +5255,8 @@ async function createStoryboardFixture(
     useAllNarrationSegments?: boolean;
     narrationOnly?: boolean;
     durationFrames?: number;
+    narrationCoverageRatio?: number;
+    useWindowLocalShotIds?: boolean;
   } = {},
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-storyboard-"));
@@ -4894,6 +5275,7 @@ async function createStoryboardFixture(
   const agentRunner = new StoryboardFixtureAgentRunner(
     spokenText,
     options.useAllNarrationSegments ?? false,
+    options.useWindowLocalShotIds ?? false,
   );
   const bgmAdapter: BgmAdapter = {
     analysisVersion: "storyboard-fixture-analysis-v1",
@@ -4961,8 +5343,9 @@ async function createStoryboardFixture(
               ),
             endMilliseconds:
               Math.floor(
-                (durationMilliseconds * (index + 1)) /
-                  narrationSentences.length,
+                ((durationMilliseconds * (index + 1)) /
+                  narrationSentences.length) *
+                  (options.narrationCoverageRatio ?? 1),
               ),
           })),
         },
@@ -5755,6 +6138,8 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   storyboardRunCount = 0;
   promptCompilationRunCount = 0;
   failStoryboardRunAt: number | null = null;
+  semanticInvalidStoryboardRunAt: number | null = null;
+  repairableStoryboardDriftRunAt: number | null = null;
   failPromptCompilationRunAt: number | null = null;
   beforeFailedPromptCompilation: (() => Promise<void>) | null = null;
   replaceRetriedShotId = false;
@@ -5772,6 +6157,7 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   constructor(
     private readonly sentence: string,
     private readonly useAllNarrationSegments = false,
+    private readonly useWindowLocalShotIds = false,
   ) {}
 
   async resolve(request: BatchAgentResolveRequest) {
@@ -5878,6 +6264,53 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
         "pan_horizontal",
         "slow_pull_out",
       ] as const;
+      const shots = window.shotSlots.map((slot, index) => {
+        const isRetry = context.retryTarget !== undefined;
+        const narrationSegmentIds = this.useAllNarrationSegments
+          ? window.narrationSegments.map(({ id }) => id)
+          : slot.narrationSegmentIds;
+        return storyboardShot(
+          this.replaceRetriedShotId && isRetry
+            ? "shot_retry_candidate_002"
+            : isRetry
+              ? String(context.retryTarget.shotId)
+              : `shot_${String(
+                  this.useWindowLocalShotIds ? index + 1 : slot.ordinal,
+                ).padStart(3, "0")}`,
+          slot.startFrame,
+          this.misalignRetriedShotWithOriginalId && isRetry
+            ? Math.max(slot.startFrame + 1, slot.endFrame - 30)
+            : slot.endFrame,
+          narrationSegmentIds,
+          motionTypes[index % motionTypes.length]!,
+          this.storyboardRunCount,
+        );
+      });
+      if (
+        this.storyboardRunCount === this.semanticInvalidStoryboardRunAt &&
+        shots.length > 1
+      ) {
+        shots.pop();
+      }
+      if (
+        this.storyboardRunCount === this.repairableStoryboardDriftRunAt &&
+        shots[0] !== undefined
+      ) {
+        shots[0] = {
+          ...shots[0],
+          endFrame: Math.max(shots[0].startFrame + 1, shots[0].endFrame - 1),
+          sourceRatio: "16:9",
+          characterStateIds: ["character_state_unknown"],
+          textIdentityIds: ["identity_unknown"],
+          narrationSegmentIds: ["narration_segment_unknown"],
+          motion: {
+            type: "slow_push_in",
+            startCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+            endCrop: { x: 0, y: 0, width: 1, height: 1 },
+            easing: "ease_in_out",
+          },
+        };
+      }
       return {
         structuredOutput: {
           schemaVersion: 1,
@@ -5892,26 +6325,7 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
           durationFrames: context.timeline.durationFrames,
           primaryAspectRatio: context.timeline.primaryAspectRatio,
           allowedSourceRatios: context.allowedSourceRatios,
-          shots: window.shotSlots.map((slot, index) => {
-            const isRetry = context.retryTarget !== undefined;
-            const narrationSegmentIds = this.useAllNarrationSegments
-              ? window.narrationSegments.map(({ id }) => id)
-              : slot.narrationSegmentIds;
-            return storyboardShot(
-              this.replaceRetriedShotId && isRetry
-                ? "shot_retry_candidate_002"
-                : isRetry
-                  ? String(context.retryTarget.shotId)
-                  : `shot_${String(slot.ordinal).padStart(3, "0")}`,
-              slot.startFrame,
-              this.misalignRetriedShotWithOriginalId && isRetry
-                ? Math.max(slot.startFrame + 1, slot.endFrame - 30)
-                : slot.endFrame,
-              narrationSegmentIds,
-              motionTypes[index % motionTypes.length]!,
-              this.storyboardRunCount,
-            );
-          }),
+          shots,
         },
       };
     }
@@ -6049,7 +6463,7 @@ function storyboardShot(
     characters: ["少年"],
     action: "少年抬头看向翻涌云海",
     expression: "沉静而坚定",
-    composition: "主体居中，保留纵向裁切空间",
+    composition: "中景，低角度，主体居中，保留纵向裁切空间",
     lighting: "清晨柔光",
     props: [],
     characterStateIds: ["character_state_storyboard_hero"],

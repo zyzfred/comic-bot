@@ -185,6 +185,7 @@ export type DesktopResult<T> =
 export interface CreateProjectRequest {
   title: string;
   primaryAspectRatio: PrimaryAspectRatio;
+  stylePrefix?: string;
 }
 
 export interface ImportSourceScriptRequest {

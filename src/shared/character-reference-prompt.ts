@@ -58,12 +58,9 @@ export function characterReferenceGenerationPrompt(
 }
 
 export function characterReferenceGenerationNegativePrompt(
-  design: Pick<CharacterReferencePromptInput, "negativePrompt">,
+  _design: Pick<CharacterReferencePromptInput, "negativePrompt">,
 ): string {
-  return (
-    design.negativePrompt?.trim() ||
-    "多人、群像、双人、侧身、半身、裁切脚部、复杂场景背景"
-  );
+  return "";
 }
 
 function normalizedReferenceDescription(value: string): string {

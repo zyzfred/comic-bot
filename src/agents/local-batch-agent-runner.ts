@@ -119,6 +119,7 @@ export type LocalBatchAgentProblemCode =
   | "agent.batch_output_limit"
   | "agent.batch_timed_out"
   | "agent.batch_cancelled"
+  | "agent.batch_authentication_required"
   | "agent.batch_process_failed"
   | "agent.batch_result_invalid"
   | "agent.batch_secret_detected";
@@ -288,6 +289,15 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         throw outcome.interruption;
       }
       if (outcome.exitCode !== 0) {
+        if (
+          stagedRuntime.protocol === "codex" &&
+          provider.failureDiagnosticClass === "authentication"
+        ) {
+          throw new LocalBatchAgentProblem(
+            "agent.batch_authentication_required",
+            true,
+          );
+        }
         throw new LocalBatchAgentProblem(
           "agent.batch_process_failed",
           stagedRuntime.protocol === "kimi" && outcome.exitCode === 75,

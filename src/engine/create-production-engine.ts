@@ -2329,6 +2329,7 @@ function agentRunProblemFor(problem: ProductionProblem): AgentRunProblem {
 const agentRunProblemCodes = new Set([
   "agent.cli_production_unavailable",
   "agent.batch_cancelled",
+  "agent.batch_authentication_required",
   "agent.batch_configuration_changed",
   "agent.batch_configuration_invalid",
   "agent.batch_failed",

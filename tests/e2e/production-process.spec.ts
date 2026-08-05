@@ -508,7 +508,9 @@ test("a failed Project recovery can be retried after its package returns", async
         process.kill(id, "SIGKILL");
       }, processId);
 
-      const recoveryAlert = page.getByRole("alert");
+      const recoveryAlert = page
+        .getByRole("alert")
+        .filter({ has: page.getByRole("heading", { name: "无法恢复项目" }) });
       await expect(
         recoveryAlert.getByRole("heading", { name: "无法恢复项目" })
       ).toBeVisible();

@@ -150,7 +150,7 @@ test("production selectors configure the current JiMeng toolbar before one paid 
         quality: "高清 2K",
         sourceRatio: "9:16",
         requestedCandidates: "4",
-        prompt: "玄衣剑客立于雪夜城楼。避免：模糊，水印",
+        prompt: "玄衣剑客立于雪夜城楼",
       },
     ]);
   } finally {
@@ -194,7 +194,7 @@ test("production selectors accept the current preconfigured JiMeng image toolbar
         quality: "高清 2K",
         sourceRatio: "9:16",
         requestedCandidates: "4",
-        prompt: "玄衣剑客立于雪夜城楼。避免：模糊，水印",
+        prompt: "玄衣剑客立于雪夜城楼",
       },
     ]);
   } finally {

@@ -45,10 +45,14 @@ test("a user creates a portable Project and reopens it after an application rest
         name: "项目与制作"
       });
       await expect(projectNavigation).toHaveCSS("width", "224px");
-      await expect(projectNavigation).toHaveCSS("resize", "horizontal");
+      await expect(
+        projectNavigation.getByRole("separator", {
+          name: "调整项目总览宽度",
+        }),
+      ).toBeVisible();
 
       const stageRail = page.getByRole("navigation", { name: "制作阶段" });
-      await expect(stageRail.getByRole("button")).toHaveCount(6);
+      await expect(stageRail.getByRole("button")).toHaveCount(8);
       const scriptStage = stageRail.getByRole("button", {
         name: /剧本.*可以开始/
       });
@@ -62,7 +66,16 @@ test("a user creates a portable Project and reopens it after an application rest
         page.getByRole("region", { name: "旁白工作区" })
       ).toBeVisible();
 
-      const stageShortcuts = ["剧本", "声音", "节拍", "分镜", "生图", "成片"];
+      const stageShortcuts = [
+        "剧本",
+        "声音",
+        "分集",
+        "节拍",
+        "角色",
+        "分镜",
+        "生图",
+        "成片",
+      ];
       const stageHeadings = {
         节拍: "音乐与节拍",
         分镜: "设计分镜",
@@ -78,6 +91,14 @@ test("a user creates a portable Project and reopens it after an application rest
         } else if (stageName === "声音") {
           await expect(
             page.getByRole("region", { name: "旁白工作区" })
+          ).toBeVisible();
+        } else if (stageName === "分集") {
+          await expect(
+            page.getByRole("region", { name: "分集与字幕工作区" })
+          ).toBeVisible();
+        } else if (stageName === "角色") {
+          await expect(
+            page.getByRole("region", { name: "角色设计工作区" })
           ).toBeVisible();
         } else if (stageName === "生图") {
           await expect(
