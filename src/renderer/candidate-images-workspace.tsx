@@ -35,6 +35,13 @@ import {
   type CandidateGalleryFocus,
 } from "./candidate-gallery-navigation";
 import {
+  candidateContactCssVariables,
+  candidateGalleryRowHeight,
+  candidateGalleryShotWidth,
+  candidateShotUsesCompactLayout,
+} from "./candidate-image-layout";
+import { ImageReviewPreview } from "./image-review-preview";
+import {
   candidateGalleryVirtualWindow,
   type CandidateGalleryView,
 } from "./candidate-gallery-virtualizer";
@@ -134,8 +141,6 @@ const candidateImageModelLabels: Readonly<
   "jimeng-4.6": "即梦 4.6",
   "jimeng-5.0-lite": "即梦 5.0 Lite",
 };
-const candidateGalleryListRowHeight = 190;
-const candidateGalleryGridRowHeight = 232;
 const candidateGalleryOverscanRows = 2;
 const candidateGalleryInitialViewportHeight = 560;
 const candidateGalleryViews = ["list", "grid"] as const;
@@ -201,10 +206,16 @@ const CandidateShotRow = memo(function CandidateShotRow({
   onRetryPreview,
   registerCandidateButton,
 }: CandidateShotRowProps) {
+  const [expandedCandidateId, setExpandedCandidateId] = useState<string | null>(
+    null,
+  );
   const failurePresentation =
     shot.status === "failed" && shot.problem !== null
       ? problemPresentation(shot.problem.code, "retry")
       : null;
+  const contactStyle = candidateContactCssVariables(
+    shot.sourceRatio,
+  ) as CSSProperties;
   return (
     <article
       className="candidate-shot-row"
@@ -274,7 +285,11 @@ const CandidateShotRow = memo(function CandidateShotRow({
         <span>{shot.model}</span>
         <span>{shot.sourceRatio}</span>
       </div>
-      <ol className="candidate-contact-strip">
+      <ol
+        className="candidate-contact-strip"
+        data-image-ratio={shot.sourceRatio}
+        style={contactStyle}
+      >
         {candidateOrdinals.map((candidateOrdinal) => {
           const candidate = shot.candidates.find(
             ({ ordinal: storedOrdinal }) => storedOrdinal === candidateOrdinal,
@@ -312,11 +327,14 @@ const CandidateShotRow = memo(function CandidateShotRow({
                       ? "images.selection.manual"
                       : "images.selection.default",
                   );
+          const previewReady = previewState?.status === "ready";
+          const candidateExpanded = expandedCandidateId === candidate?.id;
           return (
             <li
               className="selection-media-card"
               key={candidateOrdinal}
               data-selected={selectedMode !== null ? "true" : "false"}
+              data-expanded={candidateExpanded ? "true" : "false"}
               data-selection-mode={selectedMode ?? undefined}
               data-candidate-state={
                 candidate === undefined ? (failed ? "failed" : "empty") : "ready"
@@ -347,6 +365,7 @@ const CandidateShotRow = memo(function CandidateShotRow({
                       state: candidateState,
                     })}
                     aria-pressed={selectedMode !== null}
+                    aria-expanded={candidateExpanded}
                     data-focused={
                       focusedCandidate?.shotId === shot.shotId &&
                       focusedCandidate.candidateId === candidate.id
@@ -360,9 +379,13 @@ const CandidateShotRow = memo(function CandidateShotRow({
                         registerCandidateButton(focusKey, button);
                       }
                     }}
-                    onClick={() =>
-                      onSelectCandidate(shot.shotId, candidate.id)
-                    }
+                    onClick={() => {
+                      onSelectCandidate(shot.shotId, candidate.id);
+                      if (!previewReady) return;
+                      setExpandedCandidateId((current) =>
+                        current === candidate.id ? null : candidate.id,
+                      );
+                    }}
                     onFocus={() =>
                       onFocusCandidate(shot.shotId, candidate.id)
                     }
@@ -426,6 +449,18 @@ const CandidateShotRow = memo(function CandidateShotRow({
                     >
                       {text("images.preview.retry")}
                     </button>
+                  ) : null}
+                  {candidateExpanded && previewState?.status === "ready" ? (
+                    <ImageReviewPreview
+                      src={previewState.mediaUrl}
+                      alt={formatCopy("images.candidate.accessible", {
+                        shot: String(ordinal).padStart(2, "0"),
+                        ordinal: String(candidateOrdinal),
+                        state: candidateState,
+                      })}
+                      closeLabel={text("images.preview.collapse")}
+                      onClose={() => setExpandedCandidateId(null)}
+                    />
                   ) : null}
                 </>
               )}
@@ -813,6 +848,7 @@ export function CandidateImagesWorkspace({
   const [galleryViewportHeight, setGalleryViewportHeight] = useState(
     candidateGalleryInitialViewportHeight,
   );
+  const [galleryViewportWidth, setGalleryViewportWidth] = useState(0);
   const [focusedCandidate, setFocusedCandidate] =
     useState<CandidateGalleryFocus | null>(null);
   const takeoverCopy =
@@ -851,10 +887,14 @@ export function CandidateImagesWorkspace({
     () => candidateGalleryModel(snapshot?.shots ?? [], galleryFilter),
     [galleryFilter, snapshot],
   );
-  const rowHeight =
-    galleryView === "list"
-      ? candidateGalleryListRowHeight
-      : candidateGalleryGridRowHeight;
+  const rowHeight = candidateGalleryRowHeight(
+    gallery.shots,
+    galleryView,
+    galleryViewportWidth,
+  );
+  const compactCandidateShots = candidateShotUsesCompactLayout(
+    candidateGalleryShotWidth(galleryView, galleryViewportWidth),
+  );
   const virtualWindow = useMemo(
     () =>
       candidateGalleryVirtualWindow({
@@ -933,6 +973,9 @@ export function CandidateImagesWorkspace({
     const measure = () => {
       if (contactSheet.clientHeight > 0) {
         setGalleryViewportHeight(contactSheet.clientHeight);
+      }
+      if (contactSheet.clientWidth > 0) {
+        setGalleryViewportWidth(contactSheet.clientWidth);
       }
     };
     measure();
@@ -1305,24 +1348,31 @@ export function CandidateImagesWorkspace({
                     {gallery.shots
                       .slice(row.startShotIndex, row.endShotIndexExclusive)
                       .map(({ index, shot }) => (
-                        <CandidateShotRow
+                        <div
+                          className="candidate-shot-cell"
+                          data-compact={
+                            compactCandidateShots ? "true" : "false"
+                          }
                           key={shot.shotId}
-                          shot={shot}
-                          ordinal={index + 1}
-                          operation={operation}
-                          generationBlocked={waitingForUser}
-                          previewIdentity={previewIdentity}
-                          previewStates={previews.states}
-                          focusedCandidate={effectiveFocusedCandidate}
-                          tabbableCandidateKey={tabbableCandidateKey}
-                          onRetryShot={onRetryShot}
-                          onRegenerateShot={onRegenerateShot}
-                          onSelectCandidate={selectCandidate}
-                          onFocusCandidate={focusCandidate}
-                          onCandidateKeyDown={handleCandidateKeyDown}
-                          onRetryPreview={previews.retry}
-                          registerCandidateButton={registerCandidateButton}
-                        />
+                        >
+                          <CandidateShotRow
+                            shot={shot}
+                            ordinal={index + 1}
+                            operation={operation}
+                            generationBlocked={waitingForUser}
+                            previewIdentity={previewIdentity}
+                            previewStates={previews.states}
+                            focusedCandidate={effectiveFocusedCandidate}
+                            tabbableCandidateKey={tabbableCandidateKey}
+                            onRetryShot={onRetryShot}
+                            onRegenerateShot={onRegenerateShot}
+                            onSelectCandidate={selectCandidate}
+                            onFocusCandidate={focusCandidate}
+                            onCandidateKeyDown={handleCandidateKeyDown}
+                            onRetryPreview={previews.retry}
+                            registerCandidateButton={registerCandidateButton}
+                          />
+                        </div>
                       ))}
                   </div>
                 ))}

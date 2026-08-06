@@ -63,6 +63,12 @@ test("500 个 Shot 的首屏只挂载可见行与两行预载范围", () => {
   expect(mountedShots).toHaveLength(5);
   expect(markup).toContain('data-virtual-row="0"');
   expect(markup).toContain('data-virtual-row="4"');
+  expect(markup).toContain(
+    'class="candidate-contact-strip" data-image-ratio="9:16"',
+  );
+  expect(markup).toContain("--candidate-contact-columns:4");
+  expect(markup).toContain("--candidate-image-ratio:9 / 16");
+  expect(markup).toContain('class="candidate-shot-cell" data-compact="true"');
   expect(markup).not.toContain('data-virtual-row="5"');
   expect(markup).not.toContain("content-visibility");
 });
