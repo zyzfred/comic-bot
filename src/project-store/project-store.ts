@@ -4017,6 +4017,14 @@ export class ProjectStore {
         episode,
         artifactVerification,
       );
+    const storedSelectionManifest =
+      storedCandidateManifest === null
+        ? null
+        : await this.readEpisodeSelectionManifestWithAuthority(
+            openProject,
+            episode,
+            storedCandidateManifest,
+          );
     const {
       referenceArtifactsById,
       continuityReferenceArtifactsByShotId,
@@ -4028,14 +4036,15 @@ export class ProjectStore {
       imageGenerationConfigurationSha256:
         storyboardPrepared.imageGenerationConfigurationSha256,
       candidateManifest: storedCandidateManifest?.document ?? null,
-      lockedGenerationInputsByShotId:
-        lockedCandidateGenerationInputs(
-          await this.dagStateStore.inspect(
-            openProject.packagePath,
-            openProject.manifest.id,
-          ),
-          episode.id,
+      selectionManifest: storedSelectionManifest?.document ?? null,
+      lockedGenerationInputsByShotId: lockedCandidateGenerationInputs(
+        await this.dagStateStore.inspect(
+          openProject.packagePath,
+          openProject.manifest.id,
         ),
+        episode.id,
+        storedCandidateManifest?.document ?? null,
+      ),
     });
     const rootIdentity = this.currentProjectRootIdentity;
     if (rootIdentity === null) {
@@ -7270,12 +7279,14 @@ export class ProjectStore {
           characterCatalog,
           imageGenerationConfigurationSha256,
           candidateManifest: storedCandidateManifest.document,
+          selectionManifest: null,
           lockedGenerationInputsByShotId: lockedCandidateGenerationInputs(
             await this.dagStateStore.inspect(
               openProject.packagePath,
               openProject.manifest.id,
             ),
             episode.id,
+            storedCandidateManifest.document,
           ),
         });
       const candidateManifest = validatePreparedCandidateManifestInputs(
@@ -7366,9 +7377,7 @@ export class ProjectStore {
         this.fileSystemBoundary,
       );
       if (serialized === null) throw candidateManifestInvalidProblem();
-      const value = JSON.parse(
-        serialized,
-      ) as Partial<CandidateManifestDocument>;
+      const value = JSON.parse(serialized) as Partial<CandidateManifestDocument>;
       const shotGenerationInputs = Array.isArray(value.shots)
         ? value.shots.map((shot) => ({
             shotId: shot.shotId,
@@ -7465,7 +7474,9 @@ export class ProjectStore {
         this.fileSystemBoundary,
       );
       if (serialized === null) throw candidateManifestInvalidProblem();
-      const value = JSON.parse(serialized) as Partial<CandidateManifestDocument>;
+      const value = JSON.parse(
+        serialized,
+      ) as Partial<CandidateManifestDocument>;
       const shotGenerationInputs = Array.isArray(value.shots)
         ? value.shots.map((shot) => ({
             shotId: shot.shotId,
@@ -8578,6 +8589,12 @@ export class ProjectStore {
     inputHashes: DagPromptCompilationInputHashes,
     previousCandidateManifest: StoredCandidateManifestArtifact | null = null,
   ): Promise<StoredStoryboardArtifact<PromptManifestDocument>> {
+    if (document.prompts.some(({ negativePrompt }) => negativePrompt !== "")) {
+      throw new ProductionProblem(
+        "prompt_manifest.invalid",
+        "A new Prompt Manifest cannot contain a negative Prompt.",
+      );
+    }
     const openProject = await this.inspectVerifiedProject();
     const episode = findEpisodeReference(
       openProject.manifest,
@@ -8692,6 +8709,7 @@ export class ProjectStore {
             validated,
             artifact.sha256,
             candidateRebaseSource,
+            selectionRebaseSource?.document ?? null,
           );
           rebasedCandidateManifest = rebased.manifest;
           rebasedShotGenerationInputs = rebased.shotGenerationInputs;
@@ -8836,6 +8854,7 @@ export class ProjectStore {
     promptManifest: PromptManifestDocument,
     promptManifestSha256: string,
     previous: StoredCandidateManifestArtifact,
+    previousSelection: SelectionManifestDocument | null,
   ): Promise<{
     manifest: StoredCandidateManifestArtifact;
     shotGenerationInputs: PreparedEpisodeCandidateGeneration["shotGenerationInputs"];
@@ -8861,6 +8880,7 @@ export class ProjectStore {
         imageGenerationConfigurationSha256:
           prepared.imageGenerationConfigurationSha256,
         candidateManifest: previous.document,
+        selectionManifest: previousSelection,
       });
     const previousByShotId = new Map(
       previous.document.shots.map((shot) => [shot.shotId, shot]),
@@ -12829,16 +12849,6 @@ export class ProjectStore {
       );
     }
     if (openProject.manifest.imageGeneration.model === model) return;
-    if (
-      openProject.manifest.episodes.some(
-        ({ candidateManifest }) => candidateManifest !== undefined,
-      )
-    ) {
-      throw new ProductionProblem(
-        "images.model_locked",
-        "The Project image model is locked after Candidate Images exist.",
-      );
-    }
 
     const manifest: ProjectManifest = {
       ...openProject.manifest,
@@ -13820,7 +13830,7 @@ function createProjectManifest(
     },
     imageGeneration: {
       provider: "jimeng_chrome",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       requestedCandidates: 4,
       selectionPolicy: "first_successful",
@@ -15618,6 +15628,8 @@ async function ensureDefaultAgentProfiles(
     await planKnownBundledAgentSchemaMigrations(packagePath);
   if (profilesExist) {
     const profiles = await readAgentProfilesDocument(packagePath);
+    const mayNeedVisualPromptMigration =
+      hasHistoricalBundledVisualSkills(discoveredSkills);
     const characterDesignerMigration =
       (await planPreReferencePromptCharacterDesignerMigration(
         packagePath,
@@ -15639,6 +15651,21 @@ async function ensureDefaultAgentProfiles(
       characterDesignerMigration,
       boundary,
     );
+    if (mayNeedVisualPromptMigration) {
+      const refreshedProfiles = await readAgentProfilesDocument(packagePath);
+      const refreshedSkills = await discoverProjectSkills(packagePath);
+      const visualPromptMigration =
+        await planHistoricalBundledVisualPromptMigration(
+          packagePath,
+          refreshedProfiles,
+          refreshedSkills,
+        );
+      await applyHistoricalBundledVisualPromptMigration(
+        packagePath,
+        visualPromptMigration,
+        boundary,
+      );
+    }
     return;
   }
 
@@ -15689,6 +15716,16 @@ const historicalBundledAgentSchemaSemanticHashes: Readonly<
     // Ticket 14 moved image-model choice out of Storyboard Shots. Projects
     // created before that change retain the retired imageModelOverride field.
     "7d4a28d5fff931225d76ba197353454f8e742fd55b9375438d9ff9d73fa8f2a6",
+  ],
+  "agents/schemas/prompt-writer-output.schema.json": [
+    // Historical bundled Prompt Writer contract allowed exclusion text.
+    "6e53df2455633eac3a4e0b6d2d0cbb6d15ff0c4bd90a9a25c5ea1f974ac1c259",
+  ],
+  "agents/schemas/prompt-manifest.schema.json": [
+    // Historical bundled Prompt Manifest predates JiMeng 5.0 Lite. Runtime
+    // compatibility remains permissive here so active legacy manifests can be
+    // opened, while new Prompt Writer output is required to return "".
+    "4ee8d99828261c29546f5a1daa16911503282e518a59a12fd447e652527ad517",
   ],
 };
 
@@ -15962,6 +15999,172 @@ async function planBundledCharacterDesignerMigration(
   return migration;
 }
 
+const historicalBundledVisualSkillBaselines = [
+  {
+    id: "staticcomic-storyboard",
+    profileId: "agent_profile_storyboard_director",
+    relativePath: "agents/skills/staticcomic-storyboard/SKILL.md",
+    fileSha256:
+      "9fd9169678906610baa730af396fa73ece0acdd0bfc790ef5a49aa4283c39839",
+    packageSha256:
+      "a8a4cc03ce6af05ea8f535c7e77db75629eb2fe8e1cf57b908a92eed7b368fdb",
+    promptTemplate:
+      "按 Timeline 与 Beat Map 的帧范围生成完整 Storyboard Shots，复用角色身份引用并严格按输出 Schema 返回。",
+  },
+  {
+    id: "staticcomic-jimeng-prompt",
+    profileId: "agent_profile_prompt_writer",
+    relativePath: "agents/skills/staticcomic-jimeng-prompt/SKILL.md",
+    fileSha256:
+      "bcde89110e9b5730bf40aa01bedb3ef5244328f7bb657e10a2b72ff43a22a2b5",
+    packageSha256:
+      "50aa83ad30714204beddc45fd6e3da56fc23f93cb19112eb001d7d409ba5cad5",
+    promptTemplate:
+      "为每个已批准 Storyboard Shot 恰好生成一组即梦提示词与负向约束，严格按输出 Schema 返回。",
+  },
+] as const;
+
+function hasHistoricalBundledVisualSkills(
+  discoveredSkills: readonly ProjectSkill[],
+): boolean {
+  return historicalBundledVisualSkillBaselines.some((baseline) =>
+    discoveredSkills.some(
+      ({ id, sha256: skillSha256 }) =>
+        id === baseline.id && skillSha256 === baseline.packageSha256,
+    ),
+  );
+}
+
+interface BundledVisualSkillMigration {
+  id: string;
+  profileId: string;
+  file: BundledAgentSchemaMigration;
+  expectedPackageSha256: string;
+}
+
+interface BundledVisualPromptMigration {
+  skills: readonly BundledVisualSkillMigration[];
+  profiles: BundledAgentSchemaMigration;
+  expectedProfiles: ReadonlyMap<string, AgentProfile>;
+}
+
+async function planHistoricalBundledVisualPromptMigration(
+  packagePath: string,
+  loadedProfiles: LoadedAgentProfiles,
+  discoveredSkills: readonly ProjectSkill[],
+): Promise<BundledVisualPromptMigration | null> {
+  const skillHashes = new Map(
+    discoveredSkills.map(({ id, sha256: skillSha256 }) => [id, skillSha256]),
+  );
+  const currentDefaults = createDefaultAgentProfiles(skillHashes);
+  const plannedSkills: BundledVisualSkillMigration[] = [];
+  const desiredSkillHashes = new Map(skillHashes);
+
+  for (const baseline of historicalBundledVisualSkillBaselines) {
+    const defaultSkill = defaultProjectSkillFiles.find(
+      ({ relativePath }) => relativePath === baseline.relativePath,
+    );
+    const currentDefaultProfile = currentDefaults.profiles.find(
+      ({ id }) => id === baseline.profileId,
+    );
+    const loadedProfile = loadedProfiles.document.profiles.find(
+      ({ id }) => id === baseline.profileId,
+    );
+    const discoveredSkill = discoveredSkills.find(
+      ({ id }) => id === baseline.id,
+    );
+    if (
+      defaultSkill === undefined ||
+      currentDefaultProfile === undefined ||
+      loadedProfile === undefined ||
+      discoveredSkill?.sha256 !== baseline.packageSha256
+    ) {
+      continue;
+    }
+    const skillPath = join(packagePath, baseline.relativePath);
+    const skillBytes = await readBoundedRegularFileBytes(
+      skillPath,
+      maximumAgentOutputSchemaBytes,
+    );
+    if (
+      sha256(skillBytes) !== baseline.fileSha256 ||
+      canonicalJsonValue(loadedProfile) !==
+        canonicalJsonValue({
+          ...currentDefaultProfile,
+          promptTemplate: baseline.promptTemplate,
+        })
+    ) {
+      continue;
+    }
+    const expectedPackageSha256 = bundledSingleFileSkillPackageSha256(
+      "SKILL.md",
+      defaultSkill.contents,
+    );
+    desiredSkillHashes.set(baseline.id, expectedPackageSha256);
+    plannedSkills.push({
+      id: baseline.id,
+      profileId: baseline.profileId,
+      expectedPackageSha256,
+      file: {
+        absolutePath: skillPath,
+        backupPath: join(
+          packagePath,
+          "agents",
+          `${baseline.id}.SKILL.md.backup-${baseline.fileSha256}`,
+        ),
+        originalBytes: skillBytes,
+        originalSha256: baseline.fileSha256,
+        upgrade: defaultSkill.contents,
+      },
+    });
+  }
+
+  if (plannedSkills.length === 0) return null;
+
+  const desiredDefaults = createDefaultAgentProfiles(desiredSkillHashes);
+  const expectedProfiles = new Map<string, AgentProfile>();
+  for (const plannedSkill of plannedSkills) {
+    const profile = desiredDefaults.profiles.find(
+      ({ id }) => id === plannedSkill.profileId,
+    );
+    if (profile === undefined) return null;
+    expectedProfiles.set(profile.id, profile);
+  }
+  const updatedProfiles: AgentProfilesDocument = {
+    schemaVersion: 1,
+    profiles: loadedProfiles.document.profiles.map(
+      (profile) => expectedProfiles.get(profile.id) ?? profile,
+    ),
+  };
+  if (!isAgentProfilesDocument(updatedProfiles)) {
+    throw new Error("The migrated visual Agent Profiles are invalid.");
+  }
+  const profilesPath = join(packagePath, "agents/profiles.json");
+  const profilesBytes = await readBoundedRegularFileBytes(
+    profilesPath,
+    maximumAgentProfilesBytes,
+  );
+  if (sha256(profilesBytes) !== loadedProfiles.revision) return null;
+  const profilesSha256 = sha256(profilesBytes);
+  const migration: BundledVisualPromptMigration = {
+    skills: plannedSkills,
+    profiles: {
+      absolutePath: profilesPath,
+      backupPath: `${profilesPath}.backup-${profilesSha256}`,
+      originalBytes: profilesBytes,
+      originalSha256: profilesSha256,
+      upgrade: serializeBoundedAgentProfilesDocument(updatedProfiles),
+    },
+    expectedProfiles,
+  };
+  await Promise.all(
+    [...migration.skills.map(({ file }) => file), migration.profiles].map(
+      (file) => assertCompatibleSchemaMigrationBackup(file),
+    ),
+  );
+  return migration;
+}
+
 function bundledSingleFileSkillPackageSha256(
   relativePath: string,
   contents: string,
@@ -16133,6 +16336,140 @@ async function applyHistoricalBundledCharacterDesignerMigration(
       throw new AggregateError(
         [error, ...rollbackErrors],
         "Character Designer bundle migration could not be rolled back.",
+      );
+    }
+    throw error;
+  }
+}
+
+async function applyHistoricalBundledVisualPromptMigration(
+  packagePath: string,
+  migration: BundledVisualPromptMigration | null,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<void> {
+  if (migration === null) return;
+  const files = [
+    ...migration.skills.map(({ file }) => file),
+    migration.profiles,
+  ];
+  const attempted: BundledAgentSchemaMigration[] = [];
+  const createdBackups: CreatedSchemaMigrationBackup[] = [];
+  try {
+    await Promise.all(files.map(assertSchemaMigrationSourceUnchanged));
+    for (const file of files) {
+      const created = await createSchemaMigrationBackup(
+        packagePath,
+        file,
+        boundary,
+      );
+      if (created !== null) createdBackups.push(created);
+    }
+
+    for (const skill of migration.skills) {
+      await beforeBundledAgentMigrationWrite(
+        packagePath,
+        skill.file,
+        "upgrade",
+        boundary,
+      );
+      await assertSchemaMigrationSourceUnchanged(skill.file);
+      attempted.push(skill.file);
+      await conditionallyPublishBundledAgentMigrationFile(
+        packagePath,
+        skill.file,
+        "upgrade",
+        maximumAgentOutputSchemaBytes,
+        boundary,
+        async (temporaryPath) => {
+          const serialized = await readBoundedRegularFileUtf8(
+            temporaryPath,
+            maximumAgentOutputSchemaBytes,
+          );
+          if (serialized !== skill.file.upgrade) {
+            throw new Error(`The migrated ${skill.id} Skill is invalid.`);
+          }
+        },
+      );
+    }
+
+    await beforeBundledAgentMigrationWrite(
+      packagePath,
+      migration.profiles,
+      "upgrade",
+      boundary,
+    );
+    await assertSchemaMigrationSourceUnchanged(migration.profiles);
+    attempted.push(migration.profiles);
+    await conditionallyPublishBundledAgentMigrationFile(
+      packagePath,
+      migration.profiles,
+      "upgrade",
+      maximumAgentProfilesBytes,
+      boundary,
+      async (temporaryPath) => {
+        const serialized = await readBoundedRegularFileUtf8(
+          temporaryPath,
+          maximumAgentProfilesBytes,
+        );
+        const value: unknown = JSON.parse(serialized);
+        if (
+          serialized !== migration.profiles.upgrade ||
+          !isAgentProfilesDocument(value)
+        ) {
+          throw new Error("The migrated visual Agent Profiles are invalid.");
+        }
+      },
+    );
+
+    const [migratedSkills, migratedProfiles] = await Promise.all([
+      discoverProjectSkills(packagePath),
+      readAgentProfilesDocument(packagePath),
+    ]);
+    for (const skill of migration.skills) {
+      const migratedSkill = migratedSkills.find(({ id }) => id === skill.id);
+      const expectedProfile = [...migration.expectedProfiles.values()].find(
+        ({ skills }) => skills.some(({ id }) => id === skill.id),
+      );
+      const migratedProfile = migratedProfiles.document.profiles.find(
+        ({ id }) => id === expectedProfile?.id,
+      );
+      if (
+        migratedSkill?.sha256 !== skill.expectedPackageSha256 ||
+        expectedProfile === undefined ||
+        migratedProfile === undefined ||
+        canonicalJsonValue(migratedProfile) !==
+          canonicalJsonValue(expectedProfile)
+      ) {
+        throw new Error("The migrated visual Skill binding is inconsistent.");
+      }
+    }
+  } catch (error) {
+    const sourceRollbackErrors: unknown[] = [];
+    for (const file of attempted.reverse()) {
+      try {
+        await rollbackBundledAgentMigrationFile(packagePath, file, boundary);
+      } catch (rollbackError) {
+        sourceRollbackErrors.push(rollbackError);
+      }
+    }
+    const backupCleanupErrors: unknown[] = [];
+    if (
+      sourceRollbackErrors.length === 0 &&
+      !(error instanceof BundledAgentMigrationConflict)
+    ) {
+      for (const created of createdBackups.reverse()) {
+        try {
+          await removeCreatedSchemaMigrationBackup(created);
+        } catch (rollbackError) {
+          backupCleanupErrors.push(rollbackError);
+        }
+      }
+    }
+    const rollbackErrors = [...sourceRollbackErrors, ...backupCleanupErrors];
+    if (rollbackErrors.length > 0) {
+      throw new AggregateError(
+        [error, ...rollbackErrors],
+        "Visual Agent bundle migration could not be rolled back.",
       );
     }
     throw error;
@@ -18374,6 +18711,7 @@ async function prepareCandidateGenerationInputAuthority(input: {
   characterCatalog: Readonly<CharacterDesignCatalogDocument>;
   imageGenerationConfigurationSha256: string;
   candidateManifest: Readonly<CandidateManifestDocument> | null;
+  selectionManifest: Readonly<SelectionManifestDocument> | null;
   lockedGenerationInputsByShotId?: ReadonlyMap<
     string,
     CandidateGenerationInputHashes
@@ -18414,6 +18752,12 @@ async function prepareCandidateGenerationInputAuthority(input: {
   const storedShotById = new Map(
     (input.candidateManifest?.shots ?? []).map((shot) => [shot.shotId, shot]),
   );
+  const selectionByShotId = new Map(
+    (input.selectionManifest?.selections ?? []).map((selection) => [
+      selection.shotId,
+      selection,
+    ]),
+  );
   const continuityReferenceArtifactsByShotId: Record<
     string,
     CandidateReferenceArtifact
@@ -18432,11 +18776,30 @@ async function prepareCandidateGenerationInputAuthority(input: {
       storedContinuityShot !== undefined &&
       storedContinuityShot.generationInputSha256 ===
         generationInputSha256ByShotId.get(continuityShotId);
+    const continuitySelection =
+      continuityShotId === undefined
+        ? undefined
+        : selectionByShotId.get(continuityShotId);
     const selectedCandidate = continuitySourceIsCurrent
-      ? [...storedContinuityShot.candidates].sort(
-          (left, right) => left.ordinal - right.ordinal,
-        )[0]
+      ? continuitySelection === undefined
+        ? [...storedContinuityShot.candidates].sort(
+            (left, right) => left.ordinal - right.ordinal,
+          )[0]
+        : storedContinuityShot.candidates.find(
+            (candidate) =>
+              candidate.id === continuitySelection.candidateId &&
+              candidate.ordinal === continuitySelection.candidateOrdinal &&
+              candidate.artifact.sha256 ===
+                continuitySelection.candidateArtifactSha256,
+          )
       : undefined;
+    if (
+      continuitySourceIsCurrent &&
+      continuitySelection !== undefined &&
+      selectedCandidate === undefined
+    ) {
+      throw candidateManifestInvalidProblem();
+    }
     if (selectedCandidate !== undefined) {
       continuityReferenceArtifactsByShotId[prompt.shotId] = {
         id: selectedCandidate.artifact.artifactId,
@@ -18491,8 +18854,12 @@ async function prepareCandidateGenerationInputAuthority(input: {
 function lockedCandidateGenerationInputs(
   dag: Readonly<DagStateDocument>,
   episodeId: string,
+  candidateManifest: Readonly<CandidateManifestDocument> | null,
 ): ReadonlyMap<string, CandidateGenerationInputHashes> {
   const locked = new Map<string, CandidateGenerationInputHashes>();
+  const candidateShotById = new Map(
+    (candidateManifest?.shots ?? []).map((shot) => [shot.shotId, shot]),
+  );
   for (const node of dag.nodes) {
     const checkpoint = node.checkpoint as
       | DagImageGenerationCheckpoint
@@ -18501,9 +18868,18 @@ function lockedCandidateGenerationInputs(
       node.type !== "images.generate" ||
       node.scope.episodeId !== episodeId ||
       node.scope.shotId === undefined ||
-      checkpoint?.browser === undefined ||
       node.inputHashes === undefined
     ) {
+      continue;
+    }
+    const candidateShot = candidateShotById.get(node.scope.shotId);
+    const completedInputIsDurable =
+      node.status === "succeeded" &&
+      candidateShot !== undefined &&
+      candidateShot.candidates.length > 0 &&
+      node.inputHashes.generation_input_sha256 ===
+        candidateShot.generationInputSha256;
+    if (checkpoint?.browser === undefined && !completedInputIsDurable) {
       continue;
     }
     locked.set(

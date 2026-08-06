@@ -150,6 +150,51 @@ test("同 Episode 切换 Project 修订时立即隐藏旧快照并释放其预�
   expect(controller.snapshot).toBeNull();
 });
 
+test("停止的候选图任务已有失败产物时仍可切换即梦模型", async () => {
+  const stoppedSnapshot = {
+    ...initialSnapshot,
+    candidateManifestRevision: 4,
+    selectionManifestRevision: 4,
+    status: "failed" as const,
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const switchedSnapshot = {
+    ...initialSnapshot,
+    projectRevision: "c".repeat(64),
+    projectImageModel: "jimeng-5.0-lite" as const,
+    promptManifestRevision: null,
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const onProjectStateChanged = vi.fn();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: stoppedSnapshot }),
+    updateEpisodeCandidateImageModel: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: switchedSnapshot }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController({
+    projectRevision: stoppedSnapshot.projectRevision,
+    episodeId: stoppedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: stoppedSnapshot.projectRevision,
+    episodeId: stoppedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+  await controller.updateModel("jimeng-5.0-lite");
+
+  expect(boundary.updateEpisodeCandidateImageModel).toHaveBeenCalledWith({
+    episodeId: stoppedSnapshot.episodeId,
+    expectedProjectRevision: stoppedSnapshot.projectRevision,
+    model: "jimeng-5.0-lite",
+  });
+  expect(onProjectStateChanged).toHaveBeenCalledOnce();
+});
+
 test("重试失败项运行时忽略重复触发并暴露明确的批量状态", async () => {
   const failedSnapshot = {
     ...initialSnapshot,

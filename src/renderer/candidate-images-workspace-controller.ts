@@ -665,10 +665,7 @@ export function useCandidateImagesWorkspace({
         visibleSnapshot === null ||
         visibleOperation !== null ||
         visibleSnapshot.projectImageModel === model ||
-        visibleSnapshot.candidateManifestRevision !== null ||
-        visibleSnapshot.interaction !== null ||
-        (visibleSnapshot.status !== "not_started" &&
-          visibleSnapshot.status !== "stale")
+        visibleSnapshot.interaction !== null
       ) {
         return;
       }

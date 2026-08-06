@@ -20,6 +20,7 @@ import type {
   BatchAgentRunner,
 } from "../../src/agents/batch-agent-runner";
 import type { BgmAdapter } from "../../src/bgm/bgm-adapter";
+import { CandidateImageCoordinator } from "../../src/engine/candidate-image-coordinator";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import {
   BrowserImageGeneratorProblem,
@@ -106,19 +107,19 @@ test("generated storyboard shots cover the visual Timeline without gaps and own 
     "pan_vertical",
   ]);
   for (const shot of storyboard.shots) {
-    expect(shot.motion).toEqual(expect.objectContaining({ type: expect.any(String) }));
+    expect(shot.motion).toEqual(
+      expect.objectContaining({ type: expect.any(String) }),
+    );
     expect(allowedMotions.has(shot.motion.type)).toBe(true);
-    expect(shot.characterStateIds).toEqual([
-      "character_state_storyboard_hero",
-    ]);
+    expect(shot.characterStateIds).toEqual(["character_state_storyboard_hero"]);
     expect(shot.textIdentityIds).toEqual(["identity_storyboard_gate"]);
     expect(storyboard.allowedSourceRatios).toContain(shot.sourceRatio);
     expect(shot.promptStatus).toBe("ready");
   }
   expect(storyboard.shots.map(({ imageModel }) => imageModel)).toEqual([
-    "jimeng-4.6",
-    "jimeng-4.6",
-    "jimeng-4.6",
+    "jimeng-5.0-lite",
+    "jimeng-5.0-lite",
+    "jimeng-5.0-lite",
   ]);
 });
 
@@ -200,7 +201,10 @@ test("a 301.5 second Episode is generated through five bounded Storyboard window
     ({ id }) => id === fixture.episodeId,
   )!.storyboard!;
   const storedStoryboard = JSON.parse(
-    await readFile(join(fixture.packagePath, storyboardRef.relativePath), "utf8"),
+    await readFile(
+      join(fixture.packagePath, storyboardRef.relativePath),
+      "utf8",
+    ),
   ) as { agentRunId: string; agentRunIds?: string[] };
   expect(storedStoryboard.agentRunIds).toHaveLength(5);
   expect(storedStoryboard.agentRunIds?.at(-1)).toBe(
@@ -237,10 +241,11 @@ test("a JiMeng 4.0 Project compiles each approved Storyboard Shot into one simpl
   const first = images.shots[0]!;
   expect(images.projectImageModel).toBe("jimeng-4.0");
   expect(first.prompt).toMatch(
-    /^二次元仙侠世界，二次元国风动画电影质感，精细线稿，清晰人物轮廓，细腻材质，层次丰富；光线：清晨柔光；构图：中景，低角度，主体居中，保留纵向裁切空间；场景：云海中的山门；主角设定：少年，朴素青布短衫，束发；人物：少年；动作：少年抬头看向翻涌云海；表情：沉静而坚定；核心画面：shot_001 第 1 次生成的画面描述；场景锚点：山门，云海之间的古朴石质山门$/u,
+    /^二次元仙侠世界，二次元国风动画电影质感，精细线稿，清晰人物轮廓，细腻材质，层次丰富；光线：清晨柔光；构图：中景，低角度，主体居中，保留纵向裁切空间；场景：云海中的山门；主角设定：少年，朴素青布短衫，束发；人物：少年；动作：少年抬头看向翻涌云海；表情：沉静而坚定；核心画面：shot_001 第 1 次生成的画面描述$/u,
   );
   expect(first.negativePrompt).toBe("");
   expect(first.prompt).not.toMatch(/避免|不要|无文字|无水印/u);
+  expect(first.prompt).not.toContain("云海之间的古朴石质山门");
 });
 
 test("a continuous scene carries the selected previous Shot image into the next stateless JiMeng request", async () => {
@@ -248,7 +253,9 @@ test("a continuous scene carries the selected previous Shot image into the next 
   browser.humanReady = true;
   browser.requiresShotOneVerification = false;
   browser.failsFirstShotTwoAttempt = false;
-  const fixture = await createStoryboardFixture({ browserImageGenerator: browser });
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
   await generateStoryboard(fixture);
   const storyboard = await fixture.engine.inspect({
     type: "episode.storyboard",
@@ -257,7 +264,8 @@ test("a continuous scene carries the selected previous Shot image into the next 
 
   await fixture.engine.execute({
     type: "production.run",
-    commandId: "command_generate_continuous_scene_with_previous_image_reference",
+    commandId:
+      "command_generate_continuous_scene_with_previous_image_reference",
     input: {
       target: { kind: "candidate_images", episodeId: fixture.episodeId },
       expectedProjectRevision: storyboard.projectRevision,
@@ -280,6 +288,81 @@ test("a continuous scene carries the selected previous Shot image into the next 
       ),
       sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
       mediaType: "image/png",
+    }),
+  ]);
+});
+
+test("retrying a continuous Shot uses the user's selected previous image instead of ordinal one", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.candidateOrdinalsByShot.set("shot_001", [1, 4]);
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_fail_continuous_shot_before_manual_selection",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const failed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const firstShot = failed.shots[0]!;
+  const selected = firstShot.candidates.find(({ ordinal }) => ordinal === 4)!;
+  await fixture.engine.execute({
+    type: "episode.images.selection.set",
+    commandId: "command_select_fourth_candidate_for_continuity",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: firstShot.shotId,
+      generationInputSha256: firstShot.generationInputSha256,
+      candidateId: selected.id,
+      candidateOrdinal: selected.ordinal,
+      candidateArtifactSha256: selected.sha256,
+      expectedProjectRevision: failed.projectRevision,
+      expectedCandidateManifestRevision: failed.candidateManifestRevision!,
+      expectedSelectionManifestRevision: failed.selectionManifestRevision!,
+    },
+  });
+  const manuallySelected = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(manuallySelected.shots[1]).toMatchObject({
+    shotId: "shot_002",
+    status: "not_started",
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_continuous_shot_with_selected_reference",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: manuallySelected.projectRevision,
+      expectedPromptManifestRevision: manuallySelected.promptManifestRevision!,
+    },
+  });
+
+  const retriedRequest = browser.requests
+    .filter(({ shotId }) => shotId === "shot_002")
+    .at(-1)!;
+  expect(retriedRequest.referenceArtifacts).toEqual([
+    expect.objectContaining({
+      artifactId: "artifact_shot_001_candidate_04",
+      relativePath: expect.stringMatching(
+        /\/images\/shot_001\/candidate_04\.[a-f0-9]{64}\.png$/u,
+      ),
     }),
   ]);
 });
@@ -363,8 +446,8 @@ test("Engine-owned Storyboard cadence and motion geometry are repaired without a
   });
   expect(storyboard.shots).toHaveLength(60);
   expect(fixture.agentRunner.storyboardRunCount).toBe(5);
-  const firstPlannedSlot = fixture.agentRunner.storyboardTaskContexts[0]!
-    .window.shotSlots[0];
+  const firstPlannedSlot =
+    fixture.agentRunner.storyboardTaskContexts[0]!.window.shotSlots[0];
   expect(storyboard.shots[0]).toMatchObject({
     startFrame: firstPlannedSlot.startFrame,
     endFrame: firstPlannedSlot.endFrame,
@@ -517,73 +600,75 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).toEqual([
     {
       shotId: "shot_001",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_001",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_001",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_001",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_002",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_003",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_003",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
     {
       shotId: "shot_003",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       quality: "2k",
       sourceRatio: "9:16",
     },
   ]);
   expect(JSON.stringify(browser.requests)).not.toContain(fixture.packagePath);
-  await expect(fixture.engine.inspect({ type: "project.sources" })).resolves.toMatchObject({
+  await expect(
+    fixture.engine.inspect({ type: "project.sources" }),
+  ).resolves.toMatchObject({
     stageStates: {
       "stage.storyboard": "complete",
       "stage.images": "complete",
@@ -620,23 +705,11 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   });
   expect(browser.generateCalls).toHaveLength(callsBeforeNoopRun);
 
-  await expect(
-    reopened.execute({
-      type: "project.image_generation.model.update",
-      commandId: "command_reject_model_change_after_candidate_generation",
-      input: {
-        expectedProjectRevision: restored.projectRevision,
-        model: "jimeng-4.0",
-      },
-    }),
-  ).rejects.toMatchObject({ code: "images.model_locked" });
-
   const restoredShot = restored.shots.find(
     ({ candidates }) => candidates.length > 0,
   )!;
   const restoredCandidate = restoredShot.candidates[0]!;
-  const extension =
-    restoredCandidate.mediaType === "image/png" ? "png" : "jpg";
+  const extension = restoredCandidate.mediaType === "image/png" ? "png" : "jpg";
   const candidatePath = join(
     fixture.packagePath,
     "episodes",
@@ -784,10 +857,8 @@ test("stopping Candidate Image generation preserves published candidates and res
       candidateOrdinal: manualCandidate.ordinal,
       candidateArtifactSha256: manualCandidate.sha256,
       expectedProjectRevision: beforeStop.projectRevision,
-      expectedCandidateManifestRevision:
-        beforeStop.candidateManifestRevision!,
-      expectedSelectionManifestRevision:
-        beforeStop.selectionManifestRevision!,
+      expectedCandidateManifestRevision: beforeStop.candidateManifestRevision!,
+      expectedSelectionManifestRevision: beforeStop.selectionManifestRevision!,
     },
   });
   const cancelResult = await fixture.engine
@@ -848,6 +919,347 @@ test("stopping Candidate Image generation preserves published candidates and res
       submissionId: "submission_fixture_shot_003",
     },
   ]);
+});
+
+test("a stopped Candidate Image workflow can switch models and start a fresh generation lineage", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.blockSubmittedShotId = "shot_002";
+  browser.candidateOrdinalsByShot.set("shot_001", [1, 2, 3, 4]);
+  const fixture = await createStoryboardFixture({
+    projectStore,
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const generation = fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_before_model_switch",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  await browser.waitForSubmittedBlock();
+  await fixture.engine.execute({
+    type: "production.cancel",
+    commandId: "command_stop_before_model_switch",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+    },
+  } as never);
+  await generation;
+  const stopped = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stopped.candidateManifestRevision).not.toBeNull();
+  expect(stopped.shots[1]).toMatchObject({
+    shotId: "shot_002",
+    status: "failed",
+    problem: { code: "images.recovery_available" },
+  });
+  const beforeSwitchDag =
+    await projectStore.inspectEpisodeImageGenerationDagState(fixture.episodeId);
+  const stoppedShot = beforeSwitchDag.shots.find(
+    ({ shotId }) => shotId === "shot_002",
+  )!;
+  expect(stoppedShot.node.checkpoint).toMatchObject({
+    browser: {
+      phase: "submitted",
+      submissionId: "submission_fixture_shot_002",
+    },
+  });
+
+  await fixture.engine.execute({
+    type: "project.image_generation.model.update",
+    commandId: "command_switch_model_after_generation_stopped",
+    input: {
+      expectedProjectRevision: stopped.projectRevision,
+      model: "jimeng-4.0",
+    },
+  });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    projectImageModel: "jimeng-4.0",
+    promptManifestRevision: null,
+    candidateManifestRevision: null,
+    selectionManifestRevision: null,
+    status: "not_started",
+    totalShotCount: 0,
+    completedShotCount: 0,
+    shots: [],
+  });
+
+  const durableDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as {
+    nodes: Array<{
+      type: string;
+      scope: { episodeId?: string; shotId?: string };
+      status: string;
+      inputHashes: Record<string, string>;
+      outputs: unknown[];
+      checkpoint?: unknown;
+    }>;
+  };
+  const retiredLedger = JSON.parse(
+    await readFile(
+      join(fixture.packagePath, "dag/retired-image-submissions.json"),
+      "utf8",
+    ),
+  ) as {
+    schemaVersion: number;
+    entries: Array<{
+      nodeId: string;
+      inputHashes: Record<string, string>;
+      checkpoint: unknown;
+      reason: string;
+    }>;
+  };
+  const switchedShot = durableDag.nodes.find(
+    ({ type, scope }) =>
+      type === "images.generate" &&
+      scope.episodeId === fixture.episodeId &&
+      scope.shotId === "shot_002",
+  );
+  expect(switchedShot).toMatchObject({
+    status: "stale",
+    inputHashes: {},
+    outputs: [],
+  });
+  expect(switchedShot).not.toHaveProperty("checkpoint");
+  expect(durableDag).not.toHaveProperty("retiredImageGenerationCheckpoints");
+  expect(retiredLedger.schemaVersion).toBe(1);
+  expect(retiredLedger.entries).toContainEqual({
+    id: expect.stringMatching(/^retired_image_submission_[a-f0-9]{32}$/u),
+    nodeId: stoppedShot.node.id,
+    sourceId: fixture.sourceId,
+    episodeId: fixture.episodeId,
+    shotId: "shot_002",
+    retiredAt: expect.any(String),
+    reason: "checkpoint_replaced",
+    inputHashes: stoppedShot.node.inputHashes,
+    checkpoint: stoppedShot.node.checkpoint,
+  });
+
+  const switchedStoryboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.prompts.compile",
+    commandId: "command_compile_new_model_after_generation_stopped",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: switchedStoryboard.projectRevision,
+    },
+  });
+  const freshStoryboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const requestsBeforeFreshGeneration = browser.requests.length;
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_new_model_after_stop",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: freshStoryboard.projectRevision,
+      expectedPromptManifestRevision: freshStoryboard.promptManifestRevision!,
+    },
+  });
+  expect(
+    browser.requests
+      .slice(requestsBeforeFreshGeneration)
+      .every(
+        ({ model, negativePrompt }) =>
+          model === "jimeng-4.0" && negativePrompt === "",
+      ),
+  ).toBe(true);
+});
+
+test("a stale Prompt configuration exposes recompilation without discarding an unmaterialized submitted image", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.blockSubmittedShotId = "shot_001";
+  const fixture = await createStoryboardFixture({
+    projectStore,
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const generation = fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_before_prompt_configuration_change",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  await browser.waitForSubmittedBlock();
+  await fixture.engine.execute({
+    type: "production.cancel",
+    commandId: "command_stop_before_prompt_configuration_change",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+    },
+  } as never);
+  await generation;
+  const profiles = await fixture.engine.inspect({ type: "agent.profiles" });
+  const promptWriter = profiles.profiles.find(
+    ({ id }) => id === "agent_profile_prompt_writer",
+  );
+  if (promptWriter === undefined) {
+    throw new Error("Expected the default Prompt Writer Agent Profile.");
+  }
+  await fixture.engine.execute({
+    type: "agent.profile.update",
+    commandId: "command_invalidate_submitted_image_prompt_configuration",
+    input: {
+      expectedRevision: profiles.revision,
+      profile: {
+        ...promptWriter,
+        label: "提示词生成（无状态画面）",
+      },
+    },
+  });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    promptManifestRevision: null,
+    candidateManifestRevision: null,
+    status: "not_started",
+    totalShotCount: 0,
+    shots: [],
+  });
+  const dag = await projectStore.inspectEpisodeImageGenerationDagState(
+    fixture.episodeId,
+  );
+  expect(dag.shots[0]?.node.checkpoint).toBeUndefined();
+  const retiredLedger = JSON.parse(
+    await readFile(
+      join(fixture.packagePath, "dag/retired-image-submissions.json"),
+      "utf8",
+    ),
+  ) as {
+    entries: Array<{ checkpoint: { browser?: Record<string, unknown> } }>;
+  };
+  expect(retiredLedger.entries).toContainEqual(
+    expect.objectContaining({
+      checkpoint: expect.objectContaining({
+        browser: expect.objectContaining({
+          phase: "submitted",
+          submissionId: "submission_fixture_shot_001",
+        }),
+      }),
+    }),
+  );
+});
+
+test("a deferred historical image-style migration exposes recompilation while its submitted image remains durable", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.blockSubmittedShotId = "shot_001";
+  const fixture = await createStoryboardFixture({
+    projectStore,
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const generation = fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_before_deferred_prompt_migration",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  await browser.waitForSubmittedBlock();
+  await fixture.engine.execute({
+    type: "production.cancel",
+    commandId: "command_stop_before_deferred_prompt_migration",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+    },
+  } as never);
+  await generation;
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_deferred_prompt_migration",
+  });
+  await writeFile(
+    join(fixture.packagePath, "config/image-generation.json"),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        stylePrefix: "二次元仙侠世界（迁移后）",
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+
+  const reopenedStore = new ProjectStore();
+  await reopenedStore.open(fixture.packagePath, undefined, undefined, true);
+  try {
+    const promptDag = await reopenedStore.inspectEpisodeStoryboardDagState(
+      fixture.episodeId,
+    );
+    expect(promptDag.promptCompilation?.status).toBe("succeeded");
+    await expect(
+      new CandidateImageCoordinator(reopenedStore, undefined).inspect(
+        fixture.episodeId,
+      ),
+    ).resolves.toMatchObject({
+      promptManifestRevision: null,
+      candidateManifestRevision: null,
+      status: "not_started",
+      shots: [],
+    });
+    const imageDag = await reopenedStore.inspectEpisodeImageGenerationDagState(
+      fixture.episodeId,
+    );
+    expect(imageDag.shots[0]?.node.checkpoint).toMatchObject({
+      browser: {
+        phase: "submitted",
+        submissionId: "submission_fixture_shot_001",
+      },
+    });
+  } finally {
+    await reopenedStore.close();
+  }
 });
 
 test("Candidate selection defaults to ordinal one and a manual choice changes only P130", async () => {
@@ -962,10 +1374,9 @@ test("Candidate selection defaults to ordinal one and a manual choice changes on
     sha256: alternate.sha256,
     mode: "manual",
   });
-  expect(selected.shots.slice(1).map(({ selection }) => selection?.ordinal)).toEqual([
-    1,
-    1,
-  ]);
+  expect(
+    selected.shots.slice(1).map(({ selection }) => selection?.ordinal),
+  ).toEqual([1, 1]);
 
   const afterDag = JSON.parse(
     await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
@@ -987,9 +1398,7 @@ test("Candidate selection defaults to ordinal one and a manual choice changes on
 
 test("final rendering and Delivery Bundle export cross the real Project package and survive reopen without upstream work", async () => {
   let secretScanFailure:
-    | "delivery.secret_detected"
-    | "delivery.secret_scan_failed"
-    | null = null;
+    "delivery.secret_detected" | "delivery.secret_scan_failed" | null = null;
   let lastSecretScanFiles: readonly DeliverySecretScanFileDescriptor[] = [];
   const deliverySecretScanner = {
     async scan(files: readonly DeliverySecretScanFileDescriptor[]) {
@@ -1168,12 +1577,10 @@ test("final rendering and Delivery Bundle export cross the real Project package 
   expect(lastSecretScanFiles).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        relativePath:
-          `delivery/${delivery.bundleName}/delivery-manifest.json`,
+        relativePath: `delivery/${delivery.bundleName}/delivery-manifest.json`,
       }),
       expect.objectContaining({
-        relativePath:
-          `delivery/${delivery.bundleName}/audit/production.jsonl`,
+        relativePath: `delivery/${delivery.bundleName}/audit/production.jsonl`,
       }),
       expect.objectContaining({
         relativePath: `delivery/${delivery.bundleName}/video/final.mp4`,
@@ -1204,25 +1611,24 @@ test("final rendering and Delivery Bundle export cross the real Project package 
   const roles = new Set(deliveryManifest.files.map(({ role }) => role));
   expect([...roles]).toEqual(
     expect.arrayContaining([
-        "final_video",
-        "narration_master",
-        "narration_audio",
-        "beat_map",
-        "srt",
-        "base_timeline",
-        "final_timeline",
-        "storyboard",
-        "prompt_manifest",
-        "candidate_manifest",
-        "candidate_image",
-        "selection_manifest",
-        "render_manifest",
-        "agent_run",
-        "agent_event",
-        "production_log",
-        "delivery_checklist",
-      ],
-    ),
+      "final_video",
+      "narration_master",
+      "narration_audio",
+      "beat_map",
+      "srt",
+      "base_timeline",
+      "final_timeline",
+      "storyboard",
+      "prompt_manifest",
+      "candidate_manifest",
+      "candidate_image",
+      "selection_manifest",
+      "render_manifest",
+      "agent_run",
+      "agent_event",
+      "production_log",
+      "delivery_checklist",
+    ]),
   );
   expect(roles).not.toContain("bgm_track");
   expect(roles).not.toContain("bgm_mix");
@@ -1296,10 +1702,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     commandId: "command_close_delivery_without_secret_scanner",
   });
   await rename(heldBundlePath, publishedBundlePath);
-  const productionLogPath = join(
-    fixture.packagePath,
-    "logs/production.jsonl",
-  );
+  const productionLogPath = join(fixture.packagePath, "logs/production.jsonl");
   const interruptedProductionEvents = (
     await readFile(productionLogPath, "utf8")
   )
@@ -1422,9 +1825,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
   ) as { nodes: Array<Record<string, unknown>> };
   expect(
-    recoveredDeliveryDag.nodes.find(
-      (node) => node.type === "delivery.package",
-    ),
+    recoveredDeliveryDag.nodes.find((node) => node.type === "delivery.package"),
   ).toMatchObject({
     status: "succeeded",
     outputs: expect.arrayContaining([
@@ -1432,9 +1833,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
       expect.objectContaining({ name: "delivery_manifest" }),
     ]),
   });
-  const recoveredProductionEvents = (
-    await readFile(productionLogPath, "utf8")
-  )
+  const recoveredProductionEvents = (await readFile(productionLogPath, "utf8"))
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -1459,9 +1858,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     type: "episode.delivery",
     input: { episodeId: fixture.episodeId },
   });
-  const repeatedRecoveryEvents = (
-    await readFile(productionLogPath, "utf8")
-  )
+  const repeatedRecoveryEvents = (await readFile(productionLogPath, "utf8"))
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -1506,11 +1903,12 @@ test("final rendering and Delivery Bundle export cross the real Project package 
       }
       return legacyEvent;
     });
-  const legacyStartedIndex = legacyProductionEventsWithoutPriorTerminal.findIndex(
-    (event) =>
-      event.type === "episode.delivery.started" &&
-      event.episodeId === fixture.episodeId,
-  );
+  const legacyStartedIndex =
+    legacyProductionEventsWithoutPriorTerminal.findIndex(
+      (event) =>
+        event.type === "episode.delivery.started" &&
+        event.episodeId === fixture.episodeId,
+    );
   expect(legacyStartedIndex).toBeGreaterThan(0);
   const priorLegacyCompleted: Record<string, unknown> = {
     ...legacyProductionEventsWithoutPriorTerminal[legacyStartedIndex]!,
@@ -1594,10 +1992,9 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     promptRuns: fixture.agentRunner.promptCompilationRunCount,
   }).toEqual(upstreamBeforeReopen);
 
-  const validationFailuresBeforeDamage = (await readFile(
-    productionLogPath,
-    "utf8",
-  ))
+  const validationFailuresBeforeDamage = (
+    await readFile(productionLogPath, "utf8")
+  )
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as Record<string, unknown>)
@@ -1663,10 +2060,9 @@ test("final rendering and Delivery Bundle export cross the real Project package 
       retryable: false,
     },
   });
-  const validationFailuresAfterDamage = (await readFile(
-    productionLogPath,
-    "utf8",
-  ))
+  const validationFailuresAfterDamage = (
+    await readFile(productionLogPath, "utf8")
+  )
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as Record<string, unknown>)
@@ -1675,9 +2071,10 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     validationFailuresBeforeDamage,
   );
 
-  const warninglessManifest = JSON.parse(
-    serializedDeliveryManifest,
-  ) as Record<string, unknown>;
+  const warninglessManifest = JSON.parse(serializedDeliveryManifest) as Record<
+    string,
+    unknown
+  >;
   warninglessManifest.warnings = [];
   await writeFile(
     deliveryManifestPath,
@@ -1693,11 +2090,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     status: "failed",
     problem: { code: "delivery.bundle_invalid", retryable: false },
   });
-  await writeFile(
-    deliveryManifestPath,
-    serializedDeliveryManifest,
-    "utf8",
-  );
+  await writeFile(deliveryManifestPath, serializedDeliveryManifest, "utf8");
 
   const bundledProductionLogFile = deliveryManifest.files.find(
     ({ role }) => role === "production_log",
@@ -1708,9 +2101,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     delivery.bundleName!,
     ...bundledProductionLogFile.relativePath.split("/"),
   );
-  const originalBundledProductionLog = await readFile(
-    bundledProductionLogPath,
-  );
+  const originalBundledProductionLog = await readFile(bundledProductionLogPath);
   const secretBearingBundledProductionLog = Buffer.concat([
     originalBundledProductionLog,
     Buffer.from(
@@ -1731,17 +2122,13 @@ test("final rendering and Delivery Bundle export cross the real Project package 
   secretBearingProductionLogFile.sha256 = createHash("sha256")
     .update(secretBearingBundledProductionLog)
     .digest("hex");
-  await writeFile(
-    bundledProductionLogPath,
-    secretBearingBundledProductionLog,
-  );
+  await writeFile(bundledProductionLogPath, secretBearingBundledProductionLog);
   await writeFile(
     deliveryManifestPath,
     `${JSON.stringify(secretBearingManifest, null, 2)}\n`,
     "utf8",
   );
-  const configuredSecretScanFilesBeforeGenericDetection =
-    lastSecretScanFiles;
+  const configuredSecretScanFilesBeforeGenericDetection = lastSecretScanFiles;
   await expect(
     reopened.inspect({
       type: "episode.delivery",
@@ -1754,15 +2141,8 @@ test("final rendering and Delivery Bundle export cross the real Project package 
   expect(lastSecretScanFiles).toBe(
     configuredSecretScanFilesBeforeGenericDetection,
   );
-  await writeFile(
-    bundledProductionLogPath,
-    originalBundledProductionLog,
-  );
-  await writeFile(
-    deliveryManifestPath,
-    serializedDeliveryManifest,
-    "utf8",
-  );
+  await writeFile(bundledProductionLogPath, originalBundledProductionLog);
+  await writeFile(deliveryManifestPath, serializedDeliveryManifest, "utf8");
 
   const finalMediaPath = join(
     fixture.packagePath,
@@ -1799,9 +2179,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
   ) as { nodes: Array<Record<string, unknown>> };
   expect(
-    corruptFinalDag.nodes.find(
-      (node) => node.type === "delivery.package",
-    ),
+    corruptFinalDag.nodes.find((node) => node.type === "delivery.package"),
   ).toMatchObject({
     status: "failed",
     problem: {
@@ -1829,10 +2207,9 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     }),
   ).resolves.toMatchObject({ status: "complete", bundleId: delivery.bundleId });
 
-  await rm(
-    join(fixture.packagePath, "delivery", delivery.bundleName!),
-    { recursive: true },
-  );
+  await rm(join(fixture.packagePath, "delivery", delivery.bundleName!), {
+    recursive: true,
+  });
   const runFilename = (
     await readdir(join(fixture.packagePath, "agents/runs"))
   ).find((filename) => filename.endsWith(".json"))!;
@@ -2011,11 +2388,7 @@ test("an unbound CAPTCHA preserves the submitting checkpoint across human takeov
       expectedPromptManifestRevision: waiting.promptManifestRevision!,
     },
   });
-  expect(browser.receivedPhases).toEqual([
-    null,
-    "submitting",
-    "submitting",
-  ]);
+  expect(browser.receivedPhases).toEqual([null, "submitting", "submitting"]);
   await expect(
     fixture.engine.inspect({
       type: "episode.candidate_images",
@@ -2168,11 +2541,7 @@ test("an uncertain paid submission waits for recovery and every continue only re
       expectedPromptManifestRevision: waiting.promptManifestRevision!,
     },
   });
-  expect(browser.receivedPhases).toEqual([
-    null,
-    "submitting",
-    "submitting",
-  ]);
+  expect(browser.receivedPhases).toEqual([null, "submitting", "submitting"]);
   await expect(
     fixture.engine.inspect({
       type: "episode.candidate_images",
@@ -2491,10 +2860,7 @@ test("a user can recover a submitted historical Candidate Image task at the lega
     },
   });
   expect(
-    assertValidEpisodeStoryboardSnapshot(
-      legacyStoryboard,
-      fixture.episodeId,
-    ),
+    assertValidEpisodeStoryboardSnapshot(legacyStoryboard, fixture.episodeId),
   ).toEqual(legacyStoryboard);
   await expect(
     reopened.execute({
@@ -2578,9 +2944,10 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
       candidateManifest?: { relativePath: string; sha256: string };
     }>;
   };
-  const candidateManifestBeforeRegeneration = projectBeforeRegeneration.episodes.find(
-    ({ id }) => id === fixture.episodeId,
-  )!.candidateManifest!;
+  const candidateManifestBeforeRegeneration =
+    projectBeforeRegeneration.episodes.find(
+      ({ id }) => id === fixture.episodeId,
+    )!.candidateManifest!;
   const candidateDocumentBeforeRegeneration = await readFile(
     join(fixture.packagePath, candidateManifestBeforeRegeneration.relativePath),
     "utf8",
@@ -2691,7 +3058,9 @@ test("all successful JiMeng candidates survive a local partial persistence failu
         failFirstShotThreePersistence
       ) {
         failFirstShotThreePersistence = false;
-        throw new Error("fixture Candidate persistence failed after submission");
+        throw new Error(
+          "fixture Candidate persistence failed after submission",
+        );
       }
       return originalPersist(input);
     },
@@ -2736,8 +3105,9 @@ test("all successful JiMeng candidates survive a local partial persistence failu
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
-  expect(failedPersistence.shots.find(({ shotId }) => shotId === "shot_003"))
-    .toMatchObject({ status: "failed" });
+  expect(
+    failedPersistence.shots.find(({ shotId }) => shotId === "shot_003"),
+  ).toMatchObject({ status: "failed" });
   expect(
     browser.generateCalls.filter(({ shotId }) => shotId === "shot_003"),
   ).toEqual([
@@ -2778,8 +3148,17 @@ test("all successful JiMeng candidates survive a local partial persistence failu
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
-  expect(recovered.shots.find(({ shotId }) => shotId === "shot_003"))
-    .toMatchObject({ status: "ready", candidates: [{ ordinal: 1 }, { ordinal: 2 }, { ordinal: 3 }, { ordinal: 4 }] });
+  expect(
+    recovered.shots.find(({ shotId }) => shotId === "shot_003"),
+  ).toMatchObject({
+    status: "ready",
+    candidates: [
+      { ordinal: 1 },
+      { ordinal: 2 },
+      { ordinal: 3 },
+      { ordinal: 4 },
+    ],
+  });
 });
 
 test("a single Shot prompt and timing edit carries forward only unchanged Candidate lineages", async () => {
@@ -2833,7 +3212,9 @@ test("a single Shot prompt and timing edit carries forward only unchanged Candid
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
-  const beforeByShotId = new Map(before.shots.map((shot) => [shot.shotId, shot]));
+  const beforeByShotId = new Map(
+    before.shots.map((shot) => [shot.shotId, shot]),
+  );
   const afterByShotId = new Map(after.shots.map((shot) => [shot.shotId, shot]));
   for (const shotId of ["shot_001"]) {
     expect(afterByShotId.get(shotId)).toMatchObject({
@@ -2878,7 +3259,9 @@ test("Storyboard projection bounds a long narration excerpt before it crosses De
     type: "episode.storyboard",
     input: { episodeId: fixture.episodeId },
   });
-  expect(storyboard.shots[0]!.narrationExcerpt).toBe(spokenText.slice(0, 4_096));
+  expect(storyboard.shots[0]!.narrationExcerpt).toBe(
+    spokenText.slice(0, 4_096),
+  );
   expect(() =>
     assertValidEpisodeStoryboardSnapshot(storyboard, fixture.episodeId),
   ).not.toThrow();
@@ -2912,6 +3295,40 @@ test("unchanged Timeline, Beat Map, Character, Profile, and runtime inputs reuse
   expect(reused.storyboardRevision).toBe(first.storyboardRevision);
   expect(reused.promptManifestRevision).toBe(first.promptManifestRevision);
   expect(reused.shots).toEqual(first.shots);
+});
+
+test("new Prompt Manifest publication rejects every non-empty negative Prompt", async () => {
+  const projectStore = new ProjectStore();
+  const fixture = await createStoryboardFixture({ projectStore });
+  await generateStoryboard(fixture);
+  const stored = await projectStore.readEpisodePromptManifest(
+    fixture.episodeId,
+  );
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(stored).not.toBeNull();
+  const invalid = structuredClone(stored!.document);
+  invalid.prompts[0]!.negativePrompt = "文字，水印";
+
+  await expect(
+    projectStore.persistEpisodePromptManifest(
+      invalid,
+      projectStore.inspect().revision,
+      storyboard.storyboardRevision!,
+      {
+        storyboard_sha256: invalid.storyboardSha256,
+        character_designs_sha256: invalid.characterDesignsSha256,
+        image_generation_configuration_sha256:
+          invalid.imageGenerationConfigurationSha256,
+        agent_profile_sha256: "1".repeat(64),
+        output_schema_sha256: "2".repeat(64),
+        runtime_execution_fingerprint: "3".repeat(64),
+        contract_version: "prompt-manifest-test-v1",
+      },
+    ),
+  ).rejects.toMatchObject({ code: "prompt_manifest.invalid" });
 });
 
 test("changing the Project JiMeng model recompiles all prompts without regenerating the text storyboard", async () => {
@@ -2996,8 +3413,7 @@ test("changing the Project JiMeng model recompiles all prompts without regenerat
     projectImageModel: "jimeng-4.1",
   });
   expect(regenerated.shots[0]).toMatchObject({
-    prompt:
-      "二次元仙侠世界，用户锁定的第一镜提示词，切换模型后仍必须保留",
+    prompt: "二次元仙侠世界，用户锁定的第一镜提示词，切换模型后仍必须保留",
     negativePrompt: "",
     userEdited: true,
   });
@@ -3068,9 +3484,7 @@ test("JiMeng 5.0 Lite prompt compilation remains fixed at 2K", async () => {
   });
   expect(compiled.projectImageModel).toBe("jimeng-5.0-lite");
   expect(
-    compiled.shots.every(
-      ({ imageModel }) => imageModel === "jimeng-5.0-lite",
-    ),
+    compiled.shots.every(({ imageModel }) => imageModel === "jimeng-5.0-lite"),
   ).toBe(true);
   const projectDocument = JSON.parse(
     await readFile(join(fixture.packagePath, "project.json"), "utf8"),
@@ -3088,11 +3502,21 @@ test("JiMeng 5.0 Lite prompt compilation remains fixed at 2K", async () => {
   }
   const promptManifest = JSON.parse(
     await readFile(join(fixture.packagePath, promptManifestPath), "utf8"),
-  ) as { prompts: Array<{ imageModel: string; quality: string }> };
+  ) as {
+    prompts: Array<{
+      prompt: string;
+      negativePrompt: string;
+      imageModel: string;
+      quality: string;
+    }>;
+  };
   expect(
     promptManifest.prompts.every(
-      ({ imageModel, quality }) =>
-        imageModel === "jimeng-5.0-lite" && quality === "2k",
+      ({ prompt, negativePrompt, imageModel, quality }) =>
+        imageModel === "jimeng-5.0-lite" &&
+        quality === "2k" &&
+        negativePrompt === "" &&
+        !/避免|不要|排除|无文字|无水印/u.test(prompt),
     ),
   ).toBe(true);
 });
@@ -3131,6 +3555,19 @@ test("a failed Prompt Writer recompilation never exposes the stale Prompt Manife
     status: "stale",
     storyboardRevision: ready.storyboardRevision,
     promptManifestRevision: ready.promptManifestRevision,
+  });
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    projectRevision: stale.projectRevision,
+    promptManifestRevision: null,
+    candidateManifestRevision: null,
+    status: "not_started",
+    totalShotCount: 0,
+    shots: [],
   });
 
   fixture.agentRunner.failPromptCompilationRunAt = 2;
@@ -3176,7 +3613,11 @@ test("Storyboard snapshots expose only source ratios compatible with the Project
     imageGeneration: { allowedSourceRatios: string[] };
   };
   manifest.imageGeneration.allowedSourceRatios = ["9:16", "16:9", "4:3"];
-  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  await writeFile(
+    manifestPath,
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
 
   const reopened = createProductionEngine({ agentRunner: fixture.agentRunner });
   engines.push(reopened);
@@ -3331,7 +3772,10 @@ test("manual Storyboard approval pauses before Prompt Writer and resumes from th
 test("a failed Storyboard DAG publication never exposes the unpublished first Storyboard", async () => {
   const projectStore = new ProjectStore();
   const fixture = await createStoryboardFixture({ projectStore });
-  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockRejectedValueOnce(
+  vi.spyOn(
+    projectStore,
+    "markEpisodeStoryboardSucceeded",
+  ).mockRejectedValueOnce(
     new Error("fixture first Storyboard DAG publication failed"),
   );
 
@@ -3374,13 +3818,14 @@ test("a Storyboard publication is not observable until its matching DAG success 
   const publicationReleased = new Promise<void>((resolve) => {
     releasePublication = resolve;
   });
-  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockImplementationOnce(
-    async (...arguments_) => {
-      announcePublication();
-      await publicationReleased;
-      return originalMarkSucceeded(...arguments_);
-    },
-  );
+  vi.spyOn(
+    projectStore,
+    "markEpisodeStoryboardSucceeded",
+  ).mockImplementationOnce(async (...arguments_) => {
+    announcePublication();
+    await publicationReleased;
+    return originalMarkSucceeded(...arguments_);
+  });
 
   const generation = fixture.engine.execute({
     type: "production.run",
@@ -3428,12 +3873,13 @@ test("a post-commit Storyboard DAG durability error requires reopen instead of r
   const fixture = await createStoryboardFixture({ projectStore });
   const originalMarkSucceeded =
     projectStore.markEpisodeStoryboardSucceeded.bind(projectStore);
-  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockImplementationOnce(
-    async (...arguments_) => {
-      await originalMarkSucceeded(...arguments_);
-      throw new Error("fixture DAG directory sync failed after rename");
-    },
-  );
+  vi.spyOn(
+    projectStore,
+    "markEpisodeStoryboardSucceeded",
+  ).mockImplementationOnce(async (...arguments_) => {
+    await originalMarkSucceeded(...arguments_);
+    throw new Error("fixture DAG directory sync failed after rename");
+  });
 
   await expect(
     fixture.engine.execute({
@@ -3493,9 +3939,10 @@ test("a failed approval DAG publication restores the unapproved Storyboard", asy
     type: "episode.storyboard",
     input: { episodeId: fixture.episodeId },
   });
-  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockRejectedValueOnce(
-    new Error("fixture approval DAG publication failed"),
-  );
+  vi.spyOn(
+    projectStore,
+    "markEpisodeStoryboardSucceeded",
+  ).mockRejectedValueOnce(new Error("fixture approval DAG publication failed"));
 
   await expect(
     fixture.engine.execute({
@@ -3573,7 +4020,10 @@ test("an unapproved Shot save restores its Storyboard authority when the DAG pub
     type: "episode.storyboard",
     input: { episodeId: fixture.episodeId },
   });
-  vi.spyOn(projectStore, "markEpisodeStoryboardSucceeded").mockRejectedValueOnce(
+  vi.spyOn(
+    projectStore,
+    "markEpisodeStoryboardSucceeded",
+  ).mockRejectedValueOnce(
     new Error("fixture Storyboard DAG publication failed"),
   );
 
@@ -3655,7 +4105,7 @@ test("saving one shot preserves Timeline boundaries and recompiles only its loca
     visualDescription: "少年在云海前停步。",
     prompt: "二次元仙侠世界，仙侠写实漫画，少年停在古朴山门前，云海翻涌",
     negativePrompt: "",
-    imageModel: "jimeng-4.6",
+    imageModel: "jimeng-5.0-lite",
     userEdited: true,
     motion: { type: "slow_pull_out" },
   });
@@ -3758,8 +4208,7 @@ test("semantic Prompt invalidation rebases unchanged Candidate lineages after re
     input: {
       episodeId: fixture.episodeId,
       shotId: candidatesBefore.shots[0]!.shotId,
-      generationInputSha256:
-        candidatesBefore.shots[0]!.generationInputSha256,
+      generationInputSha256: candidatesBefore.shots[0]!.generationInputSha256,
       candidateId: manuallySelected.id,
       candidateOrdinal: manuallySelected.ordinal,
       candidateArtifactSha256: manuallySelected.sha256,
@@ -4025,7 +4474,11 @@ test("a tampered Candidate rebase source fails closed without blocking new Promp
     type: "project.close",
     commandId: "command_close_before_candidate_rebase_tampering",
   });
-  await writeFile(join(fixture.packagePath, source.relativePath), "{}\n", "utf8");
+  await writeFile(
+    join(fixture.packagePath, source.relativePath),
+    "{}\n",
+    "utf8",
+  );
   const reopened = createProductionEngine({
     agentRunner: fixture.agentRunner,
     browserImageGenerator: browser,
@@ -4191,14 +4644,16 @@ test("Prompt Agent and publication failures retain the Candidate rebase source f
   const beforeByShotId = new Map(
     candidatesBefore.shots.map((shot) => [shot.shotId, shot]),
   );
-  expect(candidatesAfter.shots.find(({ shotId }) => shotId === "shot_001"))
-    .toMatchObject({
-      status: "ready",
-      candidates: beforeByShotId.get("shot_001")!.candidates,
-    });
+  expect(
+    candidatesAfter.shots.find(({ shotId }) => shotId === "shot_001"),
+  ).toMatchObject({
+    status: "ready",
+    candidates: beforeByShotId.get("shot_001")!.candidates,
+  });
   for (const shotId of ["shot_002", "shot_003"]) {
-    expect(candidatesAfter.shots.find((shot) => shot.shotId === shotId))
-      .toMatchObject({ status: "not_started", candidates: [] });
+    expect(
+      candidatesAfter.shots.find((shot) => shot.shotId === shotId),
+    ).toMatchObject({ status: "not_started", candidates: [] });
   }
   expect(await readRebaseSource()).not.toHaveProperty("candidateRebaseSource");
   expect(browser.generateCalls).toHaveLength(9);
@@ -4353,7 +4808,7 @@ test("a failed Shot save restores an uncertain paid submission checkpoint", asyn
         shotId: "shot_002",
         expectedProjectRevision: waitingBefore.projectRevision,
         expectedStoryboardRevision: storyboard.storyboardRevision!,
-        patch: { prompt: "新的第二镜提示词不得破坏已付费提交" },
+        patch: { prompt: "新的第二镜提示词，剑光照亮山门石阶" },
       },
     }),
   ).rejects.toMatchObject({ code: "prompts.failed" });
@@ -4397,7 +4852,7 @@ test("a Prompt Manifest persistence failure restores the previous Storyboard Pro
       shotId: "shot_001",
       expectedProjectRevision: generated.projectRevision,
       expectedStoryboardRevision: generated.storyboardRevision!,
-      patch: { prompt: "用户锁定的第一镜提示词，不得被失败保存覆盖" },
+      patch: { prompt: "用户锁定的第一镜，少年立于山门晨雾之中" },
     },
   });
   const candidateReadyStoryboard = await fixture.engine.inspect({
@@ -4486,7 +4941,7 @@ test("a Prompt Manifest persistence failure restores the previous Storyboard Pro
   });
   expect(restored.shots).toEqual(before.shots);
   expect(restored.shots[0]!.prompt).toBe(
-    "二次元仙侠世界，用户锁定的第一镜提示词，不得被失败保存覆盖",
+    "二次元仙侠世界，用户锁定的第一镜，少年立于山门晨雾之中",
   );
   const candidatesAfter = await fixture.engine.inspect({
     type: "episode.candidate_images",
@@ -4500,8 +4955,9 @@ test("a Prompt Manifest persistence failure restores the previous Storyboard Pro
   const manifestAfter = JSON.parse(
     await readFile(join(fixture.packagePath, "project.json"), "utf8"),
   ) as typeof manifestBefore;
-  expect(manifestAfter.episodes.find(({ id }) => id === fixture.episodeId))
-    .toMatchObject(refsBefore);
+  expect(
+    manifestAfter.episodes.find(({ id }) => id === fixture.episodeId),
+  ).toMatchObject(refsBefore);
   expect(
     manifestAfter.episodes.find(({ id }) => id === fixture.episodeId)!
       .candidateManifest,
@@ -4828,7 +5284,9 @@ test("retrying one shot accepts a fresh Agent Shot id for the locked frame range
 });
 
 test("retrying a Shot in a narration gap keeps its referenced narration context", async () => {
-  const fixture = await createStoryboardFixture({ narrationCoverageRatio: 0.2 });
+  const fixture = await createStoryboardFixture({
+    narrationCoverageRatio: 0.2,
+  });
   await generateStoryboard(fixture);
   const before = await fixture.engine.inspect({
     type: "episode.storyboard",
@@ -4945,7 +5403,7 @@ test("a Prompt Writer failure during Shot retry restores the complete previous a
       shotId: "shot_001",
       expectedProjectRevision: generated.projectRevision,
       expectedStoryboardRevision: generated.storyboardRevision!,
-      patch: { prompt: "用户锁定的第一镜提示词，不得被失败重试覆盖" },
+      patch: { prompt: "用户锁定的第一镜，少年迎着晨光踏上石阶" },
     },
   });
   const before = await fixture.engine.inspect({
@@ -4978,7 +5436,7 @@ test("a Prompt Writer failure during Shot retry restores the complete previous a
   });
   expect(restored.shots).toEqual(before.shots);
   expect(restored.shots[0]!.prompt).toBe(
-    "二次元仙侠世界，用户锁定的第一镜提示词，不得被失败重试覆盖",
+    "二次元仙侠世界，用户锁定的第一镜，少年迎着晨光踏上石阶",
   );
 });
 
@@ -5345,8 +5803,7 @@ async function createStoryboardFixture(
   const packagePath = join(rootPath, "分镜提示词.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
   const bgmPath = join(rootPath, "节拍.wav");
-  const spokenText =
-    options.spokenText ?? "少年踏入山门，抬头看见云海翻涌。";
+  const spokenText = options.spokenText ?? "少年踏入山门，抬头看见云海翻涌。";
   const durationFrames = options.durationFrames ?? 300;
   const durationMilliseconds = Math.round((durationFrames / 30) * 1_000);
   await writeFile(sourcePath, `【正文】：\n${spokenText}`, "utf8");
@@ -5374,7 +5831,12 @@ async function createStoryboardFixture(
           { frame: 240, strength: 0.9, kind: "beat" },
         ],
         sections: [
-          { startFrame: 0, endFrame: durationFrames, energy: 0.6, label: "推进" },
+          {
+            startFrame: 0,
+            endFrame: durationFrames,
+            energy: 0.6,
+            label: "推进",
+          },
         ],
       };
     },
@@ -5418,16 +5880,14 @@ async function createStoryboardFixture(
           sentenceTimings: narrationSentences.map((text, index) => ({
             id: `sentence_storyboard_fixture_${index + 1}`,
             text,
-            startMilliseconds:
-              Math.floor(
-                (durationMilliseconds * index) / narrationSentences.length,
-              ),
-            endMilliseconds:
-              Math.floor(
-                ((durationMilliseconds * (index + 1)) /
-                  narrationSentences.length) *
-                  (options.narrationCoverageRatio ?? 1),
-              ),
+            startMilliseconds: Math.floor(
+              (durationMilliseconds * index) / narrationSentences.length,
+            ),
+            endMilliseconds: Math.floor(
+              ((durationMilliseconds * (index + 1)) /
+                narrationSentences.length) *
+                (options.narrationCoverageRatio ?? 1),
+            ),
           })),
         },
       },
@@ -5580,7 +6040,14 @@ async function createStoryboardFixture(
       type: "episode.bgm",
       input: { episodeId },
     });
-    return { engine, episodeId, rhythm, agentRunner, packagePath, sourceId: source.id };
+    return {
+      engine,
+      episodeId,
+      rhythm,
+      agentRunner,
+      packagePath,
+      sourceId: source.id,
+    };
   }
   await engine.execute({
     type: "episode.bgm.import",
@@ -5646,7 +6113,14 @@ async function createStoryboardFixture(
     type: "episode.bgm",
     input: { episodeId },
   });
-  return { engine, episodeId, rhythm, agentRunner, packagePath, sourceId: source.id };
+  return {
+    engine,
+    episodeId,
+    rhythm,
+    agentRunner,
+    packagePath,
+    sourceId: source.id,
+  };
 }
 
 const candidateFixturePng = Buffer.from(
@@ -5664,9 +6138,7 @@ class PackageFixtureRenderAdapter implements RenderAdapter {
   renderCalls = 0;
   verifyCalls = 0;
 
-  async verifyOutput(
-    request: RenderOutputVerificationRequest,
-  ): Promise<void> {
+  async verifyOutput(request: RenderOutputVerificationRequest): Promise<void> {
     this.verifyCalls += 1;
     const expected = Buffer.from("package-render-preview", "utf8");
     const bytes = Buffer.alloc(expected.byteLength);
@@ -5754,10 +6226,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   }> = [];
   readonly releasedTokens: string[] = [];
   readonly requests: BrowserImageGenerationRequest[] = [];
-  readonly candidateOrdinalsByShot = new Map<
-    string,
-    Array<1 | 2 | 3 | 4>
-  >();
+  readonly candidateOrdinalsByShot = new Map<string, Array<1 | 2 | 3 | 4>>();
   private shot2Attempts = 0;
   private readonly verificationReturned = new Set<string>();
   private resolveSubmittedBlock!: () => void;
@@ -5858,7 +6327,9 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
         signal?.addEventListener("abort", abort, { once: true });
       });
     }
-    const candidateOrdinals = this.candidateOrdinalsByShot.get(request.shotId) ?? [1];
+    const candidateOrdinals = this.candidateOrdinalsByShot.get(
+      request.shotId,
+    ) ?? [1];
     return {
       status: "completed",
       submissionId: checkpoint.submissionId,
@@ -5879,10 +6350,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
 
   async close(): Promise<void> {}
 
-  private async stageCandidate(
-    shotId: string,
-    ordinal: 1 | 2 | 3 | 4,
-  ) {
+  private async stageCandidate(shotId: string, ordinal: 1 | 2 | 3 | 4) {
     const root = await mkdtemp(join(tmpdir(), "static-comic-image-stage-"));
     temporaryRoots.push(root);
     const stagingToken = `image_stage_${shotId}_${ordinal}_${this.generateCalls.length}`;
@@ -5933,8 +6401,7 @@ class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
     );
     const durable = dag.shots.find(({ shotId }) => shotId === request.shotId)
       ?.node.checkpoint as
-      | { browser?: BrowserImageGenerationCheckpoint }
-      | undefined;
+      { browser?: BrowserImageGenerationCheckpoint } | undefined;
     this.observations.push({
       receivedPhase: checkpoint?.phase ?? null,
       durablePhase: durable?.browser?.phase ?? null,
@@ -5964,7 +6431,9 @@ class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
         },
       };
     }
-    const root = await mkdtemp(join(tmpdir(), "static-comic-image-checkpoint-"));
+    const root = await mkdtemp(
+      join(tmpdir(), "static-comic-image-checkpoint-"),
+    );
     temporaryRoots.push(root);
     const stagingToken = `image_stage_checkpoint_${request.shotId}`;
     const stagingPath = join(root, `${stagingToken}.png`);
@@ -5978,7 +6447,9 @@ class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
           stagingToken,
           stagingPath,
           byteLength: candidateFixturePng.byteLength,
-          sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+          sha256: createHash("sha256")
+            .update(candidateFixturePng)
+            .digest("hex"),
           mediaType: "image/png",
           width: 1,
           height: 1,
@@ -6045,7 +6516,9 @@ class SubmittingLoginExpiryBrowserGenerator implements BrowserImageGenerator {
 
   async acknowledgeHumanTakeover() {
     return {
-      status: this.humanReady ? "ready" as const : "login_required" as const,
+      status: this.humanReady
+        ? ("ready" as const)
+        : ("login_required" as const),
     };
   }
 
@@ -6085,7 +6558,9 @@ class SubmittingLoginExpiryBrowserGenerator implements BrowserImageGenerator {
         },
       };
     }
-    const root = await mkdtemp(join(tmpdir(), "static-comic-image-login-resume-"));
+    const root = await mkdtemp(
+      join(tmpdir(), "static-comic-image-login-resume-"),
+    );
     temporaryRoots.push(root);
     const stagingToken = "image_stage_login_resume_shot_001";
     const stagingPath = join(root, `${stagingToken}.png`);
@@ -6099,7 +6574,9 @@ class SubmittingLoginExpiryBrowserGenerator implements BrowserImageGenerator {
           stagingToken,
           stagingPath,
           byteLength: candidateFixturePng.byteLength,
-          sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+          sha256: createHash("sha256")
+            .update(candidateFixturePng)
+            .digest("hex"),
           mediaType: "image/png",
           width: 1,
           height: 1,
@@ -6200,7 +6677,9 @@ class ResumeCheckpointBrowserGenerator implements BrowserImageGenerator {
           stagingToken,
           stagingPath,
           byteLength: candidateFixturePng.byteLength,
-          sha256: createHash("sha256").update(candidateFixturePng).digest("hex"),
+          sha256: createHash("sha256")
+            .update(candidateFixturePng)
+            .digest("hex"),
           mediaType: "image/png",
           width: 1,
           height: 1,
@@ -6260,7 +6739,8 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   }
 
   async run(request: BatchAgentRunRequest) {
-    const context = request.taskContext as unknown as Record<string, any> | undefined;
+    const context = request.taskContext as unknown as
+      Record<string, any> | undefined;
     if (context?.kind === "character_design") {
       const startCharacter = request.sourceText.indexOf(this.sentence);
       const evidence = [
@@ -6412,9 +6892,7 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
     }
     if (context?.kind === "prompt_compilation") {
       this.promptCompilationRunCount += 1;
-      if (
-        this.promptCompilationRunCount === this.failPromptCompilationRunAt
-      ) {
+      if (this.promptCompilationRunCount === this.failPromptCompilationRunAt) {
         await this.beforeFailedPromptCompilation?.();
         throw new Error("fixture prompt retry failed");
       }
@@ -6429,21 +6907,23 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
           imageGenerationConfigurationSha256:
             context.imageGenerationConfigurationSha256,
           agentRunId: request.runId,
-          prompts: context.storyboard.shots.map((shot: {
-            id: string;
-            characterStateIds: string[];
-            textIdentityIds: string[];
-          }) => ({
-            id: `prompt_${shot.id.slice("shot_".length)}`,
-            shotId: shot.id,
-            prompt:
-              this.preserveUnchangedPromptLineages && shot.id !== "shot_002"
-                ? `仙侠写实漫画，${shot.id}，稳定提示词，人物面部清晰`
-                : `仙侠写实漫画，${shot.id}，第 ${this.promptCompilationRunCount} 次提示词，人物面部清晰`,
-            negativePrompt: "文字，水印，模糊",
-            characterStateIds: shot.characterStateIds,
-            textIdentityIds: shot.textIdentityIds,
-          })),
+          prompts: context.storyboard.shots.map(
+            (shot: {
+              id: string;
+              characterStateIds: string[];
+              textIdentityIds: string[];
+            }) => ({
+              id: `prompt_${shot.id.slice("shot_".length)}`,
+              shotId: shot.id,
+              prompt:
+                this.preserveUnchangedPromptLineages && shot.id !== "shot_002"
+                  ? `仙侠写实漫画，${shot.id}，稳定提示词，人物面部清晰`
+                  : `仙侠写实漫画，${shot.id}，第 ${this.promptCompilationRunCount} 次提示词，人物面部清晰`,
+              negativePrompt: "",
+              characterStateIds: shot.characterStateIds,
+              textIdentityIds: shot.textIdentityIds,
+            }),
+          ),
         },
       };
     }
@@ -6513,10 +6993,7 @@ function storyboardShot(
   endFrame: number,
   narrationSegmentIds: string[],
   motionType:
-    | "slow_push_in"
-    | "slow_pull_out"
-    | "pan_horizontal"
-    | "pan_vertical",
+    "slow_push_in" | "slow_pull_out" | "pan_horizontal" | "pan_vertical",
   generation: number,
 ) {
   const fullCrop = { x: 0, y: 0, width: 1, height: 1 };

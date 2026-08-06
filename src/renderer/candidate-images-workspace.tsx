@@ -478,13 +478,6 @@ function problemPresentation(
       action: null,
     };
   }
-  if (code === "images.model_locked") {
-    return {
-      title: "images.problem.modelLocked.title",
-      body: "images.problem.modelLocked.body",
-      action: null,
-    };
-  }
   if (context === "update_model" || code === "images.model_save_failed") {
     return {
       title: "images.problem.modelSave.title",
@@ -833,9 +826,7 @@ export function CandidateImagesWorkspace({
     (snapshot.status === "not_started" || snapshot.status === "stale");
   const canChangeProjectImageModel =
     snapshot !== null &&
-    snapshot.candidateManifestRevision === null &&
-    snapshot.interaction === null &&
-    (snapshot.status === "not_started" || snapshot.status === "stale");
+    snapshot.interaction === null;
   const canCompilePrompts =
     snapshot !== null &&
     snapshot.promptManifestRevision === null &&

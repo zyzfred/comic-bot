@@ -268,7 +268,7 @@ class PackagedFixtureAgentRunner implements BatchAgentRunner {
             id: `prompt_${shot.id.slice("shot_".length)}`,
             shotId: shot.id,
             prompt: `仙侠写实静态漫画，${shot.id}，人物面部清晰，竖屏构图`,
-            negativePrompt: "文字，水印，模糊，现代服装",
+            negativePrompt: "",
             characterStateIds: shot.characterStateIds,
             textIdentityIds: shot.textIdentityIds,
           })),

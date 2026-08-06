@@ -297,7 +297,7 @@ Project Skill discovery and runtime staging use the same 16-level nesting limit.
 - Script Editor: extract narratable content, headings, story beats, and candidate boundaries.
 - Character Designer: extract one to three protagonists, states, and Text Identities.
 - Storyboard Director: create timed Storyboard Shots from Timeline, Beat Map, and Character Designs.
-- Prompt Writer: compile JiMeng prompts and negative constraints.
+- Prompt Writer: compile positive-only JiMeng visual prompts; `negativePrompt` is always empty and exclusion directives are rejected from the positive text.
 - Timeline Reviewer: validate timing, coverage, entity names, and output schema.
 
 Each default profile inherits the CLI provider's recommended model unless the user pins a model. This avoids freezing a deprecated model identifier.
@@ -396,9 +396,9 @@ The manifest is the portable artifact authority and `dag/state.json` is the exec
 ### Adapter behavior
 
 1. Verify login and page readiness.
-2. Select JiMeng 4.0, 4.1, 4.5, or 4.6.
+2. Select JiMeng 4.0, 4.1, 4.5, 4.6, or 5.0 Lite; new Projects default to 5.0 Lite at fixed 2K.
 3. Select 2K and the per-shot source ratio.
-4. Enter the prompt and upload protagonist state references when required.
+4. Enter the positive-only prompt and upload protagonist state references; for a continuous scene, also upload the creator-selected previous-Shot image.
 5. Submit and wait through observable page states.
 6. When verification appears, emit `interaction.required` and wait for `browser-ready`.
 7. Download every successful result, even when fewer than four are returned.

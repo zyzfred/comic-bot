@@ -70,9 +70,7 @@
       "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
     },
     "negativePrompt": {
-      "type": "string",
-      "maxLength": 8192,
-      "pattern": "^(?:|\\S(?:[\\s\\S]*\\S)?)$"
+      "const": ""
     },
     "characterStateIds": {
       "type": "array",

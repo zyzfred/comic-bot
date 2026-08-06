@@ -35,15 +35,13 @@ export {
 export const STORYBOARD_DIRECTOR_OUTPUT_SCHEMA_ID =
   "storyboard-director-output/v1";
 export const STORYBOARD_SCHEMA_ID = "storyboard/v1";
-export const STORYBOARD_CONTRACT_VERSION =
-  `${STORYBOARD_SCHEMA_ID}:storyboard-cadence/v1`;
+export const STORYBOARD_CONTRACT_VERSION = `${STORYBOARD_SCHEMA_ID}:storyboard-cadence/v1`;
 export const STORYBOARD_LEGACY_CONTRACT_VERSIONS = [
   STORYBOARD_SCHEMA_ID,
 ] as const;
 export const PROMPT_WRITER_OUTPUT_SCHEMA_ID = "prompt-writer-output/v1";
 export const PROMPT_MANIFEST_SCHEMA_ID = "prompt-manifest/v1";
-export const PROMPT_COMPILATION_CONTRACT_VERSION =
-  `${PROMPT_MANIFEST_SCHEMA_ID}:jimeng-simple-visual/v1`;
+export const PROMPT_COMPILATION_CONTRACT_VERSION = `${PROMPT_MANIFEST_SCHEMA_ID}:jimeng-simple-visual/v1`;
 
 export const STORYBOARD_CONTRACT_LIMITS = {
   shots: 4_096,
@@ -57,11 +55,7 @@ export const STORYBOARD_CONTRACT_LIMITS = {
 
 export type StoryboardApprovalStatus = "unapproved" | "approved";
 export type StoryboardImageModel =
-  | "jimeng-4.0"
-  | "jimeng-4.1"
-  | "jimeng-4.5"
-  | "jimeng-4.6"
-  | "jimeng-5.0-lite";
+  "jimeng-4.0" | "jimeng-4.1" | "jimeng-4.5" | "jimeng-4.6" | "jimeng-5.0-lite";
 
 export interface StoryboardDirectorShot {
   id: string;
@@ -409,13 +403,11 @@ export function createPromptManifest(
         stylePrefix: context.projectImageGeneration.stylePrefix,
         shot,
         continuesPreviousShot: continuityReferenceShotId !== undefined,
-        protagonistIdentityPrompts: resolvedDesigns.map(
-          ({ identityPrompt }) => identityPrompt,
+        protagonistIdentityPrompts: resolvedDesigns.flatMap((design) =>
+          selectedCharacterReferenceId(design) === null
+            ? [design.identityPrompt]
+            : [],
         ),
-        textIdentities: prompt.textIdentityIds.flatMap((id) => {
-          const identity = textIdentityById.get(id);
-          return identity === undefined ? [] : [identity];
-        }),
       }),
       negativePrompt: "",
       ...(continuityReferenceShotId === undefined
@@ -444,23 +436,17 @@ function compileSimpleJimengVisualPrompt(input: {
   shot: StoryboardShot;
   continuesPreviousShot: boolean;
   protagonistIdentityPrompts: readonly string[];
-  textIdentities: readonly CharacterDesignCatalogDocument["textIdentities"][number][];
 }): string {
-  const settingAnchors = input.textIdentities.filter(
-    ({ kind }) => kind === "setting",
-  );
-  const supportingCharacterAnchors = input.textIdentities.filter(
-    ({ kind }) => kind === "supporting_character",
-  );
-  const propAnchors = input.textIdentities.filter(({ kind }) => kind === "prop");
   const stylePrefix = effectiveImageStylePrefix(input.stylePrefix);
+  const coreVisual = coreVisualDescription(
+    input.shot.visualDescription,
+    stylePrefix,
+  );
   const parts = [
     input.continuesPreviousShot
-      ? `${stylePrefix}，延续上一个画面，${input.shot.visualDescription}`
+      ? `${stylePrefix}，延续上一个画面，${coreVisual}`
       : `${stylePrefix}，${jimengAnimeQuality}`,
-    ...(input.continuesPreviousShot
-      ? [jimengAnimeQuality]
-      : []),
+    ...(input.continuesPreviousShot ? [jimengAnimeQuality] : []),
     `光线：${input.shot.lighting}`,
     `构图：${input.shot.composition}`,
     `场景：${input.shot.scene}`,
@@ -469,14 +455,29 @@ function compileSimpleJimengVisualPrompt(input: {
     `动作：${input.shot.action}`,
     `表情：${input.shot.expression}`,
     promptPart("道具", input.shot.props),
-    input.continuesPreviousShot
-      ? null
-      : `核心画面：${input.shot.visualDescription}`,
-    promptPart("场景锚点", identityDescriptions(settingAnchors)),
-    promptPart("配角锚点", identityDescriptions(supportingCharacterAnchors)),
-    promptPart("道具锚点", identityDescriptions(propAnchors)),
+    input.continuesPreviousShot ? null : `核心画面：${coreVisual}`,
   ].filter((part): part is string => part !== null);
   return boundedPrompt(parts, STORYBOARD_CONTRACT_LIMITS.promptCharacters);
+}
+
+function coreVisualDescription(
+  visualDescription: string,
+  stylePrefix: string,
+): string {
+  const original = visualDescription.trim();
+  let visible = original;
+  for (const prefix of new Set([
+    stylePrefix,
+    "二次元仙侠世界",
+    "二次元中国仙侠动画风格",
+  ])) {
+    if (!visible.startsWith(prefix)) continue;
+    visible = visible
+      .slice(prefix.length)
+      .replace(/^[\s，。；:：—-]+/u, "")
+      .trim();
+  }
+  return visible.length === 0 ? original : visible;
 }
 
 function sharesSettingIdentity(
@@ -493,12 +494,6 @@ function sharesSettingIdentity(
     ),
   );
   return shot.textIdentityIds.some((id) => previousSettingIds.has(id));
-}
-
-function identityDescriptions(
-  identities: readonly CharacterDesignCatalogDocument["textIdentities"][number][],
-): string[] {
-  return identities.map(({ name, description }) => `${name}，${description}`);
 }
 
 function promptPart(label: string, values: readonly string[]): string | null {
@@ -523,10 +518,7 @@ function storyboardSemanticIssues(
   const issues: string[] = [];
   const agentRunIds =
     "agentRunIds" in document ? document.agentRunIds : undefined;
-  if (
-    agentRunIds !== undefined &&
-    agentRunIds.at(-1) !== document.agentRunId
-  ) {
+  if (agentRunIds !== undefined && agentRunIds.at(-1) !== document.agentRunId) {
     issues.push("agent_runs");
   }
   if (expectations !== undefined) {
@@ -697,6 +689,13 @@ function promptWriterSemanticIssues(
     issues.push("prompts.ids");
   }
   if (
+    document.prompts.some(({ prompt }) =>
+      containsPromptExclusionDirective(prompt),
+    )
+  ) {
+    issues.push("prompts.positiveOnly");
+  }
+  if (
     document.prompts.some((prompt, index) => {
       const shot = shots[index]!;
       return (
@@ -708,6 +707,26 @@ function promptWriterSemanticIssues(
     issues.push("prompts.references");
   }
   return issues;
+}
+
+const promptExclusionDirectives = [
+  /(?:避免|不要|排除|请勿|禁止|不得|切勿|严禁|杜绝)/u,
+  /(?:别|莫要)(?:出现|包含|添加|加入|绘制|生成|放入|写入|带|保留|显示|呈现)/u,
+  /(?:移除|删去|去掉|清除|省略|去除)(?:所有|任何|全部|画面中|背景中|镜头中)?(?:的)?(?:文字|字幕|水印|标识|标志|logo)/iu,
+  /(?:不可|不能)(?:出现|包含|添加|加入|绘制|生成)/u,
+  /(?:不应|不该|不宜|不准|不许|无需|不需|没有|无)(?:出现|包含|添加|加入|绘制|生成)?[^，。；;]{0,24}(?:文字|字幕|水印|标识|标志|logo)/iu,
+  /(?:不|未)(?:应|该|宜|准|许|会|要)?(?:出现|包含|添加|加入|绘制|生成)[^，。；;]{0,24}(?:文字|字幕|水印|标识|标志|logo)/iu,
+  /(?:文字|字幕|水印|标识|标志|logo)[^，。；;]{0,24}(?:不|未)(?:应|该|宜|准|许|会|要)?(?:出现|包含|添加|加入|绘制|生成)/iu,
+  /(?:看不到|看不见|不可见|未见)[^，。；;]{0,24}(?:文字|字幕|水印|标识|标志|logo)/iu,
+  /(?:负向|反向|negative)\s*(?:提示词|prompt)/iu,
+  /(?:\bdo\s+not\b|\bdon't\b|\bmust\s+not\b|\bnever\b|\bwithout\b|\bavoid\b|\bexclude\b|\bomit\b|\bremove\b|\bno\s+)/iu,
+  /\b(?:text|subtitles?|watermarks?|logos?|letters?)[-\s]?free\b|\bfree\s+of\b/iu,
+  /(?:out\s+of\s+(?:the\s+)?frame|off[-\s]?screen|outside\s+(?:the\s+)?frame)/iu,
+  /(?:画面|镜头|场景|视野)(?:之外|以外|外)/u,
+] as const;
+
+function containsPromptExclusionDirective(prompt: string): boolean {
+  return promptExclusionDirectives.some((directive) => directive.test(prompt));
 }
 
 function promptManifestSemanticIssues(
@@ -746,9 +765,6 @@ function promptManifestSemanticIssues(
     ...expectations,
     agentRunId: document.agentRunId,
   });
-  if (document.prompts.some(({ negativePrompt }) => negativePrompt !== "")) {
-    issues.push("prompts.negativePrompt");
-  }
   const textIdentityById = new Map(
     expectations.characterCatalog.textIdentities.map((identity) => [
       identity.id,

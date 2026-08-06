@@ -103,6 +103,54 @@ test("生图运行时显示停止按钮，停止请求进行中显示单一状�
   expect(stopping.match(/正在停止…/gu)).toHaveLength(1);
 });
 
+test("生图停止后重新启用即梦模型选择", () => {
+  const stoppedSnapshot = {
+    ...waitingSnapshot,
+    candidateManifestRevision: 4,
+    status: "failed" as const,
+    interaction: null,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "failed" as const,
+        problem: { code: "images.recovery_available", retryable: true },
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot: stoppedSnapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: null,
+      problemCode: null,
+      problemContext: null,
+      onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
+      onGenerate: vi.fn(),
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    }),
+  );
+  const modelSelect = markup.match(
+    /<select name="candidate-image-model"[^>]*>/u,
+  )?.[0];
+
+  expect(modelSelect).toBeDefined();
+  expect(modelSelect).not.toContain("disabled");
+  expect(markup).toContain(
+    '<option value="jimeng-5.0-lite">即梦 5.0 Lite</option>',
+  );
+});
+
 test("即梦登录接管明确要求在专用 Chrome 登录且不会混入安全验证", () => {
   const onOpenBrowser = vi.fn();
   const markup = renderToStaticMarkup(
@@ -663,7 +711,7 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
   expect(promptCompileFailed).toContain("无法编译提示词");
   expect(promptCompileFailed).toContain(">编译提示词<");
 
-  const modelLocked = renderState({
+  const retiredModelLock = renderState({
     snapshot: {
       ...waitingSnapshot,
       interaction: null,
@@ -672,9 +720,8 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
     problemCode: "images.model_locked",
     problemContext: "update_model",
   });
-  expect(modelLocked).toContain("即梦模型已锁定");
-  expect(modelLocked).toContain("当前项目已有候选图。为避免混用模型，不能再更改。");
-  expect(modelLocked).not.toContain("images.model_locked");
+  expect(retiredModelLock).not.toContain("即梦模型已锁定");
+  expect(retiredModelLock).not.toContain("当前项目已有候选图");
 });
 
 test("生图阶段的默认检查器直接定位当前阻断 Shot 而不引入候选选择", () => {

@@ -239,6 +239,25 @@ export interface DagImageGenerationCheckpoint {
   browser?: DagImageGenerationBrowserCheckpoint;
 }
 
+export interface DagRetiredImageGenerationCheckpoint {
+  id: string;
+  nodeId: string;
+  sourceId: string;
+  episodeId: string;
+  shotId: string;
+  retiredAt: string;
+  reason: "checkpoint_replaced";
+  inputHashes: DagImageGenerationInputHashes;
+  checkpoint: DagImageGenerationCheckpoint & {
+    browser: DagImageGenerationBrowserCheckpoint;
+  };
+}
+
+interface RetiredImageGenerationCheckpointLedger {
+  schemaVersion: 1;
+  entries: DagRetiredImageGenerationCheckpoint[];
+}
+
 export interface DagImageGenerationReconciliationShot {
   shotId: string;
   inputHashes: DagImageGenerationInputHashes;
@@ -8929,6 +8948,56 @@ function staleReconciledNode(node: DagStateNode): DagStateNode {
   };
 }
 
+function retiredImageGenerationCheckpoint(
+  node: Readonly<DagStateNode>,
+  retiredAt: string,
+): DagRetiredImageGenerationCheckpoint | null {
+  if (
+    node.type !== "images.generate" ||
+    node.scope.sourceId === undefined ||
+    node.scope.episodeId === undefined ||
+    node.scope.shotId === undefined ||
+    node.checkpoint === undefined
+  ) {
+    return null;
+  }
+  const inputHashes = node.inputHashes as DagImageGenerationInputHashes;
+  assertImageGenerationInputHashes(inputHashes);
+  assertImageGenerationCheckpoint(
+    node.checkpoint,
+    node.scope.shotId,
+    inputHashes,
+  );
+  const checkpoint = node.checkpoint as DagImageGenerationCheckpoint;
+  if (checkpoint.browser === undefined) return null;
+  const retiredCheckpoint: DagRetiredImageGenerationCheckpoint = {
+    id: retiredImageGenerationCheckpointId(node.id, inputHashes, checkpoint),
+    nodeId: node.id,
+    sourceId: node.scope.sourceId,
+    episodeId: node.scope.episodeId,
+    shotId: node.scope.shotId,
+    retiredAt,
+    reason: "checkpoint_replaced",
+    inputHashes: structuredClone(inputHashes),
+    checkpoint: structuredClone(
+      checkpoint,
+    ) as DagRetiredImageGenerationCheckpoint["checkpoint"],
+  };
+  return retiredCheckpoint;
+}
+
+function retiredImageGenerationCheckpointId(
+  nodeId: string,
+  inputHashes: Readonly<DagImageGenerationInputHashes>,
+  checkpoint: Readonly<DagImageGenerationCheckpoint>,
+): string {
+  return `retired_image_submission_${hashCanonical({
+    nodeId,
+    inputHashes,
+    checkpoint,
+  }).slice(0, 32)}`;
+}
+
 function reconcileSucceededNode(
   node: DagStateNode,
   inputHashes: Readonly<Record<string, string>>,
@@ -9730,6 +9799,164 @@ async function atomicCreateFile(path: string, contents: string): Promise<void> {
   }
 }
 
+async function archiveReplacedImageGenerationCheckpoints(
+  statePath: string,
+  previousSerialized: string,
+  nextSerialized: string,
+): Promise<void> {
+  const previous = assertDagStateDocument(JSON.parse(previousSerialized));
+  const next = assertDagStateDocument(JSON.parse(nextSerialized));
+  const nextNodeById = new Map(next.nodes.map((node) => [node.id, node]));
+  const retired = previous.nodes.flatMap((node) => {
+    const record = retiredImageGenerationCheckpoint(node, next.updatedAt);
+    if (record === null) return [];
+    const nextNode = nextNodeById.get(node.id);
+    const nextCheckpoint = nextNode?.checkpoint as
+      DagImageGenerationCheckpoint | undefined;
+    if (
+      nextNode !== undefined &&
+      equalJson(nextNode.inputHashes, node.inputHashes) &&
+      equalJson(nextCheckpoint, node.checkpoint)
+    ) {
+      return [];
+    }
+    return [record];
+  });
+  if (retired.length === 0) return;
+
+  const ledgerPath = join(dirname(statePath), "retired-image-submissions.json");
+  const existingKind = await inspectExistingPath(ledgerPath);
+  if (existingKind === "invalid") {
+    throw new DagStateStoreProblem("dag_state.layout_invalid");
+  }
+  if (existingKind === "missing") {
+    const ledger: RetiredImageGenerationCheckpointLedger = {
+      schemaVersion: 1,
+      entries: uniqueRetiredImageGenerationCheckpoints(retired),
+    };
+    await atomicCreateFile(
+      ledgerPath,
+      serializeRetiredImageGenerationCheckpointLedger(ledger),
+    );
+    return;
+  }
+
+  const previousLedgerSerialized = await readStoredUtf8(
+    ledgerPath,
+    maximumDagStateBytes,
+  );
+  const previousLedger = assertRetiredImageGenerationCheckpointLedger(
+    JSON.parse(previousLedgerSerialized),
+  );
+  const nextEntries = uniqueRetiredImageGenerationCheckpoints([
+    ...previousLedger.entries,
+    ...retired,
+  ]);
+  if (nextEntries.length === previousLedger.entries.length) return;
+  const nextLedger: RetiredImageGenerationCheckpointLedger = {
+    schemaVersion: 1,
+    entries: nextEntries,
+  };
+  await atomicReplaceFile(
+    ledgerPath,
+    serializeRetiredImageGenerationCheckpointLedger(nextLedger),
+    previousLedgerSerialized,
+  );
+}
+
+function uniqueRetiredImageGenerationCheckpoints(
+  entries: readonly DagRetiredImageGenerationCheckpoint[],
+): DagRetiredImageGenerationCheckpoint[] {
+  const byId = new Map<string, DagRetiredImageGenerationCheckpoint>();
+  for (const entry of entries) {
+    if (!byId.has(entry.id)) {
+      byId.set(entry.id, structuredClone(entry));
+    }
+  }
+  return [...byId.values()];
+}
+
+function assertRetiredImageGenerationCheckpointLedger(
+  value: unknown,
+): RetiredImageGenerationCheckpointLedger {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  const ledger = value as Partial<RetiredImageGenerationCheckpointLedger>;
+  if (
+    Object.keys(value).sort(compareCodeUnits).join(",") !==
+      "entries,schemaVersion" ||
+    ledger.schemaVersion !== 1 ||
+    !Array.isArray(ledger.entries)
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  const ids = new Set<string>();
+  for (const entry of ledger.entries) {
+    assertRetiredImageGenerationCheckpoint(entry);
+    if (ids.has(entry.id)) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    ids.add(entry.id);
+  }
+  return ledger as RetiredImageGenerationCheckpointLedger;
+}
+
+function assertRetiredImageGenerationCheckpoint(
+  entry: DagRetiredImageGenerationCheckpoint,
+): void {
+  if (
+    entry === null ||
+    typeof entry !== "object" ||
+    Array.isArray(entry) ||
+    Object.getPrototypeOf(entry) !== Object.prototype ||
+    Object.keys(entry).sort(compareCodeUnits).join(",") !==
+      "checkpoint,episodeId,id,inputHashes,nodeId,reason,retiredAt,shotId,sourceId"
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+  assertImageGenerationInputHashes(entry.inputHashes);
+  assertImageGenerationCheckpoint(
+    entry.checkpoint,
+    entry.shotId,
+    entry.inputHashes,
+  );
+  if (
+    entry.id !==
+      retiredImageGenerationCheckpointId(
+        entry.nodeId,
+        entry.inputHashes,
+        entry.checkpoint,
+      ) ||
+    entry.nodeId !== imageGenerationNodeId(entry.episodeId, entry.shotId) ||
+    entry.checkpoint.browser === undefined ||
+    entry.checkpoint.shotId !== entry.shotId ||
+    entry.reason !== "checkpoint_replaced" ||
+    !/^source_[A-Za-z0-9_-]{1,153}$/u.test(entry.sourceId) ||
+    !/^episode_[A-Za-z0-9_-]{1,152}$/u.test(entry.episodeId) ||
+    !/^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/u.test(entry.shotId) ||
+    !Number.isFinite(Date.parse(entry.retiredAt))
+  ) {
+    throw new DagStateStoreProblem("dag_state.invalid");
+  }
+}
+
+function serializeRetiredImageGenerationCheckpointLedger(
+  ledger: RetiredImageGenerationCheckpointLedger,
+): string {
+  const validated = assertRetiredImageGenerationCheckpointLedger(ledger);
+  const serialized = `${JSON.stringify(sortKeys(validated), null, 2)}\n`;
+  if (Buffer.byteLength(serialized, "utf8") > maximumDagStateBytes) {
+    throw new DagStateStoreProblem("dag_state.resource_limit");
+  }
+  return serialized;
+}
+
 async function atomicReplaceFile(
   path: string,
   contents: string,
@@ -9752,6 +9979,13 @@ async function atomicReplaceFile(
     throw new DagStateStoreProblem("dag_state.conflict");
   }
   const directory = dirname(path);
+  if (basename(path) === "state.json" && basename(directory) === "dag") {
+    await archiveReplacedImageGenerationCheckpoints(
+      path,
+      expectedContents,
+      contents,
+    );
+  }
   const temporaryPath = join(
     directory,
     `.${basename(path)}.tmp-${randomUUID()}`,

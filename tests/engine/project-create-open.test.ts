@@ -113,7 +113,7 @@ describe("portable Project lifecycle", () => {
     });
   });
 
-  test("a Project saves and reopens JiMeng 5.0 Lite at the fixed 2K quality", async () => {
+  test("a new Project defaults to JiMeng 5.0 Lite at the fixed 2K quality", async () => {
     const rootPath = await mkdtemp(
       join(tmpdir(), "static-comic-jimeng-5-lite-"),
     );
@@ -128,15 +128,6 @@ describe("portable Project lifecycle", () => {
         packagePath,
         title: "即梦 5.0 Lite",
         primaryAspectRatio: "16:9",
-      },
-    });
-    const created = await creatingEngine.inspect({ type: "project.snapshot" });
-    await creatingEngine.execute({
-      type: "project.image_generation.model.update",
-      commandId: "command_select_jimeng_5_lite",
-      input: {
-        expectedProjectRevision: created.revision,
-        model: "jimeng-5.0-lite",
       },
     });
     await creatingEngine.execute({

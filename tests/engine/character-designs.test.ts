@@ -189,7 +189,7 @@ test("Character Designer turns the current Script Analysis into a portable unapp
   expect(generated.referenceGenerations).toEqual([
     expect.objectContaining({
       characterDesignId: "character_design_young",
-      model: "jimeng-4.6",
+      model: "jimeng-5.0-lite",
       inputMatchesCurrent: true,
       status: "not_started",
       attempts: 0,

@@ -357,21 +357,7 @@ export class CandidateImageCoordinator {
       );
     }
     if (episode.promptManifest === undefined) {
-      return {
-        projectRevision: open.revision,
-        projectImageModel: open.manifest.imageGeneration.model,
-        projectImageStylePrefix: open.imageStylePrefix,
-        episodeId,
-        promptManifestRevision: null,
-        candidateManifestRevision: null,
-        selectionManifestRevision: null,
-        status: "not_started",
-        requestedCandidates: 4,
-        totalShotCount: 0,
-        completedShotCount: 0,
-        shots: [],
-        interaction: null,
-      };
+      return this.promptRequiredSnapshot(episodeId);
     }
     const promptAuthority =
       await this.projectStore.inspectEpisodeStoryboardDagState(episodeId);
@@ -386,21 +372,27 @@ export class CandidateImageCoordinator {
       const hasPersistedCandidates =
         episode.candidateManifest !== undefined;
       if (!hasRecoverableProviderWork && !hasPersistedCandidates) {
-        const prepared =
-          await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
-            episodeId,
-            open.revision,
-            episode.promptManifest.revision,
-          );
-        return this.staleSnapshot(prepared);
+        return this.promptRequiredSnapshot(episodeId);
       }
     }
-    const prepared =
-      await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
-        episodeId,
-        open.revision,
-        episode.promptManifest.revision,
-      );
+    let prepared: PreparedEpisodeCandidateGeneration;
+    try {
+      prepared =
+        await this.projectStore.inspectEpisodeCandidateGenerationAuthority(
+          episodeId,
+          open.revision,
+          episode.promptManifest.revision,
+        );
+    } catch (error) {
+      if (
+        error instanceof ProductionProblem &&
+        error.code === "candidate_manifest.prompt_required" &&
+        episode.candidateManifest === undefined
+      ) {
+        return this.promptRequiredSnapshot(episodeId);
+      }
+      throw error;
+    }
     const dag = await this.projectStore.inspectEpisodeImageGenerationDagState(
       episodeId,
     );
@@ -937,39 +929,23 @@ export class CandidateImageCoordinator {
     return dag.promptCompilation?.status === "succeeded";
   }
 
-  private staleSnapshot(
-    prepared: PreparedEpisodeCandidateGeneration,
+  private promptRequiredSnapshot(
+    episodeId: string,
   ): EpisodeCandidateImagesSnapshot {
     const open = this.projectStore.inspect();
     return {
       projectRevision: open.revision,
       projectImageModel: open.manifest.imageGeneration.model,
       projectImageStylePrefix: open.imageStylePrefix,
-      episodeId: prepared.episodeId,
-      promptManifestRevision: prepared.promptManifest.document.revision,
-      candidateManifestRevision:
-        prepared.candidateManifest?.document.revision ?? null,
+      episodeId,
+      promptManifestRevision: null,
+      candidateManifestRevision: null,
       selectionManifestRevision: null,
-      status: "stale",
+      status: "not_started",
       requestedCandidates: 4,
-      totalShotCount: prepared.promptManifest.document.prompts.length,
+      totalShotCount: 0,
       completedShotCount: 0,
-      shots: prepared.promptManifest.document.prompts.map((prompt) => ({
-        shotId: prompt.shotId,
-        prompt: prompt.prompt,
-        negativePrompt: "",
-        model: prompt.imageModel,
-        sourceRatio: prompt.sourceRatio,
-        generationInputSha256:
-          authoritativeShotInput(prepared, prompt.shotId).inputHashes
-            .generation_input_sha256,
-        status: "stale",
-        attempts: 0,
-        candidates: [],
-        failedOrdinals: [],
-        selection: null,
-        problem: null,
-      })),
+      shots: [],
       interaction: null,
     };
   }

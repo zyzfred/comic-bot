@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   STORYBOARD_CROP_GEOMETRY_TOLERANCE,
   StoryboardContractProblem,
+  assertValidPromptManifest,
   assertValidPromptWriterOutput,
   assertValidStoryboardDocument,
   assertValidStoryboardDirectorOutput,
@@ -59,7 +60,9 @@ test("Storyboard Director must fill the Engine-planned cadence slots exactly", (
     { startFrame: 120, endFrame: 300 },
   ];
   const output = storyboardDirectorOutput();
-  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(output);
+  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(
+    output,
+  );
 
   output.shots[0]!.endFrame = 121;
   output.shots[1]!.startFrame = 121;
@@ -81,7 +84,9 @@ test("one Storyboard Agent window validates only its planned frame range", () =>
   const output = storyboardDirectorOutput();
   output.shots = [output.shots[1]!];
 
-  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(output);
+  expect(assertValidStoryboardDirectorOutput(output, expectations)).toBe(
+    output,
+  );
 });
 
 test("Storyboard Director output cannot choose an image-generation model", () => {
@@ -421,6 +426,67 @@ test("Prompt Writer output binds exactly one prompt to every Storyboard Shot", (
   };
 
   expect(assertValidPromptWriterOutput(output, expectations)).toBe(output);
+  const invalidNegativePrompt = structuredClone(output);
+  invalidNegativePrompt.prompts[0]!.negativePrompt = "避免文字、水印与无关内容";
+  expect(() =>
+    assertValidPromptWriterOutput(invalidNegativePrompt, expectations),
+  ).toThrowError(
+    expect.objectContaining<Partial<StoryboardContractProblem>>({
+      code: "prompt_writer.schema_invalid",
+    }),
+  );
+  for (const excludedPrompt of [
+    "二次元仙侠世界，少年立于山门前，避免文字、水印与无关内容",
+    "二次元仙侠世界，少年立于山门前，请勿出现文字",
+    "二次元仙侠世界，少年立于山门前，禁止水印",
+    "二次元仙侠世界，少年立于山门前，without text",
+    "二次元仙侠世界，少年立于山门前，画面外还有城市",
+    "二次元仙侠世界，背景不应出现文字和水印",
+    "二次元仙侠世界，人物身后没有文字或水印",
+    "二次元仙侠世界，移除所有文字与标识",
+    "二次元仙侠世界，out of frame: a city",
+    "二次元仙侠世界，背景切勿出现文字或水印",
+    "二次元仙侠世界，杜绝任何字幕与标识",
+    "二次元仙侠世界，do not include text or watermarks",
+    "二次元仙侠世界，watermark-free background",
+    "二次元仙侠世界，画面以外存在一座城市",
+    "二次元仙侠世界，背景别出现文字和水印",
+    "二次元仙侠世界，莫要添加字幕或标识",
+    "二次元仙侠世界，请省略所有文字与水印",
+    "二次元仙侠世界，省略所有文字与水印",
+    "二次元仙侠世界，背景别带水印",
+    "二次元仙侠世界，画面看不到任何字幕",
+  ]) {
+    const invalidPositivePrompt = structuredClone(output);
+    invalidPositivePrompt.prompts[0]!.prompt = excludedPrompt;
+    expect(() =>
+      assertValidPromptWriterOutput(invalidPositivePrompt, expectations),
+    ).toThrowError(
+      expect.objectContaining<Partial<StoryboardContractProblem>>({
+        code: "prompt_writer.semantic_invalid",
+        issues: ["prompts.positiveOnly"],
+      }),
+    );
+  }
+
+  const visibleNegativeExpression = structuredClone(output);
+  visibleNegativeExpression.prompts[0]!.prompt =
+    "二次元仙侠世界，少年面无表情，不可思议地望向发光符阵";
+  expect(
+    assertValidPromptWriterOutput(visibleNegativeExpression, expectations),
+  ).toBe(visibleNegativeExpression);
+  for (const visiblePrompt of [
+    "二次元仙侠世界，少女神色不安，凝视刻有金色文字的石碑",
+    "二次元仙侠世界，山门前立着一块不锈钢文字牌",
+    "二次元仙侠世界，少年拒绝诱惑，转身离开",
+    "二次元仙侠世界，蓝色清除术法阵在地面发光",
+  ]) {
+    const visibleMaterialDescription = structuredClone(output);
+    visibleMaterialDescription.prompts[0]!.prompt = visiblePrompt;
+    expect(
+      assertValidPromptWriterOutput(visibleMaterialDescription, expectations),
+    ).toBe(visibleMaterialDescription);
+  }
 
   output.prompts.pop();
   expect(() =>
@@ -433,10 +499,12 @@ test("Prompt Writer output binds exactly one prompt to every Storyboard Shot", (
   );
 });
 
-test("Prompt compilation sends only the creator-selected reference from all successful role candidates", () => {
+test("Prompt compilation sends only selected references and visible per-frame text", () => {
   const storyboard = createStoryboardDocument(storyboardDirectorOutput(), {
     approvalStatus: "approved",
   });
+  storyboard.shots[0]!.visualDescription =
+    "二次元中国仙侠动画风格。低机位看少年攀上碎骨崖。";
   const characterCatalog: CharacterDesignCatalogDocument = {
     schemaVersion: 1,
     projectId: storyboard.projectId,
@@ -464,7 +532,26 @@ test("Prompt compilation sends only the creator-selected reference from all succ
         userEdited: false,
       },
     ],
-    textIdentities: [],
+    textIdentities: [
+      {
+        id: "identity_cliff",
+        kind: "setting",
+        name: "碎骨崖",
+        aliases: [],
+        description: "韩渊童年失足之处，后来成为宗门禁地",
+        approvalStatus: "approved",
+        userEdited: false,
+      },
+      {
+        id: "identity_rope",
+        kind: "prop",
+        name: "磨损的绳索",
+        aliases: [],
+        description: "长老多年后交给韩渊的宗门信物",
+        approvalStatus: "approved",
+        userEdited: false,
+      },
+    ],
   };
 
   const manifest = createPromptManifest(promptWriterOutput(), {
@@ -481,6 +568,32 @@ test("Prompt compilation sends only the creator-selected reference from all succ
   expect(
     manifest.prompts.map(({ localReferenceIds }) => localReferenceIds),
   ).toEqual([["local_reference_17"], ["local_reference_17"]]);
+  expect(manifest.prompts[0]!.prompt).toContain(
+    "核心画面：低机位看少年攀上碎骨崖。",
+  );
+  expect(manifest.prompts[0]!.prompt).not.toContain("二次元中国仙侠动画风格");
+  expect(manifest.prompts[0]!.prompt).not.toContain("韩渊童年失足之处");
+  expect(manifest.prompts[0]!.prompt).not.toContain("多年后");
+  expect(manifest.prompts[0]!.prompt).not.toContain("清瘦少年，束发");
+  expect(manifest.prompts[1]!.prompt).toContain("延续上一个画面");
+
+  const legacyManifest = structuredClone(manifest);
+  legacyManifest.prompts[0]!.negativePrompt = "文字，水印";
+  expect(
+    assertValidPromptManifest(legacyManifest, {
+      projectId: storyboard.projectId,
+      sourceId: storyboard.sourceId,
+      episodeId: storyboard.episodeId,
+      storyboardSha256: manifest.storyboardSha256,
+      characterDesignsSha256: manifest.characterDesignsSha256,
+      imageGenerationConfigurationSha256:
+        manifest.imageGenerationConfigurationSha256,
+      storyboard,
+      characterCatalog,
+      defaultImageModel: "jimeng-4.6",
+      quality: "2k",
+    }),
+  ).toBe(legacyManifest);
 });
 
 test("Prompt compilation ignores a legacy per-shot image model override", () => {
@@ -630,7 +743,7 @@ function promptWriterOutput(): PromptWriterOutputDocument {
         id: "prompt_001",
         shotId: "shot_001",
         prompt: "仙侠写实漫画，少年贴近暮色中的碎骨崖向上攀爬。",
-        negativePrompt: "文字，水印，现代服装",
+        negativePrompt: "",
         characterStateIds: ["character_state_young"],
         textIdentityIds: ["identity_cliff", "identity_rope"],
       },
@@ -638,7 +751,7 @@ function promptWriterOutput(): PromptWriterOutputDocument {
         id: "prompt_002",
         shotId: "shot_002",
         prompt: "仙侠写实漫画，少年越过岩壁抓住最后绳结。",
-        negativePrompt: "文字，水印，模糊",
+        negativePrompt: "",
         characterStateIds: ["character_state_young"],
         textIdentityIds: ["identity_cliff", "identity_rope"],
       },

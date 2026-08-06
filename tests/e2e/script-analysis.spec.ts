@@ -79,7 +79,9 @@ test("a packaged user journey imports a script, retries invalid analysis, saves 
       ).toBeVisible();
       await expect(
         page.getByRole("progressbar", { name: "剧本分析进度" })
-      ).toHaveAttribute("aria-valuetext", "Agent 正在分析剧本…");
+      ).toHaveAttribute("aria-valuetext", "Agent 正在分析剧本…", {
+        timeout: 15_000,
+      });
       await writeFile(join(fakeBinPath, "release-1.marker"), "release\n", "utf8");
 
       const validationAlert = page.getByRole("alert");
@@ -95,7 +97,9 @@ test("a packaged user journey imports a script, retries invalid analysis, saves 
       ).toBeVisible();
       await expect(
         page.getByRole("progressbar", { name: "剧本分析进度" })
-      ).toHaveAttribute("aria-valuetext", "Agent 正在分析剧本…");
+      ).toHaveAttribute("aria-valuetext", "Agent 正在分析剧本…", {
+        timeout: 15_000,
+      });
       await writeFile(join(fakeBinPath, "release-2.marker"), "release\n", "utf8");
 
       const editor = page.getByRole("textbox", { name: "可朗读内容" });

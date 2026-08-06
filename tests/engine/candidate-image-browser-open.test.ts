@@ -239,7 +239,7 @@ function preparedCandidateAuthority() {
           {
             shotId: "shot_browser_open_001",
             prompt: "仙侠写实漫画，少年立于云海山门前",
-            negativePrompt: "文字，水印，模糊",
+            negativePrompt: "",
             imageModel: "jimeng-4.6",
             quality: "2k",
             sourceRatio: "9:16",

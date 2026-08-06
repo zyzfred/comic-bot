@@ -19,7 +19,10 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import type { AgentProfile } from "../../src/engine/production-engine";
-import { defaultAgentSchemaFiles } from "../../src/shared/agent-profile-contract";
+import {
+  defaultAgentSchemaFiles,
+  defaultProjectSkillFiles,
+} from "../../src/shared/agent-profile-contract";
 
 const schemaMigrationBackupFault = vi.hoisted(() => ({
   linkAttempted: false,
@@ -33,9 +36,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     link: async (...arguments_: Parameters<typeof actual.link>) => {
-      if (
-        String(arguments_[1]).includes(".schema.json.backup-")
-      ) {
+      if (String(arguments_[1]).includes(".schema.json.backup-")) {
         schemaMigrationBackupFault.linkAttempted = true;
         if (schemaMigrationBackupFault.competingBackupContents !== null) {
           await actual.writeFile(
@@ -56,9 +57,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return actual.link(...arguments_);
     },
     copyFile: async (...arguments_: Parameters<typeof actual.copyFile>) => {
-      if (
-        String(arguments_[1]).includes(".schema.json.backup-")
-      ) {
+      if (String(arguments_[1]).includes(".schema.json.backup-")) {
         schemaMigrationBackupFault.copyAttempted = true;
         if (schemaMigrationBackupFault.competingBackupContents !== null) {
           await actual.writeFile(
@@ -80,6 +79,48 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
+
+function historicalStoryboardSkill(): string {
+  return [
+    "---",
+    "name: staticcomic-storyboard",
+    "description: 文字分镜",
+    "---",
+    "",
+    "# 文字分镜",
+    "",
+    "基于 Timeline、Beat Map 与角色设计生成完整覆盖时间范围的 Storyboard Shots。",
+    "",
+    "必须遵守以下不变量：",
+    "- Shots 必须按帧升序连续、无重叠、无空隙地覆盖 [0, durationFrames)。",
+    "- 不得修改锁定旁白、Timeline 或 Beat Map；每个 Shot 只能引用输入中存在的旁白段、主角状态和 Text Identity。",
+    "- 每个 Shot 必须明确场景、人物、动作、表情、构图、光线、道具和视觉描述；纯场景建立镜头默认使用极远景，只有叙事需要时才收近。",
+    "- sourceRatio 必须来自 allowedSourceRatios；不得选择即梦模型。",
+    "- 每个 Shot 必须且只能选择一种允许的运动，并提供画布内合法的起止裁切框。",
+    "- 3–5 秒只是常规节奏目标，不得为了达成目标时长破坏故事完整性或覆盖边界。",
+    "",
+  ].join("\n");
+}
+
+function historicalJimengPromptSkill(): string {
+  return [
+    "---",
+    "name: staticcomic-jimeng-prompt",
+    "description: 即梦提示词",
+    "---",
+    "",
+    "# 即梦提示词",
+    "",
+    "为每个已批准 Storyboard Shot 整理即梦提示词与负向约束。",
+    "",
+    "必须遵守以下不变量：",
+    "- 按 Storyboard 顺序为每个 Shot 恰好输出一个 Prompt，不得遗漏、合并或新增 Shot。",
+    "- characterStateIds 与 textIdentityIds 必须与对应 Shot 完全一致，不得发明身份引用。",
+    "- 正向提示词必须覆盖场景、人物、动作、表情、构图、光线和道具；负向提示词不得写入密钥、路径或供应商会话数据。",
+    "- 不得选择图片模型、比例、画质或本地参考图；这些字段由确定性编译阶段从项目配置与角色目录派生。",
+    "",
+  ].join("\n");
+}
 
 describe("portable Agent Profiles", () => {
   const temporaryRoots: string[] = [];
@@ -145,8 +186,7 @@ describe("portable Agent Profiles", () => {
         id: "agent_profile_prompt_writer",
         installationId: "cli_installation_codex_default",
         modelStrategy: "provider_default",
-        outputSchemaPath:
-          "agents/schemas/prompt-writer-output.schema.json",
+        outputSchemaPath: "agents/schemas/prompt-writer-output.schema.json",
       },
       {
         id: "agent_profile_timeline_reviewer",
@@ -1169,6 +1209,271 @@ describe("portable Agent Profiles", () => {
     ).resolves.toBe(legacySchema);
   });
 
+  test("opening a historical bundled Project upgrades its stateless Storyboard and JiMeng Prompt Skills", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "旧版无状态提示词项目.staticcomic");
+    const storyboardSkillPath = join(
+      packagePath,
+      "agents/skills/staticcomic-storyboard/SKILL.md",
+    );
+    const promptSkillPath = join(
+      packagePath,
+      "agents/skills/staticcomic-jimeng-prompt/SKILL.md",
+    );
+    const promptWriterSchemaPath = join(
+      packagePath,
+      "agents/schemas/prompt-writer-output.schema.json",
+    );
+    const promptManifestSchemaPath = join(
+      packagePath,
+      "agents/schemas/prompt-manifest.schema.json",
+    );
+    const profilesPath = join(packagePath, "agents/profiles.json");
+    const creator = createProductionEngine();
+    await creator.execute({
+      type: "project.create",
+      commandId: "command_create_historical_visual_skill_project",
+      input: {
+        packagePath,
+        title: "旧版无状态提示词项目",
+        primaryAspectRatio: "16:9",
+      },
+    });
+    await creator.execute({
+      type: "project.close",
+      commandId: "command_close_historical_visual_skill_project",
+    });
+
+    const legacyStoryboardSkill = historicalStoryboardSkill();
+    const legacyPromptSkill = historicalJimengPromptSkill();
+    expect(
+      createHash("sha256").update(legacyStoryboardSkill).digest("hex"),
+    ).toBe("9fd9169678906610baa730af396fa73ece0acdd0bfc790ef5a49aa4283c39839");
+    expect(createHash("sha256").update(legacyPromptSkill).digest("hex")).toBe(
+      "bcde89110e9b5730bf40aa01bedb3ef5244328f7bb657e10a2b72ff43a22a2b5",
+    );
+    await writeFile(storyboardSkillPath, legacyStoryboardSkill);
+    await writeFile(promptSkillPath, legacyPromptSkill);
+    const legacyPromptWriterSchema = JSON.parse(
+      await readFile(promptWriterSchemaPath, "utf8"),
+    ) as { $defs: { negativePrompt: Record<string, unknown> } };
+    legacyPromptWriterSchema.$defs.negativePrompt = {
+      type: "string",
+      maxLength: 8192,
+      pattern: "^(?:|\\S(?:[\\s\\S]*\\S)?)$",
+    };
+    await writeFile(
+      promptWriterSchemaPath,
+      `${JSON.stringify(legacyPromptWriterSchema, null, 2)}\n`,
+    );
+    const legacyPromptManifestSchema = JSON.parse(
+      await readFile(promptManifestSchemaPath, "utf8"),
+    ) as {
+      $defs: {
+        prompt: {
+          properties: {
+            continuityReferenceShotId?: unknown;
+            imageModel: { enum: string[] };
+          };
+        };
+      };
+    };
+    delete legacyPromptManifestSchema.$defs.prompt.properties
+      .continuityReferenceShotId;
+    legacyPromptManifestSchema.$defs.prompt.properties.imageModel.enum =
+      legacyPromptManifestSchema.$defs.prompt.properties.imageModel.enum.filter(
+        (model) => model !== "jimeng-5.0-lite",
+      );
+    await writeFile(
+      promptManifestSchemaPath,
+      `${JSON.stringify(legacyPromptManifestSchema, null, 2)}\n`,
+    );
+    const profiles = JSON.parse(await readFile(profilesPath, "utf8")) as {
+      profiles: AgentProfile[];
+    };
+    profiles.profiles = profiles.profiles.map((profile) => {
+      if (profile.id === "agent_profile_storyboard_director") {
+        return {
+          ...profile,
+          skills: [
+            {
+              id: "staticcomic-storyboard",
+              sha256:
+                "a8a4cc03ce6af05ea8f535c7e77db75629eb2fe8e1cf57b908a92eed7b368fdb",
+              invocation: "explicit" as const,
+            },
+          ],
+          promptTemplate:
+            "按 Timeline 与 Beat Map 的帧范围生成完整 Storyboard Shots，复用角色身份引用并严格按输出 Schema 返回。",
+        };
+      }
+      if (profile.id === "agent_profile_prompt_writer") {
+        return {
+          ...profile,
+          skills: [
+            {
+              id: "staticcomic-jimeng-prompt",
+              sha256:
+                "50aa83ad30714204beddc45fd6e3da56fc23f93cb19112eb001d7d409ba5cad5",
+              invocation: "explicit" as const,
+            },
+          ],
+          promptTemplate:
+            "为每个已批准 Storyboard Shot 恰好生成一组即梦提示词与负向约束，严格按输出 Schema 返回。",
+        };
+      }
+      return profile;
+    });
+    await writeFile(profilesPath, `${JSON.stringify(profiles, null, 2)}\n`);
+
+    const opener = createProductionEngine();
+    await opener.execute({
+      type: "project.open",
+      commandId: "command_upgrade_historical_visual_skills",
+      input: { packagePath },
+    });
+    const [
+      storyboardSkill,
+      promptSkill,
+      promptWriterSchema,
+      promptManifestSchema,
+      migratedProfiles,
+      skills,
+    ] = await Promise.all([
+      readFile(storyboardSkillPath, "utf8"),
+      readFile(promptSkillPath, "utf8"),
+      readFile(promptWriterSchemaPath, "utf8"),
+      readFile(promptManifestSchemaPath, "utf8"),
+      opener.inspect({ type: "agent.profiles" }),
+      opener.inspect({ type: "agent.skills" }),
+    ]);
+    await opener.execute({
+      type: "project.close",
+      commandId: "command_close_upgraded_visual_skills",
+    });
+
+    const currentStoryboardSkill = defaultProjectSkillFiles.find(
+      ({ relativePath }) =>
+        relativePath === "agents/skills/staticcomic-storyboard/SKILL.md",
+    );
+    const currentPromptSkill = defaultProjectSkillFiles.find(
+      ({ relativePath }) =>
+        relativePath === "agents/skills/staticcomic-jimeng-prompt/SKILL.md",
+    );
+    expect(storyboardSkill).toBe(currentStoryboardSkill?.contents);
+    expect(promptSkill).toBe(currentPromptSkill?.contents);
+    expect(promptWriterSchema).toBe(
+      defaultAgentSchemaFiles.find(
+        ({ relativePath }) =>
+          relativePath === "agents/schemas/prompt-writer-output.schema.json",
+      )?.contents,
+    );
+    expect(promptManifestSchema).toBe(
+      defaultAgentSchemaFiles.find(
+        ({ relativePath }) =>
+          relativePath === "agents/schemas/prompt-manifest.schema.json",
+      )?.contents,
+    );
+    expect(storyboardSkill).toContain("每次图片生成都是无状态请求");
+    expect(storyboardSkill).toContain("相邻镜头不得只切换一个景别层级");
+    expect(promptSkill).toContain("延续上一个画面");
+    expect(promptSkill).toContain('negativePrompt 必须严格返回空字符串 ""');
+    for (const [profileId, skillId] of [
+      ["agent_profile_storyboard_director", "staticcomic-storyboard"],
+      ["agent_profile_prompt_writer", "staticcomic-jimeng-prompt"],
+    ] as const) {
+      expect(
+        migratedProfiles.profiles.find(({ id }) => id === profileId)?.skills[0]
+          ?.sha256,
+      ).toBe(skills.find(({ id }) => id === skillId)?.sha256);
+    }
+  });
+
+  test("opening a mixed-version Project upgrades only the remaining historical bundled visual Skill", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "部分旧版分镜技能项目.staticcomic");
+    const storyboardSkillPath = join(
+      packagePath,
+      "agents/skills/staticcomic-storyboard/SKILL.md",
+    );
+    const promptSkillPath = join(
+      packagePath,
+      "agents/skills/staticcomic-jimeng-prompt/SKILL.md",
+    );
+    const profilesPath = join(packagePath, "agents/profiles.json");
+    const creator = createProductionEngine();
+    await creator.execute({
+      type: "project.create",
+      commandId: "command_create_mixed_visual_skill_project",
+      input: {
+        packagePath,
+        title: "部分旧版分镜技能项目",
+        primaryAspectRatio: "16:9",
+      },
+    });
+    await creator.execute({
+      type: "project.close",
+      commandId: "command_close_mixed_visual_skill_project",
+    });
+
+    const currentPromptSkill = await readFile(promptSkillPath, "utf8");
+    await writeFile(storyboardSkillPath, historicalStoryboardSkill());
+    const profiles = JSON.parse(await readFile(profilesPath, "utf8")) as {
+      profiles: AgentProfile[];
+    };
+    profiles.profiles = profiles.profiles.map((profile) =>
+      profile.id === "agent_profile_storyboard_director"
+        ? {
+            ...profile,
+            skills: [
+              {
+                id: "staticcomic-storyboard",
+                sha256:
+                  "a8a4cc03ce6af05ea8f535c7e77db75629eb2fe8e1cf57b908a92eed7b368fdb",
+                invocation: "explicit" as const,
+              },
+            ],
+            promptTemplate:
+              "按 Timeline 与 Beat Map 的帧范围生成完整 Storyboard Shots，复用角色身份引用并严格按输出 Schema 返回。",
+          }
+        : profile,
+    );
+    await writeFile(profilesPath, `${JSON.stringify(profiles, null, 2)}\n`);
+
+    const opener = createProductionEngine();
+    await opener.execute({
+      type: "project.open",
+      commandId: "command_upgrade_mixed_visual_skill_project",
+      input: { packagePath },
+    });
+    const [storyboardSkill, unchangedPromptSkill, migratedProfiles, skills] =
+      await Promise.all([
+        readFile(storyboardSkillPath, "utf8"),
+        readFile(promptSkillPath, "utf8"),
+        opener.inspect({ type: "agent.profiles" }),
+        opener.inspect({ type: "agent.skills" }),
+      ]);
+    await opener.execute({
+      type: "project.close",
+      commandId: "command_close_upgraded_mixed_visual_skill_project",
+    });
+
+    expect(storyboardSkill).toBe(
+      defaultProjectSkillFiles.find(
+        ({ relativePath }) =>
+          relativePath === "agents/skills/staticcomic-storyboard/SKILL.md",
+      )?.contents,
+    );
+    expect(unchangedPromptSkill).toBe(currentPromptSkill);
+    expect(
+      migratedProfiles.profiles.find(
+        ({ id }) => id === "agent_profile_storyboard_director",
+      )?.skills[0]?.sha256,
+    ).toBe(skills.find(({ id }) => id === "staticcomic-storyboard")?.sha256);
+  });
+
   test("a migration backup stays independent when its source changes after backup creation", async () => {
     const rootPath = await mkdtemp(join(tmpdir(), "static-comic-agents-"));
     temporaryRoots.push(rootPath);
@@ -1205,8 +1510,7 @@ describe("portable Agent Profiles", () => {
     const backupPath = `${schemaPath}.backup-${legacySchemaSha256}`;
     const concurrentSchemaEdit = '{"title":"concurrent user edit"}\n';
     await writeFile(schemaPath, legacySchema);
-    schemaMigrationBackupFault.sourceMutationAfterBackup =
-      concurrentSchemaEdit;
+    schemaMigrationBackupFault.sourceMutationAfterBackup = concurrentSchemaEdit;
 
     const opener = createProductionEngine();
     try {

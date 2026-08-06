@@ -2038,8 +2038,7 @@ test("a checkpoint-free ready narration node starts a fresh budget for current a
   ) as DagStateDocument;
   const narration = exhausted.nodes.find(
     (node) =>
-      node.type === "narration.synthesize" &&
-      node.scope.sourceId === sourceId,
+      node.type === "narration.synthesize" && node.scope.sourceId === sourceId,
   )!;
   narration.attempts = narration.maxAttempts;
   await writeFile(statePath, canonicalJson(exhausted), "utf8");
@@ -2116,8 +2115,7 @@ test("a confirmed pre-task narration recovery resets its budget without reopenin
   ) as DagStateDocument;
   const narration = exhausted.nodes.find(
     (node) =>
-      node.type === "narration.synthesize" &&
-      node.scope.sourceId === sourceId,
+      node.type === "narration.synthesize" && node.scope.sourceId === sourceId,
   )!;
   narration.attempts = narration.maxAttempts;
   await writeFile(statePath, canonicalJson(exhausted), "utf8");
@@ -2162,8 +2160,7 @@ test("a confirmed pre-task narration recovery resets its budget without reopenin
   ) as DagStateDocument;
   exhaustedProviderWork.nodes.find(
     (node) =>
-      node.type === "narration.synthesize" &&
-      node.scope.sourceId === sourceId,
+      node.type === "narration.synthesize" && node.scope.sourceId === sourceId,
   )!.attempts = 3;
   await writeFile(statePath, canonicalJson(exhaustedProviderWork), "utf8");
 
@@ -3869,6 +3866,17 @@ test("P120 checkpoints one browser takeover and retries only the failed Shot", a
     firstInput,
     submittedCheckpoint,
   );
+  const phaseLedger = JSON.parse(
+    await readFile(
+      join(packagePath, "dag/retired-image-submissions.json"),
+      "utf8",
+    ),
+  ) as {
+    entries: Array<{ checkpoint: DagImageGenerationCheckpoint }>;
+  };
+  expect(phaseLedger.entries).toContainEqual(
+    expect.objectContaining({ checkpoint: submittingCheckpoint }),
+  );
   const waiting = await store.markEpisodeImageGenerationWaiting(
     packagePath,
     projectId,
@@ -5295,8 +5303,7 @@ test("an explicit Storyboard retry extends its audit budget instead of permanent
   const store = new DagStateStore({
     now: (() => {
       let second = 0;
-      return () =>
-        `2026-07-29T02:20:${String(second++).padStart(2, "0")}.000Z`;
+      return () => `2026-07-29T02:20:${String(second++).padStart(2, "0")}.000Z`;
     })(),
   });
   await writeFile(
@@ -5724,6 +5731,35 @@ test("reconcile restores active Storyboard and Prompt Manifest authority idempot
         type === "images.generate" && scope.shotId === "shot_001",
     ),
   ).toMatchObject({ status: "stale", attempts: 1, outputs: [] });
+  const retiredLedger = JSON.parse(
+    await readFile(
+      join(packagePath, "dag/retired-image-submissions.json"),
+      "utf8",
+    ),
+  ) as {
+    schemaVersion: number;
+    entries: Array<{
+      reason: string;
+      inputHashes: Record<string, string>;
+      checkpoint: DagImageGenerationCheckpoint;
+    }>;
+  };
+  expect(retiredLedger).toMatchObject({
+    schemaVersion: 1,
+    entries: [
+      {
+        reason: "checkpoint_replaced",
+        inputHashes: imageInput,
+        checkpoint: {
+          browser: {
+            phase: "submitted",
+            submissionId: "submission_paid_reopen",
+          },
+        },
+      },
+    ],
+  });
+  expect(changed).not.toHaveProperty("retiredImageGenerationCheckpoints");
 });
 
 test("missing Storyboard authority leaves a legacy Source-only DAG unchanged", async () => {
