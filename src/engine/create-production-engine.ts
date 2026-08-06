@@ -59,6 +59,7 @@ import { StoryboardCoordinator } from "../storyboard/storyboard-coordinator";
 import type { BrowserImageGenerator } from "../images/browser-image-generator";
 import { CandidateImageCoordinator } from "./candidate-image-coordinator";
 import { CandidateSelectionCoordinator } from "./candidate-selection-coordinator";
+import type { EpisodeCandidateImagesSnapshot } from "../shared/candidate-image-api";
 import type {
   RenderAdapter,
   RenderOutputVerifier,
@@ -95,6 +96,7 @@ export interface CreateProductionEngineOptions {
 const scriptAnalysisContractId = "script-analysis/v2";
 const scriptAnalysisContractHash = sha256Text(scriptAnalysisContractId);
 const defaultInitialResumeRuntimeRevalidationTimeoutMs = 1_000;
+const candidateSnapshotReadAttemptLimit = 3;
 
 interface ActiveScriptAnalysisRun {
   runId: string;
@@ -875,9 +877,9 @@ class LocalProductionEngine implements ProductionEngine {
           query.input.episodeId,
         ) as Promise<QueryResult<Q>>;
       case "episode.candidate_images":
-        return this.candidateSelectionCoordinator.project(
-          await this.candidateImageCoordinator.inspect(query.input.episodeId),
-        ) as Promise<QueryResult<Q>>;
+        return this.inspectCandidateImages(query.input.episodeId) as Promise<
+          QueryResult<Q>
+        >;
       case "episode.candidate_image_media":
         return this.projectStore.inspectEpisodeCandidateImageMedia(
           query.input.episodeId,
@@ -986,6 +988,39 @@ class LocalProductionEngine implements ProductionEngine {
       },
     };
     return snapshot as QueryResult<Q>;
+  }
+
+  private async inspectCandidateImages(
+    episodeId: string,
+  ): Promise<EpisodeCandidateImagesSnapshot> {
+    let latestRevisionProblem: ProductionProblem | null = null;
+    for (
+      let attempt = 1;
+      attempt <= candidateSnapshotReadAttemptLimit;
+      attempt += 1
+    ) {
+      try {
+        const snapshot = await this.candidateImageCoordinator.inspect(episodeId);
+        return await this.candidateSelectionCoordinator.project(snapshot);
+      } catch (error) {
+        if (
+          !(error instanceof ProductionProblem) ||
+          error.code !== "project.revision_stale"
+        ) {
+          throw error;
+        }
+        latestRevisionProblem = error;
+        if (attempt === candidateSnapshotReadAttemptLimit) throw error;
+      }
+    }
+    throw (
+      latestRevisionProblem ??
+      new ProductionProblem(
+        "project.revision_stale",
+        "The Project kept changing while Candidate Images were inspected.",
+        { retryable: true },
+      )
+    );
   }
 
   events(scope: EventScope): AsyncIterable<ProductionEvent> {
