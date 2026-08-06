@@ -259,7 +259,7 @@ test.each([
   );
 
   expect(markup).toContain("分镜结果无法使用");
-  expect(markup).toContain("已完成的分镜窗口仍保留");
+  expect(markup).toContain("已完成的部分仍会保留");
   expect(markup).toContain(">再试一次<");
   expect(markup).not.toContain("现有内容未更改");
   expect(markup).not.toContain(problemCode);

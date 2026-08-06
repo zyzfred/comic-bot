@@ -108,6 +108,8 @@ Project and DAG versions are independent contracts. `project.json` writes only `
 **Target interface:** run a target result for a Project or Episode, cancel, resume, retry failed items, and invalidate dependents. D20 implements persisted Source-analysis state and invalidation, but not this general scheduler command surface.
 **Hides:** topological ordering, frontier selection, node concurrency, checkpoints, cache keys, and stale propagation.
 
+Until the general scheduler owns retry policy, the Storyboard coordinator owns one bounded result-repair rule at its existing window orchestration boundary: only `storyboard_director.schema_invalid` and `storyboard_director.semantic_invalid` may re-execute the current window once. This does not retry transport, authentication, cancellation, timeout, persistence, or other Agent failures, and it never restarts already collected windows.
+
 ### Batch Agent Runner
 
 **Interface:** execute an ephemeral `ProfileExecutionPlan` with validated stage inputs and a Project-relative output contract.
