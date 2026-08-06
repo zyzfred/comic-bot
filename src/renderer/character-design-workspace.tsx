@@ -1,4 +1,9 @@
-import { useState, type FormEvent } from "react";
+import {
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 
 import type {
   CharacterDesign,
@@ -18,7 +23,8 @@ import { isKnownPreSubmissionCharacterReferenceProblem } from "../shared/charact
 import type { CharacterReferenceGenerationProjection } from "../shared/character-reference-generation-contract";
 
 import copy from "../../docs/copy.zh-CN.json";
-import { maximumVisibleCharacterReferencePreviews } from "./character-reference-preview-policy";
+import { visibleCharacterReferencePreviews } from "./character-reference-preview-policy";
+import { ImageReviewPreview } from "./image-review-preview";
 import "./character-design-workspace.css";
 
 type CopyKey = keyof typeof copy;
@@ -484,6 +490,15 @@ function CharacterStateCard({
   const [referencePrompt, setReferencePrompt] = useState(
     design.referencePrompt ?? "",
   );
+  const [expandedReferenceId, setExpandedReferenceId] = useState<string | null>(
+    null,
+  );
+  const [reviewedReferenceId, setReviewedReferenceId] = useState<string | null>(
+    null,
+  );
+  const [referenceAspectRatios, setReferenceAspectRatios] = useState<
+    Readonly<Record<string, number>>
+  >({});
   const hasUnsavedStateDraft =
     label.trim() !== state.label ||
     triggerDescription.trim() !== state.triggerDescription ||
@@ -509,28 +524,80 @@ function CharacterStateCard({
       ? {}
       : { referencePrompt: draftReferencePrompt }),
   });
-  const visibleReferences = selected
-    ? design.localReferences.slice(0, maximumVisibleCharacterReferencePreviews)
-    : [];
   const selectedReferenceId = selectedCharacterReferenceId(design);
-  const selectedReferenceIndex =
-    selectedReferenceId === null
-      ? -1
-      : design.localReferences.findIndex(
-          ({ id }) => id === selectedReferenceId,
-        );
-  const selectedReference =
-    selectedReferenceIndex === -1
-      ? undefined
-      : design.localReferences[selectedReferenceIndex];
-  const selectedReferencePreview =
-    selectedReference === undefined
-      ? null
-      : (referencePreviews[selectedReference.id] ?? {
-          status: "loading" as const,
-        });
+  const visibleReferences = selected
+    ? visibleCharacterReferencePreviews(
+        design.localReferences,
+        selectedReferenceId,
+      )
+    : [];
   const hiddenReferenceCount =
     design.localReferences.length - visibleReferences.length;
+  const activeReviewedReferenceId = visibleReferences.some(
+    ({ id }) => id === reviewedReferenceId,
+  )
+    ? reviewedReferenceId
+    : visibleReferences.some(({ id }) => id === selectedReferenceId)
+      ? selectedReferenceId
+      : (visibleReferences[0]?.id ?? null);
+  const reviewedReferenceIndex = visibleReferences.findIndex(
+    ({ id }) => id === activeReviewedReferenceId,
+  );
+  const reviewedReference =
+    reviewedReferenceIndex === -1
+      ? null
+      : visibleReferences[reviewedReferenceIndex]!;
+  const reviewedReferenceOrdinal =
+    reviewedReference === null
+      ? 0
+      : design.localReferences.findIndex(
+          ({ id }) => id === reviewedReference.id,
+        ) + 1;
+  const reviewedReferencePreview =
+    reviewedReference === null
+      ? null
+      : (referencePreviews[reviewedReference.id] ?? {
+          status: "loading" as const,
+        });
+  const referenceOrientation = visibleReferences.some(
+    ({ id }) => (referenceAspectRatios[id] ?? 9 / 16) >= 1,
+  )
+    ? "landscape"
+    : "portrait";
+  const onReferenceTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) => {
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        nextIndex = (currentIndex + 1) % visibleReferences.length;
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        nextIndex =
+          (currentIndex - 1 + visibleReferences.length) %
+          visibleReferences.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = visibleReferences.length - 1;
+        break;
+      default:
+        return;
+    }
+    const nextReference = visibleReferences[nextIndex];
+    if (nextReference === undefined) return;
+    event.preventDefault();
+    setReviewedReferenceId(nextReference.id);
+    event.currentTarget.ownerDocument
+      .getElementById(`character-reference-tab-${nextReference.id}`)
+      ?.focus();
+  };
+
   const referenceWaitingMessage: CopyKey =
     referenceGeneration?.interaction === "recovery_required"
       ? "characters.referenceGeneration.waitingRecovery"
@@ -936,17 +1003,30 @@ function CharacterStateCard({
           ) : (
             <>
               <div className="character-reference-review">
-                <div className="character-reference-grid">
+                <div
+                  className="character-reference-grid"
+                  data-reference-orientation={referenceOrientation}
+                  role="tablist"
+                  aria-label={text("characters.references.title")}
+                >
                   {visibleReferences.map((reference, index) => {
                     const preview = referencePreviews[reference.id] ?? {
                       status: "loading" as const,
                     };
                     const referenceSelected =
                       selectedReferenceId === reference.id;
+                    const referenceReviewed =
+                      activeReviewedReferenceId === reference.id;
+                    const referenceExpanded =
+                      expandedReferenceId === reference.id;
+                    const referenceOrdinal =
+                      design.localReferences.findIndex(
+                        ({ id }) => id === reference.id,
+                      ) + 1;
                     const alt = formatText("characters.references.alt", {
                       name: protagonist.name,
                       state: state.label,
-                      index: index + 1,
+                      index: referenceOrdinal,
                     });
                     return (
                       <figure
@@ -954,68 +1034,100 @@ function CharacterStateCard({
                           referenceSelected ? " is-selected" : ""
                         }`}
                         data-selected={referenceSelected ? "true" : "false"}
+                        data-preview-active={
+                          referenceReviewed ? "true" : "false"
+                        }
+                        data-expanded={referenceExpanded ? "true" : "false"}
                         key={reference.id}
                       >
-                        <div className="character-reference-media">
-                          {preview.status === "loading" ? (
-                            <div className="character-reference-placeholder">
-                              {text("characters.references.loading")}
-                            </div>
-                          ) : preview.status === "failed" ? (
-                            <div
-                              className="character-reference-placeholder is-failed"
-                              role="status"
-                            >
-                              <span>{text("characters.references.failed")}</span>
-                              <button
-                                className="button button-quiet"
-                                type="button"
-                                onClick={onRetryReferencePreviews}
+                        <div
+                          className="character-reference-media"
+                          style={
+                            {
+                              "--reference-image-aspect": String(
+                                referenceAspectRatios[reference.id] ?? 9 / 16,
+                              ),
+                            } as CSSProperties
+                          }
+                        >
+                          <button
+                            className="character-reference-media-button"
+                            type="button"
+                            id={`character-reference-tab-${reference.id}`}
+                            role="tab"
+                            aria-controls="character-reference-panel"
+                            aria-selected={referenceReviewed}
+                            aria-label={`${alt}${
+                              referenceSelected
+                                ? ` · ${text("characters.references.selected")}`
+                                : ""
+                            } · ${text("characters.references.review")}`}
+                            tabIndex={referenceReviewed ? 0 : -1}
+                            onClick={() => setReviewedReferenceId(reference.id)}
+                            onKeyDown={(event) =>
+                              onReferenceTabKeyDown(event, index)
+                            }
+                          >
+                            {preview.status === "loading" ? (
+                              <span
+                                className="character-reference-placeholder"
+                                role="status"
                               >
-                                {text("characters.references.retry")}
-                              </button>
-                            </div>
-                          ) : (
-                            <img src={preview.url} alt={alt} />
-                          )}
+                                {text("characters.references.loading")}
+                              </span>
+                            ) : preview.status === "failed" ? (
+                              <span
+                                className="character-reference-placeholder is-failed"
+                                role="status"
+                              >
+                                {text("characters.references.failed")}
+                              </span>
+                            ) : (
+                              <img
+                                src={preview.url}
+                                alt={alt}
+                                onLoad={(event) => {
+                                  const { naturalWidth, naturalHeight } =
+                                    event.currentTarget;
+                                  if (naturalWidth > 0 && naturalHeight > 0) {
+                                    const ratio = naturalWidth / naturalHeight;
+                                    setReferenceAspectRatios((current) =>
+                                      current[reference.id] === ratio
+                                        ? current
+                                        : { ...current, [reference.id]: ratio },
+                                    );
+                                  }
+                                }}
+                              />
+                            )}
+                          </button>
                         </div>
                         <figcaption>
                           <span>
                             {formatText("characters.references.item", {
-                              index: index + 1,
+                              index: referenceOrdinal,
                             })}
                           </span>
-                          <span className="character-reference-selection-slot">
-                            {referenceSelected ? (
-                              <span className="character-reference-selected">
-                                {text("characters.references.selected")}
-                              </span>
-                            ) : (
-                              <button
-                                className="button button-quiet character-reference-select"
-                                type="button"
-                                disabled={editingLocked}
-                                onClick={() =>
-                                  onChange({
-                                    type: "character_design.reference.select",
-                                    characterDesignId: design.id,
-                                    localReferenceId: reference.id,
-                                  })
-                                }
-                              >
-                                {text("characters.references.select")}
-                              </button>
-                            )}
-                          </span>
+                          {referenceSelected ? (
+                            <span className="reference-current-badge">
+                              <span aria-hidden="true">✓</span>
+                              <span>{text("characters.references.selected")}</span>
+                            </span>
+                          ) : null}
                         </figcaption>
                       </figure>
                     );
                   })}
                 </div>
-                {selectedReference === undefined ? null : (
+                {reviewedReference === null ||
+                reviewedReferencePreview === null ? null : (
                   <aside
                     className="character-reference-focus"
-                    aria-label={text("characters.references.review")}
+                    id="character-reference-panel"
+                    key={reviewedReference.id}
+                    role="tabpanel"
+                    aria-labelledby={`character-reference-tab-${reviewedReference.id}`}
+                    data-review-reference-id={reviewedReference.id}
                   >
                     <header className="character-reference-focus-heading">
                       <div>
@@ -1024,20 +1136,40 @@ function CharacterStateCard({
                         </p>
                         <strong>
                           {formatText("characters.references.item", {
-                            index: selectedReferenceIndex + 1,
+                            index: reviewedReferenceOrdinal,
                           })}
                         </strong>
                       </div>
-                      <span className="character-reference-selected">
-                        {text("characters.references.selected")}
-                      </span>
+                      {selectedReferenceId === reviewedReference.id ? (
+                        <span className="character-reference-selected">
+                          <span aria-hidden="true">✓</span>
+                          <span>{text("characters.references.selected")}</span>
+                        </span>
+                      ) : (
+                        <button
+                          className="button button-secondary character-reference-focus-select"
+                          type="button"
+                          disabled={editingLocked}
+                          onClick={() =>
+                            onChange({
+                              type: "character_design.reference.select",
+                              characterDesignId: design.id,
+                              localReferenceId: reviewedReference.id,
+                            })
+                          }
+                        >
+                          {text("characters.references.select")}
+                        </button>
+                      )}
                     </header>
-                    <div className="character-reference-focus-media">
-                      {selectedReferencePreview?.status === "loading" ? (
+                    {reviewedReferencePreview.status === "loading" ? (
+                      <div className="character-reference-focus-media">
                         <div className="character-reference-placeholder">
                           {text("characters.references.loading")}
                         </div>
-                      ) : selectedReferencePreview?.status === "failed" ? (
+                      </div>
+                    ) : reviewedReferencePreview.status === "failed" ? (
+                      <div className="character-reference-focus-media">
                         <div
                           className="character-reference-placeholder is-failed"
                           role="status"
@@ -1051,20 +1183,52 @@ function CharacterStateCard({
                             {text("characters.references.retry")}
                           </button>
                         </div>
-                      ) : selectedReferencePreview === null ? null : (
+                      </div>
+                    ) : (
+                      <button
+                        className="character-reference-focus-media"
+                        type="button"
+                        aria-expanded={
+                          expandedReferenceId === reviewedReference.id
+                        }
+                        aria-label={`${formatText(
+                          "characters.references.alt",
+                          {
+                            name: protagonist.name,
+                            state: state.label,
+                            index: reviewedReferenceOrdinal,
+                          },
+                        )} · ${text("characters.references.expand")}`}
+                        onClick={() =>
+                          setExpandedReferenceId(reviewedReference.id)
+                        }
+                      >
                         <img
-                          src={selectedReferencePreview.url}
+                          src={reviewedReferencePreview.url}
                           alt={formatText("characters.references.alt", {
                             name: protagonist.name,
                             state: state.label,
-                            index: selectedReferenceIndex + 1,
+                            index: reviewedReferenceOrdinal,
                           })}
                         />
-                      )}
-                    </div>
+                      </button>
+                    )}
                     <p className="character-reference-focus-hint">
                       {text("characters.references.reviewHint")}
                     </p>
+                    {expandedReferenceId === reviewedReference.id &&
+                    reviewedReferencePreview.status === "ready" ? (
+                      <ImageReviewPreview
+                        src={reviewedReferencePreview.url}
+                        alt={formatText("characters.references.alt", {
+                          name: protagonist.name,
+                          state: state.label,
+                          index: reviewedReferenceOrdinal,
+                        })}
+                        closeLabel={text("characters.references.collapse")}
+                        onClose={() => setExpandedReferenceId(null)}
+                      />
+                    ) : null}
                   </aside>
                 )}
               </div>

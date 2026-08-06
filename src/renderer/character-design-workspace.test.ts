@@ -246,6 +246,15 @@ test("a selected state renders only four previews from a maximum reference catal
   });
 
   expect(markup.match(/class="character-reference-card/g)).toHaveLength(4);
+  expect(markup).toContain('role="tablist"');
+  expect(markup.match(/role="tab"/g)).toHaveLength(4);
+  expect(markup).toContain('aria-selected="true"');
+  expect(markup).toContain('role="tabpanel"');
+  expect(markup).toContain(
+    'data-review-reference-id="reference_aqing_1"',
+  );
+  expect(markup).toContain('data-reference-orientation="portrait"');
+  expect(markup).toContain('aria-expanded="false"');
   expect(markup).toContain("另有 60 张参考图未展开。");
   expect(markup).not.toContain('src="blob:reference_aqing_5"');
 });
@@ -263,6 +272,55 @@ test("a failed Character Reference preview explains the failure and offers retry
   expect(markup).toContain("无法读取预览。");
   expect(markup).toContain("重试");
   expect(markup).not.toContain("正在读取预览…");
+  expect(markup).toContain('id="character-reference-tab-reference_aqing_young_1"');
+  expect(markup).toContain('role="tab"');
+  expect(markup).toContain(
+    'aria-controls="character-reference-panel"',
+  );
+  expect(markup).toContain(
+    'aria-labelledby="character-reference-tab-reference_aqing_young_1"',
+  );
+});
+
+test("the current Local Reference remains visible and explicitly labeled when it is outside the first four", () => {
+  const references = Array.from({ length: 6 }, (_, index) => ({
+    id: `reference_aqing_${index + 1}`,
+    relativePath: `references/aqing-${index + 1}.png`,
+    sha256: (index + 1).toString(16).padStart(64, "0"),
+    mediaType: "image/png" as const,
+  }));
+  const currentReference = references[5]!;
+  const snapshot: CharacterDesignsSnapshot = {
+    ...unapprovedSnapshot,
+    catalog: {
+      ...unapprovedSnapshot.catalog!,
+      characterDesigns: [
+        {
+          ...unapprovedSnapshot.catalog!.characterDesigns[0]!,
+          localReferences: references,
+          selectedLocalReferenceId: currentReference.id,
+        },
+      ],
+    },
+  };
+
+  const markup = renderWorkspace({
+    snapshot,
+    selectedIdentity: { kind: "character_design", id: "design_aqing_young" },
+    referencePreviews: Object.fromEntries(
+      references.map(({ id }) => [
+        id,
+        { status: "ready" as const, url: `blob:${id}` },
+      ]),
+    ),
+  });
+
+  expect(markup.match(/class="character-reference-card/g)).toHaveLength(4);
+  expect(markup).toContain(`src="blob:${currentReference.id}"`);
+  expect(markup).not.toContain('src="blob:reference_aqing_4"');
+  expect(markup).toContain('alt="阿青 · 少年 · 参考图 6"');
+  expect(markup).toContain("当前使用");
+  expect(markup).toContain('data-selected="true"');
 });
 
 test("form instance keys preserve drafts across persisted content updates and reset only for a new scope or identity", () => {

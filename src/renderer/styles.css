@@ -2434,6 +2434,99 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   transform: translateY(-1px);
 }
 
+.image-review-preview {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: clamp(20px, 4vw, 64px);
+}
+
+.image-review-preview-backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, black 76%, transparent);
+  backdrop-filter: blur(18px) saturate(0.82);
+  animation: image-review-preview-in var(--motion-standard) both;
+}
+
+.image-review-preview-close,
+.image-review-preview-stage {
+  position: relative;
+  z-index: 1;
+  border: 1px solid color-mix(in srgb, white 42%, var(--line-strong));
+  color: white;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  box-shadow: 0 24px 80px color-mix(in srgb, black 42%, transparent);
+}
+
+.image-review-preview-close {
+  position: absolute;
+  top: clamp(14px, 2.6vw, 32px);
+  right: clamp(14px, 2.6vw, 32px);
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  animation: image-review-preview-in var(--motion-standard) both;
+}
+
+.image-review-preview-stage {
+  max-width: min(94vw, 1600px);
+  max-height: 90vh;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 14px;
+  padding: 8px;
+  cursor: zoom-out;
+  animation: image-review-preview-stage-in 180ms cubic-bezier(0.22, 1, 0.36, 1)
+    both;
+  will-change: opacity, transform;
+}
+
+.image-review-preview-stage img {
+  display: block;
+  max-width: min(92vw, 1580px);
+  max-height: calc(90vh - 16px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.image-review-preview-close:focus-visible,
+.image-review-preview-stage:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 4px;
+}
+
+@keyframes image-review-preview-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes image-review-preview-stage-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 .project-sidebar,
 .project-inspector,
 .recent-panel,
@@ -2604,5 +2697,11 @@ body[data-panel-resizing="inspector"] * {
   .project-sidebar,
   .project-inspector {
     transition: none;
+  }
+
+  .image-review-preview-backdrop,
+  .image-review-preview-close,
+  .image-review-preview-stage {
+    animation: none;
   }
 }

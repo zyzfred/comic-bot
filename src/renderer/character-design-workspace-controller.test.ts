@@ -372,6 +372,38 @@ test("a maximum-size catalog requests only the selected design's bounded first p
   );
 });
 
+test("a selected Local Reference outside the first four stays in the bounded preview set", () => {
+  const snapshot = catalogSnapshot(8, 1);
+  const selectedReference = snapshot.catalog!.characterDesigns[0]!
+    .localReferences[7]!;
+  snapshot.catalog!.characterDesigns[0] = {
+    ...snapshot.catalog!.characterDesigns[0]!,
+    selectedLocalReferenceId: selectedReference.id,
+  };
+
+  const requests = characterReferencePreviewRequests(snapshot, {
+    kind: "character_design",
+    id: "character_design_first",
+  });
+
+  expect(requests).toHaveLength(maximumVisibleCharacterReferencePreviews);
+  expect(requests.map(({ referenceId }) => referenceId)).toEqual([
+    "local_reference_1",
+    "local_reference_2",
+    "local_reference_3",
+    selectedReference.id,
+  ]);
+  expect(
+    JSON.parse(
+      characterReferencePreviewContextKey(
+        "a".repeat(64),
+        snapshot,
+        { kind: "character_design", id: "character_design_first" },
+      ),
+    ).references.at(-1),
+  ).toEqual({ id: selectedReference.id, sha256: selectedReference.sha256 });
+});
+
 test("reference previews load with at most two byte requests in flight", async () => {
   const requests: CharacterReferenceImageRequest[] = Array.from(
     { length: maximumVisibleCharacterReferencePreviews },

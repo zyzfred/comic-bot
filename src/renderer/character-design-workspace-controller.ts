@@ -13,6 +13,7 @@ import type {
   CharacterIdentityInvalidationImpact,
   ManualCharacterDesignDraft,
 } from "../shared/character-design-contract";
+import { selectedCharacterReferenceId } from "../shared/character-reference-selection";
 import type { SourceScriptProjection } from "../shared/script-analysis-contract";
 import type {
   CharacterIdentitySelection,
@@ -21,6 +22,7 @@ import type {
 import {
   maximumConcurrentCharacterReferencePreviews,
   maximumVisibleCharacterReferencePreviews,
+  visibleCharacterReferencePreviews,
 } from "./character-reference-preview-policy";
 
 export {
@@ -246,13 +248,14 @@ export function characterReferencePreviewRequests(
   if (design === undefined) {
     return [];
   }
-  return design.localReferences
-    .slice(0, maximumVisibleCharacterReferencePreviews)
-    .map((reference) => ({
-      sourceId: snapshot.catalog!.sourceId,
-      characterDesignId: design.id,
-      referenceId: reference.id,
-    }));
+  return visibleCharacterReferencePreviews(
+    design.localReferences,
+    selectedCharacterReferenceId(design),
+  ).map((reference) => ({
+    sourceId: snapshot.catalog!.sourceId,
+    characterDesignId: design.id,
+    referenceId: reference.id,
+  }));
 }
 
 export function characterReferencePreviewContextKey(
@@ -273,9 +276,12 @@ export function characterReferencePreviewContextKey(
     sourceId: snapshot?.sourceId ?? null,
     catalogRevision: catalog?.revision ?? null,
     selection: selection ?? null,
-    references: requests.map((request, index) => ({
+    references: requests.map((request) => ({
       id: request.referenceId,
-      sha256: selectedDesign?.localReferences[index]?.sha256 ?? null,
+      sha256:
+        selectedDesign?.localReferences.find(
+          ({ id }) => id === request.referenceId,
+        )?.sha256 ?? null,
     })),
   });
 }

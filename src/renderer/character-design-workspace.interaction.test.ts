@@ -361,52 +361,6 @@ test("参考图预览失败时用户可以直接重试", () => {
   expect(retry).toHaveBeenCalledOnce();
 });
 
-test("角色参考图默认使用首张成功候选，并可切换到任一已返回候选", () => {
-  const changes: CharacterDesignCatalogChange[] = [];
-  const references = [1, 2, 3, 4].map((index) => ({
-    id: `local_reference_young_${index}`,
-    relativePath:
-      `characters/references/character_design_young/` +
-      `reference-${index}.png`,
-    sha256: String(index).repeat(64),
-    mediaType: "image/png" as const,
-  }));
-  const snapshot: CharacterDesignsSnapshot = {
-    ...initialSnapshot,
-    catalog: {
-      ...initialSnapshot.catalog!,
-      characterDesigns: initialSnapshot.catalog!.characterDesigns.map(
-        (design) => ({ ...design, localReferences: references }),
-      ),
-    },
-  };
-
-  const tree = renderWorkspace(snapshot, changes, {
-    referencePreviews: Object.fromEntries(
-      references.map((reference) => [
-        reference.id,
-        { status: "ready" as const, url: `blob:${reference.id}` },
-      ]),
-    ),
-  });
-
-  expect(textContent(tree)).toContain("参考图 1");
-  expect(textContent(tree)).toContain("参考图 2");
-  expect(textContent(tree)).toContain("参考图 3");
-  expect(textContent(tree)).toContain("参考图 4");
-  expect(textContent(tree)).toContain("当前使用");
-
-  clickButton(tree, "使用此图");
-
-  expect(changes).toEqual([
-    {
-      type: "character_design.reference.select",
-      characterDesignId: "character_design_young",
-      localReferenceId: "local_reference_young_2",
-    },
-  ]);
-});
-
 test("已确认角色在提交前显示项目当前即梦模型，并只提交该角色状态", () => {
   const generateReference = vi.fn();
   const snapshot: CharacterDesignsSnapshot = {
