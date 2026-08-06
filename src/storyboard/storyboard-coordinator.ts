@@ -945,8 +945,8 @@ export class StoryboardCoordinator {
           : [storyboardRetryWindow(prepared, retryTarget)];
       const results: Array<AgentStageResult<StoryboardDirectorOutputDocument>> = [];
       for (const window of windows) {
-        const result =
-          await this.runAgentStage<StoryboardDirectorOutputDocument>({
+        const runWindow = (windowForce: boolean) =>
+          this.runAgentStage<StoryboardDirectorOutputDocument>({
             prepared,
             profileId,
             role: "storyboard_director",
@@ -979,7 +979,7 @@ export class StoryboardCoordinator {
               cadence: sha256Canonical(cadence),
               window: sha256Canonical(window.shotSlots),
             },
-            force,
+            force: windowForce,
             readCached: (run) =>
               this.readCachedStoryboardOutput(
                 run,
@@ -1008,6 +1008,13 @@ export class StoryboardCoordinator {
                 storyboardCadenceWindowExpectations(window),
               ),
           });
+        let result: AgentStageResult<StoryboardDirectorOutputDocument>;
+        try {
+          result = await runWindow(force);
+        } catch (error) {
+          if (!isRetryableStoryboardWindowContractProblem(error)) throw error;
+          result = await runWindow(true);
+        }
         results.push(result);
       }
       const mergedOutput = mergeStoryboardWindowOutputs(results);
@@ -2393,6 +2400,17 @@ function asStoryboardProblem(
     fallbackCode,
     "The Storyboard stage could not be completed.",
     { cause: error, retryable: true },
+  );
+}
+
+function isRetryableStoryboardWindowContractProblem(
+  error: unknown,
+): error is ProductionProblem {
+  return (
+    error instanceof ProductionProblem &&
+    error.retryable !== false &&
+    (error.code === "storyboard_director.schema_invalid" ||
+      error.code === "storyboard_director.semantic_invalid")
   );
 }
 

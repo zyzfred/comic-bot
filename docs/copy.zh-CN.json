@@ -209,6 +209,8 @@
   "storyboard.problem.limit.body": "请缩短当前分集或拆分内容后再试一次。",
   "storyboard.problem.generate.title": "无法生成分镜",
   "storyboard.problem.generate.body": "现有内容未更改。请检查前置步骤后再试一次。",
+  "storyboard.problem.agentOutput.title": "分镜结果无法使用",
+  "storyboard.problem.agentOutput.body": "Agent 连续返回了无法使用的分镜格式。已完成的分镜窗口仍保留，请再试一次。",
   "storyboard.problem.authentication.title": "Agent 需要登录",
   "storyboard.problem.authentication.body": "请先在终端完成 Agent 登录，然后回到这里再试一次。",
   "storyboard.problem.save.title": "分镜尚未保存",

@@ -236,6 +236,36 @@ test("Codex 认证失效时明确引导重新登录", () => {
 });
 
 test.each([
+  "storyboard_director.schema_invalid",
+  "storyboard_director.semantic_invalid",
+])("Agent 连续返回无效分镜 %s 时保留成功窗口并引导续跑", (problemCode) => {
+  const markup = renderToStaticMarkup(
+    createElement(StoryboardWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      selectedShotId: "shot_cliff",
+      draftDirty: false,
+      loading: false,
+      operation: null,
+      problemCode,
+      onSelectEpisode: vi.fn(),
+      onSelectShot: vi.fn(),
+      onGenerate: vi.fn(),
+      onReload: vi.fn(),
+      onRetryShot: vi.fn(),
+      onApprove: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("分镜结果无法使用");
+  expect(markup).toContain("已完成的分镜窗口仍保留");
+  expect(markup).toContain(">再试一次<");
+  expect(markup).not.toContain("现有内容未更改");
+  expect(markup).not.toContain(problemCode);
+});
+
+test.each([
   "storyboard_director.resource_limit",
   "storyboard.resource_limit",
   "prompt_writer.resource_limit",

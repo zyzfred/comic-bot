@@ -212,6 +212,85 @@ test("a 301.5 second Episode is generated through five bounded Storyboard window
   );
 });
 
+test("one invalid middle Storyboard window is retried without rerunning successful windows", async () => {
+  const narrationSentences = Array.from(
+    { length: 192 },
+    (_, index) => `第${index + 1}段旁白。`,
+  );
+  const fixture = await createStoryboardFixture({
+    durationFrames: 9_046,
+    spokenText: narrationSentences.join(""),
+    narrationSentences,
+    useWindowLocalShotIds: true,
+  });
+  fixture.agentRunner.schemaInvalidStoryboardRuns.add(3);
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_retry_one_invalid_storyboard_window",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard).toMatchObject({ status: "ready" });
+  expect(storyboard.shots).toHaveLength(60);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(6);
+  expect(
+    fixture.agentRunner.storyboardTaskContexts.map(
+      ({ window }) => window.index,
+    ),
+  ).toEqual([1, 2, 3, 3, 4, 5]);
+});
+
+test("two invalid attempts for one Storyboard window stop without an infinite retry loop", async () => {
+  const narrationSentences = Array.from(
+    { length: 192 },
+    (_, index) => `第${index + 1}段旁白。`,
+  );
+  const fixture = await createStoryboardFixture({
+    durationFrames: 9_046,
+    spokenText: narrationSentences.join(""),
+    narrationSentences,
+    useWindowLocalShotIds: true,
+  });
+  fixture.agentRunner.schemaInvalidStoryboardRuns.add(3);
+  fixture.agentRunner.schemaInvalidStoryboardRuns.add(4);
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_stop_after_two_invalid_storyboard_attempts",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "storyboard_director.schema_invalid",
+    retryable: true,
+  });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(4);
+  expect(
+    fixture.agentRunner.storyboardTaskContexts.map(
+      ({ window }) => window.index,
+    ),
+  ).toEqual([1, 2, 3, 3]);
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard).toMatchObject({ status: "failed", shots: [] });
+});
+
 test("a JiMeng 4.0 Project compiles each approved Storyboard Shot into one simple style-locked visual prompt", async () => {
   const fixture = await createStoryboardFixture();
   await fixture.engine.execute({
@@ -367,7 +446,7 @@ test("retrying a continuous Shot uses the user's selected previous image instead
   ]);
 });
 
-test("a semantically invalid Storyboard window waits for one explicit user retry", async () => {
+test("a Storyboard window still waits for explicit user retry after two semantically invalid attempts", async () => {
   const narrationSentences = Array.from(
     { length: 192 },
     (_, index) => `第${index + 1}段旁白。`,
@@ -378,7 +457,8 @@ test("a semantically invalid Storyboard window waits for one explicit user retry
     narrationSentences,
     useWindowLocalShotIds: true,
   });
-  fixture.agentRunner.semanticInvalidStoryboardRunAt = 1;
+  fixture.agentRunner.semanticInvalidStoryboardRuns.add(1);
+  fixture.agentRunner.semanticInvalidStoryboardRuns.add(2);
 
   await expect(
     fixture.engine.execute({
@@ -394,7 +474,7 @@ test("a semantically invalid Storyboard window waits for one explicit user retry
     code: "storyboard_director.semantic_invalid",
     retryable: true,
   });
-  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(2);
 
   await fixture.engine.execute({
     type: "production.run",
@@ -411,10 +491,11 @@ test("a semantically invalid Storyboard window waits for one explicit user retry
     input: { episodeId: fixture.episodeId },
   });
   expect(storyboard.shots).toHaveLength(60);
-  expect(fixture.agentRunner.storyboardRunCount).toBe(6);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(7);
   expect(fixture.agentRunner.storyboardTaskContexts[0]?.window.index).toBe(1);
   expect(fixture.agentRunner.storyboardTaskContexts[1]?.window.index).toBe(1);
-  expect(fixture.agentRunner.storyboardTaskContexts[2]?.window.index).toBe(2);
+  expect(fixture.agentRunner.storyboardTaskContexts[2]?.window.index).toBe(1);
+  expect(fixture.agentRunner.storyboardTaskContexts[3]?.window.index).toBe(2);
 });
 
 test("Engine-owned Storyboard cadence and motion geometry are repaired without another Agent run", async () => {
@@ -6698,7 +6779,8 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   storyboardRunCount = 0;
   promptCompilationRunCount = 0;
   failStoryboardRunAt: number | null = null;
-  semanticInvalidStoryboardRunAt: number | null = null;
+  schemaInvalidStoryboardRuns = new Set<number>();
+  semanticInvalidStoryboardRuns = new Set<number>();
   repairableStoryboardDriftRunAt: number | null = null;
   failPromptCompilationRunAt: number | null = null;
   beforeFailedPromptCompilation: (() => Promise<void>) | null = null;
@@ -6848,10 +6930,16 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
         );
       });
       if (
-        this.storyboardRunCount === this.semanticInvalidStoryboardRunAt &&
+        this.semanticInvalidStoryboardRuns.has(this.storyboardRunCount) &&
         shots.length > 1
       ) {
         shots.pop();
+      }
+      if (
+        this.schemaInvalidStoryboardRuns.has(this.storyboardRunCount) &&
+        shots[0] !== undefined
+      ) {
+        shots[0] = { ...shots[0], composition: "" };
       }
       if (
         this.storyboardRunCount === this.repairableStoryboardDriftRunAt &&

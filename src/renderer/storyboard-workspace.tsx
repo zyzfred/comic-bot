@@ -170,6 +170,16 @@ function storyboardProblemPresentation(
       action: null,
     };
   }
+  if (
+    code === "storyboard_director.schema_invalid" ||
+    code === "storyboard_director.semantic_invalid"
+  ) {
+    return {
+      title: "storyboard.problem.agentOutput.title",
+      body: "storyboard.problem.agentOutput.body",
+      action: { kind: "generate", label: "action.tryAgain" },
+    };
+  }
   if (code === "storyboard.prompt_update_required") {
     return {
       title: "storyboard.problem.promptUpdate.title",
