@@ -169,162 +169,6 @@ test("the latest Candidate snapshot stays read-only when its generation DAG has 
   });
 });
 
-test("a Candidate snapshot transparently restarts when progressive generation changes the Project revision mid-read", async () => {
-  const nextRevision = "e".repeat(64);
-  const projectAt = (revision: string) => ({
-    revision,
-    manifest: {
-      imageGeneration: { model: "jimeng-5.0-lite" },
-      episodes: [
-        {
-          id: input.episodeId,
-          promptManifest: {
-            revision: input.expectedPromptManifestRevision,
-          },
-        },
-      ],
-    },
-  });
-  const inspect = vi
-    .fn()
-    .mockReturnValueOnce(projectAt(input.expectedProjectRevision))
-    .mockReturnValue(projectAt(nextRevision));
-  const inspectAuthority = vi
-    .fn()
-    .mockResolvedValueOnce(preparedCandidateAuthority())
-    .mockResolvedValueOnce({
-      ...preparedCandidateAuthority(),
-      projectRevision: nextRevision,
-    });
-  const engine = createProductionEngine({
-    projectStore: readOnlyCandidateAuthorityStore({
-      inspect,
-      inspectAuthority,
-      inspectImageDag: vi.fn().mockResolvedValue({ shots: [] }),
-    }),
-    browserImageGenerator: fixtureBrowser(),
-  });
-
-  await expect(
-    engine.inspect({
-      type: "episode.candidate_images",
-      input: { episodeId: input.episodeId },
-    }),
-  ).resolves.toMatchObject({
-    projectRevision: nextRevision,
-    projectImageModel: "jimeng-5.0-lite",
-    totalShotCount: 1,
-    completedShotCount: 0,
-  });
-  expect(inspectAuthority).toHaveBeenNthCalledWith(
-    1,
-    input.episodeId,
-    input.expectedProjectRevision,
-    input.expectedPromptManifestRevision,
-  );
-  expect(inspectAuthority).toHaveBeenNthCalledWith(
-    2,
-    input.episodeId,
-    nextRevision,
-    input.expectedPromptManifestRevision,
-  );
-});
-
-test("a Candidate snapshot stops after three consecutive Project revision races", async () => {
-  const revisions = ["a", "b", "c", "d", "e", "f"].map((value) =>
-    value.repeat(64),
-  );
-  let readIndex = 0;
-  const inspect = vi.fn().mockImplementation(() => ({
-    revision: revisions[readIndex++]!,
-    manifest: {
-      imageGeneration: { model: "jimeng-5.0-lite" },
-      episodes: [
-        {
-          id: input.episodeId,
-          promptManifest: { revision: input.expectedPromptManifestRevision },
-        },
-      ],
-    },
-  }));
-  const inspectAuthority = vi.fn().mockImplementation(
-    (_episodeId: string, projectRevision: string) =>
-      Promise.resolve({
-        ...preparedCandidateAuthority(),
-        projectRevision,
-      }),
-  );
-  const engine = createProductionEngine({
-    projectStore: readOnlyCandidateAuthorityStore({
-      inspect,
-      inspectAuthority,
-      inspectImageDag: vi.fn().mockResolvedValue({ shots: [] }),
-    }),
-    browserImageGenerator: fixtureBrowser(),
-  });
-
-  await expect(
-    engine.inspect({
-      type: "episode.candidate_images",
-      input: { episodeId: input.episodeId },
-    }),
-  ).rejects.toMatchObject({ code: "project.revision_stale" });
-  expect(inspectAuthority).toHaveBeenCalledTimes(3);
-});
-
-test("the complete Candidate and default-selection projection restarts together after a revision race", async () => {
-  const inspectSelectionAuthority = vi
-    .fn()
-    .mockRejectedValueOnce(
-      new ProductionProblem(
-        "project.revision_stale",
-        "Project revision changed before selections were projected.",
-      ),
-    )
-    .mockResolvedValueOnce({ selectionManifest: null });
-  const engine = createProductionEngine({
-    projectStore: readOnlyCandidateAuthorityStore({
-      inspect: vi.fn().mockReturnValue({
-        revision: input.expectedProjectRevision,
-        manifest: {
-          imageGeneration: { model: "jimeng-5.0-lite" },
-          episodes: [
-            {
-              id: input.episodeId,
-              promptManifest: {
-                revision: input.expectedPromptManifestRevision,
-              },
-            },
-          ],
-        },
-      }),
-      inspectAuthority: vi
-        .fn()
-        .mockResolvedValue(preparedCandidateAuthorityWithCandidate()),
-      inspectImageDag: vi.fn().mockResolvedValue({ shots: [] }),
-      inspectSelectionAuthority,
-    }),
-    browserImageGenerator: fixtureBrowser(),
-  });
-
-  await expect(
-    engine.inspect({
-      type: "episode.candidate_images",
-      input: { episodeId: input.episodeId },
-    }),
-  ).resolves.toMatchObject({
-    completedShotCount: 1,
-    shots: [
-      {
-        status: "partial",
-        candidates: [{ ordinal: 1 }],
-        selection: null,
-      },
-    ],
-  });
-  expect(inspectSelectionAuthority).toHaveBeenCalledTimes(2);
-});
-
 function readOnlyCandidateAuthorityStore(
   overrides: {
     prepare?: ReturnType<typeof vi.fn>;
@@ -332,7 +176,6 @@ function readOnlyCandidateAuthorityStore(
     inspectStoryboardDag?: ReturnType<typeof vi.fn>;
     inspect?: ReturnType<typeof vi.fn>;
     inspectImageDag?: ReturnType<typeof vi.fn>;
-    inspectSelectionAuthority?: ReturnType<typeof vi.fn>;
   } = {},
 ): ProjectStore {
   const allowed = new Map<PropertyKey, unknown>([
@@ -357,11 +200,6 @@ function readOnlyCandidateAuthorityStore(
     [
       "inspectEpisodeImageGenerationDagState",
       overrides.inspectImageDag ?? vi.fn().mockResolvedValue({ shots: [] }),
-    ],
-    [
-      "inspectEpisodeCandidateSelectionAuthority",
-      overrides.inspectSelectionAuthority ??
-        vi.fn().mockResolvedValue({ selectionManifest: null }),
     ],
   ]);
   return new Proxy(
@@ -422,40 +260,6 @@ function preparedCandidateAuthority() {
     ],
     referenceArtifactsById: {},
     candidateManifest: null,
-  };
-}
-
-function preparedCandidateAuthorityWithCandidate() {
-  const prepared = preparedCandidateAuthority();
-  return {
-    ...prepared,
-    candidateManifest: {
-      relativePath: `episodes/${input.episodeId}/candidate-manifest.json`,
-      sha256: "e".repeat(64),
-      document: {
-        revision: 1,
-        shots: [
-          {
-            shotId: "shot_browser_open_001",
-            generationInputSha256: "d".repeat(64),
-            candidates: [
-              {
-                id: "candidate_browser_open_001_01",
-                ordinal: 1,
-                artifact: {
-                  relativePath: `episodes/${input.episodeId}/images/shot_001/candidate_01.webp`,
-                  sha256: "f".repeat(64),
-                  mediaType: "image/webp",
-                  bytes: 64,
-                  width: 2,
-                  height: 2,
-                },
-              },
-            ],
-          },
-        ],
-      },
-    },
   };
 }
 

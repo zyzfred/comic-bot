@@ -2430,6 +2430,151 @@ test("Candidate Image generation persists both paid-submission checkpoints befor
   ).resolves.toMatchObject({ completedShotCount: 3 });
 });
 
+test("progressive Candidate reads restart across real Candidate and default Selection publication", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.blockCompletionShotId = "shot_002";
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const generation = fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_while_candidate_snapshot_refreshes",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  await browser.waitForCompletionBlock();
+  const revisionBeforeNextCandidate = projectStore.inspect().revision;
+  const originalSelectionInspection =
+    projectStore.inspectEpisodeCandidateSelectionAuthority.bind(projectStore);
+  let announceSelectionRead!: () => void;
+  const selectionReadStarted = new Promise<void>((resolve) => {
+    announceSelectionRead = resolve;
+  });
+  let releaseSelectionRead!: () => void;
+  const selectionReadReleased = new Promise<void>((resolve) => {
+    releaseSelectionRead = resolve;
+  });
+  vi.spyOn(
+    projectStore,
+    "inspectEpisodeCandidateSelectionAuthority",
+  ).mockImplementationOnce(async (...arguments_) => {
+    announceSelectionRead();
+    await selectionReadReleased;
+    return originalSelectionInspection(...arguments_);
+  });
+
+  const progressiveSnapshot = fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  await selectionReadStarted;
+  browser.releaseCompletionBlock();
+  await vi.waitFor(() => {
+    expect(projectStore.inspect().revision).not.toBe(
+      revisionBeforeNextCandidate,
+    );
+  });
+  releaseSelectionRead();
+
+  const projected = await progressiveSnapshot;
+  await generation;
+  expect(projected.completedShotCount).toBeGreaterThanOrEqual(2);
+  expect(projected.shots[0]).toMatchObject({
+    status: "partial",
+    candidates: [{ ordinal: 1 }],
+    selection: { ordinal: 1, mode: "default" },
+  });
+});
+
+test("three real Selection publications bound a persistently racing Candidate read", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.candidateOrdinalsByShot.set("shot_001", [1, 2]);
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_before_persistent_candidate_read_race",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const before = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const shot = before.shots[0]!;
+  const candidates = new Map(
+    shot.candidates.map((candidate) => [candidate.ordinal, candidate]),
+  );
+  const originalSelectionInspection =
+    projectStore.inspectEpisodeCandidateSelectionAuthority.bind(projectStore);
+  let selectionRevision = before.selectionManifestRevision!;
+  let raceCount = 0;
+  const selectionInspection = vi
+    .spyOn(projectStore, "inspectEpisodeCandidateSelectionAuthority")
+    .mockImplementation(async (...arguments_) => {
+      const ordinal = raceCount % 2 === 0 ? 2 : 1;
+      const candidate = candidates.get(ordinal)!;
+      await fixture.engine.execute({
+        type: "episode.images.selection.set",
+        commandId: `command_race_candidate_snapshot_${raceCount + 1}`,
+        input: {
+          episodeId: fixture.episodeId,
+          shotId: shot.shotId,
+          generationInputSha256: shot.generationInputSha256,
+          candidateId: candidate.id,
+          candidateOrdinal: candidate.ordinal,
+          candidateArtifactSha256: candidate.sha256,
+          expectedProjectRevision: arguments_[1],
+          expectedCandidateManifestRevision:
+            before.candidateManifestRevision!,
+          expectedSelectionManifestRevision: selectionRevision,
+        },
+      });
+      raceCount += 1;
+      selectionRevision += 1;
+      return originalSelectionInspection(...arguments_);
+    });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).rejects.toMatchObject({
+    code: "project.revision_stale",
+    retryable: true,
+  });
+  selectionInspection.mockRestore();
+  expect(raceCount).toBe(3);
+});
+
 test("an unbound CAPTCHA preserves the submitting checkpoint across human takeover", async () => {
   const browser = new SubmittingVerificationBrowserGenerator();
   const fixture = await createStoryboardFixture({
@@ -6301,6 +6446,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   failsFirstShotTwoAttempt = true;
   candidateMediaType: "image/png" | "image/webp" = "image/png";
   blockSubmittedShotId: string | null = null;
+  blockCompletionShotId: string | null = null;
   readonly generateCalls: Array<{
     shotId: string;
     submissionId: string | null;
@@ -6314,9 +6460,25 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   private readonly submittedBlock = new Promise<void>((resolve) => {
     this.resolveSubmittedBlock = resolve;
   });
+  private announceCompletionBlock!: () => void;
+  private readonly completionBlock = new Promise<void>((resolve) => {
+    this.announceCompletionBlock = resolve;
+  });
+  private releaseBlockedCompletion!: () => void;
+  private readonly completionRelease = new Promise<void>((resolve) => {
+    this.releaseBlockedCompletion = resolve;
+  });
 
   waitForSubmittedBlock(): Promise<void> {
     return this.submittedBlock;
+  }
+
+  waitForCompletionBlock(): Promise<void> {
+    return this.completionBlock;
+  }
+
+  releaseCompletionBlock(): void {
+    this.releaseBlockedCompletion();
   }
 
   async open() {
@@ -6407,6 +6569,14 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
         };
         signal?.addEventListener("abort", abort, { once: true });
       });
+    }
+    if (
+      checkpoint.phase === "submitted" &&
+      request.shotId === this.blockCompletionShotId
+    ) {
+      this.announceCompletionBlock();
+      await this.completionRelease;
+      this.blockCompletionShotId = null;
     }
     const candidateOrdinals = this.candidateOrdinalsByShot.get(
       request.shotId,

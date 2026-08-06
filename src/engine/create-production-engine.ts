@@ -993,7 +993,6 @@ class LocalProductionEngine implements ProductionEngine {
   private async inspectCandidateImages(
     episodeId: string,
   ): Promise<EpisodeCandidateImagesSnapshot> {
-    let latestRevisionProblem: ProductionProblem | null = null;
     for (
       let attempt = 1;
       attempt <= candidateSnapshotReadAttemptLimit;
@@ -1009,17 +1008,13 @@ class LocalProductionEngine implements ProductionEngine {
         ) {
           throw error;
         }
-        latestRevisionProblem = error;
-        if (attempt === candidateSnapshotReadAttemptLimit) throw error;
+        if (attempt === candidateSnapshotReadAttemptLimit) break;
       }
     }
-    throw (
-      latestRevisionProblem ??
-      new ProductionProblem(
-        "project.revision_stale",
-        "The Project kept changing while Candidate Images were inspected.",
-        { retryable: true },
-      )
+    throw new ProductionProblem(
+      "project.revision_stale",
+      "The Project kept changing while Candidate Images were inspected.",
+      { retryable: true },
     );
   }
 
