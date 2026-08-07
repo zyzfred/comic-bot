@@ -29,8 +29,9 @@ provider content.
 
 - Red: the production-selector fixture timed out with
   `browser.generation_failed` for three valid images plus `SystemBusy`.
-- Green: Browser adapter 57/57; Candidate protocol/contracts 80/80;
-  Renderer/DAG 93/93; Chinese copy 4/4.
+- Green: Browser adapter 58/58, including a middle failed slot and an
+  all-busy page without a completion marker; focused protocol, persistence,
+  renderer, schema, copy, and Storyboard generation regression 149/149.
 - Node 24.18.0: TypeScript, Schema 26/26, secret scan (784 files), and
   `git diff --check` passed.
 - Real Test Project 5 acceptance and packaged-app verification remain pending.

@@ -15,12 +15,12 @@ import {
   type BrowserImageCandidateDownload,
   type BrowserImageGenerationCheckpoint,
   type BrowserImageGenerationOutcome,
-  type BrowserImageIncompleteReason,
   type BrowserImageGenerationRequest,
   type BrowserImageGenerator,
   type BrowserImageMediaType,
   type BrowserImageSessionState,
 } from "./browser-image-generator";
+import { isCandidateImageIncompleteReason } from "../shared/candidate-image-contract";
 
 type BrowserImageOperation = ProductionUtilityBrowserImageRequest["operation"];
 
@@ -550,13 +550,13 @@ function sanitizeGenerationOutcome(
     value.candidates.length > 4 ||
     !Array.isArray(value.failedOrdinals) ||
     ("incompleteReason" in value &&
-      !isBrowserImageIncompleteReason(value.incompleteReason))
+      !isCandidateImageIncompleteReason(value.incompleteReason))
   ) {
     throw new Error("Invalid generation response.");
   }
   const candidates = value.candidates.map(sanitizeCandidate);
   const failedOrdinals = value.failedOrdinals.map(candidateOrdinal);
-  const incompleteReason = isBrowserImageIncompleteReason(
+  const incompleteReason = isCandidateImageIncompleteReason(
     value.incompleteReason,
   )
     ? value.incompleteReason
@@ -582,16 +582,6 @@ function sanitizeGenerationOutcome(
     failedOrdinals,
     ...(incompleteReason === undefined ? {} : { incompleteReason }),
   };
-}
-
-function isBrowserImageIncompleteReason(
-  value: unknown,
-): value is BrowserImageIncompleteReason {
-  return (
-    value === "provider_busy" ||
-    value === "result_incomplete" ||
-    value === "candidate_download_failed"
-  );
 }
 
 function isBrowserGenerationCheckpoint(

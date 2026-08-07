@@ -26,6 +26,16 @@ export type CandidateImageIncompleteReason =
   | "result_incomplete"
   | "candidate_download_failed";
 
+export function isCandidateImageIncompleteReason(
+  value: unknown,
+): value is CandidateImageIncompleteReason {
+  return (
+    value === "provider_busy" ||
+    value === "result_incomplete" ||
+    value === "candidate_download_failed"
+  );
+}
+
 export interface CandidateImageArtifact {
   artifactId: string;
   relativePath: string;

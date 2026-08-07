@@ -70,6 +70,10 @@ const referenceCapabilityTtlMs = 10 * 60 * 1_000;
 const maximumCandidateRedirects = 3;
 const productionAuthenticationSettleMs = 1_500;
 
+type WorkspaceResultSlot =
+  | { kind: "candidate"; item: Locator }
+  | { kind: "provider_busy" };
+
 export const JIMENG_PRODUCTION_START_URL =
   "https://jimeng.jianying.com/ai-tool/home/?type=image";
 export const JIMENG_PRODUCTION_CANDIDATE_ORIGINS = [
@@ -2128,14 +2132,17 @@ async function inspectGenerationPageState(
     (expectedSubmissionId === undefined
       ? !excludedSubmissionIds.has(workspaceSubmissionId)
       : workspaceSubmissionId === expectedSubmissionId);
-  if (workspaceIsSelected && workspaceCompletedMarkerCount > 0) {
+  if (
+    workspaceIsSelected &&
+    (workspaceCompletedMarkerCount > 0 || workspaceProviderBusyCount > 0)
+  ) {
     const completedWorkspace = await workspaceCompletedCandidateItems(
       page,
       workspaceSubmissionId,
       selectors,
       workspaceOrigin ?? normalizedHttpOrigin(page.url()),
     );
-    if (completedWorkspace !== null || workspaceProviderBusyCount > 0) {
+    if (completedWorkspace !== null) {
       return {
         state: { status: "completed", submissionId: workspaceSubmissionId },
         ...observationContext,
@@ -2625,7 +2632,7 @@ async function workspaceCompletedCandidateItems(
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
 ): Promise<{
-  items: readonly Locator[];
+  items: readonly WorkspaceResultSlot[];
   incompleteReason?: BrowserImageIncompleteReason;
 } | null> {
   const workspace = selectors.workspaceResult;
@@ -2637,56 +2644,40 @@ async function workspaceCompletedCandidateItems(
     return null;
   }
   const markers = page.locator(workspace.completedMarker);
-  if ((await markers.count()) === 0) {
+  const markerCount = await markers.count();
+  const providerBusyMarkers =
+    workspace.providerBusyMarker === undefined
+      ? null
+      : page.locator(workspace.providerBusyMarker);
+  const providerBusyCount =
+    providerBusyMarkers === null ? 0 : await providerBusyMarkers.count();
+  if (markerCount === 0 && providerBusyCount === 0) {
     return null;
   }
-  const ancestors = markers
-    .last()
-    .locator("xpath=ancestor::*[.//img[@src]]");
+  const anchor =
+    markerCount > 0 ? markers.last() : providerBusyMarkers!.last();
+  const ancestors = anchor.locator("xpath=ancestor::*");
   const ancestorCount = await ancestors.count();
   for (
     let index = 0;
     index < Math.min(ancestorCount, maximumWorkspaceCandidateAncestors);
     index += 1
   ) {
-    const candidates = await visibleWorkspaceCandidateItems(
+    const items = await visibleWorkspaceResultSlots(
       ancestors.nth(index),
       workspace.candidateItem,
+      workspace.providerBusyMarker,
     );
-    if (candidates.length === 4) {
-      return { items: candidates };
-    }
-    if (
-      candidates.length > 0 &&
-      workspace.providerBusyMarker !== undefined &&
-      (await ancestors
-        .nth(index)
-        .locator(workspace.providerBusyMarker)
-        .count()) > 0
-    ) {
-      return { items: candidates, incompleteReason: "provider_busy" };
+    if (items.length === 4) {
+      return {
+        items,
+        ...(items.some(({ kind }) => kind === "provider_busy")
+          ? { incompleteReason: "provider_busy" as const }
+          : {}),
+      };
     }
   }
   return null;
-}
-
-async function workspaceCompletedCandidateCount(
-  page: Page,
-  submissionId: string,
-  selectors: JimengBrowserSelectorPack,
-  workspaceOrigin: string | undefined,
-): Promise<number> {
-  const workspace = selectors.workspaceResult;
-  if (workspace === undefined) {
-    return 0;
-  }
-  const candidates = await workspaceCompletedCandidateItems(
-    page,
-    submissionId,
-    selectors,
-    workspaceOrigin ?? normalizedHttpOrigin(page.url()),
-  );
-  return candidates?.items.length ?? 0;
 }
 
 async function classifyWorkspaceRecoveryStage(
@@ -2711,15 +2702,20 @@ async function classifyWorkspaceRecoveryStage(
     if (workspace === undefined) {
       return "unknown";
     }
-    if ((await page.locator(workspace.completedMarker).count()) === 0) {
-      return "completion_detection";
-    }
-    const candidateCount = await workspaceCompletedCandidateCount(
+    const completedWorkspace = await workspaceCompletedCandidateItems(
       page,
       expectedSubmissionId,
       selectors,
       workspaceOrigin,
     );
+    if (completedWorkspace === null) {
+      return (await page.locator(workspace.completedMarker).count()) === 0
+        ? "completion_detection"
+        : "candidate_collection";
+    }
+    const candidateCount = completedWorkspace.items.filter(
+      ({ kind }) => kind === "candidate",
+    ).length;
     return candidateCount === 4 ? "unknown" : "candidate_collection";
   } catch {
     return "unknown";
@@ -2727,7 +2723,7 @@ async function classifyWorkspaceRecoveryStage(
 }
 
 async function readWorkspaceCompletedGeneration(
-  items: readonly Locator[],
+  items: readonly WorkspaceResultSlot[],
   submissionId: string,
   stageCandidate: (
     ordinal: 1 | 2 | 3 | 4,
@@ -2746,7 +2742,12 @@ async function readWorkspaceCompletedGeneration(
   try {
     for (let index = 0; index < count; index += 1) {
       const ordinal = (index + 1) as 1 | 2 | 3 | 4;
-      const item = items[index]!;
+      const slot = items[index]!;
+      if (slot.kind === "provider_busy") {
+        failedOrdinals.push(ordinal);
+        continue;
+      }
+      const item = slot.item;
       const href =
         (await item.getAttribute("src")) ?? (await item.getAttribute("href"));
       if (href === null || href.length === 0) {
@@ -2767,10 +2768,12 @@ async function readWorkspaceCompletedGeneration(
         failedStage ??= "candidate_download";
       }
     }
-    for (const ordinal of [1, 2, 3, 4] as const) {
-      if (ordinal > count) failedOrdinals.push(ordinal);
-    }
     if (candidates.length === 0) {
+      if (terminalIncompleteReason === "provider_busy") {
+        throw new BrowserImageGeneratorProblem("browser.provider_busy", true, {
+          recoveryStage: "candidate_collection",
+        });
+      }
       throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
         recoveryStage: failedStage ?? "candidate_collection",
       });
@@ -2797,34 +2800,40 @@ async function readWorkspaceCompletedGeneration(
   };
 }
 
-async function visibleWorkspaceCandidateItems(
+async function visibleWorkspaceResultSlots(
   container: Locator,
   candidateSelector: string,
-): Promise<Locator[]> {
-  const items = container.locator(candidateSelector);
+  providerBusySelector: string | undefined,
+): Promise<WorkspaceResultSlot[]> {
+  const candidates = container.locator(candidateSelector);
+  const items =
+    providerBusySelector === undefined
+      ? candidates
+      : candidates.or(container.locator(providerBusySelector));
   const count = await items.count();
   if (count > maximumWorkspaceCandidateElements) {
     return [];
   }
-  const candidates: Locator[] = [];
+  const slots: WorkspaceResultSlot[] = [];
   for (let index = 0; index < count; index += 1) {
     const item = items.nth(index);
-    const isCandidate = await item.evaluate(
+    const kind = await item.evaluate(
       (node, minimumDimension) => {
-        if (!(node instanceof HTMLImageElement)) return false;
+        if (!(node instanceof HTMLImageElement)) return "provider_busy";
         const bounds = node.getBoundingClientRect();
         return (
           bounds.width >= minimumDimension &&
           bounds.height >= minimumDimension
-        );
+        )
+          ? "candidate"
+          : "ignored";
       },
       minimumWorkspaceCandidateDimensionPx,
     );
-    if (isCandidate) {
-      candidates.push(item);
-    }
+    if (kind === "candidate") slots.push({ kind, item });
+    if (kind === "provider_busy") slots.push({ kind });
   }
-  return candidates;
+  return slots;
 }
 
 async function submissionContainer(

@@ -631,9 +631,45 @@ test("production selectors preserve three current workspace images when the rema
   }
 }, 30_000);
 
+test("production selectors preserve source ordinals when a middle workspace slot is SystemBusy", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateOrdinals: [1, 3, 4],
+    terminalFailure: "SystemBusy",
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-middle-busy-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await runPaidGeneration(adapter, generationRequest());
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected a terminal partial workspace result");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 3, 4,
+    ]);
+    expect(completed.failedOrdinals).toEqual([2]);
+    expect(completed.incompleteReason).toBe("provider_busy");
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors classify an all-SystemBusy workspace without waiting for the task timeout", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     candidateOrdinals: [],
+    omitCompletedMarker: true,
     terminalFailure: "SystemBusy",
   });
   const rootPath = await mkdtemp(
@@ -2221,6 +2257,7 @@ async function startCurrentWorkspaceFixture(
     completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
+    omitCompletedMarker?: boolean;
     verificationDelayMs?: number;
     recentWorkspaceLinks?: readonly string[];
     terminalFailure?: "SystemBusy";
@@ -2889,6 +2926,7 @@ function currentWorkspaceResultHtml(
     completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
+    omitCompletedMarker?: boolean;
     verificationDelayMs?: number;
     terminalFailure?: "SystemBusy";
   } = {},
@@ -2911,8 +2949,9 @@ function currentWorkspaceResultHtml(
       ? ""
       : `<div class="captcha-production-fixture">完成验证</div>
          <script>setTimeout(() => document.querySelector('.captcha-production-fixture')?.remove(), ${options.verificationDelayMs});</script>`;
-  const completionMarker =
-    options.completedMarkerTag === "span"
+  const completionMarker = options.omitCompletedMarker
+    ? ""
+    : options.completedMarkerTag === "span"
       ? "<span>重新编辑</span>"
       : '<button type="button">重新编辑</button>';
   return `<!doctype html><html><body>
@@ -2931,16 +2970,29 @@ function currentWorkspaceResultHtml(
     </div>
     <article class="current-workspace-result-production-fixture">
       <div class="current-workspace-candidates-production-fixture">
-        ${initiallyVisibleCandidates
-          .map((ordinal) =>
-            workspaceCandidateHtml(
-              ordinal,
-              options.duplicateTaskCards,
-              options.clickableCandidates,
-            ),
-          )
-          .join("")}
-        ${options.terminalFailure === undefined ? "" : `<span class="workspace-terminal-failure-production-fixture">${options.terminalFailure}</span>`}
+        ${
+          options.terminalFailure === undefined
+            ? initiallyVisibleCandidates
+                .map((ordinal) =>
+                  workspaceCandidateHtml(
+                    ordinal,
+                    options.duplicateTaskCards,
+                    options.clickableCandidates,
+                  ),
+                )
+                .join("")
+            : [1, 2, 3, 4]
+                .map((ordinal) =>
+                  initiallyVisibleCandidates.includes(ordinal)
+                    ? workspaceCandidateHtml(
+                        ordinal,
+                        options.duplicateTaskCards,
+                        options.clickableCandidates,
+                      )
+                    : `<span class="workspace-terminal-failure-production-fixture">${options.terminalFailure}</span>`,
+                )
+                .join("")
+        }
       </div>
       <div class="current-workspace-actions-production-fixture">
         ${

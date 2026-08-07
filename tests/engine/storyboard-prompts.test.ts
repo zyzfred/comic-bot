@@ -934,6 +934,45 @@ test("an all-provider-busy result reports its fixed actionable cause", async () 
   });
 });
 
+test("an invalid provider result reports result collection rather than a changed page", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failureBeforeSubmissionByShot.set(
+    "shot_001",
+    new BrowserImageGeneratorProblem("browser.result_invalid", false, {
+      recoveryStage: "candidate_collection",
+    }),
+  );
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_report_invalid_provider_result",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const failed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed.shots[0]).toMatchObject({
+    status: "failed",
+    candidates: [],
+    problem: { code: "images.result_incomplete", retryable: false },
+  });
+});
+
 test("completed WebP candidates are published byte-for-byte and default-selected without resubmission", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   browser.humanReady = true;

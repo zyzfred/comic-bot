@@ -1297,8 +1297,9 @@ function mappedImageProblem(error: unknown): DagStateProblem {
       case "browser.provider_busy":
         return imageProblem("images.provider_busy", error.retryable);
       case "browser.page_unavailable":
-      case "browser.result_invalid":
         return imageProblem("images.page_changed", error.retryable);
+      case "browser.result_invalid":
+        return imageProblem("images.result_incomplete", error.retryable);
       case "browser.aborted":
         return imageProblem("images.interrupted", true);
       case "browser.profile_invalid":
