@@ -265,6 +265,102 @@ test("重试失败项运行时忽略重复触发并暴露明确的批量状态",
   expect(onProjectStateChanged).toHaveBeenCalledOnce();
 });
 
+test("失败项重试运行中保留有效快照并隐藏瞬时查询失败", async () => {
+  const failedSnapshot = {
+    ...initialSnapshot,
+    status: "failed" as const,
+    promptManifestRevision: 3,
+    totalShotCount: 1,
+    shots: [
+      {
+        shotId: "shot_first",
+        prompt: "云海山门",
+        negativePrompt: "",
+        model: "jimeng-5.0-lite" as const,
+        sourceRatio: "16:9" as const,
+        generationInputSha256: "b".repeat(64),
+        status: "failed" as const,
+        attempts: 1,
+        candidates: [],
+        failedOrdinals: [],
+        selection: null,
+        problem: { code: "images.generation_failed", retryable: true },
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  let resolveRetry!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const retryResult = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveRetry = resolve;
+  });
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, value: failedSnapshot })
+      .mockResolvedValueOnce({
+        ok: false,
+        problem: { code: "project.revision_stale", retryable: true },
+      })
+      .mockRejectedValue(new Error("persistent read failure")),
+    retryEpisodeCandidateImageShot: vi.fn().mockReturnValue(retryResult),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  const pendingRetry = controller.retryFailures();
+  await Promise.resolve();
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+
+  expect(controller.snapshot).toEqual(failedSnapshot);
+  expect(controller.operation).toEqual({ kind: "retry_failures" });
+  expect(controller.problemCode).toBeNull();
+  expect(controller.problemContext).toBeNull();
+
+  resolveRetry({ ok: true, value: failedSnapshot });
+  await pendingRetry;
+
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: failedSnapshot.projectRevision,
+    episodeId: failedSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  expect(controller.snapshot).toEqual(failedSnapshot);
+  expect(controller.operation).toBeNull();
+  expect(controller.problemCode).toBe("images.workspace_failed");
+  expect(controller.problemContext).toBe("load");
+});
+
 test("批量重试部分成功后仍采纳最新快照并呈现后续失败", async () => {
   const failedShot = (shotId: string) => ({
     shotId,
@@ -294,7 +390,8 @@ test("批量重试部分成功后仍采纳最新快照并呈现后续失败", as
   const boundary = {
     getEpisodeCandidateImages: vi
       .fn()
-      .mockResolvedValue({ ok: true, value: failedSnapshot }),
+      .mockResolvedValueOnce({ ok: true, value: failedSnapshot })
+      .mockResolvedValue({ ok: true, value: afterFirst }),
     retryEpisodeCandidateImageShot: vi
       .fn()
       .mockResolvedValueOnce({ ok: true, value: afterFirst })

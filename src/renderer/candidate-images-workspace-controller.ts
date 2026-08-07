@@ -71,6 +71,38 @@ export type CandidateImagesProblemContext =
   | "update_model"
   | "compile_prompts";
 
+export function isCancellableCandidateImageGenerationOperation(
+  operation: CandidateImagesOperation,
+): boolean {
+  return (
+    operation?.kind === "generate" ||
+    operation?.kind === "continue" ||
+    operation?.kind === "retry_failures" ||
+    operation?.kind === "retry" ||
+    operation?.kind === "regenerate"
+  );
+}
+
+export interface CandidateImagesProblemVisibilityInput {
+  snapshot: EpisodeCandidateImagesSnapshot | null;
+  operation: CandidateImagesOperation;
+  problemCode: string | null;
+  problemContext: CandidateImagesProblemContext | null;
+}
+
+export function shouldDisplayCandidateImagesProblem(
+  input: CandidateImagesProblemVisibilityInput,
+): boolean {
+  return (
+    input.problemCode !== null &&
+    !(
+      input.problemContext === "load" &&
+      input.snapshot !== null &&
+      isCancellableCandidateImageGenerationOperation(input.operation)
+    )
+  );
+}
+
 type CandidateImagesLoadBoundary = Pick<
   StaticComicDesktopApi,
   "getEpisodeCandidateImages"
@@ -110,6 +142,9 @@ type CandidateImageRetryBoundary = Pick<
   StaticComicDesktopApi,
   "retryEpisodeCandidateImageShot"
 >;
+
+type CandidateImageRetryQueueBoundary = CandidateImageRetryBoundary &
+  CandidateImagesLoadBoundary;
 
 type CandidateImageRegenerateBoundary = Pick<
   StaticComicDesktopApi,
@@ -210,7 +245,7 @@ export function regenerateCandidateImageShot(
 }
 
 export async function retryFailedCandidateImageShots(
-  boundary: CandidateImageRetryBoundary,
+  boundary: CandidateImageRetryQueueBoundary,
   snapshot: EpisodeCandidateImagesSnapshot,
   shouldStop: () => boolean = () => false,
 ): Promise<RetryFailedCandidateImageShotsResult> {
@@ -243,6 +278,20 @@ export async function retryFailedCandidateImageShots(
     );
     if (!result.ok) {
       firstProblem ??= result.problem;
+      let refreshed: DesktopResult<EpisodeCandidateImagesSnapshot>;
+      try {
+        refreshed = await loadCandidateImages(
+          boundary,
+          currentSnapshot.episodeId,
+        );
+      } catch {
+        break;
+      }
+      if (!refreshed.ok) break;
+      currentSnapshot = refreshed.value;
+      if (currentSnapshot.interaction !== null) {
+        return { ok: true, value: currentSnapshot };
+      }
       continue;
     }
     currentSnapshot = result.value;
@@ -577,7 +626,12 @@ export function useCandidateImagesWorkspace({
     ? operation
     : null;
   const problemIsVisible =
-    problemCode !== null &&
+    shouldDisplayCandidateImagesProblem({
+      snapshot: visibleSnapshot,
+      operation: visibleOperation,
+      problemCode,
+      problemContext,
+    }) &&
     (problemOwnerRef.current === null ||
       identityOwnerIsCurrent(problemOwnerRef.current));
 

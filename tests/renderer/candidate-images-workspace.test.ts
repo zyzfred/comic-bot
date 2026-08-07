@@ -103,6 +103,53 @@ test("生图运行时显示停止按钮，停止请求进行中显示单一状�
   expect(stopping.match(/正在停止…/gu)).toHaveLength(1);
 });
 
+test("已有有效进度且失败项仍在重试时不显示阻断式读取错误", () => {
+  const runningSnapshot = {
+    ...waitingSnapshot,
+    candidateManifestRevision: 7,
+    status: "running" as const,
+    totalShotCount: 62,
+    completedShotCount: 19,
+    interaction: null,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "running" as const,
+      },
+    ],
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot: runningSnapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: { kind: "retry_failures" },
+      problemCode: "images.workspace_failed",
+      problemContext: "load",
+      onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
+      onGenerate: vi.fn(),
+      onStop: vi.fn(),
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("已完成 19 / 62 个镜头");
+  expect(markup).toContain(">停止生图<");
+  expect(markup).toContain("正在重试失败镜头…");
+  expect(markup).not.toContain("无法读取生图进度");
+  expect(markup).not.toContain(">重新载入<");
+});
+
 test("生图停止后重新启用即梦模型选择", () => {
   const stoppedSnapshot = {
     ...waitingSnapshot,
@@ -680,6 +727,15 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
   expect(failed).toContain("无法读取生图进度");
   expect(failed).toContain(">重新载入<");
   expect(failed).not.toContain("images.workspace_failed");
+
+  const failedAfterOperation = renderState({
+    snapshot: waitingSnapshot,
+    loading: false,
+    problemCode: "images.workspace_failed",
+    problemContext: "load",
+  });
+  expect(failedAfterOperation).toContain("无法读取生图进度");
+  expect(failedAfterOperation).toContain(">重新载入<");
 
   const browserFailed = renderState({
     snapshot: {

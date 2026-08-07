@@ -16,9 +16,11 @@ import type {
   CandidateImageShotStatus,
   EpisodeCandidateImagesSnapshot,
 } from "../shared/candidate-image-api";
-import type {
-  CandidateImagesOperation,
-  CandidateImagesProblemContext,
+import {
+  isCancellableCandidateImageGenerationOperation,
+  shouldDisplayCandidateImagesProblem,
+  type CandidateImagesOperation,
+  type CandidateImagesProblemContext,
 } from "./candidate-images-workspace-controller";
 import {
   CandidateImagePreviewGrantController,
@@ -869,11 +871,15 @@ export function CandidateImagesWorkspace({
     snapshot.interaction === null &&
     snapshot.status === "not_started";
   const canStopGeneration =
-    operation?.kind === "generate" ||
-    operation?.kind === "continue" ||
-    operation?.kind === "retry_failures" ||
-    operation?.kind === "retry" ||
-    operation?.kind === "regenerate";
+    isCancellableCandidateImageGenerationOperation(operation);
+  const visibleProblemCode = shouldDisplayCandidateImagesProblem({
+    snapshot,
+    operation,
+    problemCode,
+    problemContext,
+  })
+    ? problemCode
+    : null;
   const hasContactSheet =
     snapshot !== null &&
     snapshot.promptManifestRevision !== null &&
@@ -1146,9 +1152,9 @@ export function CandidateImagesWorkspace({
           </label>
         )}
       </header>
-      {problemCode === null ? null : (
+      {visibleProblemCode === null ? null : (
         <CandidateImagesProblem
-          code={problemCode}
+          code={visibleProblemCode}
           context={problemContext}
           onReload={onReload}
           onReopenProject={onReopenProject}
@@ -1193,7 +1199,7 @@ export function CandidateImagesWorkspace({
         <p className="candidate-images-loading" role="status">
           {text("images.loading")}
         </p>
-      ) : !hasContactSheet && problemCode === null ? (
+      ) : !hasContactSheet && visibleProblemCode === null ? (
         <section className="candidate-images-empty">
           <h3>{text("images.empty.title")}</h3>
           <p>{text("images.empty.body")}</p>

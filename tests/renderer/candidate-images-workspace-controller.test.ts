@@ -4,14 +4,17 @@ import type { EpisodeCandidateImagesSnapshot } from "../../src/shared/candidate-
 import {
   compileCandidateImagePrompts,
   continueCandidateImageGeneration,
+  isCancellableCandidateImageGenerationOperation,
   isCandidateImagesOperationIdentityCurrent,
   loadCandidateImages,
   openCandidateImageBrowser,
   retryCandidateImageShot,
   retryFailedCandidateImageShots,
   selectCandidateImage,
+  shouldDisplayCandidateImagesProblem,
   startCandidateImageGeneration,
   updateCandidateImageModel,
+  type CandidateImagesOperation,
 } from "../../src/renderer/candidate-images-workspace-controller";
 
 const snapshot = {
@@ -28,6 +31,61 @@ const snapshot = {
   shots: [],
   interaction: null,
 } satisfies EpisodeCandidateImagesSnapshot;
+
+test("仅有效快照上的可停止生图操作吸收瞬时读取错误", () => {
+  const cancellableOperations = [
+    { kind: "generate" },
+    { kind: "continue" },
+    { kind: "retry_failures" },
+    { kind: "retry", shotId: "shot_first" },
+    { kind: "regenerate", shotId: "shot_first" },
+  ] satisfies Exclude<CandidateImagesOperation, null>[];
+  for (const operation of cancellableOperations) {
+    expect(isCancellableCandidateImageGenerationOperation(operation)).toBe(
+      true,
+    );
+    expect(
+      shouldDisplayCandidateImagesProblem({
+        snapshot,
+        operation,
+        problemCode: "project.revision_stale",
+        problemContext: "load",
+      }),
+    ).toBe(false);
+  }
+
+  for (const operation of [
+    null,
+    { kind: "open_browser" as const },
+    { kind: "update_model" as const },
+    {
+      kind: "select" as const,
+      shotId: "shot_first",
+      candidateId: "candidate_01",
+    },
+  ]) {
+    expect(isCancellableCandidateImageGenerationOperation(operation)).toBe(
+      false,
+    );
+    expect(
+      shouldDisplayCandidateImagesProblem({
+        snapshot,
+        operation,
+        problemCode: "images.workspace_failed",
+        problemContext: "load",
+      }),
+    ).toBe(true);
+  }
+
+  expect(
+    shouldDisplayCandidateImagesProblem({
+      snapshot: null,
+      operation: { kind: "generate" },
+      problemCode: "images.workspace_failed",
+      problemContext: "load",
+    }),
+  ).toBe(true);
+});
 
 test("迟到的生图结果不能覆盖已切换的 Episode、Project 修订或后续操作", () => {
   const started = {
@@ -272,7 +330,10 @@ test("重试失败项按顺序复用单 Shot 边界并为后续请求携带最�
     .mockResolvedValueOnce({ ok: true, value: afterSecond });
 
   const pending = retryFailedCandidateImageShots(
-    { retryEpisodeCandidateImageShot },
+    {
+      getEpisodeCandidateImages: vi.fn(),
+      retryEpisodeCandidateImageShot,
+    },
     initial,
   );
   await Promise.resolve();
@@ -336,16 +397,25 @@ test("重试失败项遇到浏览器验证接管后立即停止队列", async ()
       kind: "login_required" as const,
     },
   } satisfies EpisodeCandidateImagesSnapshot;
+  const retryProblem = { code: "images.login_required", retryable: true };
   const retryEpisodeCandidateImageShot = vi
     .fn()
-    .mockResolvedValueOnce({ ok: true, value: takeover });
+    .mockResolvedValueOnce({ ok: false, problem: retryProblem });
+  const getEpisodeCandidateImages = vi.fn().mockResolvedValue({
+    ok: true,
+    value: takeover,
+  });
 
   const result = await retryFailedCandidateImageShots(
-    { retryEpisodeCandidateImageShot },
+    {
+      getEpisodeCandidateImages,
+      retryEpisodeCandidateImageShot,
+    },
     initial,
   );
 
   expect(retryEpisodeCandidateImageShot).toHaveBeenCalledOnce();
+  expect(getEpisodeCandidateImages).toHaveBeenCalledOnce();
   expect(result).toEqual({ ok: true, value: takeover });
 });
 
@@ -377,7 +447,10 @@ test("重试失败项收到停止请求后不启动下一个镜头", async () =>
   });
 
   const result = await retryFailedCandidateImageShots(
-    { retryEpisodeCandidateImageShot },
+    {
+      getEpisodeCandidateImages: vi.fn(),
+      retryEpisodeCandidateImageShot,
+    },
     initial,
     () => stopRequested,
   );
@@ -386,7 +459,7 @@ test("重试失败项收到停止请求后不启动下一个镜头", async () =>
   expect(result).toEqual({ ok: true, value: initial });
 });
 
-test("批量重试后续失败时携带前序已成功的最新快照", async () => {
+test("批量重试失败后无法刷新权威时停止并携带最近有效快照", async () => {
   const failedShot = (shotId: string) => ({
     shotId,
     prompt: `${shotId} 提示词`,
@@ -404,8 +477,12 @@ test("批量重试后续失败时携带前序已成功的最新快照", async ()
   const initial = {
     ...snapshot,
     status: "failed" as const,
-    totalShotCount: 2,
-    shots: [failedShot("shot_first"), failedShot("shot_second")],
+    totalShotCount: 3,
+    shots: [
+      failedShot("shot_first"),
+      failedShot("shot_second"),
+      failedShot("shot_third"),
+    ],
   } satisfies EpisodeCandidateImagesSnapshot;
   const afterFirst = {
     ...initial,
@@ -416,12 +493,18 @@ test("批量重试后续失败时携带前序已成功的最新快照", async ()
     .fn()
     .mockResolvedValueOnce({ ok: true, value: afterFirst })
     .mockResolvedValueOnce({ ok: false, problem });
+  const getEpisodeCandidateImages = vi.fn().mockResolvedValue({
+    ok: false,
+    problem: { code: "project.revision_stale", retryable: true },
+  });
 
   const result = await retryFailedCandidateImageShots(
-    { retryEpisodeCandidateImageShot },
+    { getEpisodeCandidateImages, retryEpisodeCandidateImageShot },
     initial,
   );
 
+  expect(getEpisodeCandidateImages).toHaveBeenCalledOnce();
+  expect(retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(2);
   expect(result).toEqual({
     ok: false,
     problem,
@@ -450,9 +533,13 @@ test("批量重试不会让一个镜头错误阻止后续镜头恢复", async ()
     totalShotCount: 2,
     shots: [failedShot("shot_first"), failedShot("shot_second")],
   } satisfies EpisodeCandidateImagesSnapshot;
-  const afterSecond = {
+  const afterFirstFailure = {
     ...initial,
     projectRevision: "c".repeat(64),
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const afterSecond = {
+    ...afterFirstFailure,
+    projectRevision: "d".repeat(64),
     status: "partial" as const,
     completedShotCount: 1,
     shots: [
@@ -469,13 +556,26 @@ test("批量重试不会让一个镜头错误阻止后续镜头恢复", async ()
     .fn()
     .mockResolvedValueOnce({ ok: false, problem: firstProblem })
     .mockResolvedValueOnce({ ok: true, value: afterSecond });
+  const getEpisodeCandidateImages = vi.fn().mockResolvedValue({
+    ok: true,
+    value: afterFirstFailure,
+  });
 
   const result = await retryFailedCandidateImageShots(
-    { retryEpisodeCandidateImageShot },
+    { getEpisodeCandidateImages, retryEpisodeCandidateImageShot },
     initial,
   );
 
+  expect(getEpisodeCandidateImages).toHaveBeenCalledWith({
+    episodeId: initial.episodeId,
+  });
   expect(retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(2);
+  expect(retryEpisodeCandidateImageShot).toHaveBeenNthCalledWith(2, {
+    episodeId: initial.episodeId,
+    shotId: "shot_second",
+    expectedProjectRevision: afterFirstFailure.projectRevision,
+    expectedPromptManifestRevision: initial.promptManifestRevision,
+  });
   expect(result).toEqual({
     ok: false,
     problem: firstProblem,
