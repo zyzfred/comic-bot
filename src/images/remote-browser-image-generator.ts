@@ -15,6 +15,7 @@ import {
   type BrowserImageCandidateDownload,
   type BrowserImageGenerationCheckpoint,
   type BrowserImageGenerationOutcome,
+  type BrowserImageIncompleteReason,
   type BrowserImageGenerationRequest,
   type BrowserImageGenerator,
   type BrowserImageMediaType,
@@ -41,6 +42,7 @@ const browserImageProblemCodes = new Set<BrowserImageGeneratorProblem["code"]>([
   "browser.profile_invalid",
   "browser.chrome_unavailable",
   "browser.page_unavailable",
+  "browser.provider_busy",
   "browser.generation_failed",
   "browser.result_invalid",
   "browser.history_limit",
@@ -527,23 +529,38 @@ function sanitizeGenerationOutcome(
   }
   if (
     value.status !== "completed" ||
-    !hasExactKeys(value, [
-      "status",
-      "submissionId",
-      "candidates",
-      "failedOrdinals",
-    ]) ||
+    !("incompleteReason" in value
+      ? hasExactKeys(value, [
+          "status",
+          "submissionId",
+          "candidates",
+          "failedOrdinals",
+          "incompleteReason",
+        ])
+      : hasExactKeys(value, [
+          "status",
+          "submissionId",
+          "candidates",
+          "failedOrdinals",
+        ])) ||
     typeof value.submissionId !== "string" ||
     !/^submission_[A-Za-z0-9_-]{1,128}$/u.test(value.submissionId) ||
     !Array.isArray(value.candidates) ||
     value.candidates.length < 1 ||
     value.candidates.length > 4 ||
-    !Array.isArray(value.failedOrdinals)
+    !Array.isArray(value.failedOrdinals) ||
+    ("incompleteReason" in value &&
+      !isBrowserImageIncompleteReason(value.incompleteReason))
   ) {
     throw new Error("Invalid generation response.");
   }
   const candidates = value.candidates.map(sanitizeCandidate);
   const failedOrdinals = value.failedOrdinals.map(candidateOrdinal);
+  const incompleteReason = isBrowserImageIncompleteReason(
+    value.incompleteReason,
+  )
+    ? value.incompleteReason
+    : undefined;
   const ordinals = [
     ...candidates.map(({ ordinal }) => ordinal),
     ...failedOrdinals,
@@ -563,7 +580,18 @@ function sanitizeGenerationOutcome(
     submissionId: value.submissionId,
     candidates,
     failedOrdinals,
+    ...(incompleteReason === undefined ? {} : { incompleteReason }),
   };
+}
+
+function isBrowserImageIncompleteReason(
+  value: unknown,
+): value is BrowserImageIncompleteReason {
+  return (
+    value === "provider_busy" ||
+    value === "result_incomplete" ||
+    value === "candidate_download_failed"
+  );
 }
 
 function isBrowserGenerationCheckpoint(

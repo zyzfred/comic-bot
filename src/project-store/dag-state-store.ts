@@ -5508,14 +5508,26 @@ export class DagStateStore {
         ) {
           throw new DagStateStoreProblem("dag_state.conflict");
         }
-        const finishedAt = terminalTimestamp(this.now(), node.startedAt);
+        const startedAt = node.startedAt;
+        assertImageGenerationCheckpoint(node.checkpoint, shotId, inputHashes);
+        const checkpoint =
+          problem.code === "images.provider_busy" &&
+          node.checkpoint.browser !== undefined
+            ? (({ browser: _browser, ...base }) => base)(node.checkpoint)
+            : structuredClone(node.checkpoint);
+        const finishedAt = terminalTimestamp(this.now(), startedAt);
         const nodes = document.nodes.map((candidate): DagStateNode =>
           candidate.id === node.id
             ? {
                 ...candidate,
                 status: "failed",
+                inputHashes: { ...inputHashes },
+                cacheKey: node.cacheKey ?? hashCanonical(inputHashes),
                 outputs: [],
+                attempts: node.attempts,
+                startedAt,
                 finishedAt,
+                checkpoint,
                 problem: { ...problem },
               }
             : candidate,
@@ -8129,6 +8141,10 @@ function assertImageGenerationProblem(problem: DagStateProblem): void {
     ![
       "images.problem.generationFailed.body",
       "images.problem.downloadFailed.body",
+      "images.problem.providerBusy.body",
+      "images.problem.resultIncomplete.body",
+      "images.problem.resultTimeout.body",
+      "images.problem.taskNotFound.body",
       "images.problem.pageChanged.body",
       "images.problem.resourceLimit.body",
       "images.problem.interrupted.body",

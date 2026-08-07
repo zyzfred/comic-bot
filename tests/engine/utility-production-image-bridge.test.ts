@@ -275,7 +275,10 @@ test("Utility exposes the browser generator as a portable cancellable remote ada
     payload: { request },
   });
   expect(JSON.stringify(sent)).not.toContain("packagePath");
-  const completed = fixtureCompletedWebpOutcome();
+  const completed = {
+    ...fixtureCompletedWebpOutcome(),
+    incompleteReason: "provider_busy" as const,
+  };
   remote.receive({
     kind: "browser-image-response",
     protocolVersion: productionUtilityProtocolVersion,
@@ -411,15 +414,15 @@ test("browser recovery transports only a fixed safe stage across the Utility bou
     id: request.id,
     ok: false,
     problem: {
-      code: "browser.generation_failed",
-      message: "browser.generation_failed",
+      code: "browser.provider_busy",
+      message: "browser.provider_busy",
       retryable: true,
       recoveryStage: "candidate_collection",
     },
   });
 
   await expect(generation).rejects.toMatchObject({
-    code: "browser.generation_failed",
+    code: "browser.provider_busy",
     retryable: true,
     recoveryStage: "candidate_collection",
   });

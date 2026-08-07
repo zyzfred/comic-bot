@@ -21,6 +21,10 @@ export const CANDIDATE_IMAGE_CONTRACT_LIMITS = {
 
 export type CandidateImageMediaType = "image/png" | "image/jpeg" | "image/webp";
 export type CandidateImageOrdinal = 1 | 2 | 3 | 4;
+export type CandidateImageIncompleteReason =
+  | "provider_busy"
+  | "result_incomplete"
+  | "candidate_download_failed";
 
 export interface CandidateImageArtifact {
   artifactId: string;
@@ -43,6 +47,7 @@ export interface CandidateManifestShot {
   shotId: string;
   generationInputSha256: string;
   candidates: CandidateImage[];
+  incompleteReason?: CandidateImageIncompleteReason;
 }
 
 export interface CandidateManifestDocument {
@@ -374,6 +379,15 @@ function candidateManifestSemanticIssues(
     )
   ) {
     issues.push("candidates.duplicateOrdinal");
+  }
+  if (
+    document.shots.some(
+      ({ candidates, incompleteReason }) =>
+        incompleteReason !== undefined &&
+        (candidates.length < 1 || candidates.length > 3),
+    )
+  ) {
+    issues.push("candidates.incompleteReason");
   }
   for (const shot of document.shots) {
     for (const candidate of shot.candidates) {

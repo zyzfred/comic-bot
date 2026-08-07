@@ -823,6 +823,117 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).rejects.toMatchObject({ code: "candidate_manifest.invalid" });
 });
 
+test("a provider-busy partial result keeps successful candidates and its actionable reason after reopen", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  browser.candidateOrdinalsByShot.set("shot_001", [1, 2, 3]);
+  browser.incompleteReasonByShot.set("shot_001", "provider_busy");
+  browser.candidateOrdinalsByShot.set("shot_002", [1, 2, 3, 4]);
+  browser.candidateOrdinalsByShot.set("shot_003", [1, 2, 3, 4]);
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_preserve_provider_busy_partial",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+
+  const partial = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(() =>
+    assertValidEpisodeCandidateImagesSnapshot(partial, fixture.episodeId),
+  ).not.toThrow();
+  expect(partial.completedShotCount).toBe(3);
+  expect(partial.shots.filter(({ status }) => status === "failed")).toEqual([]);
+  expect(partial.shots[0]).toMatchObject({
+    status: "partial",
+    candidates: [{ ordinal: 1 }, { ordinal: 2 }, { ordinal: 3 }],
+    failedOrdinals: [4],
+    selection: { ordinal: 1, mode: "default" },
+    problem: { code: "images.provider_busy", retryable: true },
+  });
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_provider_busy_partial",
+  });
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_provider_busy_partial",
+    input: { packagePath: fixture.packagePath },
+  });
+  const restored = await reopened.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(restored.shots[0]).toMatchObject({
+    status: "partial",
+    candidates: [{ ordinal: 1 }, { ordinal: 2 }, { ordinal: 3 }],
+    failedOrdinals: [4],
+    selection: { ordinal: 1, mode: "default" },
+    problem: { code: "images.provider_busy", retryable: true },
+  });
+});
+
+test("an all-provider-busy result reports its fixed actionable cause", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failureBeforeSubmissionByShot.set(
+    "shot_001",
+    new BrowserImageGeneratorProblem("browser.provider_busy", true, {
+      recoveryStage: "candidate_collection",
+    }),
+  );
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_report_provider_busy_failure",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const failed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed.shots[0]).toMatchObject({
+    status: "failed",
+    candidates: [],
+    problem: { code: "images.provider_busy", retryable: true },
+  });
+});
+
 test("completed WebP candidates are published byte-for-byte and default-selected without resubmission", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   browser.humanReady = true;
@@ -6454,6 +6565,14 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   readonly releasedTokens: string[] = [];
   readonly requests: BrowserImageGenerationRequest[] = [];
   readonly candidateOrdinalsByShot = new Map<string, Array<1 | 2 | 3 | 4>>();
+  readonly incompleteReasonByShot = new Map<
+    string,
+    "provider_busy" | "result_incomplete" | "candidate_download_failed"
+  >();
+  readonly failureBeforeSubmissionByShot = new Map<
+    string,
+    BrowserImageGeneratorProblem
+  >();
   private shot2Attempts = 0;
   private readonly verificationReturned = new Set<string>();
   private resolveSubmittedBlock!: () => void;
@@ -6500,6 +6619,13 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
       submissionId:
         checkpoint?.phase === "submitted" ? checkpoint.submissionId : null,
     });
+    const configuredFailure = this.failureBeforeSubmissionByShot.get(
+      request.shotId,
+    );
+    if (checkpoint === undefined && configuredFailure !== undefined) {
+      this.failureBeforeSubmissionByShot.delete(request.shotId);
+      throw configuredFailure;
+    }
     if (
       request.shotId === "shot_002" &&
       this.failsFirstShotTwoAttempt &&
@@ -6581,6 +6707,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
     const candidateOrdinals = this.candidateOrdinalsByShot.get(
       request.shotId,
     ) ?? [1];
+    const incompleteReason = this.incompleteReasonByShot.get(request.shotId);
     return {
       status: "completed",
       submissionId: checkpoint.submissionId,
@@ -6592,6 +6719,7 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
       failedOrdinals: ([1, 2, 3, 4] as const).filter(
         (ordinal) => !candidateOrdinals.includes(ordinal),
       ),
+      ...(incompleteReason === undefined ? {} : { incompleteReason }),
     };
   }
 

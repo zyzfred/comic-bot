@@ -31,6 +31,7 @@
     "idParameter": "workspace",
     "completedMarker": ":text-is(\"重新编辑\"):visible",
     "candidateItem": "img[src]",
+    "providerBusyMarker": ":text-is(\"SystemBusy\"):visible",
     "recoveryLink": "[href*='/ai-tool/generate'][href*='workspace=']"
   }
 }

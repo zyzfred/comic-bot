@@ -586,9 +586,10 @@ test("production selectors wait for all four current JiMeng workspace results be
   }
 }, 30_000);
 
-test("production recovery classifies an incomplete current workspace as candidate collection", async () => {
+test("production selectors preserve three current workspace images when the remaining slot is SystemBusy", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     candidateOrdinals: [1, 2, 3],
+    terminalFailure: "SystemBusy",
   });
   const rootPath = await mkdtemp(
     join(tmpdir(), "static-comic-jimeng-current-workspace-incomplete-"),
@@ -614,10 +615,55 @@ test("production recovery classifies an incomplete current workspace as candidat
       throw new Error("expected post-click checkpoint");
     }
 
+    const completed = await adapter.generate(request, submitted.checkpoint);
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected a terminal partial workspace result");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3,
+    ]);
+    expect(completed.failedOrdinals).toEqual([4]);
+    expect(completed.incompleteReason).toBe("provider_busy");
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors classify an all-SystemBusy workspace without waiting for the task timeout", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateOrdinals: [],
+    terminalFailure: "SystemBusy",
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-busy-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
     await expect(
       adapter.generate(request, submitted.checkpoint),
     ).rejects.toMatchObject({
-      code: "browser.generation_failed",
+      code: "browser.provider_busy",
       recoveryStage: "candidate_collection",
     });
   } finally {
@@ -2177,6 +2223,7 @@ async function startCurrentWorkspaceFixture(
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
     recentWorkspaceLinks?: readonly string[];
+    terminalFailure?: "SystemBusy";
   } = {},
 ): Promise<CurrentWorkspaceFixture> {
   let startPageLoads = 0;
@@ -2843,6 +2890,7 @@ function currentWorkspaceResultHtml(
     delayedCandidates?: boolean;
     duplicateTaskCards?: boolean;
     verificationDelayMs?: number;
+    terminalFailure?: "SystemBusy";
   } = {},
 ): string {
   const initiallyVisibleCandidates = options.candidateOrdinals ??
@@ -2892,6 +2940,7 @@ function currentWorkspaceResultHtml(
             ),
           )
           .join("")}
+        ${options.terminalFailure === undefined ? "" : `<span class="workspace-terminal-failure-production-fixture">${options.terminalFailure}</span>`}
       </div>
       <div class="current-workspace-actions-production-fixture">
         ${

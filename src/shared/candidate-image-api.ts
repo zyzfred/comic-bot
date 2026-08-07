@@ -364,7 +364,10 @@ function assertCandidateShot(
         shot.failedOrdinals.join(",") !== missingOrdinals.join(","))) ||
     (!["ready", "partial"].includes(shot.status) &&
       (candidates.length !== 0 || shot.failedOrdinals.length !== 0)) ||
-    (shot.status === "failed") !== (shot.problem !== null)
+    (shot.status === "failed" && shot.problem === null) ||
+    (shot.problem !== null &&
+      shot.status !== "failed" &&
+      shot.status !== "partial")
   ) {
     throw new TypeError("Invalid Candidate Images Shot state.");
   }

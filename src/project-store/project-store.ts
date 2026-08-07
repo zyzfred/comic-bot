@@ -8077,7 +8077,11 @@ export class ProjectStore {
         revision: prepared.candidateManifest.document.revision + 1,
         shots: prepared.candidateManifest.document.shots.map((shot) =>
           resetShotIds.has(shot.shotId)
-            ? { ...structuredClone(shot), candidates: [] }
+            ? {
+                shotId: shot.shotId,
+                generationInputSha256: shot.generationInputSha256,
+                candidates: [],
+              }
             : structuredClone(shot),
         ),
       };
@@ -8905,6 +8909,11 @@ export class ProjectStore {
             inputHashes.generation_input_sha256
               ? structuredClone(previousShot.candidates)
               : [],
+          ...(previousShot?.generationInputSha256 ===
+            inputHashes.generation_input_sha256 &&
+          previousShot.incompleteReason !== undefined
+            ? { incompleteReason: previousShot.incompleteReason }
+            : {}),
         };
       }),
     };

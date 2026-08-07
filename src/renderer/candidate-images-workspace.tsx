@@ -212,7 +212,8 @@ const CandidateShotRow = memo(function CandidateShotRow({
     null,
   );
   const failurePresentation =
-    shot.status === "failed" && shot.problem !== null
+    (shot.status === "failed" || shot.status === "partial") &&
+    shot.problem !== null
       ? problemPresentation(shot.problem.code, "retry")
       : null;
   const contactStyle = candidateContactCssVariables(
@@ -545,6 +546,34 @@ function problemPresentation(
       title: "images.problem.downloadFailed.title",
       body: "images.problem.downloadFailed.body",
       action: "reload",
+    };
+  }
+  if (code === "images.provider_busy") {
+    return {
+      title: "images.problem.providerBusy.title",
+      body: "images.problem.providerBusy.body",
+      action: null,
+    };
+  }
+  if (code === "images.result_incomplete") {
+    return {
+      title: "images.problem.resultIncomplete.title",
+      body: "images.problem.resultIncomplete.body",
+      action: null,
+    };
+  }
+  if (code === "images.result_timeout") {
+    return {
+      title: "images.problem.resultTimeout.title",
+      body: "images.problem.resultTimeout.body",
+      action: null,
+    };
+  }
+  if (code === "images.task_not_found") {
+    return {
+      title: "images.problem.taskNotFound.title",
+      body: "images.problem.taskNotFound.body",
+      action: null,
     };
   }
   if (code === "images.page_changed") {

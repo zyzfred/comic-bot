@@ -1,4 +1,5 @@
 import type { BrowserImageRecoveryStage } from "../shared/browser-image-recovery-stage";
+import type { CandidateImageIncompleteReason } from "../shared/candidate-image-contract";
 
 export type BrowserImageModel =
   | "jimeng-4.0"
@@ -91,6 +92,8 @@ export interface BrowserImageCandidateDownload {
   height: number;
 }
 
+export type BrowserImageIncompleteReason = CandidateImageIncompleteReason;
+
 export type BrowserImageGenerationOutcome =
   | {
       status: "login_required";
@@ -116,6 +119,7 @@ export type BrowserImageGenerationOutcome =
       submissionId: string;
       candidates: BrowserImageCandidateDownload[];
       failedOrdinals: Array<1 | 2 | 3 | 4>;
+      incompleteReason?: BrowserImageIncompleteReason;
     };
 
 export type BrowserImageSessionState = {
@@ -172,6 +176,7 @@ export class BrowserImageGeneratorProblem extends Error {
       | "browser.profile_invalid"
       | "browser.chrome_unavailable"
       | "browser.page_unavailable"
+      | "browser.provider_busy"
       | "browser.generation_failed"
       | "browser.result_invalid"
       | "browser.history_limit"

@@ -18,6 +18,7 @@ import type {
 } from "../project-store/dag-state-store";
 import type {
   CandidateImage,
+  CandidateImageIncompleteReason,
   CandidateImageOrdinal,
   CandidateManifestDocument,
 } from "../shared/candidate-image-contract";
@@ -451,7 +452,10 @@ export class CandidateImageCoordinator {
                 )
               : [],
           selection: null,
-          problem: projectedImageProblem(currentDagShot?.node),
+          problem:
+            stored?.incompleteReason === undefined
+              ? projectedImageProblem(currentDagShot?.node)
+              : incompleteImageProblem(stored.incompleteReason),
         };
       },
     );
@@ -807,7 +811,14 @@ export class CandidateImageCoordinator {
         new BrowserImageGeneratorProblem("browser.generation_failed", true),
       );
     }
-    const document = mergedCandidateManifest(prepared, prompt.shotId, persisted);
+    const document = mergedCandidateManifest(
+      prepared,
+      prompt.shotId,
+      persisted,
+      outcome.failedOrdinals.length === 0
+        ? undefined
+        : (outcome.incompleteReason ?? "result_incomplete"),
+    );
     const inputHashes = authoritativeShotInput(
       prepared,
       prompt.shotId,
@@ -1100,6 +1111,7 @@ function mergedCandidateManifest(
   prepared: PreparedEpisodeCandidateGeneration,
   completedShotId: string,
   additions: readonly CandidateImage[],
+  incompleteReason: CandidateImageIncompleteReason | undefined,
 ): CandidateManifestDocument {
   const existingByShotId = new Map(
     (prepared.candidateManifest?.document.shots ?? []).map((shot) => [
@@ -1118,7 +1130,8 @@ function mergedCandidateManifest(
     imageGenerationConfigurationSha256:
       prepared.imageGenerationConfigurationSha256,
     shots: prepared.shotGenerationInputs.map(({ shotId, inputHashes }) => {
-      const existing = existingByShotId.get(shotId)?.candidates ?? [];
+      const existingShot = existingByShotId.get(shotId);
+      const existing = existingShot?.candidates ?? [];
       const byOrdinal = new Map(
         existing.map((candidate) => [candidate.ordinal, candidate]),
       );
@@ -1127,15 +1140,36 @@ function mergedCandidateManifest(
           byOrdinal.set(candidate.ordinal, candidate);
         }
       }
+      const candidates = [...byOrdinal.values()].sort(
+        (left, right) => left.ordinal - right.ordinal,
+      );
+      const reason =
+        shotId === completedShotId
+          ? candidates.length === 4
+            ? undefined
+            : incompleteReason
+          : existingShot?.incompleteReason;
       return {
         shotId,
         generationInputSha256: inputHashes.generation_input_sha256,
-        candidates: [...byOrdinal.values()].sort(
-          (left, right) => left.ordinal - right.ordinal,
-        ),
+        candidates,
+        ...(reason === undefined ? {} : { incompleteReason: reason }),
       };
     }),
   };
+}
+
+function incompleteImageProblem(
+  reason: CandidateImageIncompleteReason,
+): NonNullable<CandidateImageShotProjection["problem"]> {
+  switch (reason) {
+    case "provider_busy":
+      return { code: "images.provider_busy", retryable: true };
+    case "candidate_download_failed":
+      return { code: "images.download_failed", retryable: true };
+    case "result_incomplete":
+      return { code: "images.result_incomplete", retryable: true };
+  }
 }
 
 function shotProjectionStatus(
@@ -1260,6 +1294,8 @@ function mappedImageProblem(error: unknown): DagStateProblem {
     switch (error.code) {
       case "browser.resource_limit":
         return imageProblem("images.resource_limit", error.retryable);
+      case "browser.provider_busy":
+        return imageProblem("images.provider_busy", error.retryable);
       case "browser.page_unavailable":
       case "browser.result_invalid":
         return imageProblem("images.page_changed", error.retryable);
@@ -1267,9 +1303,25 @@ function mappedImageProblem(error: unknown): DagStateProblem {
         return imageProblem("images.interrupted", true);
       case "browser.profile_invalid":
       case "browser.chrome_unavailable":
-      case "browser.generation_failed":
       case "browser.reference_invalid":
       case "browser.operation_in_progress":
+        return imageProblem("images.generation_failed", error.retryable);
+      case "browser.generation_failed":
+        if (error.recoveryStage === "candidate_download") {
+          return imageProblem("images.download_failed", error.retryable);
+        }
+        if (
+          error.recoveryStage === "candidate_collection" ||
+          error.recoveryStage === "candidate_attribute"
+        ) {
+          return imageProblem("images.result_incomplete", error.retryable);
+        }
+        if (error.recoveryStage === "completion_detection") {
+          return imageProblem("images.result_timeout", error.retryable);
+        }
+        if (error.recoveryStage === "workspace_lookup") {
+          return imageProblem("images.task_not_found", error.retryable);
+        }
         return imageProblem("images.generation_failed", error.retryable);
     }
   }
@@ -1286,6 +1338,14 @@ function imageProblem(code: string, retryable: boolean): DagStateProblem {
   const messageKey =
     code === "images.download_failed"
       ? "images.problem.downloadFailed.body"
+      : code === "images.provider_busy"
+        ? "images.problem.providerBusy.body"
+        : code === "images.result_incomplete"
+          ? "images.problem.resultIncomplete.body"
+          : code === "images.result_timeout"
+            ? "images.problem.resultTimeout.body"
+            : code === "images.task_not_found"
+              ? "images.problem.taskNotFound.body"
       : code === "images.page_changed"
         ? "images.problem.pageChanged.body"
         : code === "images.resource_limit"

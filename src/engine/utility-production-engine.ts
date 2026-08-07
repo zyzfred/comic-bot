@@ -17,6 +17,7 @@ import {
   type BrowserImageCandidateDownload,
   type BrowserImageGenerationCheckpoint,
   type BrowserImageGenerationOutcome,
+  type BrowserImageIncompleteReason,
   type BrowserImageGenerationRequest,
   type BrowserImageProjectIdentity,
   type BrowserImageReferenceArtifact,
@@ -3164,23 +3165,38 @@ function sanitizeBrowserGenerationOutcome(
   }
   if (
     value.status !== "completed" ||
-    !hasExactKeys(value, [
-      "status",
-      "submissionId",
-      "candidates",
-      "failedOrdinals",
-    ]) ||
+    !("incompleteReason" in value
+      ? hasExactKeys(value, [
+          "status",
+          "submissionId",
+          "candidates",
+          "failedOrdinals",
+          "incompleteReason",
+        ])
+      : hasExactKeys(value, [
+          "status",
+          "submissionId",
+          "candidates",
+          "failedOrdinals",
+        ])) ||
     typeof value.submissionId !== "string" ||
     !/^submission_[A-Za-z0-9_-]{1,128}$/u.test(value.submissionId) ||
     !Array.isArray(value.candidates) ||
     value.candidates.length < 1 ||
     value.candidates.length > maximumBrowserImageCandidates ||
-    !Array.isArray(value.failedOrdinals)
+    !Array.isArray(value.failedOrdinals) ||
+    ("incompleteReason" in value &&
+      !isBrowserImageIncompleteReason(value.incompleteReason))
   ) {
     throw new Error("Invalid browser generation response.");
   }
   const candidates = value.candidates.map(sanitizeBrowserImageCandidate);
   const failedOrdinals = value.failedOrdinals.map(browserImageOrdinal);
+  const incompleteReason = isBrowserImageIncompleteReason(
+    value.incompleteReason,
+  )
+    ? value.incompleteReason
+    : undefined;
   const ordinals = [
     ...candidates.map(({ ordinal }) => ordinal),
     ...failedOrdinals,
@@ -3200,7 +3216,18 @@ function sanitizeBrowserGenerationOutcome(
     submissionId: value.submissionId,
     candidates,
     failedOrdinals,
+    ...(incompleteReason === undefined ? {} : { incompleteReason }),
   };
+}
+
+function isBrowserImageIncompleteReason(
+  value: unknown,
+): value is BrowserImageIncompleteReason {
+  return (
+    value === "provider_busy" ||
+    value === "result_incomplete" ||
+    value === "candidate_download_failed"
+  );
 }
 
 function sanitizeBrowserImageCandidate(

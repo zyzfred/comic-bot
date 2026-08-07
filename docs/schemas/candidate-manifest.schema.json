@@ -78,6 +78,13 @@
       "properties": {
         "shotId": { "$ref": "#/$defs/shotId" },
         "generationInputSha256": { "$ref": "#/$defs/sha256" },
+        "incompleteReason": {
+          "enum": [
+            "provider_busy",
+            "result_incomplete",
+            "candidate_download_failed"
+          ]
+        },
         "candidates": {
           "type": "array",
           "minItems": 0,

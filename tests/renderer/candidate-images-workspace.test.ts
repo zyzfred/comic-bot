@@ -520,6 +520,7 @@ test("胶片接触表在无图片 URL 时密集呈现候选序号、尺寸、短
           },
         ],
         failedOrdinals: [2, 3, 4] as const,
+        problem: { code: "images.provider_busy", retryable: true },
       },
       {
         ...waitingSnapshot.shots[0]!,
@@ -566,6 +567,8 @@ test("胶片接触表在无图片 URL 时密集呈现候选序号、尺寸、短
   expect(markup).toContain(">01<");
   expect(markup).toContain("1024 × 1536");
   expect(markup).toContain("cccccccccc");
+  expect(markup).toContain("即梦服务繁忙");
+  expect(markup).toContain("已保存成功候选图，请稍后重新生成本镜头");
   expect(markup).toContain(">重试本镜头<");
   expect(markup).not.toContain("candidate_first_01");
 });

@@ -31,6 +31,7 @@ import {
   type BrowserImageCandidateDownload,
   type BrowserImageGenerationCheckpoint,
   type BrowserImageGenerationOutcome,
+  type BrowserImageIncompleteReason,
   type BrowserImageSubmittingCheckpoint,
   type BrowserImageMediaType,
   type BrowserImageRecoveryStage,
@@ -116,6 +117,7 @@ export interface JimengBrowserSelectorPack {
     idParameter: string;
     completedMarker: string;
     candidateItem: string;
+    providerBusyMarker?: string;
     recoveryLink: string;
   };
 }
@@ -2032,6 +2034,7 @@ async function inspectGenerationPageState(
   let loginRequiredCount: number;
   let readyCount: number;
   let workspaceCompletedMarkerCount = 0;
+  let workspaceProviderBusyCount = 0;
   const workspaceSubmissionId = currentWorkspaceSubmissionId(
     page.url(),
     selectors,
@@ -2045,6 +2048,7 @@ async function inspectGenerationPageState(
       loginRequiredCount,
       readyCount,
       workspaceCompletedMarkerCount,
+      workspaceProviderBusyCount,
     ] = await Promise.all([
       inspectSubmissionElements(
         page.locator(selectors.states.verificationRequired),
@@ -2061,6 +2065,10 @@ async function inspectGenerationPageState(
       workspaceSubmissionId === null || selectors.workspaceResult === undefined
         ? Promise.resolve(0)
         : page.locator(selectors.workspaceResult.completedMarker).count(),
+      workspaceSubmissionId === null ||
+      selectors.workspaceResult?.providerBusyMarker === undefined
+        ? Promise.resolve(0)
+        : page.locator(selectors.workspaceResult.providerBusyMarker).count(),
     ]);
     if ((await documentTimeOrigin(page)) !== documentStartedAt) {
       if (allowTransient) {
@@ -2121,13 +2129,13 @@ async function inspectGenerationPageState(
       ? !excludedSubmissionIds.has(workspaceSubmissionId)
       : workspaceSubmissionId === expectedSubmissionId);
   if (workspaceIsSelected && workspaceCompletedMarkerCount > 0) {
-    const candidateCount = await workspaceCompletedCandidateCount(
+    const completedWorkspace = await workspaceCompletedCandidateItems(
       page,
       workspaceSubmissionId,
       selectors,
-      workspaceOrigin,
+      workspaceOrigin ?? normalizedHttpOrigin(page.url()),
     );
-    if (candidateCount === 4) {
+    if (completedWorkspace !== null || workspaceProviderBusyCount > 0) {
       return {
         state: { status: "completed", submissionId: workspaceSubmissionId },
         ...observationContext,
@@ -2507,13 +2515,25 @@ async function readCompletedGeneration(
   );
   if (workspaceCandidates !== null) {
     return readWorkspaceCompletedGeneration(
-      workspaceCandidates,
+      workspaceCandidates.items,
       submissionId,
       stageCandidate,
       releaseCandidate,
+      workspaceCandidates.incompleteReason,
     );
   }
   if (activeWorkspaceSubmissionId === submissionId) {
+    const providerBusyCount =
+      selectors.workspaceResult?.providerBusyMarker === undefined
+        ? 0
+        : await page
+            .locator(selectors.workspaceResult.providerBusyMarker)
+            .count();
+    if (providerBusyCount > 0) {
+      throw new BrowserImageGeneratorProblem("browser.provider_busy", true, {
+        recoveryStage: "candidate_collection",
+      });
+    }
     const completedMarkerCount =
       selectors.workspaceResult === undefined
         ? 0
@@ -2604,7 +2624,10 @@ async function workspaceCompletedCandidateItems(
   submissionId: string,
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
-): Promise<readonly Locator[] | null> {
+): Promise<{
+  items: readonly Locator[];
+  incompleteReason?: BrowserImageIncompleteReason;
+} | null> {
   const workspace = selectors.workspaceResult;
   if (
     workspace === undefined ||
@@ -2631,7 +2654,17 @@ async function workspaceCompletedCandidateItems(
       workspace.candidateItem,
     );
     if (candidates.length === 4) {
-      return candidates;
+      return { items: candidates };
+    }
+    if (
+      candidates.length > 0 &&
+      workspace.providerBusyMarker !== undefined &&
+      (await ancestors
+        .nth(index)
+        .locator(workspace.providerBusyMarker)
+        .count()) > 0
+    ) {
+      return { items: candidates, incompleteReason: "provider_busy" };
     }
   }
   return null;
@@ -2653,7 +2686,7 @@ async function workspaceCompletedCandidateCount(
     selectors,
     workspaceOrigin ?? normalizedHttpOrigin(page.url()),
   );
-  return candidates?.length ?? 0;
+  return candidates?.items.length ?? 0;
 }
 
 async function classifyWorkspaceRecoveryStage(
@@ -2701,12 +2734,13 @@ async function readWorkspaceCompletedGeneration(
     href: string,
   ) => Promise<BrowserImageCandidateDownload>,
   releaseCandidate: (stagingToken: string) => Promise<void>,
+  terminalIncompleteReason?: BrowserImageIncompleteReason,
 ): Promise<BrowserImageGenerationOutcome> {
   const candidates: BrowserImageCandidateDownload[] = [];
   const failedOrdinals: Array<1 | 2 | 3 | 4> = [];
   let failedStage: BrowserImageRecoveryStage | null = null;
   const count = items.length;
-  if (count !== 4) {
+  if (count < 1 || count > 4) {
     throw invalidResult();
   }
   try {
@@ -2733,7 +2767,10 @@ async function readWorkspaceCompletedGeneration(
         failedStage ??= "candidate_download";
       }
     }
-    if (candidates.length !== 4 || failedOrdinals.length > 0) {
+    for (const ordinal of [1, 2, 3, 4] as const) {
+      if (ordinal > count) failedOrdinals.push(ordinal);
+    }
+    if (candidates.length === 0) {
       throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
         recoveryStage: failedStage ?? "candidate_collection",
       });
@@ -2744,7 +2781,20 @@ async function readWorkspaceCompletedGeneration(
     );
     throw error;
   }
-  return { status: "completed", submissionId, candidates, failedOrdinals };
+  return {
+    status: "completed",
+    submissionId,
+    candidates,
+    failedOrdinals,
+    ...(failedOrdinals.length === 0
+      ? {}
+      : {
+          incompleteReason:
+            failedStage === "candidate_download"
+              ? ("candidate_download_failed" as const)
+              : (terminalIncompleteReason ?? "result_incomplete"),
+        }),
+  };
 }
 
 async function visibleWorkspaceCandidateItems(
