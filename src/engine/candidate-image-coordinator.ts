@@ -453,7 +453,8 @@ export class CandidateImageCoordinator {
               : [],
           selection: null,
           canContinueSubmittedTask:
-            currentDagShot?.node.status === "failed" &&
+            status === "failed" &&
+            currentDagShot?.node.problem?.retryable === true &&
             hasPersistedProviderWork(currentDagShot.node),
           problem:
             stored?.incompleteReason === undefined
