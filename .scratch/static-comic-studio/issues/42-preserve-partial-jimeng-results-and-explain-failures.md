@@ -1,7 +1,7 @@
 # 42 — Preserve partial JiMeng results and explain failures
 
 **Category:** bug
-**Status:** in-progress
+**Status:** complete
 **Blocked by:** 41 — Keep live candidate progress coherent
 
 **What to build:** A JiMeng task that reaches a terminal mixed result must keep
@@ -22,7 +22,7 @@ provider content.
       raw page text, prompts, image bytes, cookies, or provider responses.
 - [x] Login expiry, verification, provider busy, result collection, candidate
       download, and changed-page failures have distinct fixed recovery copy.
-- [ ] Test Project 5 reuses its submitted task during real acceptance; the fix
+- [x] Test Project 5 reuses its submitted task during real acceptance; the fix
       does not create a duplicate JiMeng task.
 
 ## Verification
@@ -30,8 +30,18 @@ provider content.
 - Red: the production-selector fixture timed out with
   `browser.generation_failed` for three valid images plus `SystemBusy`.
 - Green: Browser adapter 58/58, including a middle failed slot and an
-  all-busy page without a completion marker; focused protocol, persistence,
-  renderer, schema, copy, and Storyboard generation regression 149/149.
-- Node 24.18.0: TypeScript, Schema 26/26, secret scan (784 files), and
-  `git diff --check` passed.
-- Real Test Project 5 acceptance and packaged-app verification remain pending.
+  all-busy page without a completion marker; final failure-reason contract,
+  renderer, and Storyboard generation regression 107/107.
+- Node 24.18.0: 2,212 tests passed, one skipped, zero failed; TypeScript,
+  Schema 26/26, Chinese copy 4/4, secret scan (784 files), and
+  `git diff --check` passed. macOS arm64 DMG/ZIP packaging passed.
+- Real Test Project 5: Shot 29 reused
+  `submission_raw_df7ee26958e2fae97bff3f53881047dfa9463cae0a6b8c7125b230ebce2597fa`
+  at attempt one, published three byte-verified WebP candidates, and selected
+  ordinal one by default. Shot 34 remains at attempt one with its original
+  submitted checkpoint
+  `submission_raw_8c68b329d197f73e6929b5aa5adf6a64dce11fdc2b8470dbd9429fa35bd05333`.
+  The packaged app displays `找不到原即梦任务` together with both
+  `继续获取已有结果` and `重新生成本镜`; no generation action was invoked.
+- Evidence:
+  `.scratch/real-qa/issue-42/test-project-5-shot-34-exact-reason.jpg`.
