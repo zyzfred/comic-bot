@@ -1121,7 +1121,8 @@ test("stopping Candidate Image generation preserves published candidates and res
   });
   expect(stopped.shots[1]).toMatchObject({
     status: "failed",
-    problem: { code: "images.recovery_available", retryable: true },
+    canContinueSubmittedTask: true,
+    problem: { code: "images.interrupted", retryable: true },
   });
   expect(
     browser.generateCalls.some(({ shotId }) => shotId === "shot_003"),
@@ -1195,7 +1196,8 @@ test("a stopped Candidate Image workflow can switch models and start a fresh gen
   expect(stopped.shots[1]).toMatchObject({
     shotId: "shot_002",
     status: "failed",
-    problem: { code: "images.recovery_available" },
+    canContinueSubmittedTask: true,
+    problem: { code: "images.interrupted" },
   });
   const beforeSwitchDag =
     await projectStore.inspectEpisodeImageGenerationDagState(fixture.episodeId);
@@ -3258,7 +3260,8 @@ test("a user can recover a submitted historical Candidate Image task at the lega
   expect(failed.shots[0]).toMatchObject({
     status: "failed",
     attempts: 3,
-    problem: { code: "images.recovery_available", retryable: true },
+    canContinueSubmittedTask: true,
+    problem: { code: "images.generation_failed", retryable: true },
   });
   await reopened.execute({
     type: "episode.images.shot.retry",

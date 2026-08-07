@@ -64,6 +64,42 @@ test("the Candidate Images desktop snapshot accepts JiMeng 5.0 Lite", () => {
   });
 });
 
+test("the Candidate Images desktop snapshot keeps the submitted-task capability separate from the failure reason", () => {
+  const snapshot = candidateImagesSnapshot();
+  snapshot.status = "failed";
+  snapshot.completedShotCount = 0;
+  snapshot.shots[0] = {
+    ...snapshot.shots[0]!,
+    status: "failed",
+    candidates: [],
+    failedOrdinals: [],
+    selection: null,
+    canContinueSubmittedTask: true,
+    problem: { code: "images.task_not_found", retryable: true },
+  };
+
+  expect(
+    assertValidEpisodeCandidateImagesSnapshot(
+      snapshot,
+      "episode_candidate_api",
+    ).shots[0],
+  ).toMatchObject({
+    canContinueSubmittedTask: true,
+    problem: { code: "images.task_not_found", retryable: true },
+  });
+
+  const invalid = structuredClone(snapshot) as unknown as {
+    shots: Array<Record<string, unknown>>;
+  };
+  invalid.shots[0]!.canContinueSubmittedTask = "yes";
+  expect(() =>
+    assertValidEpisodeCandidateImagesSnapshot(
+      invalid,
+      "episode_candidate_api",
+    ),
+  ).toThrowError(TypeError);
+});
+
 test("the Candidate Images desktop snapshot rejects an ordinal reported as both saved and failed", () => {
   const snapshot = candidateImagesSnapshot();
   snapshot.shots[0]!.failedOrdinals = [1];

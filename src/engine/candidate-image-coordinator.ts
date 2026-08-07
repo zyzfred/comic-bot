@@ -452,6 +452,9 @@ export class CandidateImageCoordinator {
                 )
               : [],
           selection: null,
+          canContinueSubmittedTask:
+            currentDagShot?.node.status === "failed" &&
+            hasPersistedProviderWork(currentDagShot.node),
           problem:
             stored?.incompleteReason === undefined
               ? projectedImageProblem(currentDagShot?.node)
@@ -1040,10 +1043,7 @@ function projectedImageProblem(
   node: DagStateNode | undefined,
 ): CandidateImageShotProjection["problem"] {
   if (node?.problem === undefined) return null;
-  if (hasPersistedProviderWork(node)) {
-    return { code: "images.recovery_available", retryable: true };
-  }
-  if (node.attempts >= node.maxAttempts) {
+  if (node.attempts >= node.maxAttempts && !hasPersistedProviderWork(node)) {
     return { code: "images.regeneration_required", retryable: false };
   }
   return { code: node.problem.code, retryable: node.problem.retryable };

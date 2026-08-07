@@ -64,6 +64,7 @@ export interface CandidateImageShotProjection {
   candidates: CandidateImageProjection[];
   failedOrdinals: CandidateImageOrdinal[];
   selection: CandidateImageSelectionProjection | null;
+  canContinueSubmittedTask?: boolean;
   problem: null | { code: string; retryable: boolean };
 }
 
@@ -254,6 +255,9 @@ export function assertValidEpisodeCandidateImagesSnapshot(
               sha256: shot.selection.sha256,
               mode: shot.selection.mode,
             },
+      ...(shot.canContinueSubmittedTask === undefined
+        ? {}
+        : { canContinueSubmittedTask: shot.canContinueSubmittedTask }),
       problem:
         shot.problem === null
           ? null
@@ -278,20 +282,37 @@ function assertCandidateShot(
 ): asserts shot is CandidateImageShotProjection {
   if (
     !isRecord(shot) ||
-    !hasExactKeys(shot, [
-      "attempts",
-      "candidates",
-      "failedOrdinals",
-      "generationInputSha256",
-      "model",
-      "negativePrompt",
-      "problem",
-      "prompt",
-      "selection",
-      "shotId",
-      "sourceRatio",
-      "status",
-    ]) ||
+    ![
+      [
+        "attempts",
+        "candidates",
+        "failedOrdinals",
+        "generationInputSha256",
+        "model",
+        "negativePrompt",
+        "problem",
+        "prompt",
+        "selection",
+        "shotId",
+        "sourceRatio",
+        "status",
+      ],
+      [
+        "attempts",
+        "candidates",
+        "canContinueSubmittedTask",
+        "failedOrdinals",
+        "generationInputSha256",
+        "model",
+        "negativePrompt",
+        "problem",
+        "prompt",
+        "selection",
+        "shotId",
+        "sourceRatio",
+        "status",
+      ],
+    ].some((keys) => hasExactKeys(shot, keys)) ||
     typeof shot.shotId !== "string" ||
     !/^shot_[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(shot.shotId) ||
     !isSha256(shot.generationInputSha256) ||
@@ -315,6 +336,13 @@ function assertCandidateShot(
     throw new TypeError("Invalid Candidate Images Shot.");
   }
 
+  if (
+    "canContinueSubmittedTask" in shot &&
+    typeof shot.canContinueSubmittedTask !== "boolean"
+  ) {
+    throw new TypeError("Invalid Candidate Images continuation capability.");
+  }
+
   const candidates: CandidateImageProjection[] = [];
   const shotId = shot.shotId as string;
   for (const candidate of shot.candidates) {
@@ -326,6 +354,15 @@ function assertCandidateShot(
     | null;
   if (!isProblemProjection(shot.problem)) {
     throw new TypeError("Invalid Candidate Images problem.");
+  }
+
+  if (
+    shot.canContinueSubmittedTask === true &&
+    (shot.status !== "failed" ||
+      shot.problem === null ||
+      shot.problem.retryable !== true)
+  ) {
+    throw new TypeError("Invalid Candidate Images continuation state.");
   }
 
   const ordinals = candidates.map(({ ordinal }) => ordinal);

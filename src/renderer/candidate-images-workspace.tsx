@@ -253,7 +253,8 @@ const CandidateShotRow = memo(function CandidateShotRow({
               operation.shotId === shot.shotId
                 ? text("images.retrying")
                 : text(
-                    shot.problem.code === "images.recovery_available"
+                    shot.canContinueSubmittedTask === true ||
+                      shot.problem.code === "images.recovery_available"
                       ? "images.shot.resume"
                       : "images.shot.retry",
                   )}

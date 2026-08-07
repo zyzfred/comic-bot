@@ -630,7 +630,8 @@ test("历史任务恢复与用户主动重新生成是两个始终可执行的�
         status: "failed" as const,
         candidates: [],
         failedOrdinals: [],
-        problem: { code: "images.recovery_available", retryable: true },
+        canContinueSubmittedTask: true,
+        problem: { code: "images.task_not_found", retryable: true },
       },
     ],
     interaction: null,
@@ -662,7 +663,10 @@ test("历史任务恢复与用户主动重新生成是两个始终可执行的�
     } as never),
   );
 
-  expect(markup).toContain("已有即梦任务等待获取结果");
+  expect(markup).toContain("找不到原即梦任务");
+  expect(markup).toContain(
+    "请在 Chrome 中确认历史任务仍存在。如已删除，请重新生成本镜头。",
+  );
   expect(markup).toContain(">继续获取已有结果<");
   expect(markup).toContain(">重新生成本镜<");
   expect(markup).not.toContain("达到重试上限");
