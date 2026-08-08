@@ -347,6 +347,8 @@
   "images.problem.taskNotFound.body": "请在 Chrome 中确认历史任务仍存在。如已删除，请重新生成本镜头。",
   "images.problem.pageChanged.title": "即梦页面需要检查",
   "images.problem.pageChanged.body": "页面结构可能已变化。请打开 Chrome 检查当前任务。",
+  "images.failureDialog.shot": "镜头 {ordinal}",
+  "images.failureDialog.close": "关闭",
   "images.problem.browserOpen.title": "无法打开 Chrome",
   "images.problem.browserOpen.body": "请确认 Chrome 可以正常启动，然后再试一次。",
   "images.problem.resourceLimit.title": "候选图超出处理限制",

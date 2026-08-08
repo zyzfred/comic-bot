@@ -286,7 +286,7 @@ export class CandidateImageCoordinator {
       false,
       signal,
     );
-    if (result !== "waiting" && promptAuthorityReady) {
+    if (result === "completed" && promptAuthorityReady) {
       await this.driveReadyShots(input.episodeId, true, signal);
     }
   }
@@ -339,13 +339,16 @@ export class CandidateImageCoordinator {
         "The Candidate Image Shot could not be reset for regeneration.",
       );
     }
-    await this.driveReadyShot(
+    const result = await this.driveReadyShot(
       regeneratedPrepared,
       input.shotId,
       resetNode,
       false,
       signal,
     );
+    if (result === "completed") {
+      await this.driveReadyShots(input.episodeId, true, signal);
+    }
   }
 
   async inspect(episodeId: string): Promise<EpisodeCandidateImagesSnapshot> {

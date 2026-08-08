@@ -19,6 +19,7 @@ import type {
 import {
   isCancellableCandidateImageGenerationOperation,
   shouldDisplayCandidateImagesProblem,
+  type CandidateImagesFailureNotice,
   type CandidateImagesOperation,
   type CandidateImagesProblemContext,
 } from "./candidate-images-workspace-controller";
@@ -703,6 +704,101 @@ function CandidateImagesProblem({
         </button>
       )}
     </section>
+  );
+}
+
+export function CandidateImagesFailureDialog({
+  code,
+  context,
+  shotOrdinal,
+  onClose,
+}: {
+  code: string;
+  context: CandidateImagesProblemContext | null;
+  shotOrdinal: number | null;
+  onClose(): void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const presentation = problemPresentation(code, context);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const returnFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    if (dialog !== null && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector<HTMLButtonElement>("button")?.focus();
+    }
+    return () => {
+      if (returnFocus?.isConnected === true) returnFocus.focus();
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="project-dialog candidate-images-failure-dialog"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="candidate-images-failure-title"
+      aria-describedby="candidate-images-failure-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <div className="project-form">
+        <header className="dialog-heading">
+          <span className="dialog-index" aria-hidden="true">
+            !
+          </span>
+          <div>
+            {shotOrdinal === null ? null : (
+              <p className="candidate-images-failure-shot">
+                {formatCopy("images.failureDialog.shot", {
+                  ordinal: String(shotOrdinal).padStart(2, "0"),
+                })}
+              </p>
+            )}
+            <h2 id="candidate-images-failure-title">
+              {text(presentation.title)}
+            </h2>
+            <p id="candidate-images-failure-description">
+              {text(presentation.body)}
+            </p>
+          </div>
+        </header>
+        <footer className="dialog-actions">
+          <button
+            className="button button-primary"
+            type="button"
+            onClick={onClose}
+          >
+            {text("images.failureDialog.close")}
+          </button>
+        </footer>
+      </div>
+    </dialog>
+  );
+}
+
+export function CandidateImagesFailureNoticeDialog({
+  notice,
+  onClose,
+}: {
+  notice: CandidateImagesFailureNotice;
+  onClose(): void;
+}) {
+  return (
+    <CandidateImagesFailureDialog
+      key={notice.occurrenceId}
+      code={notice.code}
+      context={notice.context}
+      shotOrdinal={notice.shotOrdinal}
+      onClose={onClose}
+    />
   );
 }
 

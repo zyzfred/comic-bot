@@ -331,6 +331,49 @@ test("失败重试使用快照中的原始渲染目标", async () => {
   });
 });
 
+test("显式重试允许重新运行此前判定不可自动重试的成片", async () => {
+  const failedSnapshot = {
+    ...previewSnapshot,
+    status: "failed",
+    activeTarget: null,
+    retryTarget: "final",
+    runId: null,
+    problem: { code: "render.request_invalid", retryable: false },
+  } satisfies FinalWorkspaceSnapshot;
+  const runningSnapshot = {
+    ...failedSnapshot,
+    status: "running",
+    activeTarget: "final",
+    retryTarget: null,
+    runId: "render_run_recovered",
+    problem: null,
+  } satisfies FinalWorkspaceSnapshot;
+  const client = {
+    load: vi.fn().mockResolvedValue({ ok: true, value: failedSnapshot }),
+    start: vi.fn().mockResolvedValue({ ok: true, value: runningSnapshot }),
+    cancel: vi.fn(),
+    loadVideo: vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        mediaUrl:
+          "static-comic-media://video/55555555555555555555555555555555",
+      },
+    }),
+    releaseVideo: vi.fn(),
+  } satisfies FinalWorkspaceClient;
+  const controller = new FinalWorkspaceController(client);
+  await controller.setEpisode("episode_fixture");
+
+  await controller.retry();
+
+  expect(client.start).toHaveBeenCalledWith(failedSnapshot, "final");
+  expect(controller.state.snapshot).toMatchObject({
+    status: "running",
+    activeTarget: "final",
+    runId: "render_run_recovered",
+  });
+});
+
 test("控制器不会从已完成 authority 重复发起同输入渲染", async () => {
   const completedSnapshot = {
     ...previewSnapshot,
@@ -416,6 +459,8 @@ test("成片完成后读取交付状态并只在用户操作时导出", async ()
 
   const pending = controller.exportDelivery();
   expect(controller.state.operation).toBe("delivery");
+  await controller.reloadDelivery();
+  expect(client.loadDelivery).toHaveBeenCalledOnce();
   finishExport({ ok: true, value: completeDelivery });
   await pending;
 

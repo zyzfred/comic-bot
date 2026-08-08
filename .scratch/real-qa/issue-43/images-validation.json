@@ -1,0 +1,37 @@
+{
+  "ok": true,
+  "candidateManifest": {
+    "revision": 64,
+    "sha256": "d973f051d686c8768bd77606cd07b7355f79a10bfa8dd9d9d950a541e7f37082"
+  },
+  "selectionManifest": {
+    "revision": 67,
+    "sha256": "d792e24e844a582344a5451814ed215905577b741cefdb1e36bfa1a75dab3df4"
+  },
+  "shots": 62,
+  "artifacts": 243,
+  "verifiedBytes": 3882894,
+  "selections": 62,
+  "selectionModes": {
+    "default": 59,
+    "manual": 3
+  },
+  "defaultPolicy": "numerically smallest successful ordinal",
+  "shot29": {
+    "candidates": 3,
+    "ordinals": [1, 2, 3],
+    "selectedOrdinal": 1,
+    "selectionMode": "default"
+  },
+  "shot50": {
+    "availableOrdinals": [2, 3, 4],
+    "selectedOrdinal": 2,
+    "selectionMode": "default"
+  },
+  "newlyGeneratedShotRange": "shot_044..shot_053",
+  "newlyGeneratedAttemptsPerShot": 1,
+  "newlyGeneratedUniqueSubmissionIdsPerShot": 1,
+  "dagRevision": 457,
+  "dagSucceeded": 62,
+  "errors": []
+}

@@ -143,6 +143,127 @@ test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles"
   }
 }, 30_000);
 
+test("a rounded near-16:9 provider image renders at the locked 2K aspect ratio", async () => {
+  const stagingDirectory = await mkdtemp(
+    join(tmpdir(), "static-comic-render-rounded-ratio-"),
+  );
+  const image = solidOneBitPng(360, 203);
+  const audio = constantWave({
+    durationFrames: 30,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  const subtitles = Buffer.from(
+    "1\n00:00:00,000 --> 00:00:00,900\n比例取整测试\n",
+    "utf8",
+  );
+  await writeFile(join(stagingDirectory, "provider.png"), image);
+  await writeFile(join(stagingDirectory, "rough-mix.wav"), audio);
+  await writeFile(join(stagingDirectory, "subtitles.srt"), subtitles);
+
+  try {
+    const adapter = await LocalFfmpegRenderAdapter.discover({
+      searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+      operationTimeoutMs: 30_000,
+    });
+    const output = await adapter.render({
+      kind: "final",
+      stagingDirectory,
+      outputRelativePath: "final.mp4",
+      fps: 30,
+      primaryAspectRatio: "16:9",
+      width: 2_560,
+      height: 1_440,
+      durationFrames: 30,
+      audio: {
+        relativePath: "rough-mix.wav",
+        sha256: sha256(audio),
+        mediaType: "audio/wav",
+      },
+      subtitles: {
+        relativePath: "subtitles.srt",
+        sha256: sha256(subtitles),
+      },
+      shots: [
+        {
+          ...renderShot("rounded_ratio", 0, 30, "9", {
+            type: "slow_push_in",
+            startCrop: { x: 0, y: 0, width: 1, height: 1 },
+            endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+            easing: "ease_in_out",
+          }),
+          image: {
+            relativePath: "provider.png",
+            sha256: sha256(image),
+            mediaType: "image/png",
+            width: 360,
+            height: 203,
+          },
+        },
+      ],
+      reusableIntermediates: [],
+    });
+
+    expect(output).toMatchObject({
+      relativePath: "final.mp4",
+      width: 2_560,
+      height: 1_440,
+      fps: 30,
+      durationFrames: 30,
+      videoCodec: "h264",
+    });
+  } finally {
+    await rm(stagingDirectory, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a provider image outside dimension-rounding tolerance is rejected", async () => {
+  const adapter = await LocalFfmpegRenderAdapter.discover({
+    searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+    operationTimeoutMs: 30_000,
+  });
+
+  await expect(
+    adapter.render({
+      kind: "final",
+      stagingDirectory: tmpdir(),
+      outputRelativePath: "final.mp4",
+      fps: 30,
+      primaryAspectRatio: "16:9",
+      width: 2_560,
+      height: 1_440,
+      durationFrames: 30,
+      audio: {
+        relativePath: "rough-mix.wav",
+        sha256: "a".repeat(64),
+        mediaType: "audio/wav",
+      },
+      subtitles: {
+        relativePath: "subtitles.srt",
+        sha256: "b".repeat(64),
+      },
+      shots: [
+        {
+          ...renderShot("wrong_ratio", 0, 30, "8", {
+            type: "slow_push_in",
+            startCrop: { x: 0, y: 0, width: 1, height: 1 },
+            endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+            easing: "ease_in_out",
+          }),
+          image: {
+            relativePath: "shot_0001.png",
+            sha256: "c".repeat(64),
+            mediaType: "image/png",
+            width: 360,
+            height: 200,
+          },
+        },
+      ],
+      reusableIntermediates: [],
+    }),
+  ).rejects.toMatchObject({ code: "render.request_invalid" });
+});
+
 test("verification rejects an opened render changed through the inherited descriptor", async () => {
   const fixtureDirectory = await mkdtemp(
     join(tmpdir(), "static-comic-render-fd-stability-"),

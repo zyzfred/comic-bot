@@ -467,8 +467,7 @@ export class FinalWorkspaceController {
     const snapshot = this.#state.snapshot;
     if (
       (snapshot?.status !== "failed" && snapshot?.status !== "cancelled") ||
-      snapshot.retryTarget === null ||
-      snapshot.problem?.retryable !== true
+      snapshot.retryTarget === null
     ) {
       return Promise.resolve();
     }
@@ -528,7 +527,8 @@ export class FinalWorkspaceController {
       this.#disposed ||
       snapshot === null ||
       episodeId === null ||
-      snapshot.status !== "final"
+      snapshot.status !== "final" ||
+      this.#state.operation === "delivery"
     ) {
       return;
     }
@@ -950,9 +950,7 @@ function canStartRenderTarget(
   target: FinalRenderTarget,
 ): boolean {
   if (snapshot.status === "failed" || snapshot.status === "cancelled") {
-    return (
-      snapshot.retryTarget === target && snapshot.problem?.retryable === true
-    );
+    return snapshot.retryTarget === target;
   }
   if (target === "preview") return snapshot.status === "not_started";
   return snapshot.status === "not_started" || snapshot.status === "preview";

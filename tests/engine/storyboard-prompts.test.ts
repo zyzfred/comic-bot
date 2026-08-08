@@ -3424,6 +3424,234 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
   ]);
 });
 
+test("explicit Candidate Image regeneration discards a failed submitting checkpoint before browser re-entry", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const initialImages = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const prepared = await projectStore.prepareEpisodeCandidateGeneration(
+    fixture.episodeId,
+    initialImages.projectRevision,
+    storyboard.promptManifestRevision!,
+  );
+  await projectStore.reconcileEpisodeImageGenerationNodes(
+    fixture.episodeId,
+    prepared.shotGenerationInputs.map(({ shotId, inputHashes }) => ({
+      shotId,
+      inputHashes,
+      outputs: [],
+    })),
+  );
+  const shotInput = prepared.shotGenerationInputs.find(
+    ({ shotId }) => shotId === "shot_001",
+  )!;
+  const baseCheckpoint = {
+    schemaVersion: 1 as const,
+    baselineProjectRevision: prepared.projectRevision,
+    promptManifestRevision: prepared.promptManifest.document.revision,
+    promptManifestSha256: prepared.promptManifest.sha256,
+    shotId: "shot_001",
+    generationInputSha256: shotInput.inputHashes.generation_input_sha256,
+  };
+  await projectStore.markEpisodeImageGenerationRunning(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    baseCheckpoint,
+  );
+  await projectStore.checkpointEpisodeImageGenerationSubmission(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    {
+      ...baseCheckpoint,
+      browser: {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitting",
+        shotId: "shot_001",
+        generationInputSha256: shotInput.inputHashes.generation_input_sha256,
+        baselineSubmissionIds: [],
+        startedAt: "2026-08-08T13:11:07.326Z",
+      },
+    },
+  );
+  await projectStore.markEpisodeImageGenerationFailed(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    {
+      code: "images.page_changed",
+      messageKey: "images.problem.pageChanged.body",
+      severity: "error",
+      retryable: true,
+    },
+  );
+  const failed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(failed.shots[0]).toMatchObject({
+    status: "failed",
+    attempts: 1,
+    canContinueSubmittedTask: true,
+  });
+
+  await fixture.engine.execute({
+    type: "episode.images.shot.regenerate",
+    commandId: "command_regenerate_after_page_changed_while_submitting",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: failed.projectRevision,
+      expectedPromptManifestRevision: failed.promptManifestRevision!,
+    },
+  });
+
+  expect(browser.receivedPhasesByShot.get("shot_001")).toEqual([
+    null,
+    "submitting",
+    "submitted",
+  ]);
+  expect([
+    ...new Set(browser.requests.map(({ shotId }) => shotId)),
+  ]).toEqual(["shot_001", "shot_002", "shot_003"]);
+  const regenerated = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(regenerated.completedShotCount).toBe(3);
+  expect(regenerated.shots[0]).toMatchObject({
+    shotId: "shot_001",
+    status: "partial",
+    attempts: 1,
+    selection: { ordinal: 1, mode: "default" },
+  });
+});
+
+test("a failed single-Shot recovery returns without starting untouched ready Shots", async () => {
+  const projectStore = new ProjectStore();
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+    projectStore,
+  });
+  await generateStoryboard(fixture);
+  const generatedStoryboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.save",
+    commandId: "command_make_following_shot_independent_before_failed_retry",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: generatedStoryboard.projectRevision,
+      expectedStoryboardRevision: generatedStoryboard.storyboardRevision!,
+      patch: {
+        textIdentityIds: [],
+        prompt: "仙侠写实漫画，少年独立站在云海中，人物面部清晰",
+        negativePrompt: "",
+      },
+    },
+  });
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  const initialImages = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const prepared = await projectStore.prepareEpisodeCandidateGeneration(
+    fixture.episodeId,
+    initialImages.projectRevision,
+    storyboard.promptManifestRevision!,
+  );
+  await projectStore.reconcileEpisodeImageGenerationNodes(
+    fixture.episodeId,
+    prepared.shotGenerationInputs.map(({ shotId, inputHashes }) => ({
+      shotId,
+      inputHashes,
+      outputs: [],
+    })),
+  );
+  const shotInput = prepared.shotGenerationInputs.find(
+    ({ shotId }) => shotId === "shot_001",
+  )!;
+  await projectStore.markEpisodeImageGenerationRunning(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    {
+      schemaVersion: 1,
+      baselineProjectRevision: prepared.projectRevision,
+      promptManifestRevision: prepared.promptManifest.document.revision,
+      promptManifestSha256: prepared.promptManifest.sha256,
+      shotId: "shot_001",
+      generationInputSha256: shotInput.inputHashes.generation_input_sha256,
+    },
+  );
+  await projectStore.markEpisodeImageGenerationFailed(
+    fixture.episodeId,
+    "shot_001",
+    shotInput.inputHashes,
+    {
+      code: "images.interrupted",
+      messageKey: "images.problem.interrupted.body",
+      severity: "error",
+      retryable: true,
+    },
+  );
+  browser.failureBeforeSubmissionByShot.set(
+    "shot_001",
+    new BrowserImageGeneratorProblem("browser.page_unavailable", true),
+  );
+  const failed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "episode.images.shot.retry",
+    commandId: "command_retry_page_changed_shot_only",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_001",
+      expectedProjectRevision: failed.projectRevision,
+      expectedPromptManifestRevision: failed.promptManifestRevision!,
+    },
+  });
+
+  expect(browser.requests.map(({ shotId }) => shotId)).toEqual(["shot_001"]);
+  const after = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(after.shots).toMatchObject([
+    { shotId: "shot_001", status: "failed", problem: { code: "images.page_changed" } },
+    { shotId: "shot_002", status: "not_started", attempts: 0 },
+    { shotId: "shot_003", status: "not_started", attempts: 0 },
+  ]);
+});
+
 test("all successful JiMeng candidates survive a local partial persistence failure without resubmitting paid work", async () => {
   const projectStore = new ProjectStore();
   const originalPersist =
@@ -6606,6 +6834,10 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
   }> = [];
   readonly releasedTokens: string[] = [];
   readonly requests: BrowserImageGenerationRequest[] = [];
+  readonly receivedPhasesByShot = new Map<
+    string,
+    Array<BrowserImageGenerationCheckpoint["phase"] | null>
+  >();
   readonly candidateOrdinalsByShot = new Map<string, Array<1 | 2 | 3 | 4>>();
   readonly incompleteReasonByShot = new Map<
     string,
@@ -6656,6 +6888,9 @@ class CandidateFixtureBrowserGenerator implements BrowserImageGenerator {
     signal?: AbortSignal,
   ): Promise<BrowserImageGenerationOutcome> {
     this.requests.push(structuredClone(request));
+    const receivedPhases = this.receivedPhasesByShot.get(request.shotId) ?? [];
+    receivedPhases.push(checkpoint?.phase ?? null);
+    this.receivedPhasesByShot.set(request.shotId, receivedPhases);
     this.generateCalls.push({
       shotId: request.shotId,
       submissionId:

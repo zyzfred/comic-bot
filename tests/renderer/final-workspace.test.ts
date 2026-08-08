@@ -146,6 +146,31 @@ test("缺少已选图片时给出中文恢复路径而不显示原始问题码",
   expect(markup).not.toContain(">渲染成片<");
 });
 
+test("不可自动重试的成片失败仍提供显式重试而不是重新载入死循环", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "failed",
+      activeTarget: null,
+      retryTarget: "final",
+      runId: null,
+      completedShotCount: 0,
+      totalShotCount: 12,
+      timeline: null,
+      preview: null,
+      final: null,
+      manualPaddingSeconds: null,
+      problem: { code: "render.request_invalid", retryable: false },
+    },
+    problemCode: "render.request_invalid",
+  });
+
+  expect(markup).toContain('data-render-phase="failed"');
+  expect(markup).toContain(">再试一次<");
+  expect(markup).not.toContain(">重新载入<");
+  expect(markup).not.toContain("render.request_invalid");
+});
+
 test("预览、成片与已取消状态用对应的中文结果文案", () => {
   const states = [
     ["preview", "预览已生成"],
@@ -431,12 +456,9 @@ test("读取交付状态与真正导出使用不同的进度文案", () => {
 });
 
 test("稳定渲染问题码映射到最短的中文恢复行动", () => {
-  const tools = finalProblemPresentation("render.tools_missing", false);
-  const authority = finalProblemPresentation(
-    "render.authority_changed",
-    true,
-  );
-  const timeout = finalProblemPresentation("render.timeout", true);
+  const tools = finalProblemPresentation("render.tools_missing");
+  const authority = finalProblemPresentation("render.authority_changed");
+  const timeout = finalProblemPresentation("render.timeout");
 
   expect(tools).toEqual({
     title: "视频工具尚未就绪",

@@ -508,6 +508,7 @@ test("批量重试失败后无法刷新权威时停止并携带最近有效快�
   expect(result).toEqual({
     ok: false,
     problem,
+    problemShotId: "shot_second",
     latestSnapshot: afterFirst,
   });
 });
@@ -579,6 +580,7 @@ test("批量重试不会让一个镜头错误阻止后续镜头恢复", async ()
   expect(result).toEqual({
     ok: false,
     problem: firstProblem,
+    problemShotId: "shot_first",
     latestSnapshot: afterSecond,
   });
 });

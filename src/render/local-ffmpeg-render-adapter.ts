@@ -45,6 +45,7 @@ const maximumRenderedBytes = 16 * 1024 * 1024 * 1024;
 const maximumDurationFrames = 30 * 60 * 60 * 12;
 const maximumShots = 4_096;
 const geometryTolerance = 1e-6;
+const sourceDimensionRoundingTolerancePixels = 0.5;
 const workDirectoryRelativePath = "render-work";
 const intermediateDirectoryRelativePath = "render-intermediates";
 const concatRelativePath = "render-segments.ffconcat";
@@ -912,10 +913,19 @@ function validateCrop(
   ) {
     throw new RenderAdapterProblem("render.request_invalid", false);
   }
-  const cropAspect =
-    (shot.image.width / shot.image.height) * (crop.width / crop.height);
   const outputAspect = request.width / request.height;
-  if (Math.abs(cropAspect - outputAspect) > geometryTolerance) {
+  const croppedWidthPixels = shot.image.width * crop.width;
+  const croppedHeightPixels = shot.image.height * crop.height;
+  const heightRoundingDelta = Math.abs(
+    croppedHeightPixels - croppedWidthPixels / outputAspect,
+  );
+  const widthRoundingDelta = Math.abs(
+    croppedWidthPixels - croppedHeightPixels * outputAspect,
+  );
+  if (
+    Math.min(heightRoundingDelta, widthRoundingDelta) >
+    sourceDimensionRoundingTolerancePixels + geometryTolerance
+  ) {
     throw new RenderAdapterProblem("render.request_invalid", false);
   }
 }

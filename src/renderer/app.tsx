@@ -90,10 +90,15 @@ import {
 } from "./storyboard-workspace";
 import { useStoryboardWorkspace } from "./storyboard-workspace-controller";
 import {
+  CandidateImagesFailureNoticeDialog,
   CandidateImagesInspector,
   CandidateImagesWorkspace,
 } from "./candidate-images-workspace";
 import { useCandidateImagesWorkspace } from "./candidate-images-workspace-controller";
+import {
+  useCandidateImagesFailureNoticeQueue,
+  useCandidateImagesFailureProjection,
+} from "./candidate-images-failure-notice-queue";
 import { FinalWorkspace } from "./final-workspace";
 import {
   useFinalWorkspace,
@@ -3950,6 +3955,8 @@ function ProjectWorkspace({
     inspectorWidths.initial,
   );
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const candidateImagesFailures = useCandidateImagesFailureNoticeQueue();
+  const enqueueCandidateImagesFailure = candidateImagesFailures.enqueue;
   const panelResizeRef = useRef<{
     panel: ResizablePanel;
     startX: number;
@@ -4113,7 +4120,13 @@ function ProjectWorkspace({
     onProjectStateChanged: async () => {
       await scriptWorkspace.refreshProjectSources();
     },
+    onFailureNotice: enqueueCandidateImagesFailure,
   });
+  useCandidateImagesFailureProjection(
+    candidateImagesWorkspace.snapshot,
+    candidateImagesWorkspace.operation,
+    candidateImagesFailures,
+  );
   const finalSelectionAuthority = finalSelectionAuthorityFor(
     candidateImagesWorkspace.snapshot,
     episodeWorkspace.selectedEpisodeId,
@@ -5011,6 +5024,12 @@ function ProjectWorkspace({
         <NarrationSubmissionUncertainDialog
           generationId={narrationSubmissionUncertain.pendingGenerationId}
           onDecision={narrationSubmissionUncertain.decide}
+        />
+      )}
+      {candidateImagesFailures.notices[0] === undefined ? null : (
+        <CandidateImagesFailureNoticeDialog
+          notice={candidateImagesFailures.notices[0]}
+          onClose={candidateImagesFailures.dismiss}
         />
       )}
     </AppShell>

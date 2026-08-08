@@ -1,0 +1,54 @@
+{
+  "ok": true,
+  "projectId": "project_30513f38-4afc-4b3e-84cf-401d18fb5d62",
+  "episodeId": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+  "render": {
+    "sha256": "beba0cd25f66fe99f78e8f66f9ed2012c4b45bd84557ce0b453c3fe2f06b65c3",
+    "bytes": 466189954,
+    "durationSeconds": 311.566667,
+    "video": {
+      "codec": "h264",
+      "width": 2560,
+      "height": 1440,
+      "fps": "30/1",
+      "declaredFrames": 9347,
+      "decodedFrames": 9347
+    },
+    "audio": {
+      "codec": "aac",
+      "sampleRate": 48000,
+      "channels": 2
+    },
+    "subtitles": {
+      "codec": "mov_text",
+      "language": "zho",
+      "decodedSamples": 189
+    }
+  },
+  "delivery": {
+    "bundleId": "delivery_786521763be2020b117b665b5942ade1ce7751c3c24b23cf91682364c686a46b",
+    "bundleName": "第 1 集.delivery_786521763be2.staticcomic-delivery",
+    "manifestSha256": "bc8b09b0d2a03a72a70b125c6a828e0ea9e608cbc097cf894f99b033a449989b",
+    "declaredFiles": 298,
+    "checkedFiles": 298,
+    "physicalFilesIncludingManifest": 299,
+    "declaredBytes": 476415127,
+    "allHashesMatch": true,
+    "singleLinkRegularFiles": true,
+    "noSymlinks": true,
+    "verification": {
+      "schemasValid": true,
+      "filesPresent": true,
+      "videoPlayable": true,
+      "videoPropertiesMatch": true,
+      "secretsScanPassed": true
+    }
+  },
+  "dag": {
+    "renderStatus": "succeeded",
+    "renderAttempts": 2,
+    "deliveryStatus": "succeeded",
+    "deliveryAttempts": 1
+  },
+  "errors": []
+}

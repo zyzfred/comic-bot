@@ -271,6 +271,61 @@ test("the Utility bridge strictly decodes Render snapshots and media authorities
   await engine.shutdown();
 });
 
+test("a Delivery integrity inspection keeps running past the ordinary query deadline", async () => {
+  vi.useFakeTimers();
+  const child = new FakeUtilityProcess();
+  const engine = await startedEngine(child);
+  try {
+    const inspectingDelivery = engine.inspect({
+      type: "episode.delivery",
+      input: { episodeId: "episode_fixture_001" },
+    });
+    let deliveryOutcome: "pending" | "resolved" | "rejected" = "pending";
+    void inspectingDelivery.then(
+      () => {
+        deliveryOutcome = "resolved";
+      },
+      () => {
+        deliveryOutcome = "rejected";
+      },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests(child)).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(deliveryOutcome).toBe("pending");
+
+    child.respond(requests(child)[0]!, { status: "ready" });
+    await expect(inspectingDelivery).resolves.toEqual({ status: "ready" });
+
+    const stalledDelivery = engine.inspect({
+      type: "episode.delivery",
+      input: { episodeId: "episode_fixture_001" },
+    });
+    const stalledDeliveryOutcome = expect(
+      stalledDelivery,
+    ).rejects.toMatchObject({
+      code: "engine.request_timed_out",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests(child)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1_000);
+    await stalledDeliveryOutcome;
+
+    const ordinaryInspect = engine.inspect({ type: "project.snapshot" });
+    const ordinaryOutcome = expect(ordinaryInspect).rejects.toMatchObject({
+      code: "engine.request_timed_out",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests(child)).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await ordinaryOutcome;
+  } finally {
+    vi.useRealTimers();
+    await engine.shutdown();
+  }
+});
+
 async function startedEngine(child: FakeUtilityProcess) {
   mocks.fork.mockReturnValue(child);
   const engine = new UtilityProductionEngine("/app/production-utility.js");

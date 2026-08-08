@@ -100,6 +100,7 @@ import {
 
 const startupTimeoutMs = 5_000;
 const queryTimeoutMs = 15_000;
+const deliveryQueryTimeoutMs = 15 * 60 * 1_000;
 const shutdownTimeoutMs = 2_000;
 const utilityShutdownAckTimeoutMs = 1_000;
 const maximumConsecutiveRestarts = 3;
@@ -111,6 +112,22 @@ const maximumBrowserImageReferences = 16;
 const maximumBrowserImageCandidateBytes = 32 * 1024 * 1024;
 const maximumBrowserImageSubmissionBaselineIds = 256;
 const maximumProjectDocumentBytes = 64 * 1024 * 1024;
+
+function utilityRequestTimeoutMs(
+  body: ProductionUtilityRequestBody,
+): number | null {
+  if (body.operation === "execute") return null;
+  if (
+    body.operation === "inspect" &&
+    body.payload.type === "episode.delivery"
+  ) {
+    // Delivery inspection deliberately performs the same bounded FFprobe and
+    // integrity checks as export. Give its ten-minute media probe enough room
+    // to finish, while still recovering if the worker or response path stalls.
+    return deliveryQueryTimeoutMs;
+  }
+  return queryTimeoutMs;
+}
 
 type PendingRequest = {
   timeout: ReturnType<typeof setTimeout> | null;
@@ -713,7 +730,7 @@ export class UtilityProductionEngine implements ProductionEngine {
         protocolVersion: productionUtilityProtocolVersion,
         id: randomUUID(),
       } as ProductionUtilityRequest,
-      body.operation === "execute" ? null : queryTimeoutMs,
+      utilityRequestTimeoutMs(body),
     );
     // A completed user-facing operation is the stability signal. A mere ready
     // handshake is not enough because a crashing worker can repeatedly reach it.

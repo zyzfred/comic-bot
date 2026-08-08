@@ -10,6 +10,7 @@ import type {
   StaticComicDesktopApi,
 } from "../shared/desktop-api";
 import { useCandidateImagesWorkspace } from "./candidate-images-workspace-controller";
+import type { CandidateImagesFailureNotice } from "./candidate-images-workspace-controller";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -151,6 +152,427 @@ test("bursts of shot events coalesce to one active and one trailing snapshot rel
   expect(getEpisodeCandidateImages).toHaveBeenCalledTimes(3);
 });
 
+test("重试请求仍在等待时，已持久化的失败事件立即上报准确原因", async () => {
+  let productionListener: ((event: DesktopProductionEvent) => void) | null =
+    null;
+  const initial = failedCandidateSnapshot("images.page_changed");
+  const terminal = failedCandidateSnapshot("images.task_not_found");
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  let resolveRetry!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const retryResult = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveRetry = resolve;
+  });
+  let resolveRefresh!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const refreshResult = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveRefresh = resolve;
+  });
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, value: initial })
+      .mockReturnValue(refreshResult),
+    retryEpisodeCandidateImageShot: vi
+      .fn()
+      .mockReturnValue(retryResult),
+    regenerateEpisodeCandidateImageShot: vi
+      .fn()
+      .mockReturnValue(new Promise<never>(() => {})),
+    onProductionEvent: vi.fn((listener) => {
+      productionListener = listener;
+      return () => {};
+    }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+
+  await act(async () => retryButton().click());
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.operation).toBe("retry"),
+  );
+
+  await act(async () => {
+    productionListener?.({
+      cursor: 7,
+      type: "images.shot.failed",
+      projectId: "project_fixture",
+      sourceId: "source_fixture",
+      episodeId: initial.episodeId,
+      occurredAt: "2026-08-08T13:28:00.000Z",
+    });
+  });
+
+  await vi.waitFor(() =>
+    expect(boundary.getEpisodeCandidateImages).toHaveBeenCalledTimes(2),
+  );
+  await act(async () => resolveRetry({ ok: true, value: terminal }));
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.operation).toBe("none"),
+  );
+  await act(async () => resolveRefresh({ ok: true, value: terminal }));
+
+  await vi.waitFor(() => expect(onFailureNotice).toHaveBeenCalledOnce());
+  expect(onFailureNotice).toHaveBeenCalledWith({
+    occurrenceId:
+      "failure:episode_first:shot_first:1:images.task_not_found",
+    episodeId: "episode_first",
+    shotId: "shot_first",
+    shotOrdinal: 1,
+    code: "images.task_not_found",
+    context: "retry",
+  });
+  expect(controllerState().dataset.operation).toBe("none");
+
+  await act(async () => regenerateButton().click());
+  expect(boundary.regenerateEpisodeCandidateImageShot).toHaveBeenCalledOnce();
+  expect(controllerState().dataset.operation).toBe("regenerate");
+});
+
+test("无生产事件的镜头重试命令失败也上报顶层原因", async () => {
+  const initial = failedCandidateSnapshot("images.page_changed");
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: initial }),
+    retryEpisodeCandidateImageShot: vi.fn().mockResolvedValue({
+      ok: false,
+      problem: { code: "images.retry_limit", retryable: false },
+    }),
+    onProductionEvent: vi.fn(() => () => {}),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => retryButton().click());
+
+  await vi.waitFor(() => expect(onFailureNotice).toHaveBeenCalledOnce());
+  expect(onFailureNotice).toHaveBeenCalledWith({
+    occurrenceId:
+      "failure:episode_first:shot_first:1:images.retry_limit",
+    episodeId: "episode_first",
+    shotId: "shot_first",
+    shotOrdinal: 1,
+    code: "images.retry_limit",
+    context: "retry",
+  });
+  expect(controllerState().dataset.operation).toBe("none");
+});
+
+test("继续生成命令失败归因到等待用户处理的镜头", async () => {
+  const base = candidateSnapshotWithFailures([null, null]);
+  const waiting = {
+    ...base,
+    status: "waiting_for_user" as const,
+    shots: base.shots.map((shot) =>
+      shot.shotId === "shot_second"
+        ? { ...shot, status: "waiting_for_user" as const }
+        : shot,
+    ),
+    interaction: {
+      id: "interaction_login",
+      shotId: "shot_second",
+      kind: "login_required" as const,
+    },
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: waiting }),
+    continueEpisodeCandidateImages: vi.fn().mockResolvedValue({
+      ok: false,
+      problem: { code: "images.login_required", retryable: true },
+    }),
+    onProductionEvent: vi.fn(() => () => {}),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => continueButton().click());
+
+  await vi.waitFor(() => expect(onFailureNotice).toHaveBeenCalledOnce());
+  expect(onFailureNotice).toHaveBeenCalledWith({
+    occurrenceId:
+      "failure:episode_first:shot_second:0:images.login_required",
+    episodeId: "episode_first",
+    shotId: "shot_second",
+    shotOrdinal: 2,
+    code: "images.login_required",
+    context: "continue",
+  });
+});
+
+test("分集级生成命令失败不伪归因到第一个镜头", async () => {
+  const initial = candidateSnapshotWithFailures([null, null]);
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: initial }),
+    generateEpisodeCandidateImages: vi.fn().mockResolvedValue({
+      ok: false,
+      problem: { code: "images.provider_busy", retryable: true },
+    }),
+    onProductionEvent: vi.fn(() => () => {}),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => generateButton().click());
+
+  await vi.waitFor(() => expect(onFailureNotice).toHaveBeenCalledOnce());
+  expect(onFailureNotice).toHaveBeenCalledWith({
+    occurrenceId:
+      "operation:episode_first:1:episode:images.provider_busy",
+    episodeId: "episode_first",
+    shotId: null,
+    shotOrdinal: null,
+    code: "images.provider_busy",
+    context: "generate",
+  });
+});
+
+test("连续生成失败逐个上报对应镜头，不覆盖或误归因", async () => {
+  let productionListener: ((event: DesktopProductionEvent) => void) | null =
+    null;
+  const initial = candidateSnapshotWithFailures([null, null]);
+  const afterFirst = candidateSnapshotWithFailures([
+    "images.page_changed",
+    null,
+  ]);
+  const afterSecond = candidateSnapshotWithFailures([
+    "images.page_changed",
+    "images.page_changed",
+  ]);
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, value: initial })
+      .mockResolvedValueOnce({ ok: true, value: afterFirst })
+      .mockResolvedValue({ ok: true, value: afterSecond }),
+    generateEpisodeCandidateImages: vi
+      .fn()
+      .mockReturnValue(new Promise<never>(() => {})),
+    onProductionEvent: vi.fn((listener) => {
+      productionListener = listener;
+      return () => {};
+    }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => generateButton().click());
+
+  const event = {
+    cursor: 7,
+    type: "images.shot.failed",
+    projectId: "project_fixture",
+    sourceId: "source_fixture",
+    episodeId: initial.episodeId,
+    occurredAt: "2026-08-08T13:28:00.000Z",
+  } satisfies DesktopProductionEvent;
+  await act(async () => productionListener?.(event));
+  await vi.waitFor(() =>
+    expect(onFailureNotice).toHaveBeenCalledTimes(1),
+  );
+  await act(async () => productionListener?.({ ...event, cursor: 8 }));
+  await vi.waitFor(() =>
+    expect(onFailureNotice).toHaveBeenCalledTimes(2),
+  );
+
+  expect(
+    onFailureNotice.mock.calls.map(([notice]) => notice.shotId),
+  ).toEqual(["shot_first", "shot_second"]);
+});
+
+test("刷新等待期间到达的失败事件跨轮次认领不同镜头", async () => {
+  let productionListener: ((event: DesktopProductionEvent) => void) | null =
+    null;
+  const initial = candidateSnapshotWithFailures([null, null]);
+  const bothFailed = candidateSnapshotWithFailures([
+    "images.page_changed",
+    "images.page_changed",
+  ]);
+  let resolveFirstRefresh!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const firstRefresh = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveFirstRefresh = resolve;
+  });
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, value: initial })
+      .mockReturnValueOnce(firstRefresh)
+      .mockResolvedValue({ ok: true, value: bothFailed }),
+    generateEpisodeCandidateImages: vi
+      .fn()
+      .mockReturnValue(new Promise<never>(() => {})),
+    onProductionEvent: vi.fn((listener) => {
+      productionListener = listener;
+      return () => {};
+    }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => generateButton().click());
+
+  const event = {
+    cursor: 11,
+    type: "images.shot.failed",
+    projectId: "project_fixture",
+    sourceId: "source_fixture",
+    episodeId: initial.episodeId,
+    occurredAt: "2026-08-08T13:30:00.000Z",
+  } satisfies DesktopProductionEvent;
+  await act(async () => {
+    productionListener?.(event);
+    productionListener?.({ ...event, cursor: 12 });
+  });
+  await act(async () =>
+    resolveFirstRefresh({ ok: true, value: bothFailed }),
+  );
+
+  await vi.waitFor(() =>
+    expect(onFailureNotice).toHaveBeenCalledTimes(2),
+  );
+  expect(
+    onFailureNotice.mock.calls.map(([notice]) => notice.shotId),
+  ).toEqual(["shot_first", "shot_second"]);
+});
+
+test("批量重试同原因失败时使用当前重试目标区分镜头", async () => {
+  let productionListener: ((event: DesktopProductionEvent) => void) | null =
+    null;
+  const failed = candidateSnapshotWithFailures([
+    "images.page_changed",
+    "images.page_changed",
+  ]);
+  let resolveFirstRetry!: (value: {
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }) => void;
+  const firstRetry = new Promise<{
+    ok: true;
+    value: EpisodeCandidateImagesSnapshot;
+  }>((resolve) => {
+    resolveFirstRetry = resolve;
+  });
+  const onFailureNotice = vi.fn<(notice: CandidateImagesFailureNotice) => void>();
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: failed }),
+    retryEpisodeCandidateImageShot: vi
+      .fn()
+      .mockReturnValueOnce(firstRetry)
+      .mockReturnValue(new Promise<never>(() => {})),
+    onProductionEvent: vi.fn((listener) => {
+      productionListener = listener;
+      return () => {};
+    }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { onFailureNotice }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(controllerState().dataset.episodeId).toBe("episode_first"),
+  );
+  await act(async () => retryFailuresButton().click());
+  await vi.waitFor(() =>
+    expect(boundary.retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(1),
+  );
+
+  const event = {
+    cursor: 9,
+    type: "images.shot.failed",
+    projectId: "project_fixture",
+    sourceId: "source_fixture",
+    episodeId: failed.episodeId,
+    occurredAt: "2026-08-08T13:29:00.000Z",
+  } satisfies DesktopProductionEvent;
+  await act(async () => productionListener?.(event));
+  await vi.waitFor(() =>
+    expect(onFailureNotice).toHaveBeenCalledTimes(1),
+  );
+
+  await act(async () => resolveFirstRetry({ ok: true, value: failed }));
+  await vi.waitFor(() =>
+    expect(boundary.retryEpisodeCandidateImageShot).toHaveBeenCalledTimes(2),
+  );
+  await act(async () => productionListener?.({ ...event, cursor: 10 }));
+  await vi.waitFor(() =>
+    expect(onFailureNotice).toHaveBeenCalledTimes(2),
+  );
+
+  expect(
+    onFailureNotice.mock.calls.map(([notice]) => notice.shotId),
+  ).toEqual(["shot_first", "shot_second"]);
+});
+
 test("stop remains concurrent with generation and ignores duplicate requests", async () => {
   let resolveStop!: (value: {
     ok: true;
@@ -284,14 +706,17 @@ test("a late stop response cannot overwrite a newer operation after leaving and 
 function CandidateWorkspaceHarness({
   projectRevision = "a".repeat(64),
   selectedEpisodeId = "episode_first",
+  onFailureNotice,
 }: {
   projectRevision?: string;
   selectedEpisodeId?: string;
+  onFailureNotice?(notice: CandidateImagesFailureNotice): void;
 }) {
   const controller = useCandidateImagesWorkspace({
     projectRevision,
     selectedEpisodeId,
     onProjectStateChanged: async () => {},
+    ...(onFailureNotice === undefined ? {} : { onFailureNotice }),
   });
   const shot = controller.snapshot?.shots[0];
   return createElement(
@@ -304,6 +729,22 @@ function CandidateWorkspaceHarness({
     createElement("button", {
       id: "stop-candidates",
       onClick: () => void controller.stopGeneration(),
+    }),
+    createElement("button", {
+      id: "continue-candidates",
+      onClick: () => void controller.continueGeneration(),
+    }),
+    createElement("button", {
+      id: "retry-candidate",
+      onClick: () => void controller.retryShot("shot_first"),
+    }),
+    createElement("button", {
+      id: "regenerate-candidate",
+      onClick: () => void controller.regenerateShot("shot_first"),
+    }),
+    createElement("button", {
+      id: "retry-failed-candidates",
+      onClick: () => void controller.retryFailures(),
     }),
     createElement("div", {
       id: "candidate-controller-state",
@@ -328,6 +769,57 @@ function generateButton(): HTMLButtonElement {
 
 function stopButton(): HTMLButtonElement {
   return container.querySelector("#stop-candidates")!;
+}
+
+function continueButton(): HTMLButtonElement {
+  return container.querySelector("#continue-candidates")!;
+}
+
+function retryButton(): HTMLButtonElement {
+  return container.querySelector("#retry-candidate")!;
+}
+
+function regenerateButton(): HTMLButtonElement {
+  return container.querySelector("#regenerate-candidate")!;
+}
+
+function retryFailuresButton(): HTMLButtonElement {
+  return container.querySelector("#retry-failed-candidates")!;
+}
+
+function failedCandidateSnapshot(code: string): EpisodeCandidateImagesSnapshot {
+  const snapshot = candidateSnapshot(false);
+  return {
+    ...snapshot,
+    status: "failed",
+    shots: snapshot.shots.map((shot) => ({
+      ...shot,
+      status: "failed" as const,
+      attempts: 1,
+      problem: { code, retryable: true },
+    })),
+  };
+}
+
+function candidateSnapshotWithFailures(
+  problemCodes: readonly (string | null)[],
+): EpisodeCandidateImagesSnapshot {
+  const base = candidateSnapshot(false);
+  const shots = problemCodes.map((code, index) => ({
+    ...base.shots[0]!,
+    shotId: index === 0 ? "shot_first" : "shot_second",
+    status: code === null ? ("not_started" as const) : ("failed" as const),
+    attempts: code === null ? 0 : 1,
+    problem: code === null ? null : { code, retryable: true },
+  }));
+  return {
+    ...base,
+    status: problemCodes.some((code) => code !== null)
+      ? "failed"
+      : "not_started",
+    totalShotCount: shots.length,
+    shots,
+  };
 }
 
 function candidateSnapshot(completed: boolean): EpisodeCandidateImagesSnapshot {

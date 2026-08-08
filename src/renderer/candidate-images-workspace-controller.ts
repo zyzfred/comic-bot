@@ -34,6 +34,7 @@ export type RetryFailedCandidateImageShotsResult =
   | {
       ok: false;
       problem: DesktopProblem;
+      problemShotId: string;
       latestSnapshot: EpisodeCandidateImagesSnapshot;
     };
 
@@ -70,6 +71,30 @@ export type CandidateImagesProblemContext =
   | "select"
   | "update_model"
   | "compile_prompts";
+
+export interface CandidateImagesFailureNotice {
+  occurrenceId: string;
+  episodeId: string;
+  shotId: string | null;
+  shotOrdinal: number | null;
+  code: string;
+  context: CandidateImagesProblemContext;
+}
+
+export function candidateImagesFailureOccurrenceId(
+  episodeId: string,
+  shotId: string,
+  attempts: number,
+  code: string,
+): string {
+  return `failure:${episodeId}:${shotId}:${attempts}:${code}`;
+}
+
+interface PendingCandidateImagesFailureEvent {
+  event: DesktopProductionEvent;
+  operation: CandidateImagesOperation;
+  preferredShotId: string | null;
+}
 
 export function isCancellableCandidateImageGenerationOperation(
   operation: CandidateImagesOperation,
@@ -248,6 +273,7 @@ export async function retryFailedCandidateImageShots(
   boundary: CandidateImageRetryQueueBoundary,
   snapshot: EpisodeCandidateImagesSnapshot,
   shouldStop: () => boolean = () => false,
+  onRetryingShot: (shotId: string) => void = () => undefined,
 ): Promise<RetryFailedCandidateImageShotsResult> {
   const retryableShotIds = [
     ...new Set(
@@ -261,6 +287,7 @@ export async function retryFailedCandidateImageShots(
   ];
   let currentSnapshot = snapshot;
   let firstProblem: DesktopProblem | null = null;
+  let firstProblemShotId: string | null = null;
   for (const shotId of retryableShotIds) {
     if (shouldStop()) break;
     if (currentSnapshot.interaction !== null) break;
@@ -271,13 +298,17 @@ export async function retryFailedCandidateImageShots(
         shot.problem?.retryable === true,
     );
     if (!stillRetryable) continue;
+    onRetryingShot(shotId);
     const result = await retryCandidateImageShot(
       boundary,
       currentSnapshot,
       shotId,
     );
     if (!result.ok) {
-      firstProblem ??= result.problem;
+      if (firstProblem === null) {
+        firstProblem = result.problem;
+        firstProblemShotId = shotId;
+      }
       let refreshed: DesktopResult<EpisodeCandidateImagesSnapshot>;
       try {
         refreshed = await loadCandidateImages(
@@ -296,9 +327,14 @@ export async function retryFailedCandidateImageShots(
     }
     currentSnapshot = result.value;
   }
-  return firstProblem === null
+  return firstProblem === null || firstProblemShotId === null
     ? { ok: true, value: currentSnapshot }
-    : { ok: false, problem: firstProblem, latestSnapshot: currentSnapshot };
+    : {
+        ok: false,
+        problem: firstProblem,
+        problemShotId: firstProblemShotId,
+        latestSnapshot: currentSnapshot,
+      };
 }
 
 export function selectCandidateImage(
@@ -389,12 +425,14 @@ export interface UseCandidateImagesWorkspaceOptions {
   projectRevision: string;
   selectedEpisodeId: string | null;
   onProjectStateChanged(): void | Promise<void>;
+  onFailureNotice?(notice: CandidateImagesFailureNotice): void;
 }
 
 export function useCandidateImagesWorkspace({
   projectRevision,
   selectedEpisodeId,
   onProjectStateChanged,
+  onFailureNotice,
 }: UseCandidateImagesWorkspaceOptions): CandidateImagesWorkspaceController {
   const [snapshot, setSnapshot] =
     useState<EpisodeCandidateImagesSnapshot | null>(null);
@@ -418,6 +456,12 @@ export function useCandidateImagesWorkspace({
   );
   const eventRefreshRunningRef = useRef(false);
   const eventRefreshPendingRef = useRef(false);
+  const pendingFailureEventsRef = useRef<
+    PendingCandidateImagesFailureEvent[]
+  >([]);
+  const activeOperationRef = useRef<CandidateImagesOperation>(null);
+  const activeRetryShotIdRef = useRef<string | null>(null);
+  const snapshotRef = useRef<EpisodeCandidateImagesSnapshot | null>(null);
   const stoppingRef = useRef(false);
   const stopRequestedRef = useRef(false);
   const stoppingOwnerRef = useRef<CandidateImagesOperationIdentity | null>(
@@ -425,6 +469,7 @@ export function useCandidateImagesWorkspace({
   );
   const problemOwnerRef = useRef<CandidateImagesOperationIdentity | null>(null);
   const projectStateChangedRef = useRef(onProjectStateChanged);
+  const failureNoticeRef = useRef(onFailureNotice);
   const nextWorkspaceIdentity = {
     episodeId: selectedEpisodeId,
     projectRevision,
@@ -440,6 +485,7 @@ export function useCandidateImagesWorkspace({
   }
   workspaceIdentityRef.current = nextWorkspaceIdentity;
   projectStateChangedRef.current = onProjectStateChanged;
+  failureNoticeRef.current = onFailureNotice;
 
   const currentOperationIdentity = useCallback(
     (requestId: number): CandidateImagesOperationIdentity => ({
@@ -467,22 +513,24 @@ export function useCandidateImagesWorkspace({
       requestId: operationRequestRef.current,
       ...workspaceIdentityRef.current,
     };
+    snapshotRef.current = next;
     setSnapshot(next);
     setProblemCode(null);
     setProblemContext(null);
     problemOwnerRef.current = null;
   }, []);
 
-  const reload = useCallback(async () => {
+  const reloadSnapshot = useCallback(async () => {
     const started = { ...workspaceIdentityRef.current };
     const requestId = ++loadRequestRef.current;
     if (started.episodeId === null) {
       snapshotOwnerRef.current = null;
+      snapshotRef.current = null;
       setSnapshot(null);
       setProblemCode(null);
       setProblemContext(null);
       setLoading(false);
-      return;
+      return null;
     }
     setSnapshot((current) =>
       current?.episodeId === started.episodeId ? current : null,
@@ -500,25 +548,34 @@ export function useCandidateImagesWorkspace({
         window.staticComic,
         started.episodeId,
       );
-      if (!loadIsCurrent()) return;
+      if (!loadIsCurrent()) return null;
       if (!result.ok) {
         setProblemCode(result.problem.code);
         setProblemContext("load");
-        return;
+        return null;
       }
       adopt(result.value);
+      return result.value;
     } catch {
       if (loadIsCurrent()) {
         setProblemCode("images.workspace_failed");
         setProblemContext("load");
       }
+      return null;
     } finally {
       if (loadIsCurrent()) setLoading(false);
     }
   }, [adopt]);
 
+  const reload = useCallback(async () => {
+    await reloadSnapshot();
+  }, [reloadSnapshot]);
+
   useEffect(() => {
     setOperation(null);
+    activeOperationRef.current = null;
+    activeRetryShotIdRef.current = null;
+    pendingFailureEventsRef.current.splice(0);
     operationOwnerRef.current = null;
     void reload();
   }, [projectRevision, reload, selectedEpisodeId]);
@@ -534,21 +591,57 @@ export function useCandidateImagesWorkspace({
         ) {
           return;
         }
+        if (event.type === "images.shot.failed") {
+          const activeOperation = activeOperationRef.current;
+          pendingFailureEventsRef.current.push({
+            event,
+            operation: activeOperation,
+            preferredShotId:
+              activeOperation !== null && "shotId" in activeOperation
+                ? activeOperation.shotId
+                : activeRetryShotIdRef.current,
+          });
+        }
         eventRefreshPendingRef.current = true;
         if (eventRefreshRunningRef.current) return;
         eventRefreshRunningRef.current = true;
         void (async () => {
+          const claimedShotIds = new Set<string>();
           try {
             while (eventRefreshPendingRef.current) {
               eventRefreshPendingRef.current = false;
-              await reload();
+              const failureEvents = pendingFailureEventsRef.current.splice(0);
+              const previousSnapshot = snapshotRef.current;
+              const refreshedSnapshot = await reloadSnapshot();
+              if (refreshedSnapshot !== null) {
+                for (const failure of failureEvents) {
+                  const notice = candidateImagesFailureNoticeForEvent(
+                    failure.event,
+                    previousSnapshot,
+                    refreshedSnapshot,
+                    failure.operation,
+                    failure.preferredShotId,
+                    claimedShotIds,
+                  );
+                  if (notice !== null) {
+                    if (notice.shotId !== null) {
+                      claimedShotIds.add(notice.shotId);
+                    }
+                    try {
+                      failureNoticeRef.current?.(notice);
+                    } catch {
+                      // Failure visibility must not interrupt snapshot refresh.
+                    }
+                  }
+                }
+              }
             }
           } finally {
             eventRefreshRunningRef.current = false;
           }
         })();
       }),
-    [reload],
+    [reloadSnapshot],
   );
 
   const notifyProjectStateChanged = useCallback(async () => {
@@ -572,6 +665,7 @@ export function useCandidateImagesWorkspace({
         ++operationRequestRef.current,
       );
       operationOwnerRef.current = started;
+      activeOperationRef.current = nextOperation;
       problemOwnerRef.current = null;
       setOperation(nextOperation);
       setProblemCode(null);
@@ -585,6 +679,14 @@ export function useCandidateImagesWorkspace({
           problemOwnerRef.current = started;
           setProblemCode(result.problem.code);
           setProblemContext(nextOperation.kind);
+          reportCandidateImagesOperationFailure(
+            failureNoticeRef.current,
+            started.requestId,
+            partialSnapshot ?? snapshotRef.current,
+            nextOperation,
+            activeRetryShotIdRef.current,
+            result.problem.code,
+          );
           return;
         }
         adopt(result.value);
@@ -594,10 +696,20 @@ export function useCandidateImagesWorkspace({
           problemOwnerRef.current = started;
           setProblemCode(fallbackProblemCode);
           setProblemContext(nextOperation.kind);
+          reportCandidateImagesOperationFailure(
+            failureNoticeRef.current,
+            started.requestId,
+            snapshotRef.current,
+            nextOperation,
+            activeRetryShotIdRef.current,
+            fallbackProblemCode,
+          );
         }
       } finally {
         if (operationIsCurrent(started)) {
           operationOwnerRef.current = null;
+          activeOperationRef.current = null;
+          activeRetryShotIdRef.current = null;
           setOperation(null);
         }
       }
@@ -834,7 +946,13 @@ export function useCandidateImagesWorkspace({
           window.staticComic,
           visibleSnapshot,
           () => stopRequestedRef.current,
+          (shotId) => {
+            activeRetryShotIdRef.current = shotId;
+          },
         );
+        if (!result.ok) {
+          activeRetryShotIdRef.current = result.problemShotId;
+        }
         if (
           !result.ok &&
           result.latestSnapshot.projectRevision !==
@@ -956,4 +1074,99 @@ export function useCandidateImagesWorkspace({
     regenerateShot,
     selectCandidate,
   };
+}
+
+function candidateImagesFailureNoticeForEvent(
+  event: DesktopProductionEvent,
+  previousSnapshot: EpisodeCandidateImagesSnapshot | null,
+  snapshot: EpisodeCandidateImagesSnapshot,
+  operation: CandidateImagesOperation,
+  preferredShotId: string | null,
+  excludedShotIds: ReadonlySet<string>,
+): CandidateImagesFailureNotice | null {
+  const failedShots = snapshot.shots.filter(
+    (shot) =>
+      shot.status === "failed" &&
+      shot.problem !== null &&
+      !excludedShotIds.has(shot.shotId),
+  );
+  if (failedShots.length === 0) return null;
+
+  const previousByShotId = new Map(
+    (previousSnapshot?.shots ?? []).map((shot) => [shot.shotId, shot]),
+  );
+  const changedFailure = failedShots.find((shot) => {
+    const previous = previousByShotId.get(shot.shotId);
+    return (
+      previous?.status !== "failed" ||
+      previous.problem?.code !== shot.problem?.code
+    );
+  });
+  const operationFailure = failedShots.find(
+    (shot) => shot.shotId === preferredShotId,
+  );
+  const shot = operationFailure ?? changedFailure ?? failedShots[0]!;
+  const code = shot.problem?.code;
+  if (code === undefined) return null;
+
+  return {
+    occurrenceId: candidateImagesFailureOccurrenceId(
+      snapshot.episodeId,
+      shot.shotId,
+      shot.attempts,
+      code,
+    ),
+    episodeId: snapshot.episodeId,
+    shotId: shot.shotId,
+    shotOrdinal:
+      snapshot.shots.findIndex(({ shotId }) => shotId === shot.shotId) + 1,
+    code,
+    context: operation?.kind ?? "generate",
+  };
+}
+
+function reportCandidateImagesOperationFailure(
+  report: ((notice: CandidateImagesFailureNotice) => void) | undefined,
+  requestId: number,
+  snapshot: EpisodeCandidateImagesSnapshot | null,
+  operation: Exclude<CandidateImagesOperation, null>,
+  preferredShotId: string | null,
+  code: string,
+): void {
+  if (
+    report === undefined ||
+    snapshot === null ||
+    !isCancellableCandidateImageGenerationOperation(operation)
+  ) {
+    return;
+  }
+  const operationShotId =
+    "shotId" in operation
+      ? operation.shotId
+      : preferredShotId ?? snapshot.interaction?.shotId ?? null;
+  const shotIndex =
+    operationShotId === null
+      ? -1
+      : snapshot.shots.findIndex(({ shotId }) => shotId === operationShotId);
+  const shot = shotIndex < 0 ? null : snapshot.shots[shotIndex] ?? null;
+  try {
+    report({
+      occurrenceId:
+        shot === null
+          ? `operation:${snapshot.episodeId}:${requestId}:episode:${code}`
+          : candidateImagesFailureOccurrenceId(
+              snapshot.episodeId,
+              shot.shotId,
+              shot.attempts,
+              code,
+            ),
+      episodeId: snapshot.episodeId,
+      shotId: shot?.shotId ?? null,
+      shotOrdinal: shot === null ? null : shotIndex + 1,
+      code,
+      context: operation.kind,
+    });
+  } catch {
+    // Failure visibility must not replace the mapped workspace problem.
+  }
 }

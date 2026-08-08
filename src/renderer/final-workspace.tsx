@@ -130,16 +130,12 @@ export function FinalWorkspace({
     (phase === "failed" ||
       visibleProblemCode === "render.video_unavailable" ||
       visibleProblemCode === "render.interrupted")
-      ? finalProblemPresentation(
-          visibleProblemCode,
-          snapshot?.problem?.retryable ?? true,
-        )
+      ? finalProblemPresentation(visibleProblemCode)
       : null;
   const canRetry =
     (phase === "failed" || phase === "cancelled") &&
     snapshot?.retryTarget !== null &&
-    snapshot?.retryTarget !== undefined &&
-    snapshot.problem?.retryable !== false;
+    snapshot?.retryTarget !== undefined;
   const manualPaddingSeconds =
     delivery?.warning?.seconds ?? snapshot?.manualPaddingSeconds ?? null;
   const visibleDeliveryProblemCode =
@@ -604,10 +600,7 @@ export function isOpaqueFinalVideoUrl(value: string): boolean {
   return /^static-comic-media:\/\/video\/[a-f0-9]{32}$/u.test(value);
 }
 
-export function finalProblemPresentation(
-  code: string,
-  retryable: boolean,
-): FinalProblemPresentation {
+export function finalProblemPresentation(code: string): FinalProblemPresentation {
   if (code === "render.inputs_missing") {
     return {
       title: copy["final.problem.inputsMissing.title"],
@@ -659,8 +652,8 @@ export function finalProblemPresentation(
   return {
     title: copy["error.renderFailed.title"],
     body: copy["error.renderFailed.body"],
-    action: retryable ? "retry" : "reload",
-    actionLabel: copy[retryable ? "action.tryAgain" : "action.reload"],
+    action: "retry",
+    actionLabel: copy["action.tryAgain"],
   };
 }
 
