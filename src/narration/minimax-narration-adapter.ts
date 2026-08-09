@@ -698,7 +698,7 @@ function parseMiniMaxVoiceCatalog(
     });
   }
   for (const value of response.voice_cloning) {
-    const voice = parseMiniMaxVoice(value);
+    const voice = parseMiniMaxVoice(value, { allowEmptyName: true });
     appendVoice(voices, ids, {
       id: voice.id,
       name: voice.name,
@@ -715,7 +715,10 @@ interface MiniMaxVoiceMetadata {
   descriptions: string[];
 }
 
-function parseMiniMaxVoice(value: unknown): MiniMaxVoiceMetadata {
+function parseMiniMaxVoice(
+  value: unknown,
+  options: { allowEmptyName?: boolean } = {}
+): MiniMaxVoiceMetadata {
   if (!isRecord(value) || !isProviderVoiceText(value.voice_id, 256)) {
     throw invalidVoiceCatalog();
   }
@@ -728,7 +731,8 @@ function parseMiniMaxVoice(value: unknown): MiniMaxVoiceMetadata {
     throw invalidVoiceCatalog();
   }
   const name =
-    value.voice_name === undefined || value.voice_name === ""
+    value.voice_name === undefined ||
+    (options.allowEmptyName === true && value.voice_name === "")
       ? value.voice_id
       : isProviderVoiceText(value.voice_name, 160)
         ? value.voice_name

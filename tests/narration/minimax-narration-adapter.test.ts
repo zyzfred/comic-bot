@@ -104,6 +104,34 @@ test("MiniMax exposes only Mandarin system voices and activated cloned voices th
   });
 });
 
+test("MiniMax rejects an unnamed system voice instead of masking malformed catalog data", async () => {
+  const adapter = new MiniMaxAsyncNarrationAdapter({
+    resolveApiKey: async () => "credential",
+    resolveProviderSpeed: async () => 1,
+    fetch: async () =>
+      jsonResponse({
+        system_voice: [
+          {
+            voice_id: "Chinese (Mandarin)_Unnamed_System_Voice",
+            voice_name: "",
+            description: ["标准普通话男声。"],
+            created_time: "1970-01-01"
+          }
+        ],
+        voice_cloning: [],
+        voice_generation: [],
+        base_resp: { status_code: 0, status_msg: "success" }
+      }),
+    decodeDownloadedOutput: async () => {
+      throw new Error("download is not part of this test");
+    }
+  });
+
+  await expect(adapter.listVoices()).rejects.toEqual(
+    new NarrationAdapterProblem("narration.provider_result_invalid", false)
+  );
+});
+
 test("MiniMax narration uploads deterministic pause-marked text before submitting an asynchronous task", async () => {
   const credential = "credential";
   const requests: Array<{ url: string; init: RequestInit }> = [];

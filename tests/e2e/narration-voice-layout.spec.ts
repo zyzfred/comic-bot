@@ -93,7 +93,10 @@ test("窄窗口中的声音目录恢复动作不与音色分组重叠", async ()
     );
     expect(geometry.groupsOverflowY).toBe("auto");
   } finally {
-    await application?.close();
-    await rm(temporaryRoot, { recursive: true, force: true });
+    try {
+      await application?.close();
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
   }
 });
