@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-08-09T07:26:01Z",
+  "packagePath": "/Users/mac/Desktop/AI-Workspace/静态漫测试项目/测试项目5.staticcomic",
+  "episodeId": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+  "finalVideo": {
+    "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/renders/final.mp4",
+    "sha256": "229b4785a1e2f79a5fa1b192b6d7e93450a6ad6237f28ce66141d7c9e39aae38",
+    "bytes": 1287670488,
+    "width": 2560,
+    "height": 1440,
+    "fps": 30,
+    "frameCount": 9347,
+    "durationSeconds": 311.566667,
+    "videoCodec": "h264",
+    "audioCodec": "aac",
+    "subtitleCodec": "mov_text"
+  },
+  "renderAuthority": {
+    "renderManifestSha256": "0411b775f66a78efa16a3a0e4b12f08773bb05e5058b61c9010ceacd9ebed5a2",
+    "finalTimelineSha256": "d91c11b96c021d14fd735bd96a100c926b1da2e6a809dd2174131e9a7eff9e31",
+    "renderInputSha256": "3935704a29cc7237fb5e4d65c5bf0c150c722451059cf72f81400df8e88fce6b",
+    "adapterFingerprintSha256": "af3fd0e8ea09ef051e7aeb93ea4fd8d243509a4f6ea0ce6cfd1a89f777a8f10b",
+    "configurationSha256": "5264915d48143aa193b541aa56d50bc05bafc2e2d5d0b28501892c2e7e04528e",
+    "intermediateCount": 62,
+    "verifiedIntermediateCount": 62,
+    "allIntermediateDimensionsMatch": true,
+    "allIntermediateFrameCountsMatch": true
+  },
+  "motionPopulation": {
+    "shotCount": 62,
+    "minimumShotFrames": 102,
+    "maximumShotFrames": 196,
+    "motionCounts": {
+      "slow_push_in": 28,
+      "slow_pull_out": 14,
+      "pan_horizontal": 11,
+      "pan_vertical": 9
+    },
+    "easingCounts": {
+      "ease_in_out": 59,
+      "linear": 3
+    }
+  },
+  "trajectoryTracer": {
+    "test": "all camera motions are monotonic, reach their endpoints, and rerender deterministically",
+    "status": "passed",
+    "sourceResolution": "640x360",
+    "renderResolution": "2560x1440",
+    "framesPerMotion": 120,
+    "motionTypes": [
+      "slow_push_in",
+      "slow_pull_out",
+      "pan_horizontal",
+      "pan_vertical"
+    ],
+    "easing": "ease_in_out",
+    "assertions": {
+      "maximumIdealTrajectoryErrorPixels": 1.25,
+      "maximumAdjacentDeltaErrorPixels": 0.7,
+      "maximumReverseTolerancePixels": 0.75,
+      "staticAxisRangePixels": 0.5,
+      "deterministicSecondRenderHashes": true
+    }
+  },
+  "project5TrajectoryInspection": {
+    "method": "phase correlation against the first decoded H.264 frame after 4x downscaling",
+    "decodedResolution": "640x360",
+    "panHorizontal": {
+      "shotId": "shot_026",
+      "frames": 186,
+      "directedTravelPixels": 71.05704590676599,
+      "minimumDirectedAdjacentDeltaPixels": -0.0035034583458752877,
+      "reverseStepsBelowMinus0_25Pixels": 0,
+      "staticAxisRangePixels": 0.01668826867949137,
+      "estimatedStaticAxisRangeAt2560x1440Pixels": 0.06675307471796548
+    },
+    "panVertical": {
+      "shotId": "shot_040",
+      "frames": 164,
+      "directedTravelPixels": 40.00307616776885,
+      "minimumDirectedAdjacentDeltaPixels": -0.00508199518452368,
+      "reverseStepsBelowMinus0_25Pixels": 0,
+      "staticAxisRangePixels": 0.03403643357890529,
+      "estimatedStaticAxisRangeAt2560x1440Pixels": 0.13614573431562116
+    }
+  },
+  "visualEvidence": {
+    "comparison": {
+      "relativePath": ".scratch/real-qa/issue-45/before-after-shot001-frame090.png",
+      "sha256": "bebf732ffbd4282877ad4c76b50a850fdc583a1317bfd9c782565b838fd082e5"
+    },
+    "frameInspection": "passed: the new frame retains original-image edge and texture detail",
+    "decodedSequenceInspection": {
+      "status": "passed",
+      "samplingIntervalSeconds": 0.5,
+      "pushContactSheet": {
+        "relativePath": ".scratch/real-qa/issue-45/project5-push-contact-sheet.jpg",
+        "sha256": "1195f8dc06d4ff37f0534ed2d209a175470a66bdf0bcfa06df22ae210e49d6a6"
+      },
+      "panHorizontalContactSheet": {
+        "relativePath": ".scratch/real-qa/issue-45/project5-pan-horizontal-contact-sheet.jpg",
+        "sha256": "c42c391f7475e3a669f5e2170ad61a20ed99d38cafa904e7de39bc3f95aff157"
+      },
+      "result": "monotonic framing with retained source detail"
+    },
+    "playbackClips": [
+      {
+        "motion": "slow_push_in",
+        "shotId": "shot_013",
+        "sourceStartSeconds": 59.467,
+        "sourceEndSeconds": 65.8,
+        "relativePath": ".scratch/real-qa/issue-45/project5-push-qa.mp4",
+        "sha256": "ccea0b5b49343c54dd5deb3f30d2dde7b4b709838f3a8438fdb91613ad9c7709"
+      },
+      {
+        "motion": "slow_pull_out",
+        "shotId": "shot_043",
+        "sourceStartSeconds": 210.267,
+        "sourceEndSeconds": 216.8,
+        "relativePath": ".scratch/real-qa/issue-45/project5-pull-qa.mp4",
+        "sha256": "5910733fa0babbcba4d00e4ae1952cca8f5daf7b8568c6a19063deea0e2ee0b8"
+      },
+      {
+        "motion": "pan_horizontal",
+        "shotId": "shot_026",
+        "sourceStartSeconds": 125.7,
+        "sourceEndSeconds": 131.9,
+        "relativePath": ".scratch/real-qa/issue-45/project5-pan-horizontal-qa.mp4",
+        "sha256": "6c3d67f14a21fbf5fa86874e8c9960c771c751714efac078df898038e19307ff"
+      },
+      {
+        "motion": "pan_vertical",
+        "shotId": "shot_040",
+        "sourceStartSeconds": 195.733,
+        "sourceEndSeconds": 201.2,
+        "relativePath": ".scratch/real-qa/issue-45/project5-pan-vertical-qa.mp4",
+        "sha256": "9b1aa2b35c77633ae7aaac166fcd03995f90694a70eadb78645eb58af5c00872"
+      }
+    ],
+    "quickTimePlayback": "not run: macOS re-locked; direct H.264 sequence inspection and per-frame trajectory checks passed"
+  }
+}

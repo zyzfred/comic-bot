@@ -196,6 +196,291 @@ test("a short final render is a verified 2K MP4 whose embedded subtitles remove 
   }
 }, 30_000);
 
+test("all camera motions are monotonic, reach their endpoints, and rerender deterministically", async () => {
+  // Project 5 uses long, eased shots. A low-resolution tracer makes this test
+  // sensitive to the repeat-then-jump quantization that the 4x motion canvas
+  // is intended to eliminate.
+  const frameCount = 120;
+  const totalFrames = frameCount * 4;
+  const image = axisStripeOneBitPng(640, 360, 0.65, 4);
+  const audio = constantWave({
+    durationFrames: totalFrames,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  const subtitles = Buffer.from(
+    "1\n00:00:00,000 --> 00:00:15,900\n平滑运镜测试\n",
+    "utf8",
+  );
+  const roots: string[] = [];
+
+  const render = async (label: string) => {
+    const stagingDirectory = await mkdtemp(
+      join(tmpdir(), `static-comic-render-motion-${label}-`),
+    );
+    roots.push(stagingDirectory);
+    await writeFile(join(stagingDirectory, "axis-stripes.png"), image);
+    await writeFile(join(stagingDirectory, "rough-mix.wav"), audio);
+    await writeFile(join(stagingDirectory, "subtitles.srt"), subtitles);
+    const adapter = await LocalFfmpegRenderAdapter.discover({
+      searchDirectories: renderToolSearchDirectories,
+      operationTimeoutMs: 120_000,
+    });
+    const imageBinding = {
+      relativePath: "axis-stripes.png",
+      sha256: sha256(image),
+      mediaType: "image/png" as const,
+      width: 640,
+      height: 360,
+    };
+    const output = await adapter.render({
+      kind: "preview",
+      stagingDirectory,
+      outputRelativePath: "preview.mp4",
+      fps: 30,
+      primaryAspectRatio: "16:9",
+      width: 2_560,
+      height: 1_440,
+      durationFrames: totalFrames,
+      audio: {
+        relativePath: "rough-mix.wav",
+        sha256: sha256(audio),
+        mediaType: "audio/wav",
+      },
+      subtitles: {
+        relativePath: "subtitles.srt",
+        sha256: sha256(subtitles),
+      },
+      shots: [
+        {
+          ...renderShot("trace_push", 0, frameCount, "5", {
+            type: "slow_push_in",
+            startCrop: { x: 0, y: 0, width: 1, height: 1 },
+            endCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+            easing: "ease_in_out",
+          }),
+          image: imageBinding,
+        },
+        {
+          ...renderShot("trace_pull", frameCount, frameCount * 2, "6", {
+            type: "slow_pull_out",
+            startCrop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+            endCrop: { x: 0, y: 0, width: 1, height: 1 },
+            easing: "ease_in_out",
+          }),
+          image: imageBinding,
+        },
+        {
+          ...renderShot("trace_pan_h", frameCount * 2, frameCount * 3, "7", {
+            type: "pan_horizontal",
+            startCrop: { x: 0, y: 0.1, width: 0.8, height: 0.8 },
+            endCrop: { x: 0.2, y: 0.1, width: 0.8, height: 0.8 },
+            easing: "ease_in_out",
+          }),
+          image: imageBinding,
+        },
+        {
+          ...renderShot("trace_pan_v", frameCount * 3, frameCount * 4, "8", {
+            type: "pan_vertical",
+            startCrop: { x: 0.1, y: 0, width: 0.8, height: 0.8 },
+            endCrop: { x: 0.1, y: 0.2, width: 0.8, height: 0.8 },
+            easing: "ease_in_out",
+          }),
+          image: imageBinding,
+        },
+      ],
+      reusableIntermediates: [],
+    });
+    return { stagingDirectory, output };
+  };
+
+  try {
+    const first = await render("first");
+    const second = await render("second");
+    expect(first.output.intermediates.map(({ sha256 }) => sha256)).toEqual(
+      second.output.intermediates.map(({ sha256 }) => sha256),
+    );
+
+    const traces = new Map<
+      string,
+      { horizontal: number[]; vertical: number[] }
+    >();
+    for (const intermediate of first.output.intermediates) {
+      traces.set(
+        intermediate.shotId,
+        await readAxisStripeTrace(
+          first.stagingDirectory,
+          intermediate.relativePath,
+          frameCount,
+        ),
+      );
+    }
+    const eased = Array.from({ length: frameCount }, (_, frame) => {
+      const progress = frame / (frameCount - 1);
+      return progress * progress * (3 - 2 * progress);
+    });
+    const pushHorizontalExpected = eased.map(
+      (progress) => ((0.65 - 0.1 * progress) / (1 - 0.2 * progress)) * 2_560,
+    );
+    const pushVerticalExpected = eased.map(
+      (progress) => ((0.65 - 0.1 * progress) / (1 - 0.2 * progress)) * 1_440,
+    );
+    const pullHorizontalExpected = eased.map(
+      (progress) => ((0.55 + 0.1 * progress) / (0.8 + 0.2 * progress)) * 2_560,
+    );
+    const pullVerticalExpected = eased.map(
+      (progress) => ((0.55 + 0.1 * progress) / (0.8 + 0.2 * progress)) * 1_440,
+    );
+    const push = traces.get("shot_fixture_trace_push")!;
+    assertSmoothTrajectory(
+      push.horizontal,
+      "increasing",
+      pushHorizontalExpected,
+    );
+    assertSmoothTrajectory(push.vertical, "increasing", pushVerticalExpected);
+    const pull = traces.get("shot_fixture_trace_pull")!;
+    assertSmoothTrajectory(
+      pull.horizontal,
+      "decreasing",
+      pullHorizontalExpected,
+    );
+    assertSmoothTrajectory(pull.vertical, "decreasing", pullVerticalExpected);
+    const panHorizontal = traces.get("shot_fixture_trace_pan_h")!;
+    assertSmoothTrajectory(
+      panHorizontal.horizontal,
+      "decreasing",
+      eased.map((progress) => 2_080 - 640 * progress),
+    );
+    assertStableTrajectory(panHorizontal.vertical, 990);
+    const panVertical = traces.get("shot_fixture_trace_pan_v")!;
+    assertStableTrajectory(panVertical.horizontal, 1_760);
+    assertSmoothTrajectory(
+      panVertical.vertical,
+      "decreasing",
+      eased.map((progress) => 1_170 - 360 * progress),
+    );
+  } finally {
+    await Promise.all(
+      roots.map((root) => rm(root, { recursive: true, force: true })),
+    );
+  }
+}, 180_000);
+
+test("zoom motion distinguishes valid rounded-provider crops that differ only in height", async () => {
+  const stagingDirectory = await mkdtemp(
+    join(tmpdir(), "static-comic-render-rounded-height-"),
+  );
+  const frameCount = 48;
+  const totalFrames = frameCount * 2;
+  const image = axisStripeOneBitPng(360, 203, 0.65, 3);
+  const audio = constantWave({
+    durationFrames: totalFrames,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  const subtitles = Buffer.from(
+    "1\n00:00:00,000 --> 00:00:03,100\n高度裁剪测试\n",
+    "utf8",
+  );
+  await writeFile(join(stagingDirectory, "rounded-axis.png"), image);
+  await writeFile(join(stagingDirectory, "rough-mix.wav"), audio);
+  await writeFile(join(stagingDirectory, "subtitles.srt"), subtitles);
+  const cropHeight = 162 / 203;
+
+  try {
+    const adapter = await LocalFfmpegRenderAdapter.discover({
+      searchDirectories: renderToolSearchDirectories,
+      operationTimeoutMs: 30_000,
+    });
+    const output = await adapter.render({
+      kind: "preview",
+      stagingDirectory,
+      outputRelativePath: "preview.mp4",
+      fps: 30,
+      primaryAspectRatio: "16:9",
+      width: 2_560,
+      height: 1_440,
+      durationFrames: totalFrames,
+      audio: {
+        relativePath: "rough-mix.wav",
+        sha256: sha256(audio),
+        mediaType: "audio/wav",
+      },
+      subtitles: {
+        relativePath: "subtitles.srt",
+        sha256: sha256(subtitles),
+      },
+      shots: [
+        {
+          ...renderShot("rounded_exact_height", 0, frameCount, "9", {
+            type: "pan_horizontal",
+            startCrop: { x: 0, y: 0.05, width: 0.8, height: cropHeight },
+            endCrop: { x: 0.2, y: 0.05, width: 0.8, height: cropHeight },
+            easing: "linear",
+          }),
+          image: {
+            relativePath: "rounded-axis.png",
+            sha256: sha256(image),
+            mediaType: "image/png",
+            width: 360,
+            height: 203,
+          },
+        },
+        {
+          ...renderShot(
+            "rounded_dimension_height",
+            frameCount,
+            totalFrames,
+            "a",
+            {
+              type: "pan_horizontal",
+              startCrop: { x: 0, y: 0.05, width: 0.8, height: 0.8 },
+              endCrop: { x: 0.2, y: 0.05, width: 0.8, height: 0.8 },
+              easing: "linear",
+            },
+          ),
+          image: {
+            relativePath: "rounded-axis.png",
+            sha256: sha256(image),
+            mediaType: "image/png",
+            width: 360,
+            height: 203,
+          },
+        },
+      ],
+      reusableIntermediates: [],
+    });
+    expect(output.intermediates[0]!.sha256).not.toBe(
+      output.intermediates[1]!.sha256,
+    );
+    const exactHeightTrace = await readAxisStripeTrace(
+      stagingDirectory,
+      output.intermediates[0]!.relativePath,
+      frameCount,
+    );
+    const dimensionHeightTrace = await readAxisStripeTrace(
+      stagingDirectory,
+      output.intermediates[1]!.relativePath,
+      frameCount,
+    );
+    const mean = (values: readonly number[]) =>
+      values.reduce((sum, value) => sum + value, 0) / values.length;
+    expect(
+      mean(exactHeightTrace.vertical) - mean(dimensionHeightTrace.vertical),
+    ).toBeGreaterThan(0.5);
+    expect(
+      Math.max(...exactHeightTrace.vertical) -
+        Math.min(...exactHeightTrace.vertical),
+    ).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.max(...dimensionHeightTrace.vertical) -
+        Math.min(...dimensionHeightTrace.vertical),
+    ).toBeLessThanOrEqual(0.5);
+  } finally {
+    await rm(stagingDirectory, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test("a rounded near-16:9 provider image renders at the locked 2K aspect ratio", async () => {
   const stagingDirectory = await mkdtemp(
     join(tmpdir(), "static-comic-render-rounded-ratio-"),
@@ -487,11 +772,7 @@ function renderShot(
   endFrame: number,
   identityDigit: string,
   motion: {
-    type:
-      | "slow_push_in"
-      | "slow_pull_out"
-      | "pan_horizontal"
-      | "pan_vertical";
+    type: "slow_push_in" | "slow_pull_out" | "pan_horizontal" | "pan_vertical";
     startCrop: { x: number; y: number; width: number; height: number };
     endCrop: { x: number; y: number; width: number; height: number };
     easing: "linear" | "ease_in_out";
@@ -527,7 +808,9 @@ function constantWave(options: {
   );
   const pcm = Buffer.alloc(sampleFrames * options.channels * 2);
   for (let frame = 0; frame < sampleFrames; frame += 1) {
-    const value = Math.round(Math.sin((frame / options.sampleRateHz) * 880 * Math.PI * 2) * 1_200);
+    const value = Math.round(
+      Math.sin((frame / options.sampleRateHz) * 880 * Math.PI * 2) * 1_200,
+    );
     for (let channel = 0; channel < options.channels; channel += 1) {
       pcm.writeInt16LE(value, (frame * options.channels + channel) * 2);
     }

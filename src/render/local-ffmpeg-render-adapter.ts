@@ -51,6 +51,7 @@ const intermediateDirectoryRelativePath = "render-intermediates";
 const concatRelativePath = "render-segments.ffconcat";
 const subtitleRelativePath = `${workDirectoryRelativePath}/subtitles.srt`;
 const finalPartialRelativePath = `${workDirectoryRelativePath}/output.partial.mp4`;
+const motionPrecisionScale = 4;
 
 export interface LocalFfmpegRenderDiscoveryOptions {
   readonly environment?: NodeJS.ProcessEnv;
@@ -113,7 +114,7 @@ export class LocalFfmpegRenderAdapter implements RenderAdapter {
     this.#environment = options.environment;
     this.#operationTimeoutMs = options.operationTimeoutMs;
     this.#externalSignal = options.signal;
-    this.renderVersion = `local-ffmpeg-render-v1+${options.tools.fingerprint}`;
+    this.renderVersion = `local-ffmpeg-render-v3-smooth-motion+${options.tools.fingerprint}`;
   }
 
   static async discover(
@@ -987,7 +988,7 @@ function concatDocument(intermediates: readonly RenderIntermediate[]): string {
 function shotFilter(request: RenderRequest, shot: RenderShotInput): string {
   const durationFrames = shot.endFrame - shot.startFrame;
   const progress =
-    durationFrames === 1 ? "0" : `n/${String(durationFrames - 1)}`;
+    durationFrames === 1 ? "0" : `on/${String(durationFrames - 1)}`;
   const easedProgress =
     shot.motion.easing === "linear"
       ? `(${progress})`
@@ -1012,11 +1013,15 @@ function shotFilter(request: RenderRequest, shot: RenderShotInput): string {
     shot.motion.endCrop.y,
     easedProgress,
   );
+  const normalizedWindow = `min((${width}),(${height}))`;
+  const centeredX = `((${x})+((${width})-(${normalizedWindow}))/2)`;
+  const centeredY = `((${y})+((${height})-(${normalizedWindow}))/2)`;
+  const precisionWidth = request.width * motionPrecisionScale;
+  const precisionHeight = request.height * motionPrecisionScale;
   return [
-    `scale=w='ceil((${request.width}/(${width}))/2)*2':h='ceil((${request.height}/(${height}))/2)*2':eval=frame`,
-    `crop=w=${request.width}:h=${request.height}:x='iw*(${x})':y='ih*(${y})'`,
+    `scale=w=${precisionWidth}:h=${precisionHeight}:flags=lanczos`,
+    `zoompan=z='1/(${normalizedWindow})':x='iw*(${centeredX})':y='ih*(${centeredY})':d=${durationFrames}:s=${request.width}x${request.height}:fps=${request.fps}`,
     "setsar=1",
-    `fps=${request.fps}`,
     "format=yuv420p",
   ].join(",");
 }
