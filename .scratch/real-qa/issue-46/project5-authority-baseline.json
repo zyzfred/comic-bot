@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-08-09T06:13:57.523Z",
+  "packagePath": "/Users/mac/Desktop/AI-Workspace/静态漫测试项目/测试项目5.staticcomic",
+  "projectId": "project_30513f38-4afc-4b3e-84cf-401d18fb5d62",
+  "episodeId": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+  "authority": {
+    "sourceSrt": {
+      "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/subtitles.b13f3bb50acb9166f188d0e8ba92ee48eb4cae4a3aeb7fb1489bab3b63bbab53.srt",
+      "declaredSha256": "b13f3bb50acb9166f188d0e8ba92ee48eb4cae4a3aeb7fb1489bab3b63bbab53",
+      "actualSha256": "b13f3bb50acb9166f188d0e8ba92ee48eb4cae4a3aeb7fb1489bab3b63bbab53",
+      "bytes": 11887
+    },
+    "timeline": {
+      "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/timeline.0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783.json",
+      "declaredSha256": "0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783",
+      "actualSha256": "0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783",
+      "bytes": 132137
+    },
+    "narrationAudio": {
+      "relativePath": "sources/narration/narration_generation_37fa5122-ae2e-4a73-88c8-6fd98c2ea97c.audio.mp3",
+      "declaredSha256": "d42f29a3e152da263b819d204d69dd084687e5c01ccba6bc506deee808269e0d",
+      "actualSha256": "d42f29a3e152da263b819d204d69dd084687e5c01ccba6bc506deee808269e0d",
+      "bytes": 4986420
+    },
+    "narrationMaster": {
+      "relativePath": "sources/narration/source_4a106a3a-1923-41c6-8697-8b2ac65087c5.a92c11d0142d10a83fba5f7ad74ffd8d4fbd0d8921a8df905505377a7b07bc4c.fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d.master.json",
+      "declaredSha256": "fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d",
+      "actualSha256": "fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d",
+      "bytes": 30454
+    },
+    "storyboard": {
+      "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/storyboard/storyboard.41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce.json",
+      "declaredSha256": "41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce",
+      "actualSha256": "41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce",
+      "bytes": 126720
+    }
+  },
+  "storyboard": {
+    "shotCount": 62,
+    "motionCounts": {
+      "pan_horizontal": 11,
+      "pan_vertical": 9,
+      "slow_pull_out": 14,
+      "slow_push_in": 28
+    },
+    "easingCounts": {
+      "ease_in_out": 59,
+      "linear": 3
+    },
+    "minimumShotFrames": 102,
+    "maximumShotFrames": 196
+  },
+  "oldDerivedFinal": {
+    "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/renders/final.mp4",
+    "declaredSha256": null,
+    "actualSha256": "beba0cd25f66fe99f78e8f66f9ed2012c4b45bd84557ce0b453c3fe2f06b65c3",
+    "bytes": 466189954,
+    "probe": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "avg_frame_rate": "30/1",
+          "nb_read_frames": "9347"
+        },
+        {
+          "index": 1,
+          "codec_name": "aac",
+          "codec_type": "audio",
+          "sample_rate": "48000",
+          "channels": 2,
+          "avg_frame_rate": "0/0",
+          "nb_read_frames": "14603"
+        },
+        {
+          "index": 2,
+          "codec_name": "mov_text",
+          "codec_type": "subtitle",
+          "avg_frame_rate": "0/0",
+          "nb_read_frames": "189"
+        }
+      ],
+      "format": {
+        "duration": "311.566667",
+        "size": "466189954"
+      }
+    },
+    "embeddedSubtitleCueCount": 189,
+    "embeddedSubtitleTextLineCount": 189,
+    "embeddedSubtitlePunctuationCount": 195
+  },
+  "dagBeforeNewRender": {
+    "timeline.compile_final": {
+      "status": "stale",
+      "inputHashes": {}
+    },
+    "video.render": {
+      "status": "stale",
+      "inputHashes": {}
+    },
+    "delivery.package": {
+      "status": "stale",
+      "inputHashes": {}
+    }
+  }
+}

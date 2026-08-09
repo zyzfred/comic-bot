@@ -16,7 +16,10 @@ import { afterEach, expect, test } from "vitest";
 
 import { ProjectStore } from "../../src/project-store/project-store";
 import { serializeProject } from "../../src/project-store/project-document";
-import type { RenderIntermediate, RenderOutput } from "../../src/render/render-adapter";
+import type {
+  RenderIntermediate,
+  RenderOutput,
+} from "../../src/render/render-adapter";
 import type { CandidateManifestDocument } from "../../src/shared/candidate-image-contract";
 import type { SelectionManifestDocument } from "../../src/shared/candidate-selection-contract";
 import type { BgmBeatMapDocument } from "../../src/shared/bgm-contract";
@@ -99,7 +102,12 @@ test("Final Timeline persistence binds current authorities and stages fixed safe
     stagingDirectory,
     outputRelativePath: "preview.mp4",
     audio: { relativePath: "rough-mix.wav", sha256: fixture.roughMixSha256 },
-    subtitles: { relativePath: "subtitles.srt", sha256: fixture.srtSha256 },
+    subtitles: {
+      relativePath: "subtitles.srt",
+      sha256: sha256(
+        Buffer.from("1\n00:00:00,000 --> 00:00:01,000\n你好世界", "utf8"),
+      ),
+    },
     shots: [
       {
         shotId: fixture.shotId,
@@ -110,11 +118,13 @@ test("Final Timeline persistence binds current authorities and stages fixed safe
       },
     ],
   });
-  await expect(readFile(join(stagingDirectory, "rough-mix.wav"))).resolves.toEqual(
-    fixture.roughMixBytes,
-  );
-  await expect(readFile(join(stagingDirectory, "subtitles.srt"))).resolves.toEqual(
-    fixture.srtBytes,
+  await expect(
+    readFile(join(stagingDirectory, "rough-mix.wav")),
+  ).resolves.toEqual(fixture.roughMixBytes);
+  await expect(
+    readFile(join(stagingDirectory, "subtitles.srt")),
+  ).resolves.toEqual(
+    Buffer.from("1\n00:00:00,000 --> 00:00:01,000\n你好世界", "utf8"),
   );
   await expect(
     readFile(join(stagingDirectory, "shots/shot-00001.png")),
@@ -219,8 +229,7 @@ test("a content-addressed Render Manifest cannot rewrite adapter or frame author
   forgedDocument.renderInputSha256 = await renderInputSha256({
     finalTimelineSha256: forgedDocument.finalTimelineSha256,
     adapterFingerprintSha256: forgedDocument.adapter.fingerprintSha256,
-    renderConfigurationSha256:
-      forgedDocument.adapter.configurationSha256,
+    renderConfigurationSha256: forgedDocument.adapter.configurationSha256,
   });
   forgedDocument.outputs[0]!.frameCount -= 1;
   const serialized = `${JSON.stringify(forgedDocument, null, 2)}\n`;
@@ -243,6 +252,52 @@ test("a content-addressed Render Manifest cannot rewrite adapter or frame author
   ).resolves.toMatchObject({ final: null });
 });
 
+test("a renderer contract upgrade withholds the old final from inspection and Delivery", async () => {
+  const fixture = await createRenderAuthorityFixture();
+  const prepared = await fixture.store.compileEpisodeFinalTimeline({
+    episodeId: fixture.episodeId,
+    expectedProjectRevision: fixture.projectRevision,
+    expectedTimelineRevision: 1,
+    expectedCandidateManifestRevision: 1,
+    expectedSelectionManifestRevision: 1,
+  });
+  const staged = await createStagedRender(fixture, prepared, "final");
+  await fixture.store.beginEpisodeVideoRender(staged);
+  const intermediate = await writeIntermediate(staged);
+  const output = await writeOutput(staged, "final", [intermediate]);
+  await fixture.store.publishEpisodeVideoRender({ staged, output });
+
+  await expect(
+    fixture.store.inspectEpisodeRender(fixture.episodeId),
+  ).resolves.toMatchObject({ status: "complete", final: { kind: "final" } });
+
+  await expect(
+    fixture.store.reconcileEpisodeRenderRuntimeAuthority({
+      episodeId: fixture.episodeId,
+      expectedFinalTimelineSha256: prepared.finalTimeline.sha256,
+      adapterFingerprintSha256: "a".repeat(64),
+      renderConfigurationSha256: "b".repeat(64),
+    }),
+  ).resolves.toBe(true);
+  await expect(
+    fixture.store.inspectEpisodeRender(fixture.episodeId),
+  ).resolves.toMatchObject({ status: "ready", preview: null, final: null });
+  await expect(
+    fixture.store.inspectEpisodeRenderMedia(fixture.episodeId, "final"),
+  ).rejects.toMatchObject({ code: "render.media_not_found" });
+  await expect(
+    fixture.store.inspectEpisodeDelivery(fixture.episodeId),
+  ).resolves.toMatchObject({ status: "not_ready", bundleId: null });
+  await expect(
+    fixture.store.reconcileEpisodeRenderRuntimeAuthority({
+      episodeId: fixture.episodeId,
+      expectedFinalTimelineSha256: prepared.finalTimeline.sha256,
+      adapterFingerprintSha256: "a".repeat(64),
+      renderConfigurationSha256: "b".repeat(64),
+    }),
+  ).resolves.toBe(false);
+});
+
 test("preview stays ready, final completes, reusable intermediates survive, and invalid replacement preserves the old final", async () => {
   const fixture = await createRenderAuthorityFixture();
   const prepared = await fixture.store.compileEpisodeFinalTimeline({
@@ -252,18 +307,12 @@ test("preview stays ready, final completes, reusable intermediates survive, and 
     expectedCandidateManifestRevision: 1,
     expectedSelectionManifestRevision: 1,
   });
-  const previewStage = await createStagedRender(
-    fixture,
-    prepared,
-    "preview",
-  );
+  const previewStage = await createStagedRender(fixture, prepared, "preview");
   await fixture.store.beginEpisodeVideoRender(previewStage);
   const intermediate = await writeIntermediate(previewStage);
-  const previewOutput = await writeOutput(
-    previewStage,
-    "preview",
-    [intermediate],
-  );
+  const previewOutput = await writeOutput(previewStage, "preview", [
+    intermediate,
+  ]);
 
   const previewState = await fixture.store.publishEpisodeVideoRender({
     staged: previewStage,
@@ -405,11 +454,7 @@ test("cancelling while a persisted intermediate is staged never falls back to re
     expectedCandidateManifestRevision: 1,
     expectedSelectionManifestRevision: 1,
   });
-  const previewStage = await createStagedRender(
-    fixture,
-    prepared,
-    "preview",
-  );
+  const previewStage = await createStagedRender(fixture, prepared, "preview");
   await fixture.store.beginEpisodeVideoRender(previewStage);
   const intermediate = await writeIntermediate(previewStage);
   await fixture.store.publishEpisodeVideoRender({
@@ -469,9 +514,11 @@ test("an interruption after an intermediate publish link is recovered by an exac
     code: "render.intermediate_save_failed",
     retryable: true,
   });
-  await expect(lstat(destinationPath, { bigint: true })).resolves.toMatchObject({
-    nlink: 2n,
-  });
+  await expect(lstat(destinationPath, { bigint: true })).resolves.toMatchObject(
+    {
+      nlink: 2n,
+    },
+  );
   expect(
     (await readdir(intermediateDirectory)).filter((name) =>
       name.startsWith(".render-intermediate-publish-"),
@@ -481,9 +528,11 @@ test("an interruption after an intermediate publish link is recovered by an exac
   await expect(
     fixture.store.persistEpisodeRenderIntermediate(staged, intermediate),
   ).resolves.toEqual(intermediate);
-  await expect(lstat(destinationPath, { bigint: true })).resolves.toMatchObject({
-    nlink: 1n,
-  });
+  await expect(lstat(destinationPath, { bigint: true })).resolves.toMatchObject(
+    {
+      nlink: 1n,
+    },
+  );
   expect(
     (await readdir(intermediateDirectory)).filter((name) =>
       name.startsWith(".render-intermediate-publish-"),
@@ -550,7 +599,7 @@ async function createRenderAuthorityFixture(
   );
   const roughMixBytes = Buffer.from("RIFF-render-rough-mix", "utf8");
   const srtBytes = Buffer.from(
-    "1\n00:00:00,000 --> 00:00:01,000\n你好\n",
+    "1\n00:00:00,000 --> 00:00:01,000\n你好，世界。\n",
     "utf8",
   );
   const imageSha256 = sha256(imageBytes);
@@ -563,8 +612,7 @@ async function createRenderAuthorityFixture(
   const alternateImageRelativePath =
     `episodes/${episodeId}/images/${shotId}/` +
     `candidate_02.${alternateImageSha256}.png`;
-  const roughMixRelativePath =
-    `episodes/${episodeId}/bgm/rough-mix.${roughMixSha256}.wav`;
+  const roughMixRelativePath = `episodes/${episodeId}/bgm/rough-mix.${roughMixSha256}.wav`;
   const srtRelativePath = `episodes/${episodeId}/subtitles.${srtSha256}.srt`;
   const timeline: EpisodeTimelineDocument = {
     schemaVersion: 2,
@@ -833,8 +881,7 @@ async function createRenderAuthorityFixture(
       },
     },
     storyboard: {
-      relativePath:
-        `episodes/${episodeId}/storyboard/storyboard.${storyboardSha256}.json`,
+      relativePath: `episodes/${episodeId}/storyboard/storyboard.${storyboardSha256}.json`,
       sha256: storyboardSha256,
       revision: 1,
       timelineSha256,
@@ -883,7 +930,9 @@ async function createRenderAuthorityFixture(
       beatMap,
       roughMixSha256,
       storyboard: { document: storyboard, sha256: storyboardSha256 },
-    }) as Awaited<ReturnType<ProjectStore["prepareEpisodeStoryboardGeneration"]>>;
+    }) as Awaited<
+      ReturnType<ProjectStore["prepareEpisodeStoryboardGeneration"]>
+    >;
   const preparedSelection = {
     projectId,
     sourceId,
@@ -930,13 +979,21 @@ async function createRenderAuthorityFixture(
         reconcileEpisodeFinalTimelineNode: (
           ...args: unknown[]
         ) => Promise<unknown>;
-        reconcileEpisodeVideoRenderNode: (...args: unknown[]) => Promise<unknown>;
+        reconcileEpisodeVideoRenderNode: (
+          ...args: unknown[]
+        ) => Promise<unknown>;
         markEpisodeVideoRenderRunning: (...args: unknown[]) => Promise<unknown>;
-        updateEpisodeVideoRenderCheckpoint: (...args: unknown[]) => Promise<unknown>;
+        updateEpisodeVideoRenderCheckpoint: (
+          ...args: unknown[]
+        ) => Promise<unknown>;
         markEpisodeVideoPreviewReady: (...args: unknown[]) => Promise<unknown>;
-        markEpisodeVideoRenderSucceeded: (...args: unknown[]) => Promise<unknown>;
+        markEpisodeVideoRenderSucceeded: (
+          ...args: unknown[]
+        ) => Promise<unknown>;
         markEpisodeVideoRenderFailed: (...args: unknown[]) => Promise<unknown>;
-        markEpisodeVideoRenderCancelled: (...args: unknown[]) => Promise<unknown>;
+        markEpisodeVideoRenderCancelled: (
+          ...args: unknown[]
+        ) => Promise<unknown>;
       };
     }
   ).dagStateStore;
@@ -968,7 +1025,30 @@ async function createRenderAuthorityFixture(
     ];
     return {};
   };
-  dagStore.reconcileEpisodeVideoRenderNode = async () => ({});
+  dagStore.reconcileEpisodeVideoRenderNode = async (...args) => {
+    const inputHashes = args[4];
+    const outputs = args[5] as unknown[];
+    const previous = dagNodes.find(({ type }) => type === "video.render");
+    if (
+      previous !== undefined &&
+      outputs.length === 0 &&
+      JSON.stringify(previous.inputHashes) !== JSON.stringify(inputHashes)
+    ) {
+      dagNodes = dagNodes.map((node) =>
+        node.type === "video.render"
+          ? {
+              ...node,
+              status: "ready",
+              inputHashes,
+              outputs: [],
+              checkpoint: undefined,
+              problem: undefined,
+            }
+          : node,
+      );
+    }
+    return {};
+  };
   dagStore.markEpisodeVideoRenderRunning = async (...args) => {
     const inputHashes = args[4];
     const checkpoint = args[5];
@@ -976,7 +1056,7 @@ async function createRenderAuthorityFixture(
     const retainedOutputs =
       (checkpoint as { target?: unknown }).target === "final" &&
       JSON.stringify(previous?.inputHashes) === JSON.stringify(inputHashes)
-        ? previous?.outputs ?? []
+        ? (previous?.outputs ?? [])
         : [];
     dagNodes = [
       dagNodes.find(({ type }) => type === "timeline.compile_final")!,
@@ -1088,15 +1168,13 @@ async function createRenderAuthorityFixture(
       );
     },
     renderManifestDagOutputSha256() {
-      const renderNode = dagNodes.find(
-        (node) => node.type === "video.render",
-      );
+      const renderNode = dagNodes.find((node) => node.type === "video.render");
       const output = (
         renderNode?.outputs as
-          | Array<{ name: string; sha256: string }>
-          | undefined
+          Array<{ name: string; sha256: string }> | undefined
       )?.find(({ name }) => name === "render_manifest");
-      if (output === undefined) throw new Error("missing render manifest output");
+      if (output === undefined)
+        throw new Error("missing render manifest output");
       return output.sha256;
     },
     replaceRenderManifestDagOutput(sha256: string) {
@@ -1147,8 +1225,7 @@ async function createRenderAuthorityFixture(
           roughMixSha256,
           storyboard: {
             document: storyboard,
-            relativePath:
-              open.manifest.episodes[0]!.storyboard!.relativePath,
+            relativePath: open.manifest.episodes[0]!.storyboard!.relativePath,
             sha256: storyboardSha256,
           },
         }) as Awaited<
@@ -1164,9 +1241,7 @@ async function createRenderAuthorityFixture(
 
 async function createStagedRender(
   fixture: Awaited<ReturnType<typeof createRenderAuthorityFixture>>,
-  prepared: Awaited<
-    ReturnType<ProjectStore["compileEpisodeFinalTimeline"]>
-  >,
+  prepared: Awaited<ReturnType<ProjectStore["compileEpisodeFinalTimeline"]>>,
   target: "preview" | "final",
 ) {
   const stagingDirectory = await mkdtemp(
@@ -1216,10 +1291,7 @@ async function writeOutput(
   intermediates: readonly RenderIntermediate[],
 ): Promise<RenderOutput> {
   const bytes = Buffer.from(`render-${kind}-fixture`, "utf8");
-  await writeFile(
-    join(staged.request.stagingDirectory, `${kind}.mp4`),
-    bytes,
-  );
+  await writeFile(join(staged.request.stagingDirectory, `${kind}.mp4`), bytes);
   return {
     kind,
     relativePath: `${kind}.mp4`,

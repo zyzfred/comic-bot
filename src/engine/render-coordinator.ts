@@ -11,6 +11,7 @@ import type {
   PreparedEpisodeFinalTimeline,
   ProjectStore,
   StagedEpisodeVideoRender,
+  StoredEpisodeRenderState,
   StoredEpisodeRenderOutput,
 } from "../project-store/project-store";
 import { RenderContractProblem } from "../shared/render-contract";
@@ -148,10 +149,15 @@ export class RenderCoordinator {
       activeProjection === null
         ? (this.terminalRecoveries.get(episodeId) ?? null)
         : null;
-    const timelineBundle = await this.projectStore.readEpisodeTimelineBundle(
-      episodeId,
-    );
-    const state = await this.projectStore.inspectEpisodeRender(episodeId);
+    const timelineBundle =
+      await this.projectStore.readEpisodeTimelineBundle(episodeId);
+    let state = await this.projectStore.inspectEpisodeRender(episodeId);
+    if (
+      activeProjection === null &&
+      (await this.reconcileStoredRuntimeAuthority(state))
+    ) {
+      state = await this.projectStore.inspectEpisodeRender(episodeId);
+    }
     if (lifecycleRevision !== this.lifecycleRevision) return null;
     if (
       state.projectRevision !== this.projectStore.inspect().revision ||
@@ -235,10 +241,23 @@ export class RenderCoordinator {
     episodeId: string,
     kind: "preview" | "final",
   ): Promise<EpisodeRenderMediaReference> {
+    await this.ensureStoredRuntimeAuthority(episodeId);
     return {
       ...(await this.projectStore.inspectEpisodeRenderMedia(episodeId, kind)),
       mediaType: "video/mp4",
     };
+  }
+
+  async ensureStoredRuntimeAuthority(episodeId: string): Promise<void> {
+    if (this.adapter?.runtimeAuthorityAvailable === false) {
+      throw new ProductionProblem(
+        "render.tools_missing",
+        "Local video rendering tools are unavailable.",
+        { retryable: true },
+      );
+    }
+    const state = await this.projectStore.inspectEpisodeRender(episodeId);
+    await this.reconcileStoredRuntimeAuthority(state);
   }
 
   /** ProjectStore.open reconciles interrupted running nodes to retryable state. */
@@ -290,7 +309,9 @@ export class RenderCoordinator {
         target: input.target,
         stagingDirectory,
         adapterFingerprintSha256: adapterFingerprint(adapter),
-        renderConfigurationSha256: renderConfigurationSha256(prepared),
+        renderConfigurationSha256: renderConfigurationSha256(
+          prepared.finalTimeline.document,
+        ),
         signal: active.abortController.signal,
       });
       active.staged = staged;
@@ -443,11 +464,7 @@ export class RenderCoordinator {
     active.abortController.abort();
   }
 
-  private emitEvent(
-    type: string,
-    episodeId: string,
-    sourceId?: string,
-  ): void {
+  private emitEvent(type: string, episodeId: string, sourceId?: string): void {
     try {
       this.emit(type, episodeId, sourceId);
     } catch {
@@ -479,6 +496,27 @@ export class RenderCoordinator {
       active.finish();
     }
   }
+
+  private async reconcileStoredRuntimeAuthority(
+    state: StoredEpisodeRenderState,
+  ): Promise<boolean> {
+    const adapter = this.adapter;
+    if (
+      adapter === undefined ||
+      adapter.runtimeAuthorityAvailable === false ||
+      state.finalTimeline === null
+    ) {
+      return false;
+    }
+    return this.projectStore.reconcileEpisodeRenderRuntimeAuthority({
+      episodeId: state.episodeId,
+      expectedFinalTimelineSha256: state.finalTimeline.sha256,
+      adapterFingerprintSha256: adapterFingerprint(adapter),
+      renderConfigurationSha256: renderConfigurationSha256(
+        state.finalTimeline.document,
+      ),
+    });
+  }
 }
 
 function outputSummary(
@@ -504,11 +542,10 @@ function adapterFingerprint(adapter: RenderAdapter): string {
 }
 
 function renderConfigurationSha256(
-  prepared: PreparedEpisodeFinalTimeline,
+  timeline: PreparedEpisodeFinalTimeline["finalTimeline"]["document"],
 ): string {
-  const timeline = prepared.finalTimeline.document;
   return canonicalSha256({
-    contract: "render-configuration/v1",
+    contract: "render-configuration/v2",
     fps: timeline.fps,
     width: timeline.width,
     height: timeline.height,
@@ -516,6 +553,7 @@ function renderConfigurationSha256(
     audioCodec: "aac",
     subtitleCodec: "mov_text",
     burnInSubtitles: true,
+    subtitlePunctuation: "removed",
   });
 }
 

@@ -3,10 +3,7 @@ export type RenderKind = "preview" | "final";
 export type RenderPrimaryAspectRatio = "9:16" | "16:9";
 
 export type RenderMotionType =
-  | "slow_push_in"
-  | "slow_pull_out"
-  | "pan_horizontal"
-  | "pan_vertical";
+  "slow_push_in" | "slow_pull_out" | "pan_horizontal" | "pan_vertical";
 
 export type RenderMotionEasing = "linear" | "ease_in_out";
 
@@ -126,6 +123,8 @@ export interface RenderOutputVerifier {
 
 export interface RenderAdapter {
   readonly renderVersion: string;
+  /** False while a refreshable runtime has no verified renderer to fingerprint. */
+  readonly runtimeAuthorityAvailable?: boolean;
   render(request: RenderRequest, signal?: AbortSignal): Promise<RenderOutput>;
   verifyOutput?(
     request: Readonly<RenderOutputVerificationRequest>,

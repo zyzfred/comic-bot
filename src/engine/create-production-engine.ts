@@ -595,6 +595,9 @@ class LocalProductionEngine implements ProductionEngine {
               } else if (terminalizedInterruptedOperation) {
                 await this.eventLog.flush();
               }
+              await this.renderCoordinator.ensureStoredRuntimeAuthority(
+                command.input.episodeId,
+              );
               const delivery = await this.projectStore.exportEpisodeDelivery(
                 command.input,
               );
@@ -896,6 +899,9 @@ class LocalProductionEngine implements ProductionEngine {
           query.input.kind,
         ) as Promise<QueryResult<Q>>;
       case "episode.delivery": {
+        await this.renderCoordinator.ensureStoredRuntimeAuthority(
+          query.input.episodeId,
+        );
         const delivery = await this.projectStore.inspectEpisodeDelivery(
           query.input.episodeId,
         );

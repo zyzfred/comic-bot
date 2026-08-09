@@ -19,6 +19,10 @@ export class RefreshableRenderAdapter implements RenderAdapter {
     return this.#current !== null;
   }
 
+  get runtimeAuthorityAvailable(): boolean {
+    return this.available;
+  }
+
   get renderVersion(): string {
     return this.#current?.renderVersion ?? "render-tools-unavailable";
   }

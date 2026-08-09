@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-08-09T07:26:01Z",
+  "packagePath": "/Users/mac/Desktop/AI-Workspace/静态漫测试项目/测试项目5.staticcomic",
+  "episodeId": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+  "finalVideo": {
+    "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/renders/final.mp4",
+    "sha256": "229b4785a1e2f79a5fa1b192b6d7e93450a6ad6237f28ce66141d7c9e39aae38",
+    "bytes": 1287670488,
+    "width": 2560,
+    "height": 1440,
+    "fps": 30,
+    "frameCount": 9347,
+    "embeddedSubtitleCodec": "mov_text"
+  },
+  "subtitleValidation": {
+    "sourceAuthority": {
+      "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/subtitles.b13f3bb50acb9166f188d0e8ba92ee48eb4cae4a3aeb7fb1489bab3b63bbab53.srt",
+      "sha256": "b13f3bb50acb9166f188d0e8ba92ee48eb4cae4a3aeb7fb1489bab3b63bbab53",
+      "bytes": 11887,
+      "cueCount": 189,
+      "textLineCount": 189,
+      "punctuationCount": 195
+    },
+    "renderDerivedSrt": {
+      "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/renders/delivery-subtitles.ceeb33df491076ef45db6617f5e267d04592421c62453f246a4d5f3719c6ed82.srt",
+      "sha256": "ceeb33df491076ef45db6617f5e267d04592421c62453f246a4d5f3719c6ed82",
+      "bytes": 11302,
+      "cueCount": 189,
+      "textLineCount": 189,
+      "punctuationCount": 0
+    },
+    "decodedFinalMp4": {
+      "relativePath": ".scratch/real-qa/issue-46/project5-final-decoded.srt",
+      "sha256": "426d83fb74551e87111fa026bd49cbfd45fa8a00108f2b7b1b4c37b1f6a885e5",
+      "bytes": 11304,
+      "cueCount": 189,
+      "textLineCount": 189,
+      "punctuationCount": 0
+    },
+    "deliverySrt": {
+      "relativePath": "delivery/第 1 集.delivery_5cf7a1e42440.staticcomic-delivery/subtitles/subtitles.srt",
+      "sha256": "ceeb33df491076ef45db6617f5e267d04592421c62453f246a4d5f3719c6ed82",
+      "bytes": 11302,
+      "cueCount": 189,
+      "textLineCount": 189,
+      "punctuationCount": 0
+    }
+  },
+  "unchangedAuthorities": {
+    "sourceSrt": "b13f3bb50acb9166f188d0e8ba92ee48eb4cae4a3aeb7fb1489bab3b63bbab53",
+    "timeline": "0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783",
+    "narrationAudio": "d42f29a3e152da263b819d204d69dd084687e5c01ccba6bc506deee808269e0d",
+    "narrationMaster": "fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d",
+    "storyboard": "41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce",
+    "allMatchPreRenderBaseline": true
+  },
+  "delivery": {
+    "bundleId": "delivery_5cf7a1e42440829cf564b3eb98b7b94eff0e8067f6da5f6bafc3ce67288d30c7",
+    "bundleRelativePath": "delivery/第 1 集.delivery_5cf7a1e42440.staticcomic-delivery",
+    "manifestSha256": "a15bf2d6e2440cc49a32c3523a95cb16068f3e413d8f0c39baa9e108676af542",
+    "fileCount": 298,
+    "totalBytes": 2150241580,
+    "finalVideoByteIdentical": true,
+    "verification": {
+      "schemasValid": true,
+      "filesPresent": true,
+      "videoPlayable": true,
+      "videoPropertiesMatch": true,
+      "secretsScanPassed": true
+    }
+  }
+}

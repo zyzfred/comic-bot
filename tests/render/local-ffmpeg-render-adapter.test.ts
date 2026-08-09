@@ -1,18 +1,34 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import {
+  access,
+  chmod,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { deflateSync } from "node:zlib";
 
 import { expect, test } from "vitest";
 
+import { renderPunctuationFreeSrt } from "../../src/episodes/srt";
 import { LocalFfmpegRenderAdapter } from "../../src/render/local-ffmpeg-render-adapter";
 import type {
   RenderIntermediate,
   RenderRequest,
 } from "../../src/render/render-adapter";
 
-test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles", async () => {
+const execFileAsync = promisify(execFile);
+const renderToolSearchDirectories = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+test("a short final render is a verified 2K MP4 whose embedded subtitles remove source punctuation", async () => {
   const stagingDirectory = await mkdtemp(
     join(tmpdir(), "static-comic-render-adapter-"),
   );
@@ -22,17 +38,25 @@ test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles"
     sampleRateHz: 48_000,
     channels: 2,
   });
+  const sourceSubtitles = Buffer.from(
+    "1\n00:00:00,000 --> 00:00:00,900\n字幕，测试！\n",
+    "utf8",
+  );
   const subtitles = Buffer.from(
-    "1\n00:00:00,000 --> 00:00:00,900\n字幕测试\n",
+    renderPunctuationFreeSrt(sourceSubtitles.toString("utf8")),
     "utf8",
   );
   await writeFile(join(stagingDirectory, "shot_0001.png"), image);
   await writeFile(join(stagingDirectory, "rough-mix.wav"), audio);
+  await writeFile(
+    join(stagingDirectory, "source-authority.srt"),
+    sourceSubtitles,
+  );
   await writeFile(join(stagingDirectory, "subtitles.srt"), subtitles);
 
   try {
     const adapter = await LocalFfmpegRenderAdapter.discover({
-      searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+      searchDirectories: renderToolSearchDirectories,
       operationTimeoutMs: 30_000,
     });
     const output = await adapter.render({
@@ -98,6 +122,33 @@ test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles"
     expect(output.bytes).toBeGreaterThan(0);
     expect(output.sha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(output.intermediates).toHaveLength(4);
+    await expect(
+      readFile(join(stagingDirectory, "source-authority.srt")),
+    ).resolves.toEqual(sourceSubtitles);
+    const { stdout: embeddedSrt } = await execFileAsync(
+      await resolveRenderTool("ffmpeg"),
+      [
+        "-v",
+        "error",
+        "-i",
+        join(stagingDirectory, output.relativePath),
+        "-map",
+        "0:s:0",
+        "-f",
+        "srt",
+        "-",
+      ],
+      { encoding: "utf8", maxBuffer: 1024 * 1024 },
+    );
+    const embeddedText = embeddedSrt
+      .split(/\r?\n/u)
+      .filter(
+        (line) =>
+          line.length > 0 && !/^\d+$/u.test(line) && !line.includes("-->"),
+      )
+      .join("");
+    expect(embeddedText).toBe("字幕测试");
+    expect(embeddedText).not.toMatch(/\p{P}/u);
     const verifiedOutput = await open(
       join(stagingDirectory, output.relativePath),
       "r",
@@ -113,7 +164,9 @@ test("a short final render is a verified 2K 30-fps MP4 with audio and subtitles"
       );
       await writeFile(
         join(stagingDirectory, output.relativePath),
-        Buffer.from("the authority path was replaced after the file was opened"),
+        Buffer.from(
+          "the authority path was replaced after the file was opened",
+        ),
       );
 
       await expect(
@@ -163,7 +216,7 @@ test("a rounded near-16:9 provider image renders at the locked 2K aspect ratio",
 
   try {
     const adapter = await LocalFfmpegRenderAdapter.discover({
-      searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+      searchDirectories: renderToolSearchDirectories,
       operationTimeoutMs: 30_000,
     });
     const output = await adapter.render({
@@ -219,7 +272,7 @@ test("a rounded near-16:9 provider image renders at the locked 2K aspect ratio",
 
 test("a provider image outside dimension-rounding tolerance is rejected", async () => {
   const adapter = await LocalFfmpegRenderAdapter.discover({
-    searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+    searchDirectories: renderToolSearchDirectories,
     operationTimeoutMs: 30_000,
   });
 
@@ -346,7 +399,7 @@ test("an aborted render resumes from its verified Shot intermediate", async () =
 
   try {
     const adapter = await LocalFfmpegRenderAdapter.discover({
-      searchDirectories: ["/opt/homebrew/bin", "/usr/local/bin"],
+      searchDirectories: renderToolSearchDirectories,
       operationTimeoutMs: 30_000,
     });
     const request: RenderRequest = {
@@ -514,6 +567,181 @@ function solidOneBitPng(width: number, height: number): Buffer {
     pngChunk("IDAT", imageData),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
+}
+
+function axisStripeOneBitPng(
+  width: number,
+  height: number,
+  position: number,
+  stripeWidth: number,
+): Buffer {
+  const signature = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 1;
+  header[9] = 0;
+  const rowBytes = Math.ceil(width / 8);
+  const scanlines = Buffer.alloc((rowBytes + 1) * height);
+  const verticalStart = Math.round(width * position - stripeWidth / 2);
+  const horizontalStart = Math.round(height * position - stripeWidth / 2);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (rowBytes + 1) + 1;
+    if (y >= horizontalStart && y < horizontalStart + stripeWidth) {
+      scanlines.fill(0xff, rowStart, rowStart + rowBytes);
+      continue;
+    }
+    for (let x = verticalStart; x < verticalStart + stripeWidth; x += 1) {
+      if (x >= 0 && x < width) {
+        scanlines[rowStart + Math.floor(x / 8)]! |= 1 << (7 - (x % 8));
+      }
+    }
+  }
+  return Buffer.concat([
+    signature,
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(scanlines)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+async function readAxisStripeTrace(
+  stagingDirectory: string,
+  intermediateRelativePath: string,
+  frameCount: number,
+): Promise<{ horizontal: number[]; vertical: number[] }> {
+  const ffmpegPath = await resolveRenderTool("ffmpeg");
+  const token = sha256(Buffer.from(intermediateRelativePath)).slice(0, 12);
+  const horizontalPath = join(stagingDirectory, `${token}-horizontal.gray`);
+  const verticalPath = join(stagingDirectory, `${token}-vertical.gray`);
+  const inputPath = join(stagingDirectory, intermediateRelativePath);
+  await execFileAsync(
+    ffmpegPath,
+    [
+      "-v",
+      "error",
+      "-i",
+      inputPath,
+      "-vf",
+      "format=gray,crop=2560:1:0:100",
+      "-frames:v",
+      String(frameCount),
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "gray",
+      "-y",
+      horizontalPath,
+    ],
+    { timeout: 30_000 },
+  );
+  await execFileAsync(
+    ffmpegPath,
+    [
+      "-v",
+      "error",
+      "-i",
+      inputPath,
+      "-vf",
+      "format=gray,crop=1:1440:100:0",
+      "-frames:v",
+      String(frameCount),
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "gray",
+      "-y",
+      verticalPath,
+    ],
+    { timeout: 30_000 },
+  );
+  return {
+    horizontal: stripeCenters(
+      await readFile(horizontalPath),
+      2_560,
+      frameCount,
+    ),
+    vertical: stripeCenters(await readFile(verticalPath), 1_440, frameCount),
+  };
+}
+
+async function resolveRenderTool(name: string): Promise<string> {
+  for (const directory of renderToolSearchDirectories) {
+    const candidate = join(directory, name);
+    try {
+      await access(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Keep searching the same directories used by adapter discovery.
+    }
+  }
+  throw new Error(`${name} was not found in the render test search path.`);
+}
+
+function assertSmoothTrajectory(
+  values: readonly number[],
+  direction: "increasing" | "decreasing",
+  expected: readonly number[],
+): void {
+  expect(values.length).toBeGreaterThan(2);
+  expect(values).toHaveLength(expected.length);
+  expect(
+    Math.max(
+      ...values.map((value, index) => Math.abs(value - expected[index]!)),
+    ),
+  ).toBeLessThanOrEqual(1.25);
+  const sign = direction === "increasing" ? 1 : -1;
+  const signedDeltas = values
+    .slice(1)
+    .map((value, index) => sign * (value - values[index]!));
+  const expectedSignedDeltas = expected
+    .slice(1)
+    .map((value, index) => sign * (value - expected[index]!));
+  expect(Math.min(...signedDeltas)).toBeGreaterThanOrEqual(-0.75);
+  expect(Math.max(...signedDeltas)).toBeLessThanOrEqual(
+    Math.max(...expectedSignedDeltas) + 0.7,
+  );
+  expect(
+    Math.max(
+      ...signedDeltas.map((delta, index) =>
+        Math.abs(delta - expectedSignedDeltas[index]!),
+      ),
+    ),
+  ).toBeLessThanOrEqual(0.7);
+  expect(signedDeltas.filter((delta) => delta > 0.1).length).toBeGreaterThan(
+    values.length / 2,
+  );
+}
+
+function assertStableTrajectory(
+  values: readonly number[],
+  expected: number,
+): void {
+  expect(Math.abs(values[0]! - expected)).toBeLessThanOrEqual(2.5);
+  expect(Math.abs(values.at(-1)! - expected)).toBeLessThanOrEqual(2.5);
+  expect(Math.max(...values) - Math.min(...values)).toBeLessThanOrEqual(0.5);
+}
+
+function stripeCenters(
+  bytes: Buffer,
+  frameWidth: number,
+  frameCount: number,
+): number[] {
+  expect(bytes.byteLength).toBe(frameWidth * frameCount);
+  return Array.from({ length: frameCount }, (_, frame) => {
+    const row = bytes.subarray(frame * frameWidth, (frame + 1) * frameWidth);
+    let weightedPosition = 0;
+    let weight = 0;
+    for (let x = 0; x < row.length; x += 1) {
+      const brightness = Math.max(0, row[x]! - 32);
+      weightedPosition += brightness * x;
+      weight += brightness;
+    }
+    expect(weight).toBeGreaterThan(0);
+    return weightedPosition / weight;
+  });
 }
 
 function pngChunk(type: string, data: Buffer): Buffer {

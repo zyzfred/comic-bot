@@ -33,6 +33,45 @@ export function renderEpisodeSrt(events: readonly SrtEvent[]): string {
     .join("\n\n");
 }
 
+export function renderPunctuationFreeSrt(source: string): string {
+  const normalized = source.replace(/\r\n?/gu, "\n").replace(/\n+$/u, "");
+  const blocks = normalized.split("\n\n");
+  if (blocks.length < 1 || blocks.some((block) => block.length === 0)) {
+    throw new EpisodeTimelineContractProblem(
+      "episode_timeline.semantic_invalid",
+      ["srt.finalDisplay"],
+    );
+  }
+  return blocks
+    .map((block) => {
+      const [index, timing, ...textLines] = block.split("\n");
+      const displayLines = textLines.map((line) =>
+        line.replace(/\p{P}/gu, ""),
+      );
+      if (
+        index === undefined ||
+        !/^\d+$/u.test(index) ||
+        timing === undefined ||
+        !/^\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}$/u.test(
+          timing,
+        ) ||
+        displayLines.length < 1 ||
+        displayLines.some((line) => !containsVisibleBaseCharacter(line))
+      ) {
+        throw new EpisodeTimelineContractProblem(
+          "episode_timeline.semantic_invalid",
+          ["srt.finalDisplay"],
+        );
+      }
+      return [index, timing, ...displayLines].join("\n");
+    })
+    .join("\n\n");
+}
+
+function containsVisibleBaseCharacter(value: string): boolean {
+  return /[^\p{M}\p{Z}\p{C}]/u.test(value);
+}
+
 export function frameToMilliseconds(frame: number): number {
   if (!Number.isSafeInteger(frame) || frame < 0) {
     throw new EpisodeTimelineContractProblem(

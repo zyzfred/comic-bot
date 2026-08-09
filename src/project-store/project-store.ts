@@ -26,6 +26,7 @@ import {
 
 import { ProductionProblem } from "../engine/production-engine";
 import type { ProjectRuntimeIdentity } from "../engine/production-engine";
+import { renderPunctuationFreeSrt } from "../episodes/srt";
 import {
   BoundedRegularFileProblem,
   readBoundedRegularFileBytes,
@@ -723,6 +724,7 @@ export type ProjectStorageArtifactPurpose =
   | "render_manifest"
   | "render_intermediate"
   | "render_output"
+  | "delivery_subtitle"
   | "delivery_checklist";
 
 export interface StagedCandidateImageDescriptor {
@@ -4622,6 +4624,8 @@ export class ProjectStore {
     const audioRelativePath =
       stagedFinalTimelineAudioRelativePath(audioBinding);
     const subtitleRelativePath = "subtitles.srt";
+    const sourceSubtitleRelativePath = "source-subtitles.srt";
+    let renderedSubtitleSha256: string | null = null;
     try {
       await copyBoundedRegularFile({
         sourcePath: join(
@@ -4638,11 +4642,28 @@ export class ProjectStore {
           openProject.packagePath,
           finalTimeline.bindings.srt.relativePath,
         ),
-        destinationPath: join(input.stagingDirectory, subtitleRelativePath),
+        destinationPath: join(
+          input.stagingDirectory,
+          sourceSubtitleRelativePath,
+        ),
         expectedSha256: finalTimeline.bindings.srt.sha256,
         maximumBytes: maximumEpisodeSrtBytes,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
+      const sourceSubtitles = await readBoundedRegularFileUtf8(
+        join(input.stagingDirectory, sourceSubtitleRelativePath),
+        maximumEpisodeSrtBytes,
+        { requireSingleLink: true },
+      );
+      const renderedSubtitles = renderPunctuationFreeSrt(sourceSubtitles);
+      if (Buffer.byteLength(renderedSubtitles, "utf8") > maximumEpisodeSrtBytes) {
+        throw renderInputsMissingProblem();
+      }
+      await atomicWriteFile(
+        join(input.stagingDirectory, subtitleRelativePath),
+        renderedSubtitles,
+      );
+      renderedSubtitleSha256 = sha256(renderedSubtitles);
       for (const [index, shot] of finalTimeline.shots.entries()) {
         const extension = candidateImageExtension(shot.selectedImage.mediaType);
         const stagedRelativePath = `shots/shot-${String(index + 1).padStart(5, "0")}.${extension}`;
@@ -4667,6 +4688,9 @@ export class ProjectStore {
       rootMetadata.ino,
     );
     await this.assertPreparedEpisodeRenderAuthority(input.prepared);
+    if (renderedSubtitleSha256 === null) {
+      throw renderInputsMissingProblem();
+    }
 
     const shots = await Promise.all(
       finalTimeline.shots.map(async (shot, index) => {
@@ -4776,7 +4800,7 @@ export class ProjectStore {
         },
         subtitles: {
           relativePath: subtitleRelativePath,
-          sha256: finalTimeline.bindings.srt.sha256,
+          sha256: renderedSubtitleSha256,
         },
         shots,
         reusableIntermediates: reusable.artifacts,
@@ -5071,6 +5095,78 @@ export class ProjectStore {
         retryable: true,
       },
     );
+  }
+
+  async reconcileEpisodeRenderRuntimeAuthority(input: {
+    episodeId: string;
+    expectedFinalTimelineSha256: string;
+    adapterFingerprintSha256: string;
+    renderConfigurationSha256: string;
+  }): Promise<boolean> {
+    assertSha256Value(
+      input.expectedFinalTimelineSha256,
+      "render.authority_changed",
+    );
+    assertSha256Value(
+      input.adapterFingerprintSha256,
+      "render.adapter_invalid",
+    );
+    assertSha256Value(
+      input.renderConfigurationSha256,
+      "render.configuration_invalid",
+    );
+    const openProject = await this.inspectVerifiedProject();
+    const episode = findEpisodeReference(
+      openProject.manifest,
+      input.episodeId,
+    );
+    const dag = await this.dagStateStore.inspect(
+      openProject.packagePath,
+      openProject.manifest.id,
+    );
+    const finalTimeline = await this.readCurrentEpisodeFinalTimeline(
+      openProject,
+      episode,
+      dag,
+    );
+    if (
+      finalTimeline === null ||
+      finalTimeline.sha256 !== input.expectedFinalTimelineSha256
+    ) {
+      throw new ProductionProblem(
+        "render.authority_changed",
+        "成片依据已更新。请重试。",
+        { retryable: true },
+      );
+    }
+    const renderNode = dag.nodes.find(
+      ({ type, scope }) =>
+        type === "video.render" && scope.episodeId === episode.id,
+    );
+    const expectedInputHashes: DagVideoRenderInputHashes = {
+      final_timeline_sha256: finalTimeline.sha256,
+      render_configuration_sha256: input.renderConfigurationSha256,
+      render_adapter_sha256: input.adapterFingerprintSha256,
+    };
+    if (
+      renderNode?.inputHashes.final_timeline_sha256 ===
+        expectedInputHashes.final_timeline_sha256 &&
+      renderNode.inputHashes.render_configuration_sha256 ===
+        expectedInputHashes.render_configuration_sha256 &&
+      renderNode.inputHashes.render_adapter_sha256 ===
+        expectedInputHashes.render_adapter_sha256
+    ) {
+      return false;
+    }
+    await this.dagStateStore.reconcileEpisodeVideoRenderNode(
+      openProject.packagePath,
+      openProject.manifest.id,
+      episode.sourceId,
+      episode.id,
+      expectedInputHashes,
+      [],
+    );
+    return true;
   }
 
   async inspectEpisodeRender(
@@ -6185,12 +6281,16 @@ export class ProjectStore {
       scanText: true,
     });
     await add({
-      sourceRelativePath: episode.srtPath,
+      sourceRelativePath: await this.persistEpisodeDeliverySubtitles(
+        openProject,
+        episode,
+        timelineBundle.srt,
+      ),
       relativePath: "subtitles/subtitles.srt",
       role: "srt",
       mediaType: "application/x-subrip",
       maximumBytes: maximumEpisodeSrtBytes,
-      expectedSha256: episode.srtSha256,
+      expectedSha256: sha256(renderPunctuationFreeSrt(timelineBundle.srt)),
       scanText: true,
     });
     await add({
@@ -6433,6 +6533,27 @@ export class ProjectStore {
       compareCodeUnits(left.file.relativePath, right.file.relativePath),
     );
     return entries;
+  }
+
+  private async persistEpisodeDeliverySubtitles(
+    openProject: Readonly<OpenProject>,
+    episode: ProjectManifest["episodes"][number],
+    sourceSrt: string,
+  ): Promise<string> {
+    const subtitles = renderPunctuationFreeSrt(sourceSrt);
+    const artifactSha256 = sha256(subtitles);
+    const relativePath =
+      `episodes/${episode.id}/renders/` +
+      `delivery-subtitles.${artifactSha256}.srt`;
+    await createOrVerifyProjectStorageFile(
+      openProject.packagePath,
+      relativePath,
+      subtitles,
+      maximumEpisodeSrtBytes,
+      "delivery_subtitle",
+      this.fileSystemBoundary,
+    );
+    return relativePath;
   }
 
   private async collectDeliveryAuditEntries(

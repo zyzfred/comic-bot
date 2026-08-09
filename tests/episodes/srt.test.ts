@@ -5,6 +5,7 @@ import {
   frameToSrtTimestamp,
   millisecondsToFrame,
   renderEpisodeSrt,
+  renderPunctuationFreeSrt,
 } from "../../src/episodes/srt";
 
 test("SRT uses one-based cues, Episode-local zero, and deterministic 30-fps milliseconds", () => {
@@ -24,6 +25,40 @@ test("SRT uses one-based cues, Episode-local zero, and deterministic 30-fps mill
       "乙。",
     ].join("\n"),
   );
+});
+
+test("final SRT display removes punctuation without changing cues or timings", () => {
+  expect(
+    renderPunctuationFreeSrt(
+      "1\n00:00:00,000 --> 00:00:00,033\n“甲”，踏入山门！\n\n" +
+        "2\n00:00:00,033 --> 00:00:01,000\nHello, world...",
+    ),
+  ).toBe(
+    "1\n00:00:00,000 --> 00:00:00,033\n甲踏入山门\n\n" +
+      "2\n00:00:00,033 --> 00:00:01,000\nHello world",
+  );
+});
+
+test("final SRT display rejects a cue containing only punctuation", () => {
+  expect(() =>
+    renderPunctuationFreeSrt(
+      "1\n00:00:00,000 --> 00:00:01,000\n……？！",
+    ),
+  ).toThrowError(
+    expect.objectContaining({ code: "episode_timeline.semantic_invalid" }),
+  );
+});
+
+test("final SRT display rejects invisible selectors left behind by punctuation", () => {
+  for (const text of ["‼️", "。‍", "？\ufe0f\u200d"]) {
+    expect(() =>
+      renderPunctuationFreeSrt(
+        `1\n00:00:00,000 --> 00:00:01,000\n${text}`,
+      ),
+    ).toThrowError(
+      expect.objectContaining({ code: "episode_timeline.semantic_invalid" }),
+    );
+  }
 });
 
 test("SRT canonicalizes multiline cue endings and rejects cue-breaking blank lines", () => {

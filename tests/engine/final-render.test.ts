@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import type { ProjectStore } from "../../src/project-store/project-store";
+import { RefreshableRenderAdapter } from "../../src/render/refreshable-render-adapter";
 import {
   RenderAdapterProblem,
   type RenderAdapter,
@@ -125,6 +126,14 @@ test("render start returns while work continues and the current run can be inspe
     waitForRenderStatus(engine, store.episodeId, "ready"),
   ).resolves.toMatchObject({ status: "ready", preview: { kind: "preview" } });
   expect(new Set(store.renderConfigurationHashes)).toHaveProperty("size", 1);
+  expect(store.runtimeAuthorityReconciliations.length).toBeGreaterThan(0);
+  expect(
+    new Set(
+      store.runtimeAuthorityReconciliations.map(
+        ({ renderConfigurationSha256 }) => renderConfigurationSha256,
+      ),
+    ),
+  ).toEqual(new Set(store.renderConfigurationHashes));
 });
 
 test("render inspection stays valid when the active run finishes during an async authority read", async () => {
@@ -364,6 +373,82 @@ test("render preparation is observable and cancellable while media staging is bl
   expect(adapter.renderCalls).toBe(0);
 });
 
+test("a runtime upgrade withholds the stored final while its replacement is still preparing", async () => {
+  const store = new RenderStoreFixture();
+  store.installStoredFinal();
+  store.invalidateStoredFinalOnRuntimeReconcile = true;
+  const staging = store.blockNextStaging();
+  const engine = createProductionEngine({
+    projectStore: store as unknown as ProjectStore,
+    renderAdapter: new CompletingRenderAdapter(),
+  });
+
+  await engine.execute({
+    type: "episode.render.start",
+    commandId: "render_replace_old_final",
+    input: {
+      episodeId: store.episodeId,
+      target: "final",
+      expectedProjectRevision: store.projectRevision,
+      expectedTimelineRevision: 7,
+      expectedCandidateManifestRevision: 11,
+      expectedSelectionManifestRevision: 13,
+    },
+  });
+  await staging.started;
+
+  await expect(
+    engine.inspect({
+      type: "episode.render_media",
+      input: { episodeId: store.episodeId, kind: "final" },
+    }),
+  ).rejects.toThrow("Fixture render media is unavailable");
+  expect(store.runtimeAuthorityReconciliations).toHaveLength(1);
+
+  await engine.execute({
+    type: "episode.render.cancel",
+    commandId: "cancel_replace_old_final",
+    input: {
+      episodeId: store.episodeId,
+      runId: "render_replace_old_final",
+    },
+  });
+});
+
+test("a transiently unavailable renderer never replaces stored final authority with its sentinel version", async () => {
+  const store = new RenderStoreFixture();
+  store.installStoredFinal();
+  store.invalidateStoredFinalOnRuntimeReconcile = true;
+  const renderAdapter = new RefreshableRenderAdapter();
+  const engine = createProductionEngine({
+    projectStore: store as unknown as ProjectStore,
+    renderAdapter,
+  });
+
+  await expect(
+    engine.inspect({
+      type: "episode.render",
+      input: { episodeId: store.episodeId },
+    }),
+  ).resolves.toMatchObject({ status: "complete", final: { kind: "final" } });
+  await expect(
+    engine.inspect({
+      type: "episode.render_media",
+      input: { episodeId: store.episodeId, kind: "final" },
+    }),
+  ).rejects.toMatchObject({ code: "render.tools_missing" });
+  expect(store.runtimeAuthorityReconciliations).toEqual([]);
+
+  renderAdapter.replace(new CompletingRenderAdapter());
+  await expect(
+    engine.inspect({
+      type: "episode.render_media",
+      input: { episodeId: store.episodeId, kind: "final" },
+    }),
+  ).rejects.toThrow("Fixture render media is unavailable");
+  expect(store.runtimeAuthorityReconciliations).toHaveLength(1);
+});
+
 test("a completed preview publishes resumable progress and exposes media authority only through the Utility query", async () => {
   const store = new RenderStoreFixture();
   const engine = createProductionEngine({
@@ -489,11 +574,7 @@ test("a failed terminal write keeps one valid retryable projection in the curren
       expectedSelectionManifestRevision: 13,
     },
   });
-  const recovery = await waitForRenderStatus(
-    engine,
-    store.episodeId,
-    "failed",
-  );
+  const recovery = await waitForRenderStatus(engine, store.episodeId, "failed");
   expect(recovery).toMatchObject({
     runId: null,
     status: "failed",
@@ -501,7 +582,9 @@ test("a failed terminal write keeps one valid retryable projection in the curren
     retryTarget: "final",
     problem: { code: "render.timeout", retryable: true },
   });
-  expect(assertValidEpisodeRenderSnapshot(recovery, store.episodeId)).toMatchObject({
+  expect(
+    assertValidEpisodeRenderSnapshot(recovery, store.episodeId),
+  ).toMatchObject({
     runId: null,
     status: "failed",
     activeTarget: null,
@@ -568,7 +651,9 @@ test("a cancelled terminal write stays inspectable and an exact retry can replac
     retryTarget: "final",
     problem: { code: "render.interrupted", retryable: true },
   });
-  expect(assertValidEpisodeRenderSnapshot(recovery, store.episodeId)).toMatchObject({
+  expect(
+    assertValidEpisodeRenderSnapshot(recovery, store.episodeId),
+  ).toMatchObject({
     runId: null,
     status: "cancelled",
     activeTarget: null,
@@ -616,7 +701,10 @@ test("Project close waits for the active render to cancel before storage closes"
   await adapter.started;
 
   await expect(
-    engine.execute({ type: "project.close", commandId: "close_render_project" }),
+    engine.execute({
+      type: "project.close",
+      commandId: "close_render_project",
+    }),
   ).resolves.toEqual({ commandId: "close_render_project", status: "accepted" });
   expect(store.statusObservedAtClose).toBe("cancelled");
 });
@@ -864,46 +952,51 @@ class RenderStoreFixture {
   readonly sourceId = "source_render_fixture";
   readonly episodeId = "episode_render_fixture";
   readonly renderConfigurationHashes: string[] = [];
+  readonly runtimeAuthorityReconciliations: Array<{
+    adapterFingerprintSha256: string;
+    renderConfigurationSha256: string;
+  }> = [];
   private hasEnteredRenderPreparation = false;
   failurePersistenceAttempts = 0;
   statusObservedAtClose: string | null = null;
   private failFailurePersistence = false;
   private failCancellationPersistence = false;
-  private status:
-    | "ready"
-    | "running"
-    | "failed"
-    | "cancelled"
-    | "complete" = "ready";
+  private status: "ready" | "running" | "failed" | "cancelled" | "complete" =
+    "ready";
   private activeTarget: "preview" | "final" | null = null;
   private retryTarget: "preview" | "final" | null = null;
   private problem: { code: string; retryable: boolean } | null = null;
   private completedShotCount = 0;
+  invalidateStoredFinalOnRuntimeReconcile = false;
   private omitFinalTimelineOnce = false;
-  private stagedBlock:
-    | {
-        readonly started: Promise<void>;
-        readonly markStarted: () => void;
-    }
-    | null = null;
-  private renderInspectionBlock:
-    | {
-        readonly started: Promise<void>;
-        readonly markStarted: () => void;
-        readonly released: Promise<void>;
-        readonly release: () => void;
-      }
-    | null = null;
-  private timelineReadBlock:
-    | {
-        readonly started: Promise<void>;
-        readonly markStarted: () => void;
-        readonly released: Promise<void>;
-        readonly release: () => void;
-      }
-    | null = null;
+  private stagedBlock: {
+    readonly started: Promise<void>;
+    readonly markStarted: () => void;
+  } | null = null;
+  private renderInspectionBlock: {
+    readonly started: Promise<void>;
+    readonly markStarted: () => void;
+    readonly released: Promise<void>;
+    readonly release: () => void;
+  } | null = null;
+  private timelineReadBlock: {
+    readonly started: Promise<void>;
+    readonly markStarted: () => void;
+    readonly released: Promise<void>;
+    readonly release: () => void;
+  } | null = null;
   private preview: null | {
     kind: "preview";
+    relativePath: string;
+    sha256: string;
+    bytes: number;
+    frameCount: number;
+    fps: 30;
+    width: 2_560;
+    height: 1_440;
+  } = null;
+  private final: null | {
+    kind: "final";
     relativePath: string;
     sha256: string;
     bytes: number;
@@ -962,7 +1055,9 @@ class RenderStoreFixture {
   }
 
   async stageEpisodeVideoRender(input: {
-    prepared: Awaited<ReturnType<RenderStoreFixture["compileEpisodeFinalTimeline"]>>;
+    prepared: Awaited<
+      ReturnType<RenderStoreFixture["compileEpisodeFinalTimeline"]>
+    >;
     target: "preview" | "final";
     stagingDirectory: string;
     adapterFingerprintSha256: string;
@@ -1025,9 +1120,7 @@ class RenderStoreFixture {
     return artifact;
   }
 
-  async publishEpisodeVideoRender(input: {
-    output: RenderOutput;
-  }) {
+  async publishEpisodeVideoRender(input: { output: RenderOutput }) {
     this.activeTarget = null;
     this.retryTarget = null;
     this.problem = null;
@@ -1094,7 +1187,7 @@ class RenderStoreFixture {
       completedShotCount: this.completedShotCount,
       finalTimeline,
       preview: this.preview,
-      final: null,
+      final: this.final,
       problem: this.problem,
       warning: {
         code: "render.manual_padding" as const,
@@ -1109,6 +1202,22 @@ class RenderStoreFixture {
       await block.released;
     }
     return snapshot;
+  }
+
+  async reconcileEpisodeRenderRuntimeAuthority(input: {
+    expectedFinalTimelineSha256: string;
+    adapterFingerprintSha256: string;
+    renderConfigurationSha256: string;
+  }) {
+    expect(input.expectedFinalTimelineSha256).toBe("a".repeat(64));
+    this.runtimeAuthorityReconciliations.push({
+      adapterFingerprintSha256: input.adapterFingerprintSha256,
+      renderConfigurationSha256: input.renderConfigurationSha256,
+    });
+    if (!this.invalidateStoredFinalOnRuntimeReconcile) return false;
+    this.final = null;
+    this.status = "ready";
+    return true;
   }
 
   async readEpisodeTimelineBundle() {
@@ -1130,7 +1239,8 @@ class RenderStoreFixture {
     episodeId: string,
     kind: "preview" | "final",
   ) {
-    if (episodeId !== this.episodeId || kind !== "preview" || this.preview === null) {
+    const output = kind === "preview" ? this.preview : this.final;
+    if (episodeId !== this.episodeId || output === null) {
       throw new Error("Fixture render media is unavailable.");
     }
     return {
@@ -1139,9 +1249,23 @@ class RenderStoreFixture {
       projectRevision: this.projectRevision,
       timelineRevision: 7,
       renderManifestRevision: 1,
-      relativePath: this.preview.relativePath,
-      sha256: this.preview.sha256,
-      bytes: this.preview.bytes,
+      relativePath: output.relativePath,
+      sha256: output.sha256,
+      bytes: output.bytes,
+    };
+  }
+
+  installStoredFinal(): void {
+    this.status = "complete";
+    this.final = {
+      kind: "final",
+      relativePath: `episodes/${this.episodeId}/renders/final.mp4`,
+      sha256: "8".repeat(64),
+      bytes: 2_048,
+      frameCount: 30,
+      fps: 30,
+      width: 2_560,
+      height: 1_440,
     };
   }
 

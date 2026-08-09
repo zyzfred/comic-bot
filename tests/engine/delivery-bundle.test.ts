@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
 import { ProductionEventStore } from "../../src/project-store/production-event-store";
 import type { ProjectStore } from "../../src/project-store/project-store";
+import type { RenderAdapter } from "../../src/render/render-adapter";
 
 test("Delivery Bundle export is reachable through the Production Engine and is repeatable without upstream work", async () => {
   const store = new DeliveryStoreFixture();
@@ -103,10 +104,12 @@ test("Delivery Bundle export is reachable through the Production Engine and is r
     }),
   ).rejects.toThrow("fixture delivery failure");
 
-  const stream = engine.events({
-    projectId: store.projectId,
-    afterCursor: 0,
-  })[Symbol.asyncIterator]();
+  const stream = engine
+    .events({
+      projectId: store.projectId,
+      afterCursor: 0,
+    })
+    [Symbol.asyncIterator]();
   const events = [];
   for (let index = 0; index < 6; index += 1) {
     const next = await stream.next();
@@ -155,6 +158,54 @@ test("Delivery Bundle export is reachable through the Production Engine and is r
   expect(store.publishedBundles).toBe(1);
 });
 
+test("Delivery query and export reject a final made by an older renderer contract", async () => {
+  const renderAdapter: RenderAdapter = {
+    renderVersion: "fixture-render/v2-smooth-motion",
+    async render() {
+      throw new Error("render is not expected in this fixture");
+    },
+    cancel() {},
+  };
+  const queryStore = new DeliveryStoreFixture();
+  queryStore.invalidateRuntimeOnReconcile = true;
+  const queryEngine = createProductionEngine({
+    projectStore: queryStore as unknown as ProjectStore,
+    renderAdapter,
+  });
+
+  await expect(
+    queryEngine.inspect({
+      type: "episode.delivery",
+      input: { episodeId: queryStore.episodeId },
+    }),
+  ).resolves.toMatchObject({ status: "not_ready", bundleId: null });
+  expect(queryStore.runtimeAuthorityReconciliations).toBe(1);
+  expect(queryStore.exportCalls).toBe(0);
+
+  const exportStore = new DeliveryStoreFixture();
+  exportStore.invalidateRuntimeOnReconcile = true;
+  const exportEngine = createProductionEngine({
+    projectStore: exportStore as unknown as ProjectStore,
+    renderAdapter,
+  });
+  await expect(
+    exportEngine.execute({
+      type: "episode.delivery.export",
+      commandId: "delivery_export_old_renderer",
+      input: {
+        episodeId: exportStore.episodeId,
+        expectedProjectRevision: exportStore.projectRevision,
+        expectedTimelineRevision: 7,
+        expectedFinalVideoSha256: exportStore.finalVideoSha256,
+        expectedRenderManifestRevision: 3,
+      },
+    }),
+  ).rejects.toThrow("fixture old final is not exportable");
+  expect(exportStore.runtimeAuthorityReconciliations).toBe(1);
+  expect(exportStore.exportCalls).toBe(1);
+  expect(exportStore.publishedBundles).toBe(0);
+});
+
 test("concurrent Delivery commands with the same identity share one export and one terminal event", async () => {
   const store = new DeliveryStoreFixture();
   let announceExportStarted!: () => void;
@@ -198,10 +249,12 @@ test("concurrent Delivery commands with the same identity share one export and o
     engine.inspect({ type: "project.snapshot" }),
   ).resolves.toMatchObject({ eventCursor: 2 });
 
-  const stream = engine.events({
-    projectId: store.projectId,
-    afterCursor: 0,
-  })[Symbol.asyncIterator]();
+  const stream = engine
+    .events({
+      projectId: store.projectId,
+      afterCursor: 0,
+    })
+    [Symbol.asyncIterator]();
   await expect(stream.next()).resolves.toMatchObject({
     value: { cursor: 1, type: "episode.delivery.started" },
   });
@@ -252,10 +305,12 @@ test("concurrent Delivery commands with different identities never terminalize o
   releaseExports();
   await expect(Promise.all([first, second])).resolves.toHaveLength(2);
 
-  const stream = engine.events({
-    projectId: store.projectId,
-    afterCursor: 0,
-  })[Symbol.asyncIterator]();
+  const stream = engine
+    .events({
+      projectId: store.projectId,
+      afterCursor: 0,
+    })
+    [Symbol.asyncIterator]();
   const eventTypes: string[] = [];
   for (let index = 0; index < 4; index += 1) {
     const next = await stream.next();
@@ -280,6 +335,9 @@ class DeliveryStoreFixture {
   exportCalls = 0;
   exportHook: (() => Promise<void>) | null = null;
   failNextExport = false;
+  invalidateRuntimeOnReconcile = false;
+  runtimeAuthorityInvalidated = false;
+  runtimeAuthorityReconciliations = 0;
   upstreamCalls = 0;
   publishedBundles = 0;
 
@@ -313,6 +371,9 @@ class DeliveryStoreFixture {
       expectedFinalVideoSha256: this.finalVideoSha256,
       expectedRenderManifestRevision: 3,
     });
+    if (this.runtimeAuthorityInvalidated) {
+      throw new Error("fixture old final is not exportable");
+    }
     await this.exportHook?.();
     if (this.failNextExport) {
       this.failNextExport = false;
@@ -324,6 +385,21 @@ class DeliveryStoreFixture {
 
   async inspectEpisodeDelivery(episodeId: string) {
     expect(episodeId).toBe(this.episodeId);
+    if (this.runtimeAuthorityInvalidated) {
+      return {
+        projectRevision: this.projectRevision,
+        timelineRevision: 7,
+        episodeId: this.episodeId,
+        status: "not_ready" as const,
+        bundleId: null,
+        bundleName: null,
+        fileCount: 0,
+        totalBytes: 0,
+        verification: null,
+        warning: null,
+        problem: null,
+      };
+    }
     return {
       projectRevision: this.projectRevision,
       timelineRevision: 7,
@@ -348,6 +424,34 @@ class DeliveryStoreFixture {
       },
       problem: null,
     };
+  }
+
+  async inspectEpisodeRender(episodeId: string) {
+    expect(episodeId).toBe(this.episodeId);
+    return {
+      episodeId: this.episodeId,
+      finalTimeline: {
+        document: { fps: 30, width: 2_560, height: 1_440 },
+        relativePath: "episodes/fixture/final-timeline.json",
+        sha256: "e".repeat(64),
+      },
+    };
+  }
+
+  async reconcileEpisodeRenderRuntimeAuthority(input: {
+    episodeId: string;
+    expectedFinalTimelineSha256: string;
+    adapterFingerprintSha256: string;
+    renderConfigurationSha256: string;
+  }) {
+    expect(input.episodeId).toBe(this.episodeId);
+    expect(input.expectedFinalTimelineSha256).toBe("e".repeat(64));
+    expect(input.adapterFingerprintSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(input.renderConfigurationSha256).toMatch(/^[a-f0-9]{64}$/u);
+    this.runtimeAuthorityReconciliations += 1;
+    if (!this.invalidateRuntimeOnReconcile) return false;
+    this.runtimeAuthorityInvalidated = true;
+    return true;
   }
 }
 
@@ -383,10 +487,12 @@ test("production events and their monotonic cursor recover after a real Project 
     const afterRestart = await reopened.inspect({ type: "project.snapshot" });
     expect(afterRestart.eventCursor).toBeGreaterThan(beforeRestart.eventCursor);
 
-    const stream = reopened.events({
-      projectId: created.project.id,
-      afterCursor: 0,
-    })[Symbol.asyncIterator]();
+    const stream = reopened
+      .events({
+        projectId: created.project.id,
+        afterCursor: 0,
+      })
+      [Symbol.asyncIterator]();
     const recoveredTypes: string[] = [];
     for (let index = 0; index < afterRestart.eventCursor; index += 1) {
       const next = await stream.next();
@@ -455,19 +561,23 @@ test("a UUID Project recovers 65,536 events and persists open and close lifecycl
     await expect(
       reopened.inspect({ type: "project.snapshot" }),
     ).resolves.toMatchObject({ eventCursor: persistedEventCount + 1 });
-    const firstStream = reopened.events({
-      projectId: created.project.id,
-      afterCursor: 0,
-    })[Symbol.asyncIterator]();
+    const firstStream = reopened
+      .events({
+        projectId: created.project.id,
+        afterCursor: 0,
+      })
+      [Symbol.asyncIterator]();
     await expect(firstStream.next()).resolves.toMatchObject({
       done: false,
       value: { cursor: 1, type: "project.replay_fixture" },
     });
     await firstStream.return?.();
-    const boundaryStream = reopened.events({
-      projectId: created.project.id,
-      afterCursor: persistedEventCount - 1,
-    })[Symbol.asyncIterator]();
+    const boundaryStream = reopened
+      .events({
+        projectId: created.project.id,
+        afterCursor: persistedEventCount - 1,
+      })
+      [Symbol.asyncIterator]();
     await expect(boundaryStream.next()).resolves.toMatchObject({
       done: false,
       value: {
@@ -485,10 +595,9 @@ test("a UUID Project recovers 65,536 events and persists open and close lifecycl
       commandId: "long_events_reopened_close",
     });
     reopened = null;
-    const durableEvents = (await readFile(
-      join(packagePath, "logs/production.jsonl"),
-      "utf8",
-    ))
+    const durableEvents = (
+      await readFile(join(packagePath, "logs/production.jsonl"), "utf8")
+    )
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -507,7 +616,9 @@ test("a UUID Project recovers 65,536 events and persists open and close lifecycl
 });
 
 test("project open durably terminalizes a Delivery operation left started by process death", async () => {
-  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-delivery-interrupted-"));
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-delivery-interrupted-"),
+  );
   const packagePath = join(rootPath, "交付中断.staticcomic");
   const creating = createProductionEngine();
   let reopened: ReturnType<typeof createProductionEngine> | null = null;
@@ -540,10 +651,9 @@ test("project open durably terminalizes a Delivery operation left started by pro
       commandId: "interrupted_delivery_reopen",
       input: { packagePath },
     });
-    const events = (await readFile(
-      join(packagePath, "logs/production.jsonl"),
-      "utf8",
-    ))
+    const events = (
+      await readFile(join(packagePath, "logs/production.jsonl"), "utf8")
+    )
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
