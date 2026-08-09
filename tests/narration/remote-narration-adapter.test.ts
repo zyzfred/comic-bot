@@ -13,6 +13,50 @@ describe("RemoteNarrationAdapter", () => {
     const postMessage = vi.fn();
     const adapter = new RemoteNarrationAdapter(postMessage);
 
+    const voices = adapter.listVoices();
+    const voicesRequest = lastRequest(postMessage);
+    expect(voicesRequest).toMatchObject({
+      kind: "narration-adapter-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      operation: "list_voices",
+      payload: {}
+    });
+    adapter.receive({
+      kind: "narration-adapter-response",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: voicesRequest.id,
+      ok: true,
+      value: [
+        {
+          id: "Chinese (Mandarin)_Gentleman",
+          name: "Gentleman",
+          gender: "male",
+          origin: "system",
+          providerDescription: "must-not-enter-utility"
+        },
+        {
+          id: "my_clone_001",
+          name: "my_clone_001",
+          gender: null,
+          origin: "cloned"
+        }
+      ]
+    });
+    await expect(voices).resolves.toEqual([
+      {
+        id: "Chinese (Mandarin)_Gentleman",
+        name: "Gentleman",
+        gender: "male",
+        origin: "system"
+      },
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: null,
+        origin: "cloned"
+      }
+    ]);
+
     const preview = adapter.preview(fixtureRequest());
     const previewRequest = lastRequest(postMessage);
     expect(previewRequest).toMatchObject({

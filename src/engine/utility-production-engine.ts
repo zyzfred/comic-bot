@@ -47,10 +47,12 @@ import {
 import {
   assertNarrationRequest,
   assertNarrationTaskIdentifier,
+  isNarrationVoiceCatalogAdapter,
   isStagingNarrationAdapter,
   NarrationAdapterProblem,
   validateNarrationArtifact,
   validateNarrationStagedArtifact,
+  validateNarrationVoiceCatalog,
   type NarrationAdapter,
   type NarrationAdapterProblemCode,
   type NarrationSynthesisRequest,
@@ -2422,12 +2424,16 @@ function isNarrationAdapterRequest(
     value.kind !== "narration-adapter-request" ||
     value.protocolVersion !== productionUtilityProtocolVersion ||
     !isTransportIdentifier(value.id) ||
-    (value.operation !== "preview" &&
+    (value.operation !== "list_voices" &&
+      value.operation !== "preview" &&
       value.operation !== "submit" &&
       value.operation !== "query" &&
       value.operation !== "download")
   ) {
     return false;
+  }
+  if (value.operation === "list_voices") {
+    return isRecord(value.payload) && hasExactKeys(value.payload, []);
   }
   if (value.operation === "preview" || value.operation === "submit") {
     return asNarrationSynthesisRequest(value.payload) !== null;
@@ -2739,6 +2745,13 @@ function invokeNarrationAdapter(
   request: ProductionUtilityNarrationAdapterRequest,
   signal: AbortSignal,
 ): Promise<unknown> {
+  if (request.operation === "list_voices") {
+    return isNarrationVoiceCatalogAdapter(adapter)
+      ? adapter.listVoices({ signal })
+      : Promise.reject(
+          new NarrationAdapterProblem("narration.provider_unavailable", true),
+        );
+  }
   if (request.operation === "preview") {
     return adapter.preview(request.payload, { signal });
   }
@@ -2763,6 +2776,9 @@ function sanitizeNarrationAdapterValue(
   request: ProductionUtilityNarrationAdapterRequest,
   value: unknown,
 ): unknown {
+  if (request.operation === "list_voices") {
+    return validateNarrationVoiceCatalog(value);
+  }
   if (request.operation === "preview" || request.operation === "download") {
     if (
       request.operation === "download" &&

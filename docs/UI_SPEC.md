@@ -239,8 +239,13 @@ Primary copy examples:
 
 - audio playback and sentence timing ruler;
 - a true waveform remains deferred until a trusted worker can produce a fixed, at-most-192-point envelope without decoding a full formal track in the Renderer;
-- voice, speed, and three pause settings;
+- a searchable voice shelf sourced from the current MiniMax catalog, limited to Mandarin system voices and already cloned voices, with `全部`、`男声`、`女声`、`已克隆` filters and male, female, and pending-classification groups;
+- each voice card uses a stable Voice-ID-derived micro-waveform icon, exposes selected/cloned/audition state, and can play one fixed Chinese audition sentence from a portable Project-local cache; only one audition plays at a time;
+- Provider-unclassified voices require an explicit local male/female classification before selection; no acoustic gender inference is claimed;
+- catalog loading, empty, failure, and retry states remain visible without replacing an already selected valid voice;
+- voice, generation speed, and three pause settings;
 - preview controls;
+- after complete narration generation and before lock, a 75%–125% whole-draft speed control applies local pitch-preserving processing and replaces only the pending draft plus its scaled sentence timings;
 - duration compliance indicator;
 - pronunciation dictionary disclosure;
 - lock action.
@@ -277,8 +282,11 @@ Uncertain-submit state (`narration.submission_uncertain`):
 
 ### Rhythm stage
 
+- an empty Episode automatically imports the bundled `古风静态漫bgm.wav`; an existing or user-selected plan is never overwritten;
 - local BGM browser with play buttons;
 - selected-track lanes;
+- every default or user-imported track is initially planned to cover the exact narration duration; adjacent repetitions overlap for up to two seconds with fade-out/fade-in (safely narrowed for very short tracks), and the final partial repetition comes from the source tail;
+- the workspace explains `循环衔接自动交叉淡化 2 秒；最后一段从歌曲结尾截取，并与旁白同时结束。`;
 - a bounded RMS waveform, beats, energy sections, and narration overlay;
 - ducking and snap-tolerance inspector;
 - clip frame inputs never exceed the current Episode duration;

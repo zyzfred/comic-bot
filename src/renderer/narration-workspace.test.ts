@@ -9,6 +9,7 @@ import { expect, test, vi } from "vitest";
 
 import {
   activeNarrationSegmentIdFor,
+  filterNarrationVoices,
   NarrationWorkspace,
   runWithNarrationMasterGuard,
   runWithUncertainNarrationSubmissionGuard,
@@ -45,6 +46,21 @@ const providerSettings: SourceNarrationSnapshot["settings"] = {
     channels: 1,
   },
 };
+
+test("voice search normalizes names and IDs while gender and clone filters compose", () => {
+  const voices = [
+    { id: "mandarin_male", name: "沉稳叙事", gender: "male", origin: "system" },
+    { id: "mandarin_female", name: "温暖讲述", gender: "female", origin: "system" },
+    { id: "clone_robot", name: "机械克隆", gender: "male", origin: "cloned" },
+  ] as const;
+
+  expect(filterNarrationVoices(voices, "male", "叙事").map(({ id }) => id))
+    .toEqual(["mandarin_male"]);
+  expect(filterNarrationVoices(voices, "female", "MANDARIN").map(({ id }) => id))
+    .toEqual(["mandarin_female"]);
+  expect(filterNarrationVoices(voices, "cloned", "ｒｏｂｏｔ").map(({ id }) => id))
+    .toEqual(["clone_robot"]);
+});
 
 function snapshot(
   overrides: Partial<SourceNarrationSnapshot> = {},
@@ -171,14 +187,164 @@ test("the narration workspace exposes the default voice, target rate, pauses, pr
   expect(markup).toContain("第二集.txt");
   expect(markup).toContain("男声（默认）");
   expect(markup).toContain("女声");
-  expect(markup).toContain(
-    '<option value="Chinese (Mandarin)_Gentleman" selected="">男声（默认）</option>',
+  expect(markup).toMatch(
+    /data-selected="true"[\s\S]*aria-pressed="true"[\s\S]*男声（默认）/u,
   );
   expect(markup).toContain('value="320"');
   expect(markup.match(/value="0\.1"/gu)).toHaveLength(3);
   expect(markup).toContain("预计 5 分 34 秒");
   expect(markup).toContain(">生成试听<");
   expect(markup).toContain(">生成旁白<");
+});
+
+test("MiniMax voices are grouped by gender and origin with distinct voice fingerprints", () => {
+  const markup = renderWorkspace({
+    voiceOptions: [
+      {
+        id: "Chinese (Mandarin)_Reliable_Executive",
+        name: "沉稳叙事",
+        gender: "male",
+        origin: "system",
+      },
+      {
+        id: "Chinese (Mandarin)_Warm_Bestie",
+        name: "温暖挚友",
+        gender: "female",
+        origin: "system",
+      },
+      {
+        id: "cloned_voice_2026",
+        name: "韩立克隆声",
+        gender: null,
+        origin: "cloned",
+      },
+    ],
+  });
+
+  expect(markup).toContain("全部");
+  expect(markup).toContain("男声");
+  expect(markup).toContain("女声");
+  expect(markup).toContain("待归类");
+  expect(markup).toContain("系统音色");
+  expect(markup).toContain("克隆音色");
+  expect(markup).toContain("沉稳叙事");
+  expect(markup).toContain("温暖挚友");
+  expect(markup).toContain("韩立克隆声");
+  expect(markup).toContain('type="search"');
+  expect(markup).toContain('aria-label="搜索声音"');
+  expect(markup).toContain('placeholder="搜索名称或 Voice ID"');
+
+  const fingerprints = Array.from(
+    markup.matchAll(/data-voice-fingerprint="([^"]+)"/gu),
+    (match) => match[1],
+  );
+  expect(fingerprints).toHaveLength(3);
+  expect(new Set(fingerprints).size).toBe(3);
+});
+
+test("voice catalog loading failures remain visible and retryable", () => {
+  const markup = renderWorkspace({
+    voiceCatalogLoading: false,
+    voiceCatalogProblemCode: "narration.voice_catalog_failed",
+    onReloadVoiceCatalog: vi.fn(),
+  });
+
+  expect(markup).toContain("声音列表未能载入");
+  expect(markup).toContain(">重新载入<");
+});
+
+test("every listed voice can be auditioned and the active card owns the single player", () => {
+  const playbackUrl =
+    "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const markup = renderWorkspace({
+    voiceOptions: [
+      {
+        id: "voice_male",
+        name: "沉稳叙事",
+        gender: "male",
+        origin: "system",
+      },
+      {
+        id: "clone_unassigned",
+        name: "未归类克隆声",
+        gender: null,
+        origin: "cloned",
+      },
+    ],
+    voicePreviewUrl: playbackUrl,
+    voicePreviewVoiceId: "voice_male",
+    voicePreviewLoadingId: null,
+    voicePreviewProblemCode: null,
+    onPreviewVoice: vi.fn(),
+  } as Partial<NarrationWorkspaceProps>);
+
+  expect(markup).toContain('aria-label="试听音色：沉稳叙事"');
+  expect(markup).toContain('aria-label="试听音色：未归类克隆声"');
+  expect(markup).toContain('aria-label="正在试听：沉稳叙事"');
+  expect(markup).toContain(`src="${playbackUrl}"`);
+  expect(markup).toContain("autoPlay=\"\"");
+  expect(markup.match(/<audio/gu)).toHaveLength(1);
+});
+
+test("a lock-ready complete narration exposes one pitch-preserving whole-track speed control", () => {
+  const generationId = "narration_generation_speed_control";
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "ready_to_lock",
+      generationId,
+      draftReview: {
+        generationId,
+        durationFrames: 9_000,
+        speedRatio: 1,
+        mediaType: "audio/mpeg",
+        timingSegments: [
+          {
+            id: "narration_timing_1",
+            text: "山河初醒。",
+            startFrame: 0,
+            endFrame: 8_970,
+          },
+        ],
+      },
+    }),
+    draftAudioUrl:
+      "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    draftSpeedRatio: 1.15,
+    retimingDraft: false,
+    onChangeDraftSpeedRatio: vi.fn(),
+    onRetimeDraft: vi.fn(),
+  } as Partial<NarrationWorkspaceProps>);
+
+  expect(markup).toContain('aria-label="完整旁白语速"');
+  expect(markup).toContain('type="range"');
+  expect(markup).toContain('min="0.75"');
+  expect(markup).toContain('max="1.25"');
+  expect(markup).toContain('step="0.05"');
+  expect(markup).toContain('value="1.15"');
+  expect(markup).toContain("115%");
+  expect(markup).toContain("保持音高");
+  expect(markup).toContain("应用整体语速");
+});
+
+test("missing local retime tools explain the recovery without regenerating narration", () => {
+  const generationId = "narration_generation_speed_problem";
+  const markup = renderWorkspace({
+    snapshot: snapshot({
+      status: "ready_to_lock",
+      generationId,
+      draftReview: {
+        generationId,
+        durationFrames: 9_000,
+        mediaType: "audio/mpeg",
+        timingSegments: [],
+      },
+    }),
+    problemCode: "narration.retime_tools_missing",
+  });
+
+  expect(markup).toContain("无法调整整体语速");
+  expect(markup).toContain("安装 FFmpeg");
+  expect(markup).not.toContain(">再试一次<");
 });
 
 test.each(["not_ready", "stale"] as const)(
@@ -1027,7 +1193,7 @@ test("an unsynced Project revision blocks narration commands while keeping reloa
     "旁白设置已更新，但项目版本尚未同步。重新载入后可继续操作。",
   );
   expect(markup).toMatch(
-    /<select[^>]*disabled=""[^>]*>[\s\S]*Chinese \(Mandarin\)_Gentleman/u,
+    /class="narration-voice-choice"[^>]*aria-pressed="true" disabled=""/u,
   );
   expect(markup).toMatch(
     /<button class="button button-secondary" type="button" disabled="">生成试听<\/button>/u,

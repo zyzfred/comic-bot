@@ -8,8 +8,54 @@ import type {
   NarrationAdapter,
   NarrationDownloadedArtifact,
   NarrationSynthesisRequest,
+  NarrationVoiceCatalogAdapter,
 } from "../../src/narration/narration-adapter";
-import { NarrationAdapterProblem } from "../../src/narration/narration-adapter";
+import {
+  isNarrationVoiceCatalogAdapter,
+  NarrationAdapterProblem,
+} from "../../src/narration/narration-adapter";
+
+test("speed calibration preserves the narration voice catalog capability", async () => {
+  const voices = [
+    {
+      id: "Chinese (Mandarin)_Reliable_Executive",
+      name: "沉稳高管",
+      gender: "male" as const,
+      origin: "system" as const,
+    },
+    {
+      id: "my_clone_001",
+      name: "my_clone_001",
+      gender: null,
+      origin: "cloned" as const,
+    },
+  ];
+  const listVoices = vi.fn(async () => voices);
+  const preview = vi.fn();
+  const adapter = new CalibratedNarrationAdapter(() =>
+    ({
+      preview,
+      async submit() {
+        return { taskId: "task_unused" };
+      },
+      async query(taskId) {
+        return { taskId, status: "processing" };
+      },
+      async download() {
+        throw new Error("unused");
+      },
+      listVoices,
+    }) satisfies NarrationAdapter & NarrationVoiceCatalogAdapter,
+  );
+  const controller = new AbortController();
+
+  expect(isNarrationVoiceCatalogAdapter(adapter)).toBe(true);
+  await expect(
+    adapter.listVoices({ signal: controller.signal }),
+  ).resolves.toEqual(voices);
+  expect(listVoices).toHaveBeenCalledWith({ signal: controller.signal });
+  expect(preview).not.toHaveBeenCalled();
+});
 
 test("calibration measures speed one before mapping Chinese CPM for preview and generation", async () => {
   const observedSpeeds: number[] = [];
@@ -72,6 +118,9 @@ test("cancelling one consumer does not abort a shared voice calibration still ne
     async download() {
       throw new Error("unused");
     },
+    async listVoices() {
+      return [];
+    },
   }));
   const firstController = new AbortController();
   const first = adapter.preview(narrationRequest(), {
@@ -95,7 +144,7 @@ function fixtureAdapter(
   resolveSpeed: ProviderSpeedResolver,
   observedSpeeds: number[],
   onSubmit: () => void,
-): NarrationAdapter {
+): NarrationAdapter & NarrationVoiceCatalogAdapter {
   return {
     async preview(request) {
       const speed = await resolveSpeed({
@@ -136,6 +185,9 @@ function fixtureAdapter(
     },
     async download() {
       throw new Error("unused");
+    },
+    async listVoices() {
+      return [];
     },
   };
 }

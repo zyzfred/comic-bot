@@ -175,7 +175,11 @@ test("the preload forwards narration review audio and the portable pronunciation
     expectedProjectRevision: "a".repeat(64),
     entries: [{ term: "韩立", pronunciation: "han2 li4" }]
   };
+  const voicePreviewRequest = {
+    voiceId: "Chinese (Mandarin)_Gentleman",
+  };
 
+  await api!.getNarrationVoicePreview(voicePreviewRequest);
   await api!.getNarrationDraftAudio(draftAudioRequest);
   await api!.releaseNarrationAudio({
     playbackUrl: "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -183,6 +187,10 @@ test("the preload forwards narration review audio and the portable pronunciation
   await api!.getPronunciationLexicon();
   await api!.savePronunciationLexicon(saveRequest);
 
+  expect(electronBoundary.invoke).toHaveBeenCalledWith(
+    desktopChannels.projectNarrationVoicePreview,
+    voicePreviewRequest,
+  );
   expect(electronBoundary.invoke).toHaveBeenCalledWith(
     desktopChannels.sourceNarrationDraftAudio,
     draftAudioRequest

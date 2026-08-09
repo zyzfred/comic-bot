@@ -37,6 +37,7 @@ export interface NarrationMasterDocument {
     gender: "male" | "female";
   };
   charactersPerMinute: number;
+  speedRatio?: number;
   pausesSeconds: NarrationPausesSeconds;
   pronunciationDictionary?: NarrationPronunciationEntry[];
   audio: {

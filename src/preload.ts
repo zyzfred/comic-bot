@@ -30,6 +30,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.episodeSubtitleSave, request),
   getEpisodeBgm: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeBgm, request),
+  ensureEpisodeDefaultBgm: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeBgmDefaultEnsure, request),
   chooseAndImportEpisodeBgm: (request) =>
     ipcRenderer.invoke(desktopChannels.chooseAndImportEpisodeBgm, request),
   saveEpisodeBgmPlan: (request) =>
@@ -118,6 +120,15 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.episodeDeliveryExport, request),
   getSourceNarration: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceNarration, request),
+  getNarrationVoiceCatalog: () =>
+    ipcRenderer.invoke(desktopChannels.projectNarrationVoiceCatalog),
+  assignNarrationVoiceGender: (request) =>
+    ipcRenderer.invoke(
+      desktopChannels.projectNarrationVoiceGenderAssign,
+      request,
+    ),
+  getNarrationVoicePreview: (request) =>
+    ipcRenderer.invoke(desktopChannels.projectNarrationVoicePreview, request),
   getNarrationPreviewAudio: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceNarrationPreviewAudio, request),
   getNarrationDraftAudio: (request) =>
@@ -137,6 +148,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.sourceNarrationGenerate, request),
   cancelNarration: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceNarrationCancel, request),
+  retimeNarrationDraft: (request) =>
+    ipcRenderer.invoke(desktopChannels.sourceNarrationRetime, request),
   lockNarration: (request) =>
     ipcRenderer.invoke(desktopChannels.sourceNarrationLock, request),
   invalidateNarrationMaster: (request) =>

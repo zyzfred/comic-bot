@@ -68,6 +68,11 @@
       "minimum": 300,
       "maximum": 500
     },
+    "speedRatio": {
+      "type": "number",
+      "minimum": 0.75,
+      "maximum": 1.25
+    },
     "pausesSeconds": { "$ref": "#/$defs/pausesSeconds" },
     "pronunciationDictionary": {
       "type": "array",

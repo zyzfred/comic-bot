@@ -11,6 +11,7 @@ import type {
   BatchAgentRunner,
 } from "../../src/agents/batch-agent-runner";
 import { createProductionEngine } from "../../src/engine/create-production-engine";
+import { CalibratedNarrationAdapter } from "../../src/narration/calibrated-narration-adapter";
 import { FakeAsyncNarrationAdapter } from "../../src/narration/fake-narration-adapter";
 import { NarrationAdapterProblem } from "../../src/narration/narration-adapter";
 import type {
@@ -38,6 +39,352 @@ afterEach(async () => {
       .splice(0)
       .map((path) => rm(path, { recursive: true, force: true })),
   );
+});
+
+test("the Production Engine exposes a provider-neutral narration voice catalog", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-voice-catalog-"));
+  temporaryRoots.push(rootPath);
+  const adapter = Object.assign(new FakeAsyncNarrationAdapter([]), {
+    listVoices: vi.fn().mockResolvedValue([
+      {
+        id: "Chinese (Mandarin)_Gentleman",
+        name: "Gentleman",
+        gender: "male" as const,
+        origin: "system" as const,
+        providerInternalLabel: "must-not-reach-renderer",
+      },
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: null,
+        origin: "cloned" as const,
+      },
+      {
+        id: "Robot_Armor",
+        name: "Robot Armor",
+        gender: null,
+        origin: "system" as const,
+      },
+    ]),
+  });
+  const engine = createTrackedProductionEngine({
+    narrationAdapter: new CalibratedNarrationAdapter(() => adapter),
+  });
+  await engine.execute({
+    type: "project.create",
+    commandId: "command_create_voice_catalog_project",
+    input: {
+      packagePath: join(rootPath, "音色目录.staticcomic"),
+      title: "音色目录",
+      primaryAspectRatio: "9:16",
+    },
+  });
+
+  await expect(
+    engine.inspect({ type: "project.narration_voice_catalog" }),
+  ).resolves.toEqual({
+    voices: [
+      {
+        id: "Chinese (Mandarin)_Gentleman",
+        name: "Gentleman",
+        gender: "male",
+        origin: "system",
+      },
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: null,
+        origin: "cloned",
+      },
+      {
+        id: "Robot_Armor",
+        name: "Robot Armor",
+        gender: null,
+        origin: "system",
+      },
+    ],
+  });
+
+  await engine.execute({
+    type: "project.narration_voice_gender.assign",
+    commandId: "command_assign_clone_gender",
+    input: { voiceId: "my_clone_001", gender: "female" },
+  });
+  await expect(
+    engine.inspect({ type: "project.narration_voice_catalog" }),
+  ).resolves.toMatchObject({
+    voices: [
+      { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      { id: "my_clone_001", gender: "female", origin: "cloned" },
+      { id: "Robot_Armor", gender: null, origin: "system" },
+    ],
+  });
+  await engine.execute({
+    type: "project.narration_voice_gender.assign",
+    commandId: "command_assign_unclassified_system_gender",
+    input: { voiceId: "Robot_Armor", gender: "male" },
+  });
+  await expect(
+    engine.inspect({ type: "project.narration_voice_catalog" }),
+  ).resolves.toMatchObject({
+    voices: [
+      { id: "Chinese (Mandarin)_Gentleman", gender: "male" },
+      { id: "my_clone_001", gender: "female", origin: "cloned" },
+      { id: "Robot_Armor", gender: "male", origin: "system" },
+    ],
+  });
+  expect(adapter.listVoices).toHaveBeenCalledTimes(5);
+});
+
+test("a voice preview is synthesized once and then reused from the Project asset cache", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-voice-preview-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "音色试听.staticcomic");
+  const audioBytes = Uint8Array.from([0x49, 0x44, 0x33, 0x04, 1, 2, 3]);
+  const adapter = Object.assign(
+    new FakeAsyncNarrationAdapter([
+      {
+        taskId: "task_voice_preview_fixture",
+        fileId: "file_voice_preview_fixture",
+        processingQueries: 0,
+        artifact: {
+          audioBytes,
+          mediaType: "audio/mpeg",
+          durationMilliseconds: 2_400,
+          sampleRateHz: 32_000,
+          channels: 1,
+          sentenceTimings: [
+            {
+              id: "sentence_voice_preview",
+              text: "风起山门。",
+              startMilliseconds: 0,
+              endMilliseconds: 2_300,
+            },
+          ],
+        },
+      },
+    ]),
+    {
+      listVoices: vi.fn().mockResolvedValue([
+        {
+          id: "Chinese (Mandarin)_Gentleman",
+          name: "Gentleman",
+          gender: "male" as const,
+          origin: "system" as const,
+        },
+      ]),
+    },
+  );
+  const preview = vi.spyOn(adapter, "preview");
+  const engine = createTrackedProductionEngine({ narrationAdapter: adapter });
+  await engine.execute({
+    type: "project.create",
+    commandId: "command_create_voice_preview_project",
+    input: {
+      packagePath,
+      title: "音色试听",
+      primaryAspectRatio: "9:16",
+    },
+  });
+  const command = {
+    type: "project.narration_voice_preview.generate" as const,
+    input: { voiceId: "Chinese (Mandarin)_Gentleman" },
+  };
+
+  await engine.execute({
+    ...command,
+    commandId: "command_generate_voice_preview_first",
+  });
+  await engine.execute({
+    ...command,
+    commandId: "command_generate_voice_preview_cached",
+  });
+  const reference = await engine.inspect({
+    type: "project.narration_voice_preview",
+    input: command.input,
+  });
+
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(adapter.listVoices).toHaveBeenCalledTimes(1);
+  expect(reference).toMatchObject({
+    voiceId: command.input.voiceId,
+    relativePath: expect.stringMatching(
+      /^sources\/narration\/voice-preview\.[a-f0-9]{64}\.mp3$/u,
+    ),
+    sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    mediaType: "audio/mpeg",
+    durationMilliseconds: 2_400,
+  });
+  await expect(
+    readFile(join(packagePath, reference.relativePath)),
+  ).resolves.toEqual(Buffer.from(audioBytes));
+});
+
+test("a complete narration draft can be pitch-preservingly retimed before it is locked", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-narration-retime-"));
+  temporaryRoots.push(rootPath);
+  const packagePath = join(rootPath, "整体语速.staticcomic");
+  const sourcePath = join(rootPath, "source.txt");
+  await writeFile(sourcePath, `【正文】：\n${"山".repeat(1_200)}。`, "utf8");
+  const sourceAudio = Uint8Array.from([0x49, 0x44, 0x33, 0x04]);
+  const retimedAudio = Uint8Array.from([0x49, 0x44, 0x33, 0x05]);
+  const narrationAdapter = new FakeAsyncNarrationAdapter([
+    {
+      taskId: "task_narration_retime",
+      fileId: "file_narration_retime",
+      processingQueries: 0,
+      artifact: {
+        audioBytes: sourceAudio,
+        mediaType: "audio/mpeg",
+        durationMilliseconds: 300_000,
+        sampleRateHz: 32_000,
+        channels: 1,
+        sentenceTimings: [
+          {
+            id: "sentence_retime",
+            text: "山河初醒。",
+            startMilliseconds: 0,
+            endMilliseconds: 299_000,
+          },
+        ],
+      },
+    },
+  ]);
+  const retime = vi
+    .fn()
+    .mockResolvedValueOnce({
+      audioBytes: retimedAudio,
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 290_000,
+      sampleRateHz: 32_000,
+      channels: 1,
+    })
+    .mockResolvedValue({
+      audioBytes: retimedAudio,
+      mediaType: "audio/mpeg",
+      durationMilliseconds: 250_000,
+      sampleRateHz: 32_000,
+      channels: 1,
+    });
+  const engine = createTrackedProductionEngine({
+    agentRunner: new FixtureScriptAnalysisRunner(),
+    narrationAdapter,
+    narrationPollIntervalMs: 1,
+    narrationRetimeAdapter: { retime },
+  } as Parameters<typeof createTrackedProductionEngine>[0]);
+  const source = await createAnalyzedSource(engine, packagePath, sourcePath);
+  await engine.execute({
+    type: "narration.generate",
+    commandId: "command_generate_before_retime",
+    input: {
+      sourceId: source.id,
+      expectedSourceSha256: source.sha256,
+      voice: { id: "audiobook_male_1", gender: "male" },
+      preferredCharactersPerMinute: 320,
+      pausesSeconds: {
+        intraSentence: 0.1,
+        interSentence: 0.1,
+        paragraph: 0.1,
+      },
+      confirmLockedMasterInvalidation: false,
+    },
+  });
+  await vi.waitFor(async () => {
+    await expect(
+      engine.inspect({
+        type: "source.narration",
+        input: { sourceId: source.id },
+      }),
+    ).resolves.toMatchObject({ status: "ready_to_lock" });
+  });
+  const before = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+
+  await expect(
+    engine.execute({
+      type: "narration.draft.retime",
+      commandId: "command_reject_wrong_retime_duration",
+      input: {
+        sourceId: source.id,
+        expectedGenerationId: before.generationId!,
+        speedRatio: 1.2,
+      },
+    }),
+  ).rejects.toMatchObject({ code: "narration.retime_invalid" });
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({ generationId: before.generationId });
+
+  await engine.execute({
+    type: "narration.draft.retime",
+    commandId: "command_retime_complete_narration",
+    input: {
+      sourceId: source.id,
+      expectedGenerationId: before.generationId!,
+      speedRatio: 1.2,
+    },
+  });
+  const after = await engine.inspect({
+    type: "source.narration",
+    input: { sourceId: source.id },
+  });
+
+  expect(after).toMatchObject({
+    status: "ready_to_lock",
+    generationId: expect.stringMatching(/^narration_generation_/u),
+    draftReview: {
+      durationFrames: 7_500,
+      speedRatio: 1.2,
+      timingSegments: [
+        {
+          id: "narration_timing_1",
+          text: "山河初醒。",
+          startFrame: 0,
+          endFrame: 7_475,
+        },
+      ],
+    },
+  });
+  expect(after.generationId).not.toBe(before.generationId);
+  expect(retime).toHaveBeenCalledWith(
+    expect.objectContaining({
+      audioBytes: sourceAudio,
+      mediaType: "audio/mpeg",
+      speedRatio: 1.2,
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  await expect(
+    readFile(
+      join(
+        packagePath,
+        `sources/narration/${before.generationId!}.audio.mp3`,
+      ),
+    ),
+  ).resolves.toEqual(Buffer.from(sourceAudio));
+
+  await engine.execute({
+    type: "narration.lock",
+    commandId: "command_lock_retimed_narration",
+    input: {
+      sourceId: source.id,
+      expectedGenerationId: after.generationId!,
+    },
+  });
+  await expect(
+    engine.inspect({
+      type: "source.narration",
+      input: { sourceId: source.id },
+    }),
+  ).resolves.toMatchObject({
+    status: "locked",
+    master: { durationFrames: 7_500, speedRatio: 1.2 },
+  });
 });
 
 test("a downloaded narration draft becomes the locked temporal authority only after explicit approval", async () => {

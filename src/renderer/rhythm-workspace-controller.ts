@@ -76,6 +76,11 @@ type RhythmImportBoundary = Pick<
   "chooseAndImportEpisodeBgm"
 >;
 
+type RhythmDefaultBoundary = Pick<
+  StaticComicDesktopApi,
+  "ensureEpisodeDefaultBgm"
+>;
+
 type RhythmGenerateBoundary = Pick<
   StaticComicDesktopApi,
   "generateEpisodeBgmRoughMix"
@@ -103,7 +108,7 @@ export type RhythmDesktopBoundary = Pick<
   | "generateNarrationLedEpisodeBeatMap"
   | "getEpisodeBgmAudio"
   | "releaseEpisodeBgmAudio"
->;
+> & Partial<RhythmDefaultBoundary>;
 
 export interface UseRhythmWorkspaceOptions {
   episodeId: string | null;
@@ -593,6 +598,20 @@ export function importRhythmTrack(
   });
 }
 
+export function ensureDefaultRhythmTrack(
+  boundary: RhythmDefaultBoundary,
+  snapshot: EpisodeBgmWorkspaceSnapshot,
+): ReturnType<RhythmDefaultBoundary["ensureEpisodeDefaultBgm"]> | Promise<null> {
+  if (snapshot.status !== "empty") {
+    return Promise.resolve(null);
+  }
+  return boundary.ensureEpisodeDefaultBgm({
+    episodeId: snapshot.episodeId,
+    expectedProjectRevision: snapshot.projectRevision,
+    expectedTimelineRevision: snapshot.timelineRevision,
+  });
+}
+
 export function rhythmProblemAfterImport(
   previousProblemCode: string | null,
   result: DesktopResult<EpisodeBgmWorkspaceSnapshot | null>,
@@ -833,7 +852,27 @@ export function useRhythmWorkspace({
         setProblemCode(result.problem.code);
         return;
       }
-      adoptAuthorityRefresh(result.value);
+      let next = result.value;
+      if (
+        next.status === "empty" &&
+        desktop.ensureEpisodeDefaultBgm !== undefined
+      ) {
+        const ensured = await ensureDefaultRhythmTrack(
+          { ensureEpisodeDefaultBgm: desktop.ensureEpisodeDefaultBgm },
+          next,
+        );
+        if (requestId !== loadRequestRef.current || ensured === null) {
+          return;
+        }
+        if (!ensured.ok) {
+          adoptAuthorityRefresh(next);
+          setProblemCode(ensured.problem.code);
+          return;
+        }
+        next = ensured.value;
+        void notifyProjectStateChanged();
+      }
+      adoptAuthorityRefresh(next);
     } catch {
       if (requestId === loadRequestRef.current) {
         setProblemCode("bgm.workspace_unavailable");
@@ -843,7 +882,13 @@ export function useRhythmWorkspace({
         setLoading(false);
       }
     }
-  }, [adoptAuthorityRefresh, desktop, episodeId, timelineRevision]);
+  }, [
+    adoptAuthorityRefresh,
+    desktop,
+    episodeId,
+    notifyProjectStateChanged,
+    timelineRevision,
+  ]);
 
   useEffect(() => {
     void reload();

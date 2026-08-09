@@ -9,6 +9,7 @@ import {
   throwIfNarrationCancelled,
   validateNarrationArtifact,
   validateNarrationStagedArtifact,
+  validateNarrationVoiceCatalog,
   maximumNarrationTransportAudioBytes,
   type NarrationAdapter,
   type NarrationAdapterProblemCode,
@@ -16,7 +17,9 @@ import {
   type NarrationOperationOptions,
   type NarrationSynthesisRequest,
   type NarrationTaskStatus,
-  type NarrationTaskSubmission
+  type NarrationTaskSubmission,
+  type NarrationVoiceCatalogAdapter,
+  type NarrationVoiceCatalogItem
 } from "./narration-adapter";
 import { readBoundedRegularFileBytes } from "../node/bounded-regular-file";
 import type {
@@ -62,13 +65,22 @@ const narrationProblemCodes = new Set<NarrationAdapterProblemCode>([
   "narration.artifact_invalid"
 ]);
 
-export class RemoteNarrationAdapter implements NarrationAdapter {
+export class RemoteNarrationAdapter
+  implements NarrationAdapter, NarrationVoiceCatalogAdapter
+{
   private readonly pending = new Map<string, PendingNarrationRequest>();
   private closed = false;
 
   constructor(
     private readonly postMessage: (message: NarrationOutboundMessage) => void
   ) {}
+
+  async listVoices(
+    options: NarrationOperationOptions = {}
+  ): Promise<readonly NarrationVoiceCatalogItem[]> {
+    throwIfNarrationCancelled(options.signal);
+    return this.send("list_voices", {}, options);
+  }
 
   async preview(
     request: NarrationSynthesisRequest,
@@ -200,7 +212,11 @@ export class RemoteNarrationAdapter implements NarrationAdapter {
 
   private send<T>(
     operation: NarrationOperation,
-    payload: NarrationSynthesisRequest | { taskId: string } | { fileId: string },
+    payload:
+      | Record<string, never>
+      | NarrationSynthesisRequest
+      | { taskId: string }
+      | { fileId: string },
     options: NarrationOperationOptions,
     expectedIdentifier?: string
   ): Promise<T> {
@@ -290,6 +306,9 @@ async function sanitizeResponseValue(
   signal?: AbortSignal
 ): Promise<unknown> {
   throwIfNarrationCancelled(signal);
+  if (operation === "list_voices") {
+    return validateNarrationVoiceCatalog(value);
+  }
   if (operation === "preview" || operation === "download") {
     if (operation === "download" && stagedArtifactToken(value) !== null) {
       const token = stagedArtifactToken(value)!;

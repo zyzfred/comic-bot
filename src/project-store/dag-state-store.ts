@@ -1987,6 +1987,92 @@ export class DagStateStore {
     });
   }
 
+  async replaceNarrationDownloadedDraft(
+    packagePath: string,
+    projectId: string,
+    sourceId: string,
+    expectedGenerationId: string,
+    checkpoint: NarrationGenerationCheckpoint,
+    outputs: readonly DagArtifactOutput[],
+  ): Promise<DagStateDocument> {
+    assertSourceId(sourceId);
+    if (
+      checkpoint.phase !== "downloaded" ||
+      checkpoint.generationId === expectedGenerationId ||
+      checkpoint.retime === undefined ||
+      outputs.length < 2
+    ) {
+      throw new DagStateStoreProblem("dag_state.invalid");
+    }
+    outputs.forEach(assertArtifactOutput);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const document = await this.inspect(packagePath, projectId);
+        const narration = narrationSynthesisNode(document, sourceId);
+        const lock = document.nodes.find(
+          (node) => node.id === narrationLockNodeId(sourceId),
+        );
+        const previous = assertNarrationGenerationCheckpoint(
+          narration.checkpoint,
+        );
+        assertNarrationGenerationInputHashes(
+          narration.inputHashes as DagNarrationGenerationInputHashes,
+        );
+        assertNarrationCheckpointMatchesInput(
+          checkpoint,
+          narration.inputHashes as DagNarrationGenerationInputHashes,
+        );
+        if (
+          narration.status !== "succeeded" ||
+          lock?.status !== "waiting_for_user" ||
+          previous.phase !== "downloaded" ||
+          previous.generationId !== expectedGenerationId
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        const updatedAt = this.now();
+        const draftSha = hashCanonical(checkpoint.draft);
+        const nodes = document.nodes.map((node): DagStateNode => {
+          if (node.id === narration.id) {
+            return {
+              ...node,
+              cacheKey: hashCanonical({
+                inputHashes: node.inputHashes,
+                draft: checkpoint.draft,
+              }),
+              outputs: outputs.map((output) => ({ ...output })),
+              finishedAt: updatedAt,
+              checkpoint: structuredClone(checkpoint),
+            };
+          }
+          if (node.id === lock.id) {
+            return {
+              ...withoutDerivedExecutionState(node),
+              status: "waiting_for_user",
+              inputHashes: { narration_draft_sha256: draftSha },
+              outputs: [],
+            };
+          }
+          return node;
+        });
+        const next = assertDagStateDocument({
+          ...document,
+          revision: nextRevision(document.revision),
+          updatedAt,
+          nodes,
+        });
+        await atomicReplaceFile(
+          await stateDocumentPath(packagePath),
+          serializeDagState(next),
+          serializeDagState(document),
+        );
+        return next;
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async markNarrationFailed(
     packagePath: string,
     projectId: string,

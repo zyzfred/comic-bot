@@ -12,7 +12,9 @@ import {
   type NarrationStagedDownloadedArtifact,
   type NarrationSynthesisRequest,
   type NarrationTaskStatus,
-  type NarrationTaskSubmission
+  type NarrationTaskSubmission,
+  type NarrationVoiceCatalogAdapter,
+  type NarrationVoiceCatalogItem
 } from "./narration-adapter";
 import {
   isNarrationServiceRegion,
@@ -67,7 +69,9 @@ export interface MiniMaxAsyncNarrationAdapterOptions {
   maximumDownloadBytes?: number;
 }
 
-export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
+export class MiniMaxAsyncNarrationAdapter
+  implements NarrationAdapter, NarrationVoiceCatalogAdapter
+{
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly baseUrl: string | null;
   private readonly maximumDownloadBytes: number;
@@ -98,6 +102,29 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
         false
       );
     }
+  }
+
+  async listVoices(
+    operation: NarrationOperationOptions = {}
+  ): Promise<readonly NarrationVoiceCatalogItem[]> {
+    throwIfNarrationCancelled(operation.signal);
+    const baseUrl = await this.resolveBaseUrl(operation.signal);
+    const apiKey = await this.resolveApiKey(operation.signal);
+    const response = await this.requestJson(
+      baseUrl,
+      "/v1/get_voice",
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ voice_type: "all" })
+      },
+      operation.signal
+    );
+    assertProviderSuccess(response);
+    return parseMiniMaxVoiceCatalog(response);
   }
 
   async preview(
@@ -640,6 +667,154 @@ export class MiniMaxAsyncNarrationAdapter implements NarrationAdapter {
       );
     }
   }
+}
+
+function parseMiniMaxVoiceCatalog(
+  response: Record<string, unknown>
+): NarrationVoiceCatalogItem[] {
+  if (
+    !Array.isArray(response.system_voice) ||
+    !Array.isArray(response.voice_cloning) ||
+    response.system_voice.length > 1_000 ||
+    response.voice_cloning.length > 1_000
+  ) {
+    throw new NarrationAdapterProblem(
+      "narration.provider_result_invalid",
+      false
+    );
+  }
+  const voices: NarrationVoiceCatalogItem[] = [];
+  const ids = new Set<string>();
+  for (const value of response.system_voice) {
+    const voice = parseMiniMaxVoice(value);
+    if (!isMandarinSystemVoice(voice)) {
+      continue;
+    }
+    appendVoice(voices, ids, {
+      id: voice.id,
+      name: voice.name,
+      gender: inferVoiceGender(voice),
+      origin: "system"
+    });
+  }
+  for (const value of response.voice_cloning) {
+    const voice = parseMiniMaxVoice(value);
+    appendVoice(voices, ids, {
+      id: voice.id,
+      name: voice.name,
+      gender: null,
+      origin: "cloned"
+    });
+  }
+  return voices;
+}
+
+interface MiniMaxVoiceMetadata {
+  id: string;
+  name: string;
+  descriptions: string[];
+}
+
+function parseMiniMaxVoice(value: unknown): MiniMaxVoiceMetadata {
+  if (!isRecord(value) || !isProviderVoiceText(value.voice_id, 256)) {
+    throw invalidVoiceCatalog();
+  }
+  const description = value.description;
+  if (
+    !Array.isArray(description) ||
+    description.length > 16 ||
+    !description.every((entry) => isProviderVoiceText(entry, 512))
+  ) {
+    throw invalidVoiceCatalog();
+  }
+  const name =
+    value.voice_name === undefined
+      ? value.voice_id
+      : isProviderVoiceText(value.voice_name, 160)
+        ? value.voice_name
+        : null;
+  if (name === null) {
+    throw invalidVoiceCatalog();
+  }
+  return {
+    id: value.voice_id,
+    name,
+    descriptions: [...description]
+  };
+}
+
+function isMandarinSystemVoice(voice: MiniMaxVoiceMetadata): boolean {
+  if (voice.id.startsWith("Chinese (Mandarin)_")) {
+    return true;
+  }
+  return voice.descriptions.some(
+    (description) =>
+      (/\bMandarin\b/iu.test(description) ||
+        /(?:普通话|国语|中文|汉语)/u.test(description)) &&
+      !(
+        /\bCantonese\b/iu.test(description) ||
+        /(?:粤语|广东话)/u.test(description)
+      )
+  );
+}
+
+function inferVoiceGender(
+  voice: MiniMaxVoiceMetadata
+): NarrationVoiceCatalogItem["gender"] {
+  const searchable = [voice.id, voice.name, ...voice.descriptions].join(" ");
+  if (
+    /\b(?:female|woman|women|girl|lady|miss|aunt|auntie|queen|princess|sister|mother|wife)\b/iu.test(
+      searchable
+    ) ||
+    /(?:女声|女性|少女|女孩|女士|小姐|姐姐|母亲|妈妈|女王|王后|公主)/u.test(
+      searchable
+    )
+  ) {
+    return "female";
+  }
+  if (
+    /\b(?:male|man|men|boy|gentleman|elder|uncle|king|prince|brother|father|husband)\b/iu.test(
+      searchable
+    ) ||
+    /(?:男声|男性|少年|男孩|男士|先生|哥哥|父亲|爸爸|国王|王子)/u.test(
+      searchable
+    )
+  ) {
+    return "male";
+  }
+  return null;
+}
+
+function appendVoice(
+  voices: NarrationVoiceCatalogItem[],
+  ids: Set<string>,
+  voice: NarrationVoiceCatalogItem
+): void {
+  if (ids.has(voice.id)) {
+    throw invalidVoiceCatalog();
+  }
+  ids.add(voice.id);
+  voices.push(voice);
+}
+
+function isProviderVoiceText(
+  value: unknown,
+  maximumLength: number
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximumLength &&
+    value === value.trim() &&
+    !/[\u0000-\u001f\u007f]/u.test(value)
+  );
+}
+
+function invalidVoiceCatalog(): NarrationAdapterProblem {
+  return new NarrationAdapterProblem(
+    "narration.provider_result_invalid",
+    false
+  );
 }
 
 function pronunciationDictionaryPayload(

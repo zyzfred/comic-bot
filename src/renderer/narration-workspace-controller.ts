@@ -13,6 +13,7 @@ import type {
 } from "../shared/desktop-api";
 import type {
   NarrationProductionSettings,
+  NarrationVoiceCatalogItem,
   SourceNarrationSnapshot,
 } from "../shared/narration-production-contract";
 import type {
@@ -22,8 +23,10 @@ import type {
 import { DEFAULT_NARRATION_SETTINGS } from "../shared/narration-policy";
 import type {
   NarrationMasterInvalidationIntent,
+  NarrationVoiceOption,
   NarrationWorkspaceSettings,
 } from "./narration-workspace";
+import { defaultNarrationVoiceOptions } from "./narration-workspace";
 
 export const defaultNarrationWorkspaceSettings = {
   voiceId: "Chinese (Mandarin)_Gentleman",
@@ -37,6 +40,15 @@ export const defaultNarrationWorkspaceSettings = {
 export interface NarrationWorkspaceController {
   snapshot: SourceNarrationSnapshot | null;
   settings: NarrationWorkspaceSettings;
+  voiceOptions: readonly NarrationVoiceOption[];
+  voiceCatalogLoading: boolean;
+  voiceCatalogProblemCode: string | null;
+  voicePreviewUrl: string | null;
+  voicePreviewVoiceId: string | null;
+  voicePreviewLoadingId: string | null;
+  voicePreviewProblemCode: string | null;
+  draftSpeedRatio: number;
+  retimingDraft: boolean;
   previewUrl: string | null;
   draftAudioUrl: string | null;
   draftAudioEnvelope: readonly number[] | null;
@@ -46,6 +58,14 @@ export interface NarrationWorkspaceController {
   loading: boolean;
   problemCode: string | null;
   reload(): Promise<void>;
+  reloadVoiceCatalog(): Promise<void>;
+  assignVoiceGender(
+    voiceId: string,
+    gender: "male" | "female",
+  ): Promise<void>;
+  previewVoice(voiceId: string): Promise<void>;
+  changeDraftSpeedRatio(speedRatio: number): void;
+  retimeDraft(): Promise<void>;
   changeSettings(
     settings: NarrationWorkspaceSettings,
     confirmLockedMasterInvalidation: boolean,
@@ -121,6 +141,29 @@ export function currentNarrationProjectRevision(
   sourcesRevision: string | null,
 ): string {
   return sourcesRevision ?? openedProjectRevision;
+}
+
+function isNarrationVoicePreviewAudio(
+  value: {
+    voiceId: string;
+    playbackUrl: string;
+    mediaType: string;
+    byteLength: number;
+    durationMilliseconds: number;
+  },
+  expectedVoiceId: string,
+): boolean {
+  return (
+    value.voiceId === expectedVoiceId &&
+    value.mediaType === "audio/mpeg" &&
+    /^static-comic-media:\/\/audio\/[a-f0-9]{32}$/u.test(value.playbackUrl) &&
+    Number.isSafeInteger(value.byteLength) &&
+    value.byteLength > 0 &&
+    value.byteLength <= 16 * 1024 * 1024 &&
+    Number.isSafeInteger(value.durationMilliseconds) &&
+    value.durationMilliseconds > 0 &&
+    value.durationMilliseconds <= 60_000
+  );
 }
 
 export async function runNarrationSettingsChange(
@@ -431,12 +474,37 @@ export function useNarrationWorkspace({
   const [revisionSyncRequired, setRevisionSyncRequired] = useState(false);
   const revisionSyncRequiredRef = useRef(false);
   const [problemCode, setProblemCode] = useState<string | null>(null);
+  const [voiceOptions, setVoiceOptions] = useState<
+    readonly NarrationVoiceCatalogItem[]
+  >(defaultNarrationVoiceOptions);
+  const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
+  const [voiceCatalogProblemCode, setVoiceCatalogProblemCode] = useState<
+    string | null
+  >(null);
+  const [voicePreviewUrl, setVoicePreviewUrl] = useState<string | null>(null);
+  const [voicePreviewVoiceId, setVoicePreviewVoiceId] = useState<string | null>(
+    null,
+  );
+  const [voicePreviewLoadingId, setVoicePreviewLoadingId] = useState<
+    string | null
+  >(null);
+  const [voicePreviewProblemCode, setVoicePreviewProblemCode] = useState<
+    string | null
+  >(null);
+  const [draftSpeedRatio, setDraftSpeedRatio] = useState(1);
+  const [retimingDraft, setRetimingDraft] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [draftAudioUrl, setDraftAudioUrl] = useState<string | null>(null);
   const draftAudioEnvelope: readonly number[] | null = null;
   const [savingPronunciationDictionary, setSavingPronunciationDictionary] =
     useState(false);
   const requestIdRef = useRef(0);
+  const voiceCatalogRequestIdRef = useRef(0);
+  const voicePreviewRequestIdRef = useRef(0);
+  const voicePreviewRef = useRef<{
+    voiceId: string;
+    playbackUrl: string;
+  } | null>(null);
   const previewAudioRequestIdRef = useRef(0);
   const previewUrlRef = useRef<string | null>(null);
   const sourceIdRef = useRef(sourceId);
@@ -480,6 +548,134 @@ export function useNarrationWorkspace({
     revisionSyncRequiredRef.current = false;
     setRevisionSyncRequired(false);
   }, [projectId, projectRevision]);
+
+  const reloadVoiceCatalog = useCallback(async (): Promise<void> => {
+    const requestId = ++voiceCatalogRequestIdRef.current;
+    setVoiceCatalogLoading(true);
+    setVoiceCatalogProblemCode(null);
+    try {
+      const result = await window.staticComic.getNarrationVoiceCatalog();
+      if (requestId !== voiceCatalogRequestIdRef.current) {
+        return;
+      }
+      if (!result.ok) {
+        setVoiceCatalogProblemCode(result.problem.code);
+        return;
+      }
+      setVoiceOptions(result.value.voices);
+    } catch {
+      if (requestId === voiceCatalogRequestIdRef.current) {
+        setVoiceCatalogProblemCode("narration.voice_catalog_failed");
+      }
+    } finally {
+      if (requestId === voiceCatalogRequestIdRef.current) {
+        setVoiceCatalogLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    voiceCatalogRequestIdRef.current += 1;
+    setVoiceOptions(defaultNarrationVoiceOptions);
+    void reloadVoiceCatalog();
+  }, [projectId, reloadVoiceCatalog]);
+
+  const releaseCurrentVoicePreview = useCallback((): void => {
+    const current = voicePreviewRef.current;
+    voicePreviewRef.current = null;
+    setVoicePreviewUrl(null);
+    setVoicePreviewVoiceId(null);
+    if (current !== null) {
+      void window.staticComic
+        .releaseNarrationAudio({ playbackUrl: current.playbackUrl })
+        .catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    voicePreviewRequestIdRef.current += 1;
+    releaseCurrentVoicePreview();
+    setVoicePreviewLoadingId(null);
+    setVoicePreviewProblemCode(null);
+  }, [projectId, releaseCurrentVoicePreview]);
+
+  useEffect(
+    () => () => {
+      voicePreviewRequestIdRef.current += 1;
+      const current = voicePreviewRef.current;
+      voicePreviewRef.current = null;
+      if (current !== null) {
+        void window.staticComic
+          .releaseNarrationAudio({ playbackUrl: current.playbackUrl })
+          .catch(() => undefined);
+      }
+    },
+    [],
+  );
+
+  const previewVoice = useCallback(
+    async (voiceId: string): Promise<void> => {
+      if (voicePreviewRef.current?.voiceId === voiceId) {
+        voicePreviewRequestIdRef.current += 1;
+        releaseCurrentVoicePreview();
+        setVoicePreviewLoadingId(null);
+        setVoicePreviewProblemCode(null);
+        return;
+      }
+      const requestId = ++voicePreviewRequestIdRef.current;
+      const startedProjectId = projectId;
+      releaseCurrentVoicePreview();
+      setVoicePreviewLoadingId(voiceId);
+      setVoicePreviewProblemCode(null);
+      try {
+        const result = await window.staticComic.getNarrationVoicePreview({
+          voiceId,
+        });
+        if (
+          requestId !== voicePreviewRequestIdRef.current ||
+          startedProjectId !== projectId
+        ) {
+          if (result.ok) {
+            void window.staticComic.releaseNarrationAudio({
+              playbackUrl: result.value.playbackUrl,
+            });
+          }
+          return;
+        }
+        if (!result.ok) {
+          setVoicePreviewProblemCode(result.problem.code);
+          return;
+        }
+        if (!isNarrationVoicePreviewAudio(result.value, voiceId)) {
+          void window.staticComic.releaseNarrationAudio({
+            playbackUrl: result.value.playbackUrl,
+          });
+          throw new TypeError("Invalid narration voice preview handle.");
+        }
+        voicePreviewRef.current = {
+          voiceId,
+          playbackUrl: result.value.playbackUrl,
+        };
+        setVoicePreviewVoiceId(voiceId);
+        setVoicePreviewUrl(result.value.playbackUrl);
+      } catch {
+        if (
+          requestId === voicePreviewRequestIdRef.current &&
+          startedProjectId === projectId
+        ) {
+          setVoicePreviewProblemCode("narration.voice_preview_failed");
+        }
+      } finally {
+        if (
+          requestId === voicePreviewRequestIdRef.current &&
+          startedProjectId === projectId
+        ) {
+          setVoicePreviewLoadingId(null);
+        }
+      }
+    },
+    [projectId, releaseCurrentVoicePreview],
+  );
 
   const revokePreviewUrl = useCallback((): void => {
     previewAudioRequestIdRef.current += 1;
@@ -553,6 +749,7 @@ export function useNarrationWorkspace({
         workspaceSettings,
       );
       setSnapshot(presentedSnapshot);
+      setDraftSpeedRatio(presentedSnapshot.draftReview?.speedRatio ?? 1);
       setProblemCode(nextSnapshot.problem?.code ?? null);
       if (initializeSettings) {
         setSettingsCache((current) =>
@@ -614,6 +811,8 @@ export function useNarrationWorkspace({
     revokePreviewUrl();
     draftAudioLoaderRef.current?.clear();
     setSavingPronunciationDictionary(false);
+    setRetimingDraft(false);
+    setDraftSpeedRatio(1);
     setSnapshot(null);
     setProblemCode(null);
     if (sourceId === null) {
@@ -1061,6 +1260,49 @@ export function useNarrationWorkspace({
     }
   };
 
+  const retimeDraft = async (): Promise<void> => {
+    if (
+      sourceId === null ||
+      snapshot?.sourceId !== sourceId ||
+      snapshot.status !== "ready_to_lock" ||
+      snapshot.generationId === undefined ||
+      snapshot.draftReview?.generationId !== snapshot.generationId ||
+      retimingDraft
+    ) {
+      return;
+    }
+    const operationContext = {
+      projectRevision: effectiveProjectRevisionRef.current,
+      sourceId,
+    } satisfies NarrationOperationContext;
+    const expectedGenerationId = snapshot.generationId;
+    setRetimingDraft(true);
+    setProblemCode(null);
+    try {
+      const result = await window.staticComic.retimeNarrationDraft({
+        sourceId,
+        expectedGenerationId,
+        speedRatio: draftSpeedRatio,
+      });
+      if (!operationIsCurrent(operationContext)) {
+        return;
+      }
+      if (!result.ok) {
+        setProblemCode(result.problem.code);
+        return;
+      }
+      acceptSnapshot(result.value, false);
+    } catch {
+      if (operationIsCurrent(operationContext)) {
+        setProblemCode("narration.retime_failed");
+      }
+    } finally {
+      if (operationIsCurrent(operationContext)) {
+        setRetimingDraft(false);
+      }
+    }
+  };
+
   const currentSnapshot = snapshot?.sourceId === sourceId ? snapshot : null;
   const pronunciationDictionaryDirty =
     currentSnapshot !== null &&
@@ -1076,6 +1318,15 @@ export function useNarrationWorkspace({
   return {
     snapshot: presentedSnapshot,
     settings,
+    voiceOptions,
+    voiceCatalogLoading,
+    voiceCatalogProblemCode,
+    voicePreviewUrl,
+    voicePreviewVoiceId,
+    voicePreviewLoadingId,
+    voicePreviewProblemCode,
+    draftSpeedRatio,
+    retimingDraft,
     previewUrl,
     draftAudioUrl,
     draftAudioEnvelope,
@@ -1090,6 +1341,45 @@ export function useNarrationWorkspace({
         problemCode === null),
     problemCode,
     reload,
+    reloadVoiceCatalog,
+    previewVoice,
+    changeDraftSpeedRatio: (speedRatio) => {
+      if (
+        Number.isFinite(speedRatio) &&
+        speedRatio >= 0.75 &&
+        speedRatio <= 1.25
+      ) {
+        setDraftSpeedRatio(Math.round(speedRatio * 100) / 100);
+      }
+    },
+    retimeDraft,
+    assignVoiceGender: async (voiceId, gender) => {
+      const requestId = ++voiceCatalogRequestIdRef.current;
+      setVoiceCatalogLoading(true);
+      setVoiceCatalogProblemCode(null);
+      try {
+        const result = await window.staticComic.assignNarrationVoiceGender({
+          voiceId,
+          gender,
+        });
+        if (requestId !== voiceCatalogRequestIdRef.current) {
+          return;
+        }
+        if (!result.ok) {
+          setVoiceCatalogProblemCode(result.problem.code);
+          return;
+        }
+        setVoiceOptions(result.value.voices);
+      } catch {
+        if (requestId === voiceCatalogRequestIdRef.current) {
+          setVoiceCatalogProblemCode("narration.voice_assignment_failed");
+        }
+      } finally {
+        if (requestId === voiceCatalogRequestIdRef.current) {
+          setVoiceCatalogLoading(false);
+        }
+      }
+    },
     changeSettings: async (
       nextSettings,
       confirmLockedMasterInvalidation,

@@ -60,6 +60,7 @@ test("the preload exposes the Episode BGM workspace and opaque playback through 
   };
 
   await api!.getEpisodeBgm(episode);
+  await api!.ensureEpisodeDefaultBgm(revision);
   await api!.chooseAndImportEpisodeBgm(revision);
   await api!.saveEpisodeBgmPlan(plan);
   await api!.generateEpisodeBgmRoughMix(roughMix);
@@ -70,6 +71,7 @@ test("the preload exposes the Episode BGM workspace and opaque playback through 
 
   expect(electronBoundary.invoke.mock.calls).toEqual([
     [desktopChannels.episodeBgm, episode],
+    [desktopChannels.episodeBgmDefaultEnsure, revision],
     [desktopChannels.chooseAndImportEpisodeBgm, revision],
     [desktopChannels.episodeBgmPlanSave, plan],
     [desktopChannels.episodeBgmRoughMixGenerate, roughMix],

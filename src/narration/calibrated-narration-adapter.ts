@@ -9,6 +9,8 @@ import {
   type NarrationSynthesisRequest,
   type NarrationTaskStatus,
   type NarrationTaskSubmission,
+  type NarrationVoiceCatalogAdapter,
+  type NarrationVoiceCatalogItem,
 } from "./narration-adapter";
 import { countNarrationCharacters } from "../shared/narration-policy";
 
@@ -24,7 +26,7 @@ export type ProviderSpeedResolver = (
 
 export type CalibratedNarrationAdapterFactory = (
   resolveProviderSpeed: ProviderSpeedResolver,
-) => NarrationAdapter;
+) => NarrationAdapter & NarrationVoiceCatalogAdapter;
 
 interface CalibrationTask {
   controller: AbortController;
@@ -41,8 +43,10 @@ const maximumMeasuredCharactersPerMinute = 2_000;
  * product's Chinese-characters-per-minute setting into provider speed.
  * The cache deliberately contains measurements, never credentials.
  */
-export class CalibratedNarrationAdapter implements NarrationAdapter {
-  private readonly delegate: NarrationAdapter;
+export class CalibratedNarrationAdapter
+  implements NarrationAdapter, NarrationVoiceCatalogAdapter
+{
+  private readonly delegate: NarrationAdapter & NarrationVoiceCatalogAdapter;
   private readonly baselines = new Map<string, number>();
   private readonly calibrationTasks = new Map<string, CalibrationTask>();
   private readonly bootstrapping = new Set<string>();
@@ -51,6 +55,13 @@ export class CalibratedNarrationAdapter implements NarrationAdapter {
     this.delegate = createDelegate((request) =>
       this.resolveProviderSpeed(request),
     );
+  }
+
+  async listVoices(
+    options: NarrationOperationOptions = {},
+  ): Promise<readonly NarrationVoiceCatalogItem[]> {
+    throwIfNarrationCancelled(options.signal);
+    return this.delegate.listVoices(options);
   }
 
   async preview(

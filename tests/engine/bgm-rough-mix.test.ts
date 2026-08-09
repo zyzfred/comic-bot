@@ -73,6 +73,76 @@ afterEach(async () => {
   );
 });
 
+test("an empty episode adopts the packaged default BGM exactly once", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-default-bgm-"));
+  temporaryRoots.push(rootPath);
+  const defaultBgmPath = join(rootPath, "古风静态漫bgm.wav");
+  await writeFile(defaultBgmPath, deterministicWaveFixture(4_560));
+  const analyze = vi.fn(async () =>
+    bgmTrackAnalysisFixture(4_560, 96, -19),
+  );
+  const bgmAdapter: BgmAdapter = {
+    analysisVersion: "fixture-default-bgm-v1",
+    analyze,
+    async renderRoughMix() {
+      throw new Error("The default-selection test does not render a mix.");
+    },
+  };
+  const { engine, episodeId } = await createCompiledEpisodeFixture(
+    rootPath,
+    bgmAdapter,
+    undefined,
+    { defaultBgmSourcePath: defaultBgmPath },
+  );
+  const empty = await engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+
+  await engine.execute({
+    type: "episode.bgm.default.ensure",
+    commandId: "command_ensure_default_bgm",
+    input: {
+      episodeId,
+      expectedProjectRevision: empty.projectRevision,
+      expectedTimelineRevision: empty.timelineRevision,
+    },
+  });
+
+  const selected = await engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+  expect(selected).toMatchObject({
+    status: "selected",
+    tracks: [{ originalFilename: "古风静态漫bgm.wav", durationFrames: 4_560 }],
+    clips: [
+      {
+        timelineStartFrame: 0,
+        timelineEndFrame: 9_300,
+        sourceStartFrame: 0,
+        sourceEndFrame: 4_560,
+        loop: true,
+        fadeOutFrames: 60,
+      },
+    ],
+  });
+
+  await engine.execute({
+    type: "episode.bgm.default.ensure",
+    commandId: "command_ensure_default_bgm_again",
+    input: {
+      episodeId,
+      expectedProjectRevision: selected.projectRevision,
+      expectedTimelineRevision: selected.timelineRevision,
+    },
+  });
+  expect(analyze).toHaveBeenCalledTimes(1);
+  await expect(
+    engine.inspect({ type: "episode.bgm", input: { episodeId } }),
+  ).resolves.toMatchObject({ tracks: [{ originalFilename: "古风静态漫bgm.wav" }] });
+});
+
 test("beat alignment and a narration-led rough mix never change narration frames", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-"));
   temporaryRoots.push(rootPath);
@@ -4830,6 +4900,7 @@ async function createCompiledEpisodeFixture(
   rootPath: string,
   bgmAdapter?: BgmAdapter,
   projectStore?: ProjectStore,
+  options: { defaultBgmSourcePath?: string } = {},
 ) {
   const packagePath = join(rootPath, "节拍粗剪.staticcomic");
   const sourcePath = join(rootPath, "source.txt");
@@ -4864,6 +4935,7 @@ async function createCompiledEpisodeFixture(
       ]),
       narrationPollIntervalMs: 1,
       ...(bgmAdapter === undefined ? {} : { bgmAdapter }),
+      ...options,
     }),
   );
   await engine.execute({

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://staticcomic.local/schemas/narration-voice-assets.schema.json",
+  "title": "Narration Voice Assets",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "genderAssignments", "previews"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "genderAssignments": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": { "$ref": "#/$defs/genderAssignment" }
+    },
+    "previews": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": { "$ref": "#/$defs/preview" }
+    }
+  },
+  "$defs": {
+    "voiceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "genderAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["voiceId", "gender"],
+      "properties": {
+        "voiceId": { "$ref": "#/$defs/voiceId" },
+        "gender": { "enum": ["male", "female"] }
+      }
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "voiceId",
+        "cacheKey",
+        "relativePath",
+        "sha256",
+        "mediaType",
+        "durationMilliseconds",
+        "sampleRateHz",
+        "channels"
+      ],
+      "properties": {
+        "voiceId": { "$ref": "#/$defs/voiceId" },
+        "cacheKey": { "$ref": "#/$defs/sha256" },
+        "relativePath": {
+          "type": "string",
+          "pattern": "^sources/narration/voice-preview\\.[a-f0-9]{64}\\.mp3$"
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "mediaType": { "const": "audio/mpeg" },
+        "durationMilliseconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        },
+        "sampleRateHz": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 192000
+        },
+        "channels": { "enum": [1, 2] }
+      }
+    }
+  }
+}

@@ -6,6 +6,103 @@ import {
   type NarrationSynthesisRequest
 } from "../../src/narration/narration-adapter";
 
+test("MiniMax exposes only Mandarin system voices and activated cloned voices through the voice catalog", async () => {
+  const requests: Array<{ url: string; init: RequestInit }> = [];
+  const adapter = new MiniMaxAsyncNarrationAdapter({
+    resolveApiKey: async () => "credential",
+    resolveProviderSpeed: async () => 1,
+    fetch: async (url, init) => {
+      requests.push({ url: String(url), init: init ?? {} });
+      return jsonResponse({
+        system_voice: [
+          {
+            voice_id: "Chinese (Mandarin)_Reliable_Executive",
+            voice_name: "Steady Executive",
+            description: [
+              "A steady and reliable male executive voice in standard Mandarin."
+            ],
+            created_time: "1970-01-01"
+          },
+          {
+            voice_id: "Chinese (Mandarin)_News_Anchor",
+            voice_name: "News Anchor (Female)",
+            description: [
+              "A professional middle-aged female news anchor voice in standard Mandarin."
+            ],
+            created_time: "1970-01-01"
+          },
+          {
+            voice_id: "Arrogant_Miss",
+            voice_name: "傲娇千金",
+            description: ["骄傲而自信的普通话女声。"],
+            created_time: "1970-01-01"
+          },
+          {
+            voice_id: "English_expressive_narrator",
+            voice_name: "Expressive Narrator",
+            description: ["An expressive English narrator."],
+            created_time: "1970-01-01"
+          }
+        ],
+        voice_cloning: [
+          {
+            voice_id: "my_clone_001",
+            description: [],
+            created_time: "2026-08-01"
+          }
+        ],
+        voice_generation: [
+          {
+            voice_id: "ttv-voice-not-requested",
+            description: [],
+            created_time: "2026-08-01"
+          }
+        ],
+        base_resp: { status_code: 0, status_msg: "success" }
+      });
+    },
+    decodeDownloadedOutput: async () => {
+      throw new Error("download is not part of this test");
+    }
+  });
+
+  await expect(adapter.listVoices()).resolves.toEqual([
+    {
+      id: "Chinese (Mandarin)_Reliable_Executive",
+      name: "Steady Executive",
+      gender: "male",
+      origin: "system"
+    },
+    {
+      id: "Chinese (Mandarin)_News_Anchor",
+      name: "News Anchor (Female)",
+      gender: "female",
+      origin: "system"
+    },
+    {
+      id: "Arrogant_Miss",
+      name: "傲娇千金",
+      gender: "female",
+      origin: "system"
+    },
+    {
+      id: "my_clone_001",
+      name: "my_clone_001",
+      gender: null,
+      origin: "cloned"
+    }
+  ]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.url).toBe("https://api.minimax.io/v1/get_voice");
+  expect(requests[0]?.init.method).toBe("POST");
+  expect(new Headers(requests[0]?.init.headers).get("authorization")).toBe(
+    "Bearer credential"
+  );
+  expect(JSON.parse(String(requests[0]?.init.body))).toEqual({
+    voice_type: "all"
+  });
+});
+
 test("MiniMax narration uploads deterministic pause-marked text before submitting an asynchronous task", async () => {
   const credential = "credential";
   const requests: Array<{ url: string; init: RequestInit }> = [];

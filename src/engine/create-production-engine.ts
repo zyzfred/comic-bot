@@ -47,6 +47,7 @@ import type {
   ProductionStageStates,
 } from "../shared/production-contract";
 import type { NarrationAdapter } from "../narration/narration-adapter";
+import type { NarrationRetimeAdapter } from "../narration/narration-retime-adapter";
 import { NarrationCoordinator } from "./narration-coordinator";
 import { CharacterDesignCoordinator } from "../characters/character-design-coordinator";
 import { CharacterReferenceGenerationCoordinator } from "../characters/character-reference-generation-coordinator";
@@ -85,8 +86,10 @@ export interface CreateProductionEngineOptions {
   narrationAdapter?: NarrationAdapter;
   narrationPollIntervalMs?: number;
   narrationPreviewTimeoutMs?: number;
+  narrationRetimeAdapter?: NarrationRetimeAdapter;
   characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter;
   bgmAdapter?: BgmAdapter;
+  defaultBgmSourcePath?: string;
   browserImageGenerator?: BrowserImageGenerator;
   renderAdapter?: RenderAdapter;
   productionEventStore?: ProductionEventStore;
@@ -193,8 +196,10 @@ class LocalProductionEngine implements ProductionEngine {
     narrationAdapter?: NarrationAdapter,
     narrationPollIntervalMs?: number,
     narrationPreviewTimeoutMs?: number,
+    narrationRetimeAdapter?: NarrationRetimeAdapter,
     characterDesignInvalidationAdapter?: CharacterDesignInvalidationAdapter,
     bgmAdapter?: BgmAdapter,
+    defaultBgmSourcePath?: string,
     browserImageGenerator?: BrowserImageGenerator,
     renderAdapter?: RenderAdapter,
     productionEventStore = new ProductionEventStore(),
@@ -208,6 +213,9 @@ class LocalProductionEngine implements ProductionEngine {
       ...(narrationPreviewTimeoutMs === undefined
         ? {}
         : { previewTimeoutMs: narrationPreviewTimeoutMs }),
+      ...(narrationRetimeAdapter === undefined
+        ? {}
+        : { retimeAdapter: narrationRetimeAdapter }),
       emit: (type, sourceId) => this.emit(type, sourceId),
     });
     this.characterReferenceGenerationCoordinator =
@@ -233,6 +241,7 @@ class LocalProductionEngine implements ProductionEngine {
       projectStore,
       bgmAdapter,
       (type, sourceId) => this.emit(type, sourceId),
+      defaultBgmSourcePath,
     );
     this.storyboardCoordinator = new StoryboardCoordinator(
       projectStore,
@@ -461,6 +470,12 @@ class LocalProductionEngine implements ProductionEngine {
       case "project.pronunciation_lexicon.save":
         await this.projectStore.savePronunciationLexicon(command.input);
         break;
+      case "project.narration_voice_gender.assign":
+        await this.narrationCoordinator.assignVoiceGender(command.input);
+        break;
+      case "project.narration_voice_preview.generate":
+        await this.narrationCoordinator.generateVoicePreview(command.input);
+        break;
       case "characters.catalog.change":
         characterDesignInvalidation =
           await this.characterDesignCoordinator.change(command.input);
@@ -491,6 +506,9 @@ class LocalProductionEngine implements ProductionEngine {
         break;
       case "episode.bgm.import":
         await this.bgmCoordinator.importTrack(command.input);
+        break;
+      case "episode.bgm.default.ensure":
+        await this.bgmCoordinator.ensureDefault(command.input);
         break;
       case "episode.bgm.rough_mix.generate":
         await this.bgmCoordinator.generateRoughMix(command.input);
@@ -698,6 +716,9 @@ class LocalProductionEngine implements ProductionEngine {
           command.input.expectedGenerationId,
         );
         break;
+      case "narration.draft.retime":
+        await this.narrationCoordinator.retimeDraft(command.input);
+        break;
       case "narration.master.invalidate":
         if (
           await this.projectStore.invalidateLockedNarrationMaster(command.input)
@@ -835,6 +856,14 @@ class LocalProductionEngine implements ProductionEngine {
         return this.projectStore.inspectPronunciationLexicon() as Promise<
           QueryResult<Q>
         >;
+      case "project.narration_voice_catalog":
+        return this.narrationCoordinator.listVoices() as Promise<
+          QueryResult<Q>
+        >;
+      case "project.narration_voice_preview":
+        return this.narrationCoordinator.inspectVoicePreview(
+          query.input.voiceId,
+        ) as Promise<QueryResult<Q>>;
       case "project.sources":
         return this.inspectProjectSources() as Promise<QueryResult<Q>>;
       case "source.analysis":
@@ -2050,8 +2079,10 @@ export function createProductionEngine(
     options.narrationAdapter,
     options.narrationPollIntervalMs,
     options.narrationPreviewTimeoutMs,
+    options.narrationRetimeAdapter,
     options.characterDesignInvalidationAdapter,
     options.bgmAdapter,
+    options.defaultBgmSourcePath,
     options.browserImageGenerator,
     options.renderAdapter,
     options.productionEventStore,

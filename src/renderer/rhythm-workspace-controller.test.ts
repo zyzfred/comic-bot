@@ -9,6 +9,7 @@ import {
   changeRhythmSnapTolerance,
   executeRhythmImport,
   executeRhythmGeneration,
+  ensureDefaultRhythmTrack,
   generateNarrationLedRhythmBeatMap,
   generateRhythmRoughMix,
   importRhythmTrack,
@@ -24,6 +25,32 @@ import {
 } from "./rhythm-workspace-controller";
 
 const projectRevision = "a".repeat(64);
+
+test("空白节拍工作区仅请求一次内置默认音乐", async () => {
+  const ensureEpisodeDefaultBgm = vi.fn().mockResolvedValue({
+    ok: true,
+    value: { status: "selected" },
+  });
+  const empty = {
+    ...snapshotFixture(),
+    status: "empty" as const,
+    tracks: [],
+    clips: [],
+  };
+
+  await ensureDefaultRhythmTrack({ ensureEpisodeDefaultBgm }, empty);
+  await ensureDefaultRhythmTrack(
+    { ensureEpisodeDefaultBgm },
+    snapshotFixture(),
+  );
+
+  expect(ensureEpisodeDefaultBgm).toHaveBeenCalledTimes(1);
+  expect(ensureEpisodeDefaultBgm).toHaveBeenCalledWith({
+    episodeId: "episode_fixture",
+    expectedProjectRevision: projectRevision,
+    expectedTimelineRevision: 7,
+  });
+});
 
 test("节拍快照读取失败时保留分集时间线的重新导入权威", () => {
   expect(

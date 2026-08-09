@@ -1,12 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import {
+  isNarrationVoiceCatalogAdapter,
   NarrationAdapterProblem,
   throwIfNarrationCancelled,
+  validateNarrationVoiceCatalog,
   type NarrationAdapter,
   type NarrationDownloadedArtifact,
   type NarrationSynthesisRequest,
+  type NarrationVoiceCatalogItem,
 } from "../narration/narration-adapter";
+import {
+  NarrationRetimeAdapterProblem,
+  type NarrationRetimeAdapter,
+} from "../narration/narration-retime-adapter";
 import { type DagNarrationGenerationInputHashes } from "../project-store/dag-state-store";
 import {
   ProjectStore,
@@ -27,6 +34,7 @@ import {
   isNarrationPreTaskRecoveryProblem,
   type NarrationGenerationCheckpoint,
   type NarrationProductionSettings,
+  type NarrationVoicePreviewReference,
   type SourceNarrationSnapshot,
   type SourceNarrationStatus,
 } from "../shared/narration-production-contract";
@@ -58,6 +66,7 @@ export interface NarrationCoordinatorOptions {
   adapter?: NarrationAdapter;
   pollIntervalMs?: number;
   previewTimeoutMs?: number;
+  retimeAdapter?: NarrationRetimeAdapter;
   emit?: (type: string, sourceId: string) => void;
 }
 
@@ -72,6 +81,8 @@ const defaultAudioSettings = {
 export class NarrationCoordinator {
   private readonly activeTasks = new Map<string, ActiveNarrationTask>();
   private readonly activePreviews = new Map<string, ActiveNarrationTask>();
+  private readonly activeVoicePreviews = new Map<string, ActiveNarrationTask>();
+  private readonly activeRetimes = new Map<string, ActiveNarrationTask>();
   private readonly previews = new Map<string, NarrationPreviewState>();
   private readonly discardingPreviews = new Set<string>();
   private readonly suspendingSources = new Set<string>();
@@ -139,6 +150,307 @@ export class NarrationCoordinator {
       },
       settings,
     );
+  }
+
+  async listVoices(): Promise<{ voices: NarrationVoiceCatalogItem[] }> {
+    return this.loadVoiceCatalog();
+  }
+
+  private async loadVoiceCatalog(
+    signal?: AbortSignal,
+  ): Promise<{ voices: NarrationVoiceCatalogItem[] }> {
+    const adapter = this.requireAdapter();
+    if (!isNarrationVoiceCatalogAdapter(adapter)) {
+      throw new ProductionProblem(
+        "narration.provider_unavailable",
+        "The narration voice catalog is unavailable.",
+        { retryable: true },
+      );
+    }
+    try {
+      const [voices, assets] = await Promise.all([
+        adapter.listVoices(signal === undefined ? {} : { signal }),
+        this.projectStore.inspectNarrationVoiceAssets(),
+      ]);
+      const safeVoices = validateNarrationVoiceCatalog(voices);
+      const assignments = new Map(
+        assets.genderAssignments.map(({ voiceId, gender }) => [
+          voiceId,
+          gender,
+        ]),
+      );
+      return {
+        voices: safeVoices.map((voice) => ({
+          id: voice.id,
+          name: voice.name,
+          gender: voice.gender ?? assignments.get(voice.id) ?? null,
+          origin: voice.origin,
+        })),
+      };
+    } catch (error) {
+      if (error instanceof NarrationAdapterProblem) {
+        throw new ProductionProblem(error.code, error.code, {
+          retryable: error.retryable,
+        });
+      }
+      throw new ProductionProblem(
+        "narration.provider_unavailable",
+        "The narration voice catalog could not be loaded.",
+        { retryable: true },
+      );
+    }
+  }
+
+  async assignVoiceGender(input: {
+    voiceId: string;
+    gender: "male" | "female";
+  }): Promise<void> {
+    const catalog = await this.listVoices();
+    const voice = catalog.voices.find(({ id }) => id === input.voiceId);
+    if (
+      voice === undefined ||
+      voice.gender !== null ||
+      (input.gender !== "male" && input.gender !== "female")
+    ) {
+      throw new ProductionProblem(
+        "narration.voice_assignment_invalid",
+        "The narration voice assignment is invalid.",
+      );
+    }
+    await this.projectStore.assignNarrationVoiceGender({
+      voiceId: voice.id,
+      gender: input.gender,
+    });
+  }
+
+  async generateVoicePreview(input: { voiceId: string }): Promise<void> {
+    const prepared = await this.prepareVoicePreview(input.voiceId);
+    const cached = await this.projectStore.inspectNarrationVoicePreview(
+      prepared.cacheKey,
+    );
+    if (cached !== null) {
+      if (cached.voiceId !== input.voiceId) {
+        throw new ProductionProblem(
+          "narration.voice_preview_unavailable",
+          "The cached narration voice preview does not match the voice.",
+        );
+      }
+      return;
+    }
+    const active = this.activeVoicePreviews.get(prepared.cacheKey);
+    if (active !== undefined) {
+      await active.promise;
+      return;
+    }
+    const controller = new AbortController();
+    const promise = this.runVoicePreview(prepared, controller).finally(() => {
+      if (
+        this.activeVoicePreviews.get(prepared.cacheKey)?.controller ===
+        controller
+      ) {
+        this.activeVoicePreviews.delete(prepared.cacheKey);
+      }
+    });
+    this.activeVoicePreviews.set(prepared.cacheKey, { controller, promise });
+    await promise;
+  }
+
+  async retimeDraft(input: {
+    sourceId: string;
+    expectedGenerationId: string;
+    speedRatio: number;
+  }): Promise<void> {
+    if (
+      !Number.isFinite(input.speedRatio) ||
+      input.speedRatio < 0.75 ||
+      input.speedRatio > 1.25
+    ) {
+      throw new ProductionProblem(
+        "narration.retime_invalid",
+        "The narration speed adjustment is outside the supported range.",
+      );
+    }
+    const adapter = this.options.retimeAdapter;
+    if (adapter === undefined) {
+      throw new ProductionProblem(
+        "narration.retime_tools_missing",
+        "Local narration speed tools are unavailable.",
+      );
+    }
+    if (
+      this.activeTasks.has(input.sourceId) ||
+      this.activeRetimes.has(input.sourceId)
+    ) {
+      throw new ProductionProblem(
+        "narration.busy",
+        "The narration is already being processed.",
+        { retryable: true },
+      );
+    }
+    const controller = new AbortController();
+    const promise = (async () => {
+      try {
+        const source = await this.projectStore.readNarrationDraftRetimeSource(
+          input.sourceId,
+          input.expectedGenerationId,
+        );
+        const artifact = await adapter.retime(
+          {
+            audioBytes: source.audioBytes,
+            mediaType: source.mediaType,
+            format: source.format,
+            sampleRateHz: source.sampleRateHz,
+            channels: source.channels,
+            bitrateBitsPerSecond: source.bitrateBitsPerSecond,
+            speedRatio: input.speedRatio,
+          },
+          { signal: controller.signal },
+        );
+        await this.projectStore.persistRetimedNarrationDraft({
+          ...input,
+          artifact,
+        });
+        this.emit("narration.draft.retimed", input.sourceId);
+      } catch (error) {
+        if (error instanceof ProductionProblem) {
+          throw error;
+        }
+        if (error instanceof NarrationRetimeAdapterProblem) {
+          throw new ProductionProblem(error.code, error.code, {
+            retryable: error.retryable,
+            cause: error,
+          });
+        }
+        throw new ProductionProblem(
+          "narration.retime_failed",
+          "The narration speed adjustment failed.",
+          { retryable: true, cause: error },
+        );
+      }
+    })();
+    this.activeRetimes.set(input.sourceId, { controller, promise });
+    try {
+      await promise;
+    } finally {
+      if (this.activeRetimes.get(input.sourceId)?.controller === controller) {
+        this.activeRetimes.delete(input.sourceId);
+      }
+    }
+  }
+
+  async inspectVoicePreview(
+    voiceId: string,
+  ): Promise<NarrationVoicePreviewReference> {
+    const prepared = await this.prepareVoicePreview(voiceId);
+    const preview = await this.projectStore.inspectNarrationVoicePreview(
+      prepared.cacheKey,
+    );
+    if (preview === null || preview.voiceId !== voiceId) {
+      throw new ProductionProblem(
+        "narration.voice_preview_unavailable",
+        "Generate the narration voice preview before opening it.",
+      );
+    }
+    const { cacheKey: _cacheKey, ...reference } = preview;
+    return reference;
+  }
+
+  private async prepareVoicePreview(voiceId: string): Promise<{
+    cacheKey: string;
+    request: NarrationSynthesisRequest;
+  }> {
+    if (
+      voiceId.length < 1 ||
+      voiceId.length > 256 ||
+      voiceId !== voiceId.trim() ||
+      /[\u0000-\u001f\u007f]/u.test(voiceId)
+    ) {
+      throw new ProductionProblem(
+        "narration.voice_preview_invalid",
+        "The selected narration voice is unavailable.",
+      );
+    }
+    const model = await this.projectStore.inspectNarrationVoicePreviewModel();
+    const request: NarrationSynthesisRequest = {
+      text: narrationVoicePreviewText,
+      model,
+      voiceId,
+      language: "zh-CN",
+      charactersPerMinute: DEFAULT_NARRATION_SETTINGS.charactersPerMinute,
+      pausesSeconds: { ...DEFAULT_NARRATION_SETTINGS.pausesSeconds },
+      audio: {
+        format: "mp3",
+        sampleRateHz: defaultAudioSettings.sampleRateHz,
+        bitrateBitsPerSecond: defaultAudioSettings.bitrateBitsPerSecond,
+        channels: defaultAudioSettings.channels,
+      },
+    };
+    const cacheKey = createHash("sha256")
+      .update(
+        JSON.stringify({
+          contract: "narration-voice-preview/v1",
+          request,
+        }),
+      )
+      .digest("hex");
+    return { cacheKey, request };
+  }
+
+  private async runVoicePreview(
+    prepared: { cacheKey: string; request: NarrationSynthesisRequest },
+    controller: AbortController,
+  ): Promise<void> {
+    const adapter = this.requireAdapter();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        reject(
+          new ProductionProblem(
+            "narration.voice_preview_timed_out",
+            "The narration voice preview timed out.",
+            { retryable: true },
+          ),
+        );
+      }, this.previewTimeoutMs);
+      timeout.unref?.();
+    });
+    try {
+      const catalog = await Promise.race([
+        this.loadVoiceCatalog(controller.signal),
+        deadline,
+      ]);
+      if (
+        !catalog.voices.some(({ id }) => id === prepared.request.voiceId)
+      ) {
+        throw new ProductionProblem(
+          "narration.voice_preview_invalid",
+          "The selected narration voice is unavailable.",
+        );
+      }
+      const artifact = await Promise.race([
+        adapter.preview(prepared.request, { signal: controller.signal }),
+        deadline,
+      ]);
+      await this.projectStore.persistNarrationVoicePreview({
+        voiceId: prepared.request.voiceId,
+        cacheKey: prepared.cacheKey,
+        artifact,
+      });
+    } catch (error) {
+      if (error instanceof ProductionProblem) {
+        throw error;
+      }
+      const problem = narrationProblem(error);
+      throw new ProductionProblem(problem.code, problem.code, {
+        retryable: problem.retryable,
+        cause: error,
+      });
+    } finally {
+      if (timeout !== undefined) {
+        clearTimeout(timeout);
+      }
+    }
   }
 
   private launchPreview(
@@ -649,14 +961,20 @@ export class NarrationCoordinator {
   async stop(): Promise<void> {
     const active = [...this.activeTasks.entries()];
     const previews = [...this.activePreviews.values()];
+    const voicePreviews = [...this.activeVoicePreviews.values()];
+    const retimes = [...this.activeRetimes.values()];
     active.forEach(([sourceId, { controller }]) => {
       this.suspendingSources.add(sourceId);
       controller.abort();
     });
     previews.forEach(({ controller }) => controller.abort());
+    voicePreviews.forEach(({ controller }) => controller.abort());
+    retimes.forEach(({ controller }) => controller.abort());
     await Promise.all([
       ...active.map(([, { promise }]) => promise),
       ...previews.map(({ promise }) => promise),
+      ...voicePreviews.map(({ promise }) => promise),
+      ...retimes.map(({ promise }) => promise),
     ]);
     active.forEach(([sourceId]) => this.suspendingSources.delete(sourceId));
     this.previews.clear();
@@ -823,6 +1141,9 @@ export class NarrationCoordinator {
     this.options.emit?.(type, sourceId);
   }
 }
+
+const narrationVoicePreviewText =
+  "风从山门掠过，故事从这一刻开始。且听我慢慢道来。";
 
 interface NarrationWorkWaiter {
   signal: AbortSignal;

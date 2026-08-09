@@ -51,10 +51,14 @@ for (const file of files) {
   }
 }
 
-const diff = execFileSync("git", ["diff", "--no-ext-diff", "--text", "HEAD"], {
-  encoding: "utf8",
-  maxBuffer: 16 * 1024 * 1024
-});
+const diff = execFileSync(
+  "git",
+  ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+  {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024
+  }
+);
 if (
   forbiddenPatterns.some((pattern) => pattern.test(diff)) ||
   (sentinel !== undefined && sentinel.length > 0 && diff.includes(sentinel))

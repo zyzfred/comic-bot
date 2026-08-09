@@ -214,6 +214,49 @@ test("a downloaded checkpoint binds content-addressed audio and timings", () => 
   ).toThrowError("narration.checkpoint_invalid");
 });
 
+test("a local retime reference is valid only on a downloaded draft", () => {
+  const sourceGenerationId = "narration_generation_original";
+  const retime = {
+    sourceGenerationId,
+    sourceDraft: {
+      durationFrames: 9_000,
+      audio: {
+        path: `sources/narration/${sourceGenerationId}.audio.mp3`,
+        sha256: "1".repeat(64),
+      },
+      timestamps: {
+        path: `sources/narration/${sourceGenerationId}.timestamps.json`,
+        sha256: "2".repeat(64),
+      },
+    },
+    speedRatio: 1.2,
+  };
+
+  expect(() =>
+    assertNarrationGenerationCheckpoint({ ...checkpoint, retime }),
+  ).toThrowError("narration.checkpoint_invalid");
+
+  expect(
+    assertNarrationGenerationCheckpoint({
+      ...checkpoint,
+      phase: "downloaded",
+      providerFileId: "95157322514496",
+      draft: {
+        durationFrames: 7_500,
+        audio: {
+          path: `sources/narration/${checkpoint.generationId}.audio.mp3`,
+          sha256: "3".repeat(64),
+        },
+        timestamps: {
+          path: `sources/narration/${checkpoint.generationId}.timestamps.json`,
+          sha256: "4".repeat(64),
+        },
+      },
+      retime,
+    }),
+  ).toMatchObject({ phase: "downloaded", retime });
+});
+
 test("a narration draft review projection exposes only portable review evidence", () => {
   expect(assertNarrationDraftReviewProjection(draftReview)).toEqual(draftReview);
 });

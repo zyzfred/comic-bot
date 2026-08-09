@@ -63,7 +63,10 @@ export function createForgeConfig(
       onlyModules: [],
     },
     packagerConfig: {
-      extraResource: [".native-build/static-comic-safe-delivery-fs"],
+      extraResource: [
+        ".native-build/static-comic-safe-delivery-fs",
+        "资产/古风静态漫bgm.wav",
+      ],
       extendInfo: {
         NSAppTransportSecurity: {
           NSAllowsArbitraryLoads: false,

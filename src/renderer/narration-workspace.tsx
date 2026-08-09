@@ -5,6 +5,7 @@ import type {
   NarrationPronunciationEntry,
 } from "../shared/narration-contract";
 import type { NarrationDraftReviewProjection } from "../shared/narration-production-contract";
+import { useState } from "react";
 
 import "./narration-workspace.css";
 
@@ -20,8 +21,9 @@ export type NarrationMasterInvalidationIntent =
 
 export interface NarrationVoiceOption {
   id: string;
-  gender: "male" | "female";
-  labelKey: "voice.gender.maleDefault" | "voice.gender.female";
+  name: string;
+  gender: "male" | "female" | null;
+  origin: "system" | "cloned";
 }
 
 export interface NarrationWorkspaceSettings {
@@ -91,9 +93,23 @@ export interface NarrationWorkspaceProps {
   selectedSourceId?: string | null;
   scriptAnalysisCurrent: boolean;
   voiceOptions?: readonly NarrationVoiceOption[];
+  voiceCatalogLoading?: boolean;
+  voiceCatalogProblemCode?: string | null;
+  onReloadVoiceCatalog?: () => void | Promise<void>;
+  onAssignVoiceGender?: (
+    voiceId: string,
+    gender: "male" | "female",
+  ) => void | Promise<void>;
+  voicePreviewUrl?: string | null;
+  voicePreviewVoiceId?: string | null;
+  voicePreviewLoadingId?: string | null;
+  voicePreviewProblemCode?: string | null;
+  onPreviewVoice?: (voiceId: string) => void | Promise<void>;
   previewUrl?: string | null;
   draftAudioUrl?: string | null;
   draftAudioEnvelope?: readonly number[] | null;
+  draftSpeedRatio?: number;
+  retimingDraft?: boolean;
   pronunciationDictionaryDirty?: boolean;
   savingPronunciationDictionary?: boolean;
   problemCode?: string | null;
@@ -108,6 +124,8 @@ export interface NarrationWorkspaceProps {
   onOpenSettings?: () => void;
   onSavePronunciationDictionary?: () => void;
   onPreview: () => void;
+  onChangeDraftSpeedRatio?: (speedRatio: number) => void;
+  onRetimeDraft?: () => void;
   onReload?: () => void;
   onGenerate: (options: NarrationCommandOptions) => void;
   onCancel: () => void;
@@ -124,13 +142,15 @@ export interface NarrationWorkspaceProps {
 export const defaultNarrationVoiceOptions = [
   {
     id: "Chinese (Mandarin)_Gentleman",
+    name: copy["voice.gender.maleDefault"],
     gender: "male",
-    labelKey: "voice.gender.maleDefault",
+    origin: "system",
   },
   {
     id: "Chinese (Mandarin)_Mature_Woman",
+    name: copy["voice.gender.female"],
     gender: "female",
-    labelKey: "voice.gender.female",
+    origin: "system",
   },
 ] as const satisfies readonly NarrationVoiceOption[];
 
@@ -186,6 +206,361 @@ function formatCopy(
   return value;
 }
 
+type NarrationVoiceFilter = "all" | "male" | "female" | "cloned";
+
+const narrationVoiceFilters = ["all", "male", "female", "cloned"] as const;
+
+const narrationVoiceFilterCopy: Record<NarrationVoiceFilter, CopyKey> = {
+  all: "voice.catalog.filter.all",
+  male: "voice.catalog.filter.male",
+  female: "voice.catalog.filter.female",
+  cloned: "voice.catalog.filter.cloned",
+};
+
+const narrationVoiceGroupCopy: Record<
+  "male" | "female" | "unassigned",
+  CopyKey
+> = {
+  male: "voice.catalog.group.male",
+  female: "voice.catalog.group.female",
+  unassigned: "voice.catalog.group.unassigned",
+};
+
+interface VoiceCatalogProps {
+  voices: readonly NarrationVoiceOption[];
+  selectedVoiceId: string;
+  disabled: boolean;
+  loading: boolean;
+  problemCode: string | null;
+  onReload(): void | Promise<void>;
+  onSelect(voice: NarrationVoiceOption): void;
+  onAssignGender(
+    voiceId: string,
+    gender: "male" | "female",
+  ): void | Promise<void>;
+  previewUrl: string | null;
+  previewVoiceId: string | null;
+  previewLoadingId: string | null;
+  previewProblemCode: string | null;
+  onPreview(voiceId: string): void | Promise<void>;
+}
+
+export function VoiceCatalog({
+  voices,
+  selectedVoiceId,
+  disabled,
+  loading,
+  problemCode,
+  onReload,
+  onSelect,
+  onAssignGender,
+  previewUrl,
+  previewVoiceId,
+  previewLoadingId,
+  previewProblemCode,
+  onPreview,
+}: VoiceCatalogProps) {
+  const [filter, setFilter] = useState<NarrationVoiceFilter>("all");
+  const [query, setQuery] = useState("");
+  const filteredVoices = filterNarrationVoices(voices, filter, query);
+  const groups = [
+    {
+      id: "male" as const,
+      voices: filteredVoices.filter((voice) => voice.gender === "male"),
+    },
+    {
+      id: "female" as const,
+      voices: filteredVoices.filter((voice) => voice.gender === "female"),
+    },
+    {
+      id: "unassigned" as const,
+      voices: filteredVoices.filter((voice) => voice.gender === null),
+    },
+  ].filter((group) => group.voices.length > 0);
+
+  return (
+    <section
+      className="narration-voice-catalog"
+      aria-labelledby="voice-catalog-title"
+      aria-busy={loading}
+    >
+      <header className="narration-voice-catalog-header">
+        <div>
+          <span id="voice-catalog-title">{text("voice.voice")}</span>
+          <small>{text("voice.catalog.hint")}</small>
+        </div>
+        <div className="narration-voice-search">
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="8.5" cy="8.5" r="5.5" />
+            <path d="m12.5 12.5 4 4" />
+          </svg>
+          <input
+            type="search"
+            aria-label={text("voice.catalog.search.label")}
+            placeholder={text("voice.catalog.search.placeholder")}
+            value={query}
+            disabled={disabled}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+          />
+        </div>
+        <div
+          className="narration-voice-filters"
+          role="group"
+          aria-label={text("voice.catalog.filter.label")}
+        >
+          {narrationVoiceFilters.map((option) => (
+            <button
+              key={option}
+              className="narration-voice-filter"
+              type="button"
+              aria-pressed={filter === option}
+              disabled={disabled}
+              onClick={() => setFilter(option)}
+            >
+              {text(narrationVoiceFilterCopy[option])}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {loading ? (
+        <p className="narration-voice-catalog-status" role="status">
+          {text("voice.catalog.loading")}
+        </p>
+      ) : problemCode === null ? null : (
+        <div className="narration-voice-catalog-status" role="alert">
+          <span>{text("voice.catalog.loadFailed")}</span>
+          <button type="button" disabled={disabled} onClick={() => void onReload()}>
+            {text("voice.catalog.retry")}
+          </button>
+        </div>
+      )}
+
+      {groups.length === 0 ? (
+        <p className="narration-voice-empty" role="status">
+          {text("voice.catalog.empty")}
+        </p>
+      ) : (
+        <div className="narration-voice-groups">
+          {groups.map((group) => (
+            <section
+              className="narration-voice-group"
+              aria-labelledby={`voice-group-${group.id}`}
+              key={group.id}
+            >
+              <h4 id={`voice-group-${group.id}`}>
+                {text(narrationVoiceGroupCopy[group.id])}
+                <span>{group.voices.length}</span>
+              </h4>
+              <div className="narration-voice-grid">
+                {group.voices.map((voice) => (
+                  <VoiceCatalogCard
+                    key={voice.id}
+                    voice={voice}
+                    selected={voice.id === selectedVoiceId}
+                    disabled={disabled}
+                    onSelect={onSelect}
+                    onAssignGender={onAssignGender}
+                    previewUrl={
+                      previewVoiceId === voice.id ? previewUrl : null
+                    }
+                    previewActive={previewVoiceId === voice.id}
+                    previewLoading={previewLoadingId === voice.id}
+                    onPreview={onPreview}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+      {previewProblemCode === null ? null : (
+        <p className="narration-voice-preview-problem" role="alert">
+          {text("voice.catalog.previewFailed")}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function filterNarrationVoices(
+  voices: readonly NarrationVoiceOption[],
+  filter: NarrationVoiceFilter,
+  query: string,
+): NarrationVoiceOption[] {
+  const normalizedQuery = query
+    .trim()
+    .normalize("NFKC")
+    .toLocaleLowerCase("zh-CN");
+  return voices.filter((voice) => {
+    const matchesFilter =
+      filter === "all" ||
+      (filter === "cloned"
+        ? voice.origin === "cloned"
+        : voice.gender === filter);
+    if (!matchesFilter || normalizedQuery.length === 0) {
+      return matchesFilter;
+    }
+    return `${voice.name}\n${voice.id}`
+      .normalize("NFKC")
+      .toLocaleLowerCase("zh-CN")
+      .includes(normalizedQuery);
+  });
+}
+
+function VoiceCatalogCard({
+  voice,
+  selected,
+  disabled,
+  onSelect,
+  onAssignGender,
+  previewUrl,
+  previewActive,
+  previewLoading,
+  onPreview,
+}: {
+  voice: NarrationVoiceOption;
+  selected: boolean;
+  disabled: boolean;
+  onSelect(voice: NarrationVoiceOption): void;
+  onAssignGender(
+    voiceId: string,
+    gender: "male" | "female",
+  ): void | Promise<void>;
+  previewUrl: string | null;
+  previewActive: boolean;
+  previewLoading: boolean;
+  onPreview(voiceId: string): void | Promise<void>;
+}) {
+  const fingerprint = narrationVoiceFingerprint(voice.id);
+  const unassignedHintId = `voice-unassigned-${fingerprint.id}`;
+  return (
+    <article
+      className="narration-voice-card"
+      data-selected={selected ? "true" : "false"}
+      data-voice-fingerprint={fingerprint.id}
+    >
+      <button
+        className="narration-voice-choice"
+        type="button"
+        aria-pressed={selected}
+        aria-describedby={voice.gender === null ? unassignedHintId : undefined}
+        disabled={disabled || voice.gender === null}
+        onClick={() => onSelect(voice)}
+      >
+        <VoiceFingerprint bars={fingerprint.bars} />
+        <span className="narration-voice-identity">
+          <strong>{voice.name}</strong>
+          <span>
+            {text(
+              voice.origin === "cloned"
+                ? "voice.catalog.origin.cloned"
+                : "voice.catalog.origin.system",
+            )}
+          </span>
+        </span>
+        {selected ? (
+          <span className="narration-voice-selected">
+            {text("voice.catalog.selected")}
+          </span>
+        ) : null}
+      </button>
+      {voice.gender === null ? (
+        <div className="narration-voice-assignment" id={unassignedHintId}>
+          <span>{text("voice.catalog.unassignedHint")}</span>
+          <span>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void onAssignGender(voice.id, "male")}
+            >
+              {text("voice.catalog.assignMale")}
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void onAssignGender(voice.id, "female")}
+            >
+              {text("voice.catalog.assignFemale")}
+            </button>
+          </span>
+        </div>
+      ) : null}
+      <div className="narration-voice-preview">
+        <button
+          type="button"
+          aria-label={formatCopy("voice.catalog.previewLabel", {
+            name: voice.name,
+          })}
+          aria-pressed={previewActive}
+          disabled={disabled || previewLoading}
+          onClick={() => void onPreview(voice.id)}
+        >
+          <span aria-hidden="true">
+            {previewLoading ? "···" : previewActive ? "■" : "▶"}
+          </span>
+          {text(
+            previewLoading
+              ? "voice.catalog.previewLoading"
+              : previewActive
+                ? "voice.catalog.previewStop"
+                : "voice.catalog.preview",
+          )}
+        </button>
+        {previewActive && previewUrl !== null ? (
+          <audio
+            aria-label={formatCopy("voice.catalog.playingLabel", {
+              name: voice.name,
+            })}
+            src={previewUrl}
+            controls
+            autoPlay
+            preload="metadata"
+          />
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function VoiceFingerprint({ bars }: { bars: readonly number[] }) {
+  return (
+    <svg
+      className="narration-voice-fingerprint"
+      viewBox="0 0 44 32"
+      aria-hidden="true"
+    >
+      {bars.map((height, index) => (
+        <rect
+          key={index}
+          x={4 + index * 7}
+          y={(32 - height) / 2}
+          width="4"
+          height={height}
+          rx="2"
+        />
+      ))}
+    </svg>
+  );
+}
+
+export function narrationVoiceFingerprint(voiceId: string): {
+  id: string;
+  bars: readonly number[];
+} {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < voiceId.length; index += 1) {
+    hash = Math.imul(hash ^ voiceId.charCodeAt(index), 16_777_619) >>> 0;
+  }
+  return {
+    id: hash.toString(16).padStart(8, "0"),
+    bars: Array.from({ length: 6 }, (_, index) => {
+      const shift = (index * 5) % 27;
+      return 8 + ((hash >>> shift) & 15);
+    }),
+  };
+}
+
 export async function runWithNarrationMasterGuard(
   hasLockedMaster: boolean,
   intent: NarrationMasterInvalidationIntent,
@@ -234,8 +609,19 @@ export function NarrationWorkspace({
   selectedSourceId = null,
   scriptAnalysisCurrent,
   voiceOptions = defaultNarrationVoiceOptions,
+  voiceCatalogLoading = false,
+  voiceCatalogProblemCode = null,
+  onReloadVoiceCatalog = () => {},
+  onAssignVoiceGender = () => {},
+  voicePreviewUrl = null,
+  voicePreviewVoiceId = null,
+  voicePreviewLoadingId = null,
+  voicePreviewProblemCode = null,
+  onPreviewVoice = () => {},
   previewUrl = null,
   draftAudioUrl = null,
+  draftSpeedRatio = 1,
+  retimingDraft = false,
   pronunciationDictionaryDirty = false,
   savingPronunciationDictionary = false,
   problemCode = null,
@@ -247,6 +633,8 @@ export function NarrationWorkspace({
   onOpenSettings = () => {},
   onSavePronunciationDictionary = () => {},
   onPreview,
+  onChangeDraftSpeedRatio = () => {},
+  onRetimeDraft = () => {},
   onReload = () => {},
   onGenerate,
   onCancel,
@@ -298,6 +686,7 @@ export function NarrationWorkspace({
     interactionDisabled ||
     isRunning ||
     previewRunning ||
+    retimingDraft ||
     savingPronunciationDictionary;
   const pronunciationDictionary = settings.pronunciationDictionary ?? [];
   const pronunciationDictionaryValid = isPronunciationDictionaryValid(
@@ -320,6 +709,9 @@ export function NarrationWorkspace({
   const presentedStatusCopy = submissionUncertain
     ? "voice.status.submissionUncertain"
     : statusCopy[presentedStatus];
+  const appliedDraftSpeedRatio = snapshot?.draftReview?.speedRatio ?? 1;
+  const draftSpeedChanged =
+    Math.abs(draftSpeedRatio - appliedDraftSpeedRatio) >= 0.001;
 
   const requestSettingsChange = (
     nextSettings: NarrationWorkspaceSettings,
@@ -486,32 +878,30 @@ export function NarrationWorkspace({
           </header>
 
           <div className="narration-setting-stack">
-            <label className="narration-field">
-              <span>{text("voice.voice")}</span>
-              <select
-                value={settings.voiceId}
-                disabled={controlsDisabled}
-                onChange={(event) => {
-                  const selected = voiceOptions.find(
-                    ({ id }) => id === event.currentTarget.value,
-                  );
-                  if (selected === undefined) {
-                    return;
-                  }
-                  requestSettingsChange({
-                    ...settings,
-                    voiceId: selected.id,
-                    voiceGender: selected.gender,
-                  });
-                }}
-              >
-                {voiceOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {text(option.labelKey)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <VoiceCatalog
+              voices={voiceOptions}
+              selectedVoiceId={settings.voiceId}
+              disabled={controlsDisabled}
+              loading={voiceCatalogLoading}
+              problemCode={voiceCatalogProblemCode}
+              onReload={onReloadVoiceCatalog}
+              onSelect={(voice) => {
+                if (voice.gender === null) {
+                  return;
+                }
+                requestSettingsChange({
+                  ...settings,
+                  voiceId: voice.id,
+                  voiceGender: voice.gender,
+                });
+              }}
+              onAssignGender={onAssignVoiceGender}
+              previewUrl={voicePreviewUrl}
+              previewVoiceId={voicePreviewVoiceId}
+              previewLoadingId={voicePreviewLoadingId}
+              previewProblemCode={voicePreviewProblemCode}
+              onPreview={onPreviewVoice}
+            />
 
             <label className="narration-field">
               <span>{text("voice.rate")}</span>
@@ -764,6 +1154,60 @@ export function NarrationWorkspace({
             )
           ) : null}
 
+          {snapshot?.status === "ready_to_lock" &&
+          snapshot.draftReview !== null ? (
+            <section
+              className="narration-draft-speed"
+              aria-labelledby="narration-draft-speed-title"
+              aria-busy={retimingDraft}
+            >
+              <header>
+                <div>
+                  <h4 id="narration-draft-speed-title">
+                    {text("voice.draftSpeed.title")}
+                  </h4>
+                  <p>{text("voice.draftSpeed.hint")}</p>
+                </div>
+                <output aria-live="polite">
+                  {formatCopy("voice.draftSpeed.percent", {
+                    percent: String(Math.round(draftSpeedRatio * 100)),
+                  })}
+                </output>
+              </header>
+              <input
+                type="range"
+                min={0.75}
+                max={1.25}
+                step={0.05}
+                value={draftSpeedRatio}
+                aria-label={text("voice.draftSpeed.label")}
+                disabled={interactionDisabled || retimingDraft}
+                onChange={(event) =>
+                  onChangeDraftSpeedRatio(event.currentTarget.valueAsNumber)
+                }
+              />
+              <div className="narration-draft-speed-scale" aria-hidden="true">
+                <span>75%</span>
+                <span>100%</span>
+                <span>125%</span>
+              </div>
+              <button
+                className="button button-secondary"
+                type="button"
+                disabled={
+                  interactionDisabled || retimingDraft || !draftSpeedChanged
+                }
+                onClick={onRetimeDraft}
+              >
+                {text(
+                  retimingDraft
+                    ? "voice.draftSpeed.applying"
+                    : "voice.draftSpeed.apply",
+                )}
+              </button>
+            </section>
+          ) : null}
+
           {snapshot?.usedFallback === true ? (
             <div className="narration-rate-notice" role="note">
               <strong>{text("voice.fallbackRate")}</strong>
@@ -958,6 +1402,7 @@ export function NarrationWorkspace({
                 type="button"
                 disabled={
                   interactionDisabled ||
+                  retimingDraft ||
                   snapshot.draftReview === null ||
                   draftAudioUrl === null
                 }
@@ -1277,6 +1722,23 @@ function narrationProblemPresentation(
       title: "voice.problem.draftAudio.title",
       body: "voice.problem.draftAudio.body",
       action: retryable ? "reload" : null,
+    };
+  }
+  if (code === "narration.retime_tools_missing") {
+    return {
+      title: "voice.problem.retimeTools.title",
+      body: "voice.problem.retimeTools.body",
+      action: null,
+    };
+  }
+  if (
+    code === "narration.retime_failed" ||
+    code === "narration.retime_invalid"
+  ) {
+    return {
+      title: "voice.problem.retime.title",
+      body: "voice.problem.retime.body",
+      action: null,
     };
   }
   if (code.startsWith("pronunciation_lexicon.")) {

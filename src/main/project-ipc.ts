@@ -34,6 +34,7 @@ import type {
   CharacterReferenceImageRequest,
   DesktopProblem,
   DesktopResult,
+  AssignNarrationVoiceGenderRequest,
   EpisodeBgmAudio,
   EpisodeBgmAudioRequest,
   EpisodeBgmRequest,
@@ -55,8 +56,12 @@ import type {
   NarrationDraftAudio,
   NarrationDraftAudioRequest,
   NarrationGenerationDesktopRequest,
+  NarrationVoiceCatalogSnapshot,
+  NarrationVoicePreviewAudio,
+  NarrationVoicePreviewRequest,
   PronunciationLexiconSnapshot,
   ReplaceSourceScriptRequest,
+  RetimeNarrationDraftRequest,
   ReleaseNarrationAudioRequest,
   ReleaseEpisodeBgmAudioRequest,
   RetryEpisodeStoryboardShotRequest,
@@ -511,6 +516,32 @@ export function registerProjectIpc(
         return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
       } catch (error) {
         return problemResult(error, "bgm.workspace_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.episodeBgmDefaultEnsure,
+    async (
+      event,
+      request: ImportEpisodeBgmRequest,
+    ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>> => {
+      if (!isTrustedMainFrame(event) || !isImportEpisodeBgmRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "episode.bgm.default.ensure",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        const workspace = await engine.inspect({
+          type: "episode.bgm",
+          input: { episodeId: request.episodeId },
+        });
+        return { ok: true, value: projectEpisodeBgmWorkspace(workspace) };
+      } catch (error) {
+        return problemResult(error, "bgm.default_failed");
       }
     },
   );
@@ -1839,6 +1870,31 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.sourceNarrationRetime,
+    async (
+      event,
+      request: RetimeNarrationDraftRequest,
+    ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
+      if (!isTrustedMainFrame(event) || !isRetimeNarrationDraftRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "narration.draft.retime",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await inspectNarration(engine, request.sourceId),
+        };
+      } catch (error) {
+        return problemResult(error, "narration.retime_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.sourceNarrationMasterInvalidate,
     async (
       event,
@@ -1862,6 +1918,126 @@ export function registerProjectIpc(
         };
       } catch (error) {
         return problemResult(error, "narration.invalidation_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectNarrationVoiceCatalog,
+    async (
+      event,
+      request?: unknown,
+    ): Promise<DesktopResult<NarrationVoiceCatalogSnapshot>> => {
+      if (!isTrustedMainFrame(event) || request !== undefined) {
+        return rejectedRequest();
+      }
+      try {
+        return {
+          ok: true,
+          value: await engine.inspect({
+            type: "project.narration_voice_catalog",
+          }),
+        };
+      } catch (error) {
+        return problemResult(error, "narration.voice_catalog_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectNarrationVoiceGenderAssign,
+    async (
+      event,
+      request: AssignNarrationVoiceGenderRequest,
+    ): Promise<DesktopResult<NarrationVoiceCatalogSnapshot>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isAssignNarrationVoiceGenderRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        await engine.execute({
+          type: "project.narration_voice_gender.assign",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        return {
+          ok: true,
+          value: await engine.inspect({
+            type: "project.narration_voice_catalog",
+          }),
+        };
+      } catch (error) {
+        return problemResult(error, "narration.voice_assignment_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectNarrationVoicePreview,
+    async (
+      event,
+      request: NarrationVoicePreviewRequest,
+    ): Promise<DesktopResult<NarrationVoicePreviewAudio>> => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isNarrationVoicePreviewRequest(request)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        if (options.narrationMediaGrants === undefined) {
+          throw new Error("Narration media protocol is unavailable.");
+        }
+        await engine.execute({
+          type: "project.narration_voice_preview.generate",
+          commandId: `command_${randomUUID()}`,
+          input: request,
+        });
+        const identityBefore = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        assertWritableProjectRuntimeIdentity(identityBefore);
+        const referenceBefore = await inspectNarrationVoicePreview(
+          engine,
+          request,
+        );
+        const identityAfter = await engine.inspect({
+          type: "project.runtime_identity",
+        });
+        if (!sameRuntimeIdentity(identityBefore, identityAfter)) {
+          throw new Error("Project identity changed while granting audio.");
+        }
+        const playback = await options.narrationMediaGrants.grant({
+          projectIdentity: identityAfter,
+          relativePath: referenceBefore.relativePath,
+          sha256: referenceBefore.sha256,
+          mediaType: referenceBefore.mediaType,
+        });
+        const [identityFinal, referenceFinal] = await Promise.all([
+          engine.inspect({ type: "project.runtime_identity" }),
+          inspectNarrationVoicePreview(engine, request),
+        ]);
+        if (
+          !sameRuntimeIdentity(identityAfter, identityFinal) ||
+          !sameNarrationVoicePreviewReference(referenceBefore, referenceFinal)
+        ) {
+          options.narrationMediaGrants.release(playback.playbackUrl);
+          throw new Error("Project voice preview changed after granting audio.");
+        }
+        return {
+          ok: true,
+          value: {
+            voiceId: referenceFinal.voiceId,
+            playbackUrl: playback.playbackUrl,
+            mediaType: "audio/mpeg",
+            byteLength: playback.byteLength,
+            durationMilliseconds: referenceFinal.durationMilliseconds,
+          },
+        };
+      } catch (error) {
+        return problemResult(error, "narration.voice_preview_failed");
       }
     },
   );
@@ -3469,6 +3645,25 @@ function isSavePronunciationLexiconRequest(
   );
 }
 
+function isAssignNarrationVoiceGenderRequest(
+  value: unknown,
+): value is AssignNarrationVoiceGenderRequest {
+  return (
+    hasExactObjectKeys(value, ["gender", "voiceId"]) &&
+    isPortableIdentifier(value.voiceId, 256) &&
+    (value.gender === "male" || value.gender === "female")
+  );
+}
+
+function isNarrationVoicePreviewRequest(
+  value: unknown,
+): value is NarrationVoicePreviewRequest {
+  return (
+    hasExactObjectKeys(value, ["voiceId"]) &&
+    isPortableIdentifier(value.voiceId, 256)
+  );
+}
+
 function isNarrationGenerationRequest(
   value: unknown,
 ): value is NarrationGenerationDesktopRequest {
@@ -3540,6 +3735,25 @@ function isLockNarrationRequest(value: unknown): value is LockNarrationRequest {
     isSourceId(value.sourceId) &&
     typeof value.expectedGenerationId === "string" &&
     narrationGenerationIdPattern.test(value.expectedGenerationId)
+  );
+}
+
+function isRetimeNarrationDraftRequest(
+  value: unknown,
+): value is RetimeNarrationDraftRequest {
+  return (
+    hasExactObjectKeys(value, [
+      "expectedGenerationId",
+      "sourceId",
+      "speedRatio",
+    ]) &&
+    isSourceId(value.sourceId) &&
+    typeof value.expectedGenerationId === "string" &&
+    narrationGenerationIdPattern.test(value.expectedGenerationId) &&
+    typeof value.speedRatio === "number" &&
+    Number.isFinite(value.speedRatio) &&
+    value.speedRatio >= 0.75 &&
+    value.speedRatio <= 1.25
   );
 }
 
@@ -4778,6 +4992,31 @@ async function inspectNarrationDraftAudio(
     type: "source.narration.draft_audio",
     input: request,
   });
+}
+
+async function inspectNarrationVoicePreview(
+  engine: ProductionEngine,
+  request: NarrationVoicePreviewRequest,
+) {
+  return engine.inspect({
+    type: "project.narration_voice_preview",
+    input: request,
+  });
+}
+
+function sameNarrationVoicePreviewReference(
+  left: Awaited<ReturnType<typeof inspectNarrationVoicePreview>>,
+  right: Awaited<ReturnType<typeof inspectNarrationVoicePreview>>,
+): boolean {
+  return (
+    left.voiceId === right.voiceId &&
+    left.relativePath === right.relativePath &&
+    left.sha256 === right.sha256 &&
+    left.mediaType === right.mediaType &&
+    left.durationMilliseconds === right.durationMilliseconds &&
+    left.sampleRateHz === right.sampleRateHz &&
+    left.channels === right.channels
+  );
 }
 
 async function inspectPronunciationLexicon(

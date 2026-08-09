@@ -1,4 +1,5 @@
 import { LocalBgmAdapter } from "./bgm/local-bgm-adapter";
+import { resolveDefaultBgmSourcePath } from "./bgm/default-bgm";
 import {
   startProductionUtilityHost,
   type ProductionUtilityRuntime,
@@ -9,6 +10,7 @@ import { RemoteDeliverySecretScanner } from "./engine/remote-delivery-secret-sca
 import { productionUtilityProtocolVersion } from "./engine/utility-transport";
 import { RemoteBrowserImageGenerator } from "./images/remote-browser-image-generator";
 import { RemoteNarrationAdapter } from "./narration/remote-narration-adapter";
+import { LocalNarrationRetimeAdapter } from "./narration/local-narration-retime-adapter";
 import { LocalFfmpegRenderAdapter } from "./render/local-ffmpeg-render-adapter";
 import { RefreshableRenderAdapter } from "./render/refreshable-render-adapter";
 
@@ -28,6 +30,13 @@ startProductionUtilityHost({
 async function createReleaseProductionUtilityRuntime(
   context: ProductionUtilityRuntimeContext,
 ): Promise<ProductionUtilityRuntime> {
+  const resourcesPath = (
+    process as NodeJS.Process & { resourcesPath?: string }
+  ).resourcesPath;
+  const defaultBgmSourcePath = await resolveDefaultBgmSourcePath({
+    ...(resourcesPath === undefined ? {} : { resourcesPath }),
+    workingDirectory: process.cwd(),
+  });
   const batchAgentRunner = new RemoteBatchAgentRunner((message) =>
     context.postMessage(message),
   );
@@ -45,6 +54,10 @@ async function createReleaseProductionUtilityRuntime(
     preflightTimeoutMs: 3_000,
     signal: context.signal,
   }).catch(() => null);
+  const narrationRetimeDiscovery = LocalNarrationRetimeAdapter.discover({
+    preflightTimeoutMs: 3_000,
+    signal: context.signal,
+  }).catch(() => null);
   let bgmAdapter: LocalBgmAdapter;
   try {
     bgmAdapter = await LocalBgmAdapter.discover({
@@ -59,10 +72,14 @@ async function createReleaseProductionUtilityRuntime(
     // surface bgm.tools_missing through the persisted P80 setup wait.
     bgmAdapter = new LocalBgmAdapter();
   }
-  const discoveredRenderAdapter = await renderDiscovery;
+  const [discoveredRenderAdapter, narrationRetimeAdapter] = await Promise.all([
+    renderDiscovery,
+    narrationRetimeDiscovery,
+  ]);
   if (context.signal.aborted) {
     bgmAdapter.cancel();
     discoveredRenderAdapter?.cancel();
+    narrationRetimeAdapter?.cancel();
     throw new Error("Production Utility initialization was cancelled.");
   }
   if (discoveredRenderAdapter !== null) {
@@ -75,6 +92,7 @@ async function createReleaseProductionUtilityRuntime(
     cancelled = true;
     bgmAdapter.cancel();
     renderAdapter.cancel();
+    narrationRetimeAdapter?.cancel();
     batchAgentRunner.close();
     narrationAdapter.close();
     browserImageGenerator.receive({
@@ -92,7 +110,11 @@ async function createReleaseProductionUtilityRuntime(
       agentRunner: batchAgentRunner,
       deferPostOpenRecovery: true,
       narrationAdapter,
+      ...(narrationRetimeAdapter === null
+        ? {}
+        : { narrationRetimeAdapter }),
       bgmAdapter,
+      ...(defaultBgmSourcePath === undefined ? {} : { defaultBgmSourcePath }),
       browserImageGenerator,
       renderAdapter,
       deliverySecretScanner,

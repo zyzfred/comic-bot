@@ -30,6 +30,225 @@ vi.mock("../../src/main/trusted-ipc", () => ({
   isTrustedMainFrame: () => true
 }));
 
+test("the narration voice catalog IPC returns only the Production Engine projection", async () => {
+  const catalog = {
+    voices: [
+      {
+        id: "Chinese (Mandarin)_Gentleman",
+        name: "Gentleman",
+        gender: "male",
+        origin: "system",
+      },
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: null,
+        origin: "cloned",
+      },
+    ],
+  };
+  const inspect = vi.fn().mockResolvedValue(catalog);
+  const engine = {
+    execute: vi.fn(),
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get(
+    "project.narration-voice-catalog",
+  );
+
+  expect(handler).toBeDefined();
+  await expect(handler!({})).resolves.toEqual({ ok: true, value: catalog });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "project.narration_voice_catalog",
+  });
+});
+
+test("the narration voice gender IPC accepts one exact cloned-voice assignment", async () => {
+  const catalog = {
+    voices: [
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: "female",
+        origin: "cloned",
+      },
+    ],
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue(catalog);
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get(
+    "project.narration-voice-gender-assign",
+  );
+
+  expect(handler).toBeDefined();
+  await expect(
+    handler!({}, { voiceId: "my_clone_001", gender: "female" }),
+  ).resolves.toEqual({ ok: true, value: catalog });
+  expect(execute).toHaveBeenCalledWith({
+    type: "project.narration_voice_gender.assign",
+    commandId: expect.stringMatching(/^command_/u),
+    input: { voiceId: "my_clone_001", gender: "female" },
+  });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "project.narration_voice_catalog",
+  });
+
+  await expect(
+    handler!({}, {
+      voiceId: "my_clone_001",
+      gender: "female",
+      provider: "must-not-cross",
+    }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+test("the narration voice preview IPC generates one local asset and returns only an opaque playback handle", async () => {
+  const reference = {
+    voiceId: "Chinese (Mandarin)_Gentleman",
+    relativePath: `sources/narration/voice-preview.${"b".repeat(64)}.mp3`,
+    sha256: "b".repeat(64),
+    mediaType: "audio/mpeg" as const,
+    durationMilliseconds: 2_400,
+    sampleRateHz: 32_000,
+    channels: 1 as const,
+  };
+  const identity = {
+    schemaVersion: 2,
+    projectId: "project_fixture",
+    packagePath: "/tmp/project_fixture.staticcomic",
+    device: "1",
+    inode: "2",
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const inspect = vi.fn(async (query: { type: string }) =>
+    query.type === "project.runtime_identity" ? identity : reference,
+  );
+  const grant = vi.fn().mockResolvedValue({
+    mediaType: "audio/mpeg",
+    playbackUrl: "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    byteLength: 7,
+  });
+  const release = vi.fn();
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine, {
+    narrationMediaGrants: { grant, release, revokeAll: vi.fn() },
+  });
+  const handler = electronBoundary.handlers.get(
+    "project.narration-voice-preview",
+  );
+  const request = { voiceId: reference.voiceId };
+
+  expect(handler).toBeDefined();
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: {
+      voiceId: reference.voiceId,
+      playbackUrl:
+        "static-comic-media://audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      mediaType: "audio/mpeg",
+      byteLength: 7,
+      durationMilliseconds: 2_400,
+    },
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "project.narration_voice_preview.generate",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "project.narration_voice_preview",
+    input: request,
+  });
+  expect(grant).toHaveBeenCalledWith({
+    projectIdentity: identity,
+    relativePath: reference.relativePath,
+    sha256: reference.sha256,
+    mediaType: reference.mediaType,
+  });
+
+  await expect(
+    handler!({}, { ...request, provider: "must-not-cross" }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+test("the narration retime IPC accepts only one exact lock-ready draft request", async () => {
+  const narration = {
+    sourceId: "source_fixture",
+    status: "ready_to_lock",
+    draftReview: { speedRatio: 1.15 },
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const inspect = vi.fn().mockResolvedValue(narration);
+  const engine = {
+    execute,
+    inspect,
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const handler = electronBoundary.handlers.get("source.narration-retime");
+  const request = {
+    sourceId: "source_fixture",
+    expectedGenerationId: "narration_generation_fixture",
+    speedRatio: 1.15,
+  };
+
+  expect(handler).toBeDefined();
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: narration,
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "narration.draft.retime",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+  expect(inspect).toHaveBeenCalledWith({
+    type: "source.narration",
+    input: { sourceId: request.sourceId },
+  });
+
+  await expect(
+    handler!({}, { ...request, provider: "must-not-cross" }),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "desktop.request_rejected" },
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
 test("the narration save IPC validates one portable command and returns the new Project revision", async () => {
   const execute = vi.fn().mockResolvedValue({
     commandId: "command_fixture",

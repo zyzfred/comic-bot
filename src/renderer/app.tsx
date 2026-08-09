@@ -4513,6 +4513,26 @@ function ProjectWorkspace({
             <NarrationWorkspace
               snapshot={narrationWorkspace.snapshot}
               settings={narrationWorkspace.settings}
+              voiceOptions={narrationWorkspace.voiceOptions}
+              voiceCatalogLoading={narrationWorkspace.voiceCatalogLoading}
+              voiceCatalogProblemCode={
+                narrationWorkspace.voiceCatalogProblemCode
+              }
+              onReloadVoiceCatalog={() =>
+                narrationWorkspace.reloadVoiceCatalog()
+              }
+              onAssignVoiceGender={(voiceId, gender) =>
+                narrationWorkspace.assignVoiceGender(voiceId, gender)
+              }
+              voicePreviewUrl={narrationWorkspace.voicePreviewUrl}
+              voicePreviewVoiceId={narrationWorkspace.voicePreviewVoiceId}
+              voicePreviewLoadingId={narrationWorkspace.voicePreviewLoadingId}
+              voicePreviewProblemCode={
+                narrationWorkspace.voicePreviewProblemCode
+              }
+              onPreviewVoice={(voiceId) =>
+                narrationWorkspace.previewVoice(voiceId)
+              }
               sourceOptions={scriptWorkspace.sources.map((source) => ({
                 id: source.id,
                 label: source.originalFilename,
@@ -4524,6 +4544,12 @@ function ProjectWorkspace({
               previewUrl={narrationWorkspace.previewUrl}
               draftAudioUrl={narrationWorkspace.draftAudioUrl}
               draftAudioEnvelope={narrationWorkspace.draftAudioEnvelope}
+              draftSpeedRatio={narrationWorkspace.draftSpeedRatio}
+              retimingDraft={narrationWorkspace.retimingDraft}
+              onChangeDraftSpeedRatio={
+                narrationWorkspace.changeDraftSpeedRatio
+              }
+              onRetimeDraft={() => void narrationWorkspace.retimeDraft()}
               pronunciationDictionaryDirty={
                 narrationWorkspace.pronunciationDictionaryDirty
               }

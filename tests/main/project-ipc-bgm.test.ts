@@ -224,6 +224,56 @@ test("the Episode BGM import IPC keeps the chosen host path inside Main", async 
   });
 });
 
+test("the Episode BGM default IPC imports the packaged track without exposing its path", async () => {
+  const selected = {
+    projectRevision: "d".repeat(64),
+    timelineRevision: 2,
+    episodeId: "episode_fixture_001",
+    status: "selected" as const,
+    fps: 30 as const,
+    snapToleranceFrames: 9,
+    ducking: {
+      enabled: true as const,
+      targetGainDb: -18,
+      attackFrames: 3,
+      releaseFrames: 12,
+    },
+    tracks: [],
+    clips: [],
+    roughMix: null,
+    problem: null,
+  };
+  const execute = vi.fn().mockResolvedValue({
+    commandId: "command_fixture",
+    status: "accepted",
+  });
+  const engine = {
+    execute,
+    inspect: vi.fn().mockResolvedValue(selected),
+    events: vi.fn(),
+    retryRecovery: vi.fn(),
+  } as unknown as ProductionEngine & { retryRecovery(): Promise<null> };
+  registerProjectIpc(engine);
+  const request = {
+    episodeId: "episode_fixture_001",
+    expectedProjectRevision: "a".repeat(64),
+    expectedTimelineRevision: 2,
+  };
+
+  const handler = electronBoundary.handlers.get(
+    desktopChannels.episodeBgmDefaultEnsure,
+  );
+  await expect(handler!({}, request)).resolves.toEqual({
+    ok: true,
+    value: selected,
+  });
+  expect(execute).toHaveBeenCalledWith({
+    type: "episode.bgm.default.ensure",
+    commandId: expect.stringMatching(/^command_/u),
+    input: request,
+  });
+});
+
 test("the Episode BGM plan IPC saves one complete revision-bound value", async () => {
   const artifactId = `artifact_bgm_${"b".repeat(64)}`;
   const saved = {

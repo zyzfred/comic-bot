@@ -259,6 +259,69 @@ test("rough mixing preserves the exact narration slice while looping and ducking
   expect(readPcm16Sample(outputBytes, 72_000, 0)).toBe(4_002);
 });
 
+test("rough mixing renders each loop boundary as an overlapping two-second crossfade", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-crossfade-"));
+  const narrationPath = join(rootPath, "narration.wav");
+  const bgmPath = join(rootPath, "bgm.wav");
+  const outputPath = join(rootPath, "rough.wav");
+  const narrationBytes = createSegmentedConstantWave({
+    samplesBySecond: new Array<number>(6).fill(0),
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  await writeFile(narrationPath, narrationBytes);
+  await writeFile(
+    bgmPath,
+    createSegmentedConstantWave({
+      samplesBySecond: [1_000, 2_000, 3_000, 4_000],
+      sampleRateHz: 48_000,
+      channels: 2,
+    }),
+  );
+
+  await new LocalBgmAdapter().renderRoughMix({
+    narration: {
+      path: narrationPath,
+      sha256: createHash("sha256").update(narrationBytes).digest("hex"),
+      sourceStartFrame: 0,
+      sourceEndFrame: 180,
+    },
+    speechRanges: [],
+    durationFrames: 180,
+    fps: 30,
+    tracks: [await verifiedTrack("artifact_crossfade", bgmPath)],
+    mixPlan: {
+      snapToleranceFrames: 9,
+      ducking: {
+        enabled: true,
+        targetGainDb: -18,
+        attackFrames: 3,
+        releaseFrames: 9,
+      },
+      clips: [
+        {
+          id: "bgm_clip_crossfade",
+          artifactId: "artifact_crossfade",
+          timelineStartFrame: 0,
+          timelineEndFrame: 180,
+          sourceStartFrame: 0,
+          sourceEndFrame: 120,
+          gainDb: 0,
+          loop: true,
+          fadeOutFrames: 60,
+        },
+      ],
+    },
+    outputPath,
+  });
+
+  const output = await readFile(outputPath);
+  expect(readPcm16Sample(output, 24_000, 0)).toBe(1_000);
+  expect(readPcm16Sample(output, 120_000, 0)).toBeCloseTo(2_500, -1);
+  expect(readPcm16Sample(output, 264_000, 0)).toBeCloseTo(1_000, -1);
+  expect(readPcm16Sample(output, 287_999, 0)).toBe(0);
+});
+
 test("rough mixing does not decode tracks that are absent from the mix plan", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-unused-track-"));
   const narrationPath = join(rootPath, "narration.wav");
@@ -684,6 +747,58 @@ test("excessive scheduled loop work reports the resource limit before file acces
         gainDb: -12,
         loop: true,
       })),
+    },
+    outputPath,
+  })).rejects.toMatchObject({
+    code: "bgm.resource_limit",
+    retryable: false,
+  });
+  await expect(readFile(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("loop work budgeting includes overlap-expanded virtual segments", async () => {
+  const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-expanded-work-limit-"));
+  const durationFrames = 40_000;
+  const outputPath = join(rootPath, "rough.wav");
+
+  await expect(new LocalBgmAdapter().renderRoughMix({
+    narration: {
+      path: join(rootPath, "missing-narration.wav"),
+      sha256: "a".repeat(64),
+      sourceStartFrame: 0,
+      sourceEndFrame: durationFrames,
+    },
+    speechRanges: [],
+    durationFrames,
+    fps: 30,
+    tracks: [{
+      artifactId: "artifact_expanded_work_limit",
+      inputPath: join(rootPath, "missing-bgm.wav"),
+      expectedByteLength: 44,
+      expectedSha256: "b".repeat(64),
+      expectedMediaType: "audio/wav",
+      expectedDurationFrames: 60,
+      expectedSampleRateHz: 48_000,
+      expectedChannels: 2,
+    }],
+    mixPlan: {
+      snapToleranceFrames: 9,
+      ducking: {
+        enabled: true,
+        targetGainDb: -18,
+        attackFrames: 3,
+        releaseFrames: 9,
+      },
+      clips: [{
+        id: "bgm_clip_expanded_work_limit",
+        artifactId: "artifact_expanded_work_limit",
+        timelineStartFrame: 0,
+        timelineEndFrame: durationFrames,
+        sourceStartFrame: 0,
+        sourceEndFrame: 60,
+        gainDb: -12,
+        loop: true,
+      }],
     },
     outputPath,
   })).rejects.toMatchObject({

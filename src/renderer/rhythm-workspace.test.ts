@@ -483,6 +483,14 @@ test("缺少音频工具的公开映射提供安装、重启和重新导入动�
   });
 });
 
+test("内置默认音乐缺失时仍允许用户改为导入本地音乐", () => {
+  expect(rhythmProblemPresentation("bgm.default_missing")).toEqual({
+    title: "rhythm.problem.defaultMissing.title",
+    body: "rhythm.problem.defaultMissing.body",
+    action: { kind: "reimport", label: "action.reimportBgm" },
+  });
+});
+
 test("外部权威冲突保留调整并提供显式重新载入动作", () => {
   expect(rhythmProblemPresentation("bgm.plan_conflict")).toEqual({
     title: "rhythm.problem.planConflict.title",

@@ -10,7 +10,10 @@ import type {
   NarrationPausesSeconds,
   NarrationPronunciationEntry,
 } from "./narration-contract";
-import type { SourceNarrationSnapshot } from "./narration-production-contract";
+import type {
+  NarrationVoiceCatalogSnapshot,
+  SourceNarrationSnapshot,
+} from "./narration-production-contract";
 import type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
 import type {
   CharacterDesignCatalogChange,
@@ -66,6 +69,7 @@ import type {
 } from "./delivery-api";
 
 export type { PronunciationLexiconSnapshot } from "./pronunciation-lexicon-contract";
+export type { NarrationVoiceCatalogSnapshot } from "./narration-production-contract";
 export type {
   EpisodeTimelineReviewSnapshot,
   ProjectEpisodeIndexSnapshot,
@@ -91,6 +95,7 @@ export const desktopChannels = {
   sourceEpisodeTimelinesRun: "source.episode-timelines-run",
   episodeSubtitleSave: "episode.subtitle-save",
   episodeBgm: "episode.bgm",
+  episodeBgmDefaultEnsure: "episode.bgm.default-ensure",
   chooseAndImportEpisodeBgm: "episode.bgm.choose-and-import",
   episodeBgmPlanSave: "episode.bgm.plan-save",
   episodeBgmRoughMixGenerate: "episode.bgm.rough-mix-generate",
@@ -132,8 +137,13 @@ export const desktopChannels = {
   sourceNarrationPreview: "source.narration-preview",
   sourceNarrationGenerate: "source.narration-generate",
   sourceNarrationCancel: "source.narration-cancel",
+  sourceNarrationRetime: "source.narration-retime",
   sourceNarrationLock: "source.narration-lock",
   sourceNarrationMasterInvalidate: "source.narration-master-invalidate",
+  projectNarrationVoiceCatalog: "project.narration-voice-catalog",
+  projectNarrationVoiceGenderAssign:
+    "project.narration-voice-gender-assign",
+  projectNarrationVoicePreview: "project.narration-voice-preview",
   projectPronunciationLexicon: "project.pronunciation-lexicon",
   projectPronunciationLexiconSave: "project.pronunciation-lexicon-save",
   projectSources: "source.project-list",
@@ -520,8 +530,30 @@ export interface SourceNarrationRequest {
   sourceId: string;
 }
 
+export interface AssignNarrationVoiceGenderRequest {
+  voiceId: string;
+  gender: "male" | "female";
+}
+
+export interface NarrationVoicePreviewRequest {
+  voiceId: string;
+}
+
+export interface NarrationVoicePreviewAudio {
+  voiceId: string;
+  mediaType: "audio/mpeg";
+  playbackUrl: string;
+  byteLength: number;
+  durationMilliseconds: number;
+}
+
 export interface NarrationDraftAudioRequest extends SourceNarrationRequest {
   generationId: string;
+}
+
+export interface RetimeNarrationDraftRequest extends SourceNarrationRequest {
+  expectedGenerationId: string;
+  speedRatio: number;
 }
 
 export interface NarrationGenerationDesktopRequest
@@ -620,6 +652,9 @@ export interface StaticComicDesktopApi {
   getEpisodeBgm(
     request: EpisodeBgmRequest
   ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
+  ensureEpisodeDefaultBgm(
+    request: ImportEpisodeBgmRequest
+  ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot>>;
   chooseAndImportEpisodeBgm(
     request: ImportEpisodeBgmRequest
   ): Promise<DesktopResult<EpisodeBgmWorkspaceSnapshot | null>>;
@@ -716,6 +751,15 @@ export interface StaticComicDesktopApi {
   getSourceNarration(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  getNarrationVoiceCatalog(): Promise<
+    DesktopResult<NarrationVoiceCatalogSnapshot>
+  >;
+  assignNarrationVoiceGender(
+    request: AssignNarrationVoiceGenderRequest
+  ): Promise<DesktopResult<NarrationVoiceCatalogSnapshot>>;
+  getNarrationVoicePreview(
+    request: NarrationVoicePreviewRequest
+  ): Promise<DesktopResult<NarrationVoicePreviewAudio>>;
   getNarrationPreviewAudio(
     request: SourceNarrationRequest
   ): Promise<DesktopResult<NarrationPreviewAudio>>;
@@ -739,6 +783,9 @@ export interface StaticComicDesktopApi {
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;
   cancelNarration(
     request: SourceNarrationRequest
+  ): Promise<DesktopResult<SourceNarrationSnapshot>>;
+  retimeNarrationDraft(
+    request: RetimeNarrationDraftRequest
   ): Promise<DesktopResult<SourceNarrationSnapshot>>;
   lockNarration(
     request: LockNarrationRequest

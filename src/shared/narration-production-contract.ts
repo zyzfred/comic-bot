@@ -7,6 +7,27 @@ import { isNarrationPronunciationDictionary } from "./narration-contract";
 import type { NarrationMasterDocument } from "./narration-contract";
 import type { ManualPaddingGap } from "./narration-policy";
 
+export interface NarrationVoiceCatalogItem {
+  id: string;
+  name: string;
+  gender: "male" | "female" | null;
+  origin: "system" | "cloned";
+}
+
+export interface NarrationVoiceCatalogSnapshot {
+  voices: NarrationVoiceCatalogItem[];
+}
+
+export interface NarrationVoicePreviewReference {
+  voiceId: string;
+  relativePath: string;
+  sha256: string;
+  mediaType: "audio/mpeg";
+  durationMilliseconds: number;
+  sampleRateHz: number;
+  channels: 1 | 2;
+}
+
 export interface NarrationProductionSettings {
   provider: "minimax";
   model: string;
@@ -42,8 +63,15 @@ export interface NarrationDraftReference {
 export interface NarrationDraftReviewProjection {
   generationId: string;
   durationFrames: number;
+  speedRatio?: number;
   mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
   timingSegments: NarrationTimingSegment[];
+}
+
+export interface NarrationDraftRetimeReference {
+  sourceGenerationId: string;
+  sourceDraft: NarrationDraftReference;
+  speedRatio: number;
 }
 
 export interface NarrationGenerationCheckpoint {
@@ -58,6 +86,7 @@ export interface NarrationGenerationCheckpoint {
   providerFileId?: string;
   settings: NarrationProductionSettings;
   draft?: NarrationDraftReference;
+  retime?: NarrationDraftRetimeReference;
 }
 
 export type NarrationPreTaskRecoveryProblemCode =
@@ -216,7 +245,12 @@ export function assertNarrationGenerationCheckpoint(
   if (!isRecord(value)) {
     throw invalidCheckpoint();
   }
-  const optionalKeys = ["draft", "providerFileId", "providerTaskId"];
+  const optionalKeys = [
+    "draft",
+    "providerFileId",
+    "providerTaskId",
+    "retime",
+  ];
   if (
     !hasExactKeys(value, [...baseCheckpointKeys, ...optionalKeys], true) ||
     value.schemaVersion !== 1 ||
@@ -232,12 +266,23 @@ export function assertNarrationGenerationCheckpoint(
     (value.providerFileId !== undefined &&
       !isProviderIdentifier(value.providerFileId)) ||
     (value.draft !== undefined &&
-      !isDraftReference(value.draft, value.generationId, value.settings.audio.format))
+      !isDraftReference(
+        value.draft,
+        value.generationId,
+        value.settings.audio.format,
+      )) ||
+    (value.retime !== undefined &&
+      !isDraftRetimeReference(
+        value.retime,
+        value.generationId,
+        value.settings.audio.format,
+      ))
   ) {
     throw invalidCheckpoint();
   }
 
   if (
+    (value.retime !== undefined && value.phase !== "downloaded") ||
     (value.phase === "submitting" &&
       (value.providerTaskId !== undefined ||
         value.providerFileId !== undefined ||
@@ -259,23 +304,46 @@ export function assertNarrationGenerationCheckpoint(
   return value as unknown as NarrationGenerationCheckpoint;
 }
 
+function isDraftRetimeReference(
+  value: unknown,
+  generationId: unknown,
+  format: NarrationProductionSettings["audio"]["format"],
+): value is NarrationDraftRetimeReference {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["sourceDraft", "sourceGenerationId", "speedRatio"]) &&
+    isGenerationId(value.sourceGenerationId) &&
+    value.sourceGenerationId !== generationId &&
+    isDraftReference(value.sourceDraft, value.sourceGenerationId, format) &&
+    isFiniteRange(value.speedRatio, 0.75, 1.25)
+  );
+}
+
 export function assertNarrationDraftReviewProjection(
   value: unknown,
 ): NarrationDraftReviewProjection {
+  const draftReviewKeys = [
+    "durationFrames",
+    "generationId",
+    "mediaType",
+    "speedRatio",
+    "timingSegments",
+  ];
+  const requiredDraftReviewKeys = draftReviewKeys.filter(
+    (key) => key !== "speedRatio",
+  );
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, [
-      "durationFrames",
-      "generationId",
-      "mediaType",
-      "timingSegments",
-    ]) ||
+    Object.keys(value).some((key) => !draftReviewKeys.includes(key)) ||
+    requiredDraftReviewKeys.some((key) => !Object.hasOwn(value, key)) ||
     !isGenerationId(value.generationId) ||
     !Number.isSafeInteger(value.durationFrames) ||
     (value.durationFrames as number) <= 0 ||
     !["audio/mpeg", "audio/wav", "audio/flac"].includes(
       value.mediaType as NarrationDraftReviewProjection["mediaType"],
     ) ||
+    (value.speedRatio !== undefined &&
+      !isFiniteRange(value.speedRatio, 0.75, 1.25)) ||
     !Array.isArray(value.timingSegments) ||
     !value.timingSegments.every(isNarrationTimingSegment)
   ) {

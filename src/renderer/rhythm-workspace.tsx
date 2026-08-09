@@ -72,6 +72,13 @@ export function rhythmProblemPresentation(
   code: string,
   canGenerate = false,
 ): RhythmProblemPresentation {
+  if (code === "bgm.default_missing" || code === "bgm.default_failed") {
+    return {
+      title: "rhythm.problem.defaultMissing.title",
+      body: "rhythm.problem.defaultMissing.body",
+      action: { kind: "reimport", label: "action.reimportBgm" },
+    };
+  }
   if (code === "bgm.tools_missing") {
     return {
       title: "rhythm.problem.toolsMissing.title",
@@ -553,6 +560,9 @@ export function RhythmInspector({
           />
           <span>{text("rhythm.inspector.loop")}</span>
         </label>
+        {selectedClip.loop ? (
+          <p>{text("rhythm.inspector.loopHint")}</p>
+        ) : null}
       </fieldset>
       <fieldset disabled={writeBlocked}>
         <legend>{text("rhythm.inspector.ducking")}</legend>

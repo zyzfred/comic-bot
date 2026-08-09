@@ -30,7 +30,30 @@ export class BgmCoordinator {
     private readonly projectStore: ProjectStore,
     private readonly adapter: BgmAdapter = new MissingBgmToolsAdapter(),
     private readonly emit: (type: string, sourceId?: string) => void = () => undefined,
+    private readonly defaultBgmSourcePath?: string,
   ) {}
+
+  async ensureDefault(input: {
+    episodeId: string;
+    expectedProjectRevision: string;
+    expectedTimelineRevision: number;
+  }): Promise<void> {
+    const state = await this.projectStore.inspectEpisodeBgmState(input.episodeId);
+    if (state.beatMap !== null) {
+      return;
+    }
+    if (this.defaultBgmSourcePath === undefined) {
+      throw new ProductionProblem(
+        "bgm.default_missing",
+        "The packaged default BGM is unavailable.",
+        { retryable: false },
+      );
+    }
+    await this.importTrack({
+      ...input,
+      sourcePath: this.defaultBgmSourcePath,
+    });
+  }
 
   async importTrack(input: {
     episodeId: string;

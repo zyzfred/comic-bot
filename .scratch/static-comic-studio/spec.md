@@ -15,9 +15,9 @@ The desired product is a simple, Codex-like macOS workspace that makes this prod
 Build a local-first macOS desktop application that turns each imported text file into one or more independent Episodes through a resumable production DAG:
 
 1. An app-admitted production CLI Agent extracts narratable text, story beats, protagonist states, and candidate episode boundaries with a selected model and Skills.
-2. MiniMax produces a single-narrator Narration Master with a selectable fantasy male or female voice, configurable punctuation pauses, a default rate near 320 Chinese characters per minute, and a 300-character-per-minute duration fallback.
+2. MiniMax produces a single-narrator Narration Master from the current Mandarin system and cloned voice catalog. Creators can search, filter, locally audition, and classify voices, configure punctuation pauses, use a default rate near 320 Chinese characters per minute with a 300-character-per-minute duration fallback, and apply a pitch-preserving whole-draft speed adjustment before lock.
 3. The actual locked narration determines Episode boundaries and all downstream timing. Episodes target complete story breaks after five minutes and never merge Source Scripts.
-4. The application derives a frame-accurate Timeline and SRT, analyzes locally supplied BGM, and prepares a narration-led rough audio cut.
+4. The application derives a frame-accurate Timeline and SRT, supplies a bundled default BGM, analyzes every local BGM, and prepares a narration-led rough audio cut whose music loops to the exact narration duration with two-second crossfades and a source-tail final segment.
 5. An Agent creates timed Storyboard Shots, stable text identities, protagonist-state prompts, and JiMeng prompts.
 6. A dedicated Chrome profile opens JiMeng and automates model selection, prompt entry, protagonist reference upload, generation, and download for JiMeng 4.0, 4.1, 4.5, or 4.6 at 2K.
 7. Every successfully generated candidate is retained. Candidate one is selected by default unless the user chooses another.
@@ -47,7 +47,7 @@ CLI discovery and interactive console access are intentionally broader than prod
 16. As a creator, I want structured Agent outputs validated before use, so that malformed text cannot corrupt a Project.
 17. As a creator, I want API keys configured locally, so that cloud services can be used without a hosted application account.
 18. As a creator, I want secrets excluded from Project files and logs, so that Projects can be moved safely.
-19. As a creator, I want to select a MiniMax fantasy male or female narrator, so that the voice fits the story.
+19. As a creator, I want to search, filter, classify, and audition the current MiniMax Mandarin system and cloned voices, so that the narrator fits the story without leaving the Project.
 20. As a creator, I want the male narrator selected by default, so that common projects need less setup.
 21. As a creator, I want sentence-internal, sentence-boundary, and paragraph pauses configured separately, so that narration cadence is controllable.
 22. As a creator, I want all three pause types to default to 0.1 seconds, so that narration remains dense.
@@ -105,6 +105,9 @@ CLI discovery and interactive console access are intentionally broader than prod
 74. As a creator, I want the application to explain required manual action in plain Chinese, so that errors are actionable.
 75. As a creator, I want every product-facing label, setting, state, empty view, notification, warning, and recovery action written in Simplified Chinese, so that the application is coherent and immediately usable.
 76. As a creator, I want concise Apple-like copy with short verb-led actions and calm explanations, so that a complex workflow still feels simple.
+77. As a creator, I want to adjust the complete generated narration locally before locking it, so that I can change pacing without another paid synthesis while preserving pitch.
+78. As a creator, I want a bundled default BGM to appear automatically when an Episode has no music, so that a first rough cut needs no manual import.
+79. As a creator, I want every imported song to loop to the exact narration duration with two-second crossfades and a source-tail ending, so that music and narration finish together regardless of song length.
 
 ## Agent Production Admission Acceptance
 
@@ -137,11 +140,11 @@ CLI discovery and interactive console access are intentionally broader than prod
 - Make long Script Analysis runs controllable by exact run identity. Stopping a run records cancellation without retrying it. `继续恢复` may only publish a complete, validated local result with zero provider calls; an interrupted, failed, or cancelled ephemeral run requires an explicit linked `重新运行`, and reopening a Project never launches a provider.
 - Discover available models dynamically where a CLI supports discovery. Default Agent Profiles may inherit the provider's recommended model so that the application does not freeze a deprecated identifier.
 - Bind each Agent Profile to a CLI, model selector, Skill list, prompt template, output schema, working directory, environment allowlist, timeout, and permission profile.
-- Treat MiniMax as a Narration Adapter. Calibrate provider speed against measured Chinese characters per minute instead of assuming the provider's numeric speed scale maps directly.
+- Treat MiniMax as a Narration Adapter. Fetch the provider catalog through `get_voice`, project only Mandarin system voices and cloned voices, and keep Provider response fields out of Renderer. Cache audition audio as portable Project assets. Calibrate provider speed against measured Chinese characters per minute instead of assuming the provider's numeric speed scale maps directly.
 - Persist a `submitting` generation before a formal narration request can cross the Adapter boundary. If the request may have been accepted but its task identity is not durably known, retain that generation as non-retryable uncertainty. Only a distinct confirmation carrying the exact retained generation ID may atomically replace it; invalidation is never permission to resubmit. A durably stored task identity remains resumable even when the checkpoint-write acknowledgement is lost.
 - Generate narration before final Episode boundaries. Use Agent-proposed semantic candidates, align them against real audio, and select the first complete boundary at or after five minutes.
 - Treat the locked audio checksum and duration as the authority for downstream cache keys. Text changes after lock require explicit narration regeneration.
-- Analyze BGM locally and keep narration as the timing leader. Visual cuts may snap to a nearby beat within a bounded tolerance; speech is never time-stretched to a beat.
+- Analyze BGM locally and keep narration as the timing leader. When an Episode has no music, copy the bundled `古风静态漫bgm.wav` into the same immutable import path used by user tracks. Every imported track uses its measured duration, overlaps adjacent repetitions by two seconds, takes the final partial segment from the source tail, and ends on the narration's final frame. Visual cuts may snap to a nearby beat within a bounded tolerance; speech is never time-stretched to a beat.
 - Use one editable Character Design per protagonist state and one Text Identity per recurring supporting entity. Do not require reference assets for supporting entities.
 - Control a separately opened, app-dedicated Chrome profile through Playwright. Human verification pauses the relevant node instead of failing the entire Project.
 - Treat readiness of that app-dedicated Chrome profile as a required Candidate-generation step in the real user journey. Login and security verification happen in the visible dedicated window, require an explicit user acknowledgement before resuming, and cannot be satisfied by an unrelated browser profile.

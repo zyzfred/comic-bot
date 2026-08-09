@@ -39,6 +39,11 @@ import {
   type BgmRoughMixRequest,
 } from "./bgm-adapter";
 import { executableSearchDirectories } from "../node/executable-search-paths";
+import {
+  DEFAULT_BGM_LOOP_CROSSFADE_FRAMES,
+  narrationAlignedBgmLoopProductionFrames,
+  narrationAlignedBgmLoopSegments,
+} from "./narration-aligned-loop";
 
 const maximumAnalysisInputBytes = 128 * 1024 * 1024;
 const outputSampleRateHz = 48_000;
@@ -711,7 +716,13 @@ function validateRoughMixRequest(request: BgmRoughMixRequest): void {
       throw new BgmAdapterProblem("bgm.input_invalid", false);
     }
     clipIds.add(clip.id);
-    scheduledClipProductionFrames += clipDurationFrames;
+    scheduledClipProductionFrames += clip.loop
+      ? narrationAlignedBgmLoopProductionFrames({
+          timelineDurationFrames: clipDurationFrames,
+          sourceDurationFrames: clip.sourceEndFrame - clip.sourceStartFrame,
+          crossfadeFrames: DEFAULT_BGM_LOOP_CROSSFADE_FRAMES,
+        })
+      : clipDurationFrames;
   }
   const scheduledClipSampleWorkUnits =
     scheduledClipProductionFrames *
@@ -754,7 +765,7 @@ async function mixPcmToFile(
   if (request.narration.sourceEndFrame > narrationDurationFrames) {
     throw new BgmAdapterProblem("bgm.input_invalid", false);
   }
-  const preparedClips = request.mixPlan.clips.map((clip, originalIndex) => {
+  const preparedClips = request.mixPlan.clips.flatMap((clip, originalIndex) => {
     const track = tracks.get(clip.artifactId);
     if (track === undefined) {
       throw new BgmAdapterProblem("bgm.input_invalid", false);
@@ -766,23 +777,71 @@ async function mixPcmToFile(
     if (clip.sourceEndFrame > trackDurationFrames) {
       throw new BgmAdapterProblem("bgm.input_invalid", false);
     }
-    return {
-      clip,
-      originalIndex,
-      track,
-      startSampleFrame:
-        clip.timelineStartFrame * sampleFramesPerProductionFrame,
-      endSampleFrame:
-        clip.timelineEndFrame * sampleFramesPerProductionFrame,
-      sourceStartSecond: clip.sourceStartFrame / request.fps,
-      sourceDurationSeconds:
-        (clip.sourceEndFrame - clip.sourceStartFrame) / request.fps,
-    };
+    const virtualSegments = clip.loop
+      ? narrationAlignedBgmLoopSegments({
+          timelineDurationFrames:
+            clip.timelineEndFrame - clip.timelineStartFrame,
+          sourceDurationFrames: clip.sourceEndFrame - clip.sourceStartFrame,
+          crossfadeFrames: DEFAULT_BGM_LOOP_CROSSFADE_FRAMES,
+          finalFadeOutFrames:
+            clip.fadeOutFrames ?? DEFAULT_BGM_LOOP_CROSSFADE_FRAMES,
+        })
+      : [
+          {
+            timelineStartFrame: 0,
+            timelineEndFrame:
+              clip.timelineEndFrame - clip.timelineStartFrame,
+            sourceStartFrame: 0,
+            sourceEndFrame: clip.sourceEndFrame - clip.sourceStartFrame,
+            fadeInFrames: clip.fadeInFrames ?? 0,
+            fadeOutFrames: clip.fadeOutFrames ?? 0,
+          },
+        ];
+    if (clip.loop && virtualSegments[0] !== undefined) {
+      virtualSegments[0].fadeInFrames = Math.min(
+        clip.fadeInFrames ?? 0,
+        Math.floor(
+          (virtualSegments[0].timelineEndFrame -
+            virtualSegments[0].timelineStartFrame) /
+            2,
+        ),
+      );
+    }
+    return virtualSegments.map((segment, segmentIndex) => {
+      const virtualClip = {
+        ...clip,
+        id: `${clip.id}_loop_${segmentIndex + 1}`,
+        timelineStartFrame:
+          clip.timelineStartFrame + segment.timelineStartFrame,
+        timelineEndFrame:
+          clip.timelineStartFrame + segment.timelineEndFrame,
+        sourceStartFrame: clip.sourceStartFrame + segment.sourceStartFrame,
+        sourceEndFrame: clip.sourceStartFrame + segment.sourceEndFrame,
+        loop: false,
+        fadeInFrames: segment.fadeInFrames,
+        fadeOutFrames: segment.fadeOutFrames,
+      };
+      return {
+        clip: virtualClip,
+        originalIndex,
+        segmentIndex,
+        track,
+        startSampleFrame:
+          virtualClip.timelineStartFrame * sampleFramesPerProductionFrame,
+        endSampleFrame:
+          virtualClip.timelineEndFrame * sampleFramesPerProductionFrame,
+        sourceStartSecond: virtualClip.sourceStartFrame / request.fps,
+        sourceDurationSeconds:
+          (virtualClip.sourceEndFrame - virtualClip.sourceStartFrame) /
+          request.fps,
+      };
+    });
   });
   const sortedClips = [...preparedClips].sort(
     (left, right) =>
       left.startSampleFrame - right.startSampleFrame ||
-      left.originalIndex - right.originalIndex,
+      left.originalIndex - right.originalIndex ||
+      left.segmentIndex - right.segmentIndex,
   );
   const visitMixedSamples = async (
     visit: (mixed: number, outputFrame: number, channel: number) => void,
@@ -836,7 +895,9 @@ async function mixPcmToFile(
         }
         if (activeClipsChanged && activeClips.length > 1) {
           activeClips.sort(
-            (left, right) => left.originalIndex - right.originalIndex,
+            (left, right) =>
+              left.originalIndex - right.originalIndex ||
+              left.segmentIndex - right.segmentIndex,
           );
         }
         const productionFrame = outputFrame / sampleFramesPerProductionFrame;

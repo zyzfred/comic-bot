@@ -26,6 +26,7 @@ import type {
   NarrationDownloadedArtifact,
   NarrationOperationOptions,
   NarrationSynthesisRequest,
+  NarrationVoiceCatalogAdapter,
 } from "../../src/narration/narration-adapter";
 import { NarrationAdapterProblem } from "../../src/narration/narration-adapter";
 import { RemoteNarrationAdapter } from "../../src/narration/remote-narration-adapter";
@@ -161,7 +162,22 @@ beforeEach(() => mocks.fork.mockReset());
 it("delegates all provider-neutral narration operations and sanitizes results before posting", async () => {
   const child = new FakeUtilityProcess();
   mocks.fork.mockReturnValue(child);
-  const adapter: NarrationAdapter = {
+  const adapter: NarrationAdapter & NarrationVoiceCatalogAdapter = {
+    listVoices: vi.fn().mockResolvedValue([
+      {
+        id: "Chinese (Mandarin)_Gentleman",
+        name: "Gentleman",
+        gender: "male",
+        origin: "system",
+        secret: "must-not-cross",
+      },
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: null,
+        origin: "cloned",
+      },
+    ]),
     preview: vi.fn().mockResolvedValue({
       ...fixtureArtifact([]),
       secret: "must-not-cross",
@@ -191,6 +207,10 @@ it("delegates all provider-neutral narration operations and sanitizes results be
 
   child.emit(
     "message",
+    narrationRequest("voices_1", "list_voices", {}),
+  );
+  child.emit(
+    "message",
     narrationRequest("preview_1", "preview", fixtureRequest()),
   );
   child.emit(
@@ -205,8 +225,11 @@ it("delegates all provider-neutral narration operations and sanitizes results be
     "message",
     narrationRequest("download_1", "download", { fileId: "file_1" }),
   );
-  await vi.waitFor(() => expect(narrationResponses(child)).toHaveLength(4));
+  await vi.waitFor(() => expect(narrationResponses(child)).toHaveLength(5));
 
+  expect(adapter.listVoices).toHaveBeenCalledWith({
+    signal: expect.any(AbortSignal),
+  });
   expect(adapter.preview).toHaveBeenCalledWith(fixtureRequest(), {
     signal: expect.any(AbortSignal),
   });
@@ -220,6 +243,26 @@ it("delegates all provider-neutral narration operations and sanitizes results be
     signal: expect.any(AbortSignal),
   });
 
+  expect(narrationResponse(child, "voices_1")).toEqual({
+    kind: "narration-adapter-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: "voices_1",
+    ok: true,
+    value: [
+      {
+        id: "Chinese (Mandarin)_Gentleman",
+        name: "Gentleman",
+        gender: "male",
+        origin: "system",
+      },
+      {
+        id: "my_clone_001",
+        name: "my_clone_001",
+        gender: null,
+        origin: "cloned",
+      },
+    ],
+  });
   expect(narrationResponse(child, "preview_1")).toEqual({
     kind: "narration-adapter-response",
     protocolVersion: productionUtilityProtocolVersion,

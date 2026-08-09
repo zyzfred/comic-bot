@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 
 import { describe, expect, test } from "vitest";
 
@@ -60,6 +61,16 @@ describe("macOS package policy", () => {
         "仅在你主动连接蓝牙设备时使用蓝牙。",
       NSCameraUsageDescription: "仅在你主动使用拍摄功能时访问相机。",
       NSMicrophoneUsageDescription: "仅在你主动开始录音时访问麦克风。",
+    });
+  });
+
+  test("ships the local default BGM beside the packaged utility runtime", async () => {
+    const resourcePath = "资产/古风静态漫bgm.wav";
+    expect(createForgeConfig().packagerConfig.extraResource).toEqual(
+      expect.arrayContaining([resourcePath]),
+    );
+    await expect(stat(join(process.cwd(), resourcePath))).resolves.toMatchObject({
+      size: 29_073_452,
     });
   });
 

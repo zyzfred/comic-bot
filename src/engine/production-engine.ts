@@ -15,7 +15,11 @@ import type {
   NarrationPausesSeconds,
   NarrationPronunciationEntry,
 } from "../shared/narration-contract";
-import type { SourceNarrationSnapshot } from "../shared/narration-production-contract";
+import type {
+  NarrationVoiceCatalogSnapshot,
+  NarrationVoicePreviewReference,
+  SourceNarrationSnapshot,
+} from "../shared/narration-production-contract";
 import type { PronunciationLexiconSnapshot } from "../shared/pronunciation-lexicon-contract";
 import type {
   CharacterDesignCatalogChange,
@@ -231,6 +235,28 @@ export type ProductionCommand =
       };
     }
   | {
+      type: "project.narration_voice_gender.assign";
+      commandId: string;
+      input: {
+        voiceId: string;
+        gender: "male" | "female";
+      };
+    }
+  | {
+      type: "project.narration_voice_preview.generate";
+      commandId: string;
+      input: { voiceId: string };
+    }
+  | {
+      type: "narration.draft.retime";
+      commandId: string;
+      input: {
+        sourceId: string;
+        expectedGenerationId: string;
+        speedRatio: number;
+      };
+    }
+  | {
       type: "characters.catalog.change";
       commandId: string;
       input: {
@@ -312,6 +338,15 @@ export type ProductionCommand =
       input: {
         episodeId: string;
         sourcePath: string;
+        expectedProjectRevision: string;
+        expectedTimelineRevision: number;
+      };
+    }
+  | {
+      type: "episode.bgm.default.ensure";
+      commandId: string;
+      input: {
+        episodeId: string;
         expectedProjectRevision: string;
         expectedTimelineRevision: number;
       };
@@ -476,6 +511,11 @@ export type ProductionQuery =
   | { type: "agent.skills" }
   | { type: "project.sources" }
   | { type: "project.pronunciation_lexicon" }
+  | { type: "project.narration_voice_catalog" }
+  | {
+      type: "project.narration_voice_preview";
+      input: { voiceId: string };
+    }
   | {
       type: "source.analysis";
       input: { sourceId: string };
@@ -623,6 +663,10 @@ export type QueryResult<Q extends ProductionQuery> =
           ? ProjectSkill[]
           : Q["type"] extends "project.pronunciation_lexicon"
             ? PronunciationLexiconSnapshot
+            : Q["type"] extends "project.narration_voice_catalog"
+              ? NarrationVoiceCatalogSnapshot
+            : Q["type"] extends "project.narration_voice_preview"
+              ? NarrationVoicePreviewReference
             : Q["type"] extends "project.sources"
               ? ProjectSourcesSnapshot
               : Q["type"] extends "source.analysis"

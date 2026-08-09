@@ -998,6 +998,14 @@ async function assertRealMediaParentsMatch(
 }
 
 function assertProjectAudioReference(input: NarrationMediaGrantInput): number {
+  const voicePreview =
+    /^sources\/narration\/voice-preview\.([a-f0-9]{64})\.mp3$/u.exec(
+      input.relativePath,
+    );
+  if (voicePreview !== null && voicePreview[1] === input.sha256) {
+    assertMediaTypeMatchesExtension(input.mediaType, "mp3");
+    return maximumNarrationTransportAudioBytes;
+  }
   const narration =
     /^sources\/narration\/narration_generation_[A-Za-z0-9_-]{1,160}\.audio\.(mp3|wav|flac)$/u.exec(
       input.relativePath,

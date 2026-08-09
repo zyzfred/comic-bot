@@ -3,6 +3,9 @@ import type {
   NarrationPronunciationEntry,
 } from "../shared/narration-contract";
 import { isNarrationPronunciationDictionary } from "../shared/narration-contract";
+import type { NarrationVoiceCatalogItem } from "../shared/narration-production-contract";
+
+export type { NarrationVoiceCatalogItem } from "../shared/narration-production-contract";
 
 export type NarrationAudioFormat = "mp3" | "wav" | "flac";
 export type NarrationAudioMediaType =
@@ -82,6 +85,55 @@ export interface NarrationStagedDownloadedArtifact {
 
 export interface NarrationOperationOptions {
   signal?: AbortSignal;
+}
+
+export interface NarrationVoiceCatalogAdapter {
+  listVoices(
+    options?: NarrationOperationOptions
+  ): Promise<readonly NarrationVoiceCatalogItem[]>;
+}
+
+export function validateNarrationVoiceCatalog(
+  value: unknown
+): NarrationVoiceCatalogItem[] {
+  if (!Array.isArray(value) || value.length > 2_000) {
+    throw new NarrationAdapterProblem(
+      "narration.provider_result_invalid",
+      false
+    );
+  }
+  const ids = new Set<string>();
+  return value.map((candidate) => {
+    if (
+      !isRecord(candidate) ||
+      !isVoiceCatalogText(candidate.id, 256) ||
+      !isVoiceCatalogText(candidate.name, 160) ||
+      (candidate.gender !== "male" &&
+        candidate.gender !== "female" &&
+        candidate.gender !== null) ||
+      (candidate.origin !== "system" && candidate.origin !== "cloned") ||
+      ids.has(candidate.id)
+    ) {
+      throw new NarrationAdapterProblem(
+        "narration.provider_result_invalid",
+        false
+      );
+    }
+    ids.add(candidate.id);
+    return {
+      id: candidate.id,
+      name: candidate.name,
+      gender: candidate.gender,
+      origin: candidate.origin
+    };
+  });
+}
+
+export function isNarrationVoiceCatalogAdapter(
+  value: NarrationAdapter
+): value is NarrationAdapter & NarrationVoiceCatalogAdapter {
+  return typeof (value as Partial<NarrationVoiceCatalogAdapter>).listVoices ===
+    "function";
 }
 
 export interface NarrationAdapter {
@@ -357,6 +409,19 @@ function isPauseSeconds(value: number, maximum: number): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isVoiceCatalogText(
+  value: unknown,
+  maximumLength: number
+): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximumLength &&
+    value === value.trim() &&
+    !/[\u0000-\u001f\u007f]/u.test(value)
+  );
 }
 
 function hasExactKeys(

@@ -83,11 +83,21 @@ import {
   type PronunciationLexiconSnapshot,
 } from "../shared/pronunciation-lexicon-contract";
 import {
+  assertNarrationVoiceAssetsDocument,
+  serializeNarrationVoiceAssetsDocument,
+  type NarrationVoiceAssetsDocument,
+  type NarrationVoiceGenderAssignment,
+  type NarrationVoicePreviewAsset,
+} from "../shared/narration-voice-assets-contract";
+import {
   assertNarrationGenerationCheckpoint,
+  type NarrationDraftReference,
   type NarrationDraftReviewProjection,
   type NarrationGenerationCheckpoint,
 } from "../shared/narration-production-contract";
 import type { NarrationDownloadedArtifact } from "../narration/narration-adapter";
+import type { NarrationRetimeArtifact } from "../narration/narration-retime-adapter";
+import { createNarrationAlignedBgmMixClip } from "../bgm/narration-aligned-loop";
 import { assertValidScriptAnalysis } from "../shared/script-analysis-contract";
 import type { ScriptAnalysisDocument } from "../shared/script-analysis-contract";
 import type {
@@ -700,6 +710,17 @@ export interface NarrationDraftAudio {
   audioBytes: Uint8Array;
 }
 
+export interface NarrationDraftRetimeSource {
+  audioBytes: Uint8Array;
+  mediaType: "audio/mpeg" | "audio/wav" | "audio/flac";
+  format: "mp3" | "wav" | "flac";
+  sampleRateHz: number;
+  channels: 1 | 2;
+  bitrateBitsPerSecond: number;
+  sourceGenerationId: string;
+  sourceDraft: NarrationDraftReference;
+}
+
 export interface SavePronunciationLexiconInput {
   expectedProjectRevision: string;
   entries: readonly NarrationPronunciationEntry[];
@@ -1011,6 +1032,7 @@ export class ProjectStore {
   private projectRecoveryRequired = false;
   private characterReferenceImportQueue: Promise<void> = Promise.resolve();
   private characterReferenceGenerationQueue: Promise<void> = Promise.resolve();
+  private narrationVoiceAssetsWriteQueue: Promise<void> = Promise.resolve();
   private currentProject: OpenProject | null = null;
   private currentCompatibilityProject: Extract<
     ProjectSession,
@@ -10465,18 +10487,12 @@ export class ProjectStore {
       ? previousClips
       : [
           ...previousClips,
-          {
+          createNarrationAlignedBgmMixClip({
             id: clipId,
             artifactId: input.staged.artifactId,
-            timelineStartFrame: 0,
-            timelineEndFrame: bundle.timeline.durationFrames,
-            sourceStartFrame: 0,
-            sourceEndFrame: analysis.durationFrames,
-            gainDb: -12,
-            loop: analysis.durationFrames < bundle.timeline.durationFrames,
-            fadeInFrames: Math.min(30, bundle.timeline.durationFrames),
-            fadeOutFrames: Math.min(30, bundle.timeline.durationFrames),
-          },
+            timelineDurationFrames: bundle.timeline.durationFrames,
+            sourceDurationFrames: analysis.durationFrames,
+          }),
         ];
     const beatMap = assertBgmBeatMapDocument(
       {
@@ -12690,6 +12706,254 @@ export class ProjectStore {
     }
   }
 
+  async inspectNarrationVoiceAssets(): Promise<NarrationVoiceAssetsDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    await assertSourceStorageDirectories(openProject.packagePath);
+    const path = join(
+      openProject.packagePath,
+      narrationVoiceAssetsRelativePath,
+    );
+    try {
+      if (!(await realFileExists(path))) {
+        return emptyNarrationVoiceAssetsDocument();
+      }
+      const serialized = await readBoundedRegularFileUtf8(
+        path,
+        maximumNarrationVoiceAssetsBytes,
+        { requireSingleLink: true },
+      );
+      return cloneNarrationVoiceAssetsDocument(
+        assertNarrationVoiceAssetsDocument(JSON.parse(serialized) as unknown),
+      );
+    } catch (error) {
+      if (
+        error instanceof BoundedRegularFileProblem &&
+        error.reason === "symlink"
+      ) {
+        throw projectSymlinkProblem();
+      }
+      if (
+        error instanceof ProductionProblem &&
+        error.code === "agent.project_symlink_forbidden"
+      ) {
+        throw error;
+      }
+      throw new ProductionProblem(
+        "narration.voice_assets_invalid",
+        "The local narration voice assets could not be read.",
+        { cause: error },
+      );
+    }
+  }
+
+  async assignNarrationVoiceGender(
+    assignment: NarrationVoiceGenderAssignment,
+  ): Promise<NarrationVoiceAssetsDocument> {
+    const operation = this.narrationVoiceAssetsWriteQueue.then(() =>
+      this.performNarrationVoiceGenderAssignment(assignment),
+    );
+    this.narrationVoiceAssetsWriteQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private async performNarrationVoiceGenderAssignment(
+    assignment: NarrationVoiceGenderAssignment,
+  ): Promise<NarrationVoiceAssetsDocument> {
+    const openProject = await this.inspectVerifiedProject();
+    const current = await this.inspectNarrationVoiceAssets();
+    const nextAssignments = current.genderAssignments.filter(
+      ({ voiceId }) => voiceId !== assignment.voiceId,
+    );
+    nextAssignments.push({ ...assignment });
+    let serialized: string;
+    try {
+      serialized = serializeNarrationVoiceAssetsDocument({
+        ...current,
+        genderAssignments: nextAssignments,
+      });
+    } catch (error) {
+      throw new ProductionProblem(
+        "narration.voice_assets_invalid",
+        "The narration voice assignment is invalid.",
+        { cause: error },
+      );
+    }
+    if (
+      Buffer.byteLength(serialized, "utf8") >
+      maximumNarrationVoiceAssetsBytes
+    ) {
+      throw new ProductionProblem(
+        "narration.voice_assets_invalid",
+        "The narration voice assets exceed the supported file size.",
+      );
+    }
+    try {
+      await assertSourceStorageDirectories(openProject.packagePath);
+      await assertProjectMutableFileTarget(
+        join(openProject.packagePath, narrationVoiceAssetsRelativePath),
+      );
+      await atomicWriteFile(
+        join(openProject.packagePath, narrationVoiceAssetsRelativePath),
+        serialized,
+      );
+      return this.inspectNarrationVoiceAssets();
+    } catch (error) {
+      if (error instanceof ProductionProblem) {
+        throw error;
+      }
+      throw new ProductionProblem(
+        "narration.voice_assets_save_failed",
+        "The local narration voice assignment could not be saved.",
+        { cause: error },
+      );
+    }
+  }
+
+  async inspectNarrationVoicePreviewModel(): Promise<string> {
+    const openProject = await this.inspectVerifiedProject();
+    return openProject.manifest.narration.model ?? DEFAULT_NARRATION_MODEL;
+  }
+
+  async inspectNarrationVoicePreview(
+    cacheKey: string,
+  ): Promise<NarrationVoicePreviewAsset | null> {
+    if (!/^[a-f0-9]{64}$/u.test(cacheKey)) {
+      throw new ProductionProblem(
+        "narration.voice_preview_invalid",
+        "The narration voice preview cache key is invalid.",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    const assets = await this.inspectNarrationVoiceAssets();
+    const preview = assets.previews.find(
+      (candidate) => candidate.cacheKey === cacheKey,
+    );
+    if (preview === undefined) {
+      return null;
+    }
+    try {
+      const bytes = await readSourceStorageContentAddressedBytes(
+        openProject.packagePath,
+        preview.relativePath,
+        maximumNarrationVoicePreviewBytes,
+        preview.sha256,
+        this.fileSystemBoundary,
+      );
+      if (bytes === null) {
+        throw new Error("checksum");
+      }
+      return { ...preview };
+    } catch (error) {
+      if (
+        error instanceof BoundedRegularFileProblem &&
+        error.reason === "symlink"
+      ) {
+        throw projectSymlinkProblem();
+      }
+      throw new ProductionProblem(
+        "narration.voice_preview_invalid",
+        "The cached narration voice preview could not be verified.",
+        { cause: error },
+      );
+    }
+  }
+
+  async persistNarrationVoicePreview(input: {
+    voiceId: string;
+    cacheKey: string;
+    artifact: NarrationDownloadedArtifact;
+  }): Promise<NarrationVoicePreviewAsset> {
+    const operation = this.narrationVoiceAssetsWriteQueue.then(() =>
+      this.performPersistNarrationVoicePreview(input),
+    );
+    this.narrationVoiceAssetsWriteQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  private async performPersistNarrationVoicePreview(input: {
+    voiceId: string;
+    cacheKey: string;
+    artifact: NarrationDownloadedArtifact;
+  }): Promise<NarrationVoicePreviewAsset> {
+    const openProject = await this.inspectVerifiedProject();
+    const audioBytes = Buffer.from(input.artifact.audioBytes);
+    if (
+      !/^[a-f0-9]{64}$/u.test(input.cacheKey) ||
+      input.artifact.mediaType !== "audio/mpeg" ||
+      audioBytes.byteLength === 0 ||
+      audioBytes.byteLength > maximumNarrationVoicePreviewBytes
+    ) {
+      throw new ProductionProblem(
+        "narration.voice_preview_invalid",
+        "The narration voice preview does not match the local asset contract.",
+      );
+    }
+    const audioSha256 = sha256(audioBytes);
+    const preview: NarrationVoicePreviewAsset = {
+      voiceId: input.voiceId,
+      cacheKey: input.cacheKey,
+      relativePath: `sources/narration/voice-preview.${audioSha256}.mp3`,
+      sha256: audioSha256,
+      mediaType: "audio/mpeg",
+      durationMilliseconds: input.artifact.durationMilliseconds,
+      sampleRateHz: input.artifact.sampleRateHz,
+      channels: input.artifact.channels,
+    };
+    try {
+      const current = await this.inspectNarrationVoiceAssets();
+      const serialized = serializeNarrationVoiceAssetsDocument({
+        ...current,
+        previews: [
+          ...current.previews.filter(
+            ({ cacheKey }) => cacheKey !== input.cacheKey,
+          ),
+          preview,
+        ],
+      });
+      if (
+        Buffer.byteLength(serialized, "utf8") >
+        maximumNarrationVoiceAssetsBytes
+      ) {
+        throw new Error("voice assets limit");
+      }
+      await assertSourceStorageDirectories(openProject.packagePath);
+      await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        preview.relativePath,
+        audioBytes,
+        maximumNarrationVoicePreviewBytes,
+        this.fileSystemBoundary,
+      );
+      await assertProjectMutableFileTarget(
+        join(openProject.packagePath, narrationVoiceAssetsRelativePath),
+      );
+      await atomicWriteFile(
+        join(openProject.packagePath, narrationVoiceAssetsRelativePath),
+        serialized,
+      );
+      const verified = await this.inspectNarrationVoicePreview(input.cacheKey);
+      if (verified === null) {
+        throw new Error("voice preview publication");
+      }
+      return verified;
+    } catch (error) {
+      if (error instanceof ProductionProblem) {
+        throw error;
+      }
+      throw new ProductionProblem(
+        "narration.voice_preview_save_failed",
+        "The narration voice preview could not be saved locally.",
+        { cause: error },
+      );
+    }
+  }
+
   async inspectNarrationDraftReview(
     sourceId: string,
     expectedGenerationId: string,
@@ -12707,6 +12971,9 @@ export class ProjectStore {
     return {
       generationId: verified.checkpoint.generationId,
       durationFrames: verified.timestamps.durationFrames,
+      ...(verified.checkpoint.retime === undefined
+        ? {}
+        : { speedRatio: verified.checkpoint.retime.speedRatio }),
       mediaType: verified.checkpoint.settings.audio.mediaType,
       timingSegments: verified.timestamps.segments.map((segment) => ({
         ...segment,
@@ -12732,6 +12999,238 @@ export class ProjectStore {
       mediaType: verified.checkpoint.settings.audio.mediaType,
       audioBytes: Uint8Array.from(verified.audioBytes),
     };
+  }
+
+  async readNarrationDraftRetimeSource(
+    sourceId: string,
+    expectedGenerationId: string,
+  ): Promise<NarrationDraftRetimeSource> {
+    const openProject = await this.inspectVerifiedProject();
+    await assertSourceStorageDirectories(openProject.packagePath);
+    const state = await this.inspectNarrationState(sourceId);
+    const current = await readVerifiedNarrationDraft(
+      openProject.packagePath,
+      sourceId,
+      expectedGenerationId,
+      state,
+      this.fileSystemBoundary,
+    );
+    const sourceGenerationId =
+      current.checkpoint.retime?.sourceGenerationId ??
+      current.checkpoint.generationId;
+    const sourceDraft =
+      current.checkpoint.retime?.sourceDraft ?? current.checkpoint.draft;
+    const source =
+      sourceGenerationId === current.checkpoint.generationId
+        ? current
+        : await readVerifiedNarrationDraft(
+            openProject.packagePath,
+            sourceId,
+            sourceGenerationId,
+            {
+              ...state,
+              checkpoint: narrationSourceDraftCheckpoint(
+                current.checkpoint,
+                sourceGenerationId,
+                sourceDraft,
+              ),
+            },
+            this.fileSystemBoundary,
+          );
+    return {
+      audioBytes: Uint8Array.from(source.audioBytes),
+      mediaType: source.checkpoint.settings.audio.mediaType,
+      format: source.checkpoint.settings.audio.format,
+      sampleRateHz: source.checkpoint.settings.audio.sampleRateHz,
+      channels: source.checkpoint.settings.audio.channels,
+      bitrateBitsPerSecond:
+        source.checkpoint.settings.audio.bitrateBitsPerSecond,
+      sourceGenerationId,
+      sourceDraft: structuredClone(sourceDraft),
+    };
+  }
+
+  async persistRetimedNarrationDraft(input: {
+    sourceId: string;
+    expectedGenerationId: string;
+    speedRatio: number;
+    artifact: NarrationRetimeArtifact;
+  }): Promise<NarrationGenerationCheckpoint> {
+    if (
+      !Number.isFinite(input.speedRatio) ||
+      input.speedRatio < 0.75 ||
+      input.speedRatio > 1.25
+    ) {
+      throw new ProductionProblem(
+        "narration.retime_invalid",
+        "The narration speed adjustment is outside the supported range.",
+      );
+    }
+    const openProject = await this.inspectVerifiedProject();
+    const state = await this.inspectNarrationState(input.sourceId);
+    const current = await readVerifiedNarrationDraft(
+      openProject.packagePath,
+      input.sourceId,
+      input.expectedGenerationId,
+      state,
+      this.fileSystemBoundary,
+    );
+    const sourceGenerationId =
+      current.checkpoint.retime?.sourceGenerationId ??
+      current.checkpoint.generationId;
+    const sourceDraft =
+      current.checkpoint.retime?.sourceDraft ?? current.checkpoint.draft;
+    const original =
+      sourceGenerationId === current.checkpoint.generationId
+        ? current
+        : await readVerifiedNarrationDraft(
+            openProject.packagePath,
+            input.sourceId,
+            sourceGenerationId,
+            {
+              ...state,
+              checkpoint: narrationSourceDraftCheckpoint(
+                current.checkpoint,
+                sourceGenerationId,
+                sourceDraft,
+              ),
+            },
+            this.fileSystemBoundary,
+          );
+    const audioBytes = Buffer.from(input.artifact.audioBytes);
+    if (
+      input.artifact.mediaType !== current.checkpoint.settings.audio.mediaType ||
+      input.artifact.sampleRateHz !==
+        current.checkpoint.settings.audio.sampleRateHz ||
+      input.artifact.channels !== current.checkpoint.settings.audio.channels ||
+      !Number.isSafeInteger(input.artifact.durationMilliseconds) ||
+      input.artifact.durationMilliseconds <= 0 ||
+      audioBytes.byteLength === 0 ||
+      audioBytes.byteLength > maximumNarrationAudioBytes
+    ) {
+      throw new ProductionProblem(
+        "narration.retime_invalid",
+        "The adjusted narration audio does not match the draft format.",
+      );
+    }
+    const durationFrames = millisecondsToFrames(
+      input.artifact.durationMilliseconds,
+    );
+    const expectedDurationFrames = Math.round(
+      original.timestamps.durationFrames / input.speedRatio,
+    );
+    if (
+      Math.abs(durationFrames - expectedDurationFrames) >
+      maximumNarrationRetimeDurationDriftFrames
+    ) {
+      throw new ProductionProblem(
+        "narration.retime_invalid",
+        "The adjusted narration duration does not match the requested speed.",
+      );
+    }
+    const timingSegments = scaleNarrationTimingSegments(
+      original.timestamps.segments,
+      original.timestamps.durationFrames,
+      durationFrames,
+    );
+    const generationId = `narration_generation_${randomUUID()}`;
+    const audioPath =
+      `sources/narration/${generationId}.audio.` +
+      current.checkpoint.settings.audio.format;
+    const timestampPath =
+      `sources/narration/${generationId}.timestamps.json`;
+    const serializedTimestamps = `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        sourceId: input.sourceId,
+        generationId,
+        fps: 30,
+        durationFrames,
+        segments: timingSegments,
+      },
+      null,
+      2,
+    )}\n`;
+    const audioSha256 = sha256(audioBytes);
+    const timestampSha256 = sha256(serializedTimestamps);
+    const checkpoint = assertNarrationGenerationCheckpoint({
+      ...current.checkpoint,
+      generationId,
+      draft: {
+        durationFrames,
+        audio: { path: audioPath, sha256: audioSha256 },
+        timestamps: { path: timestampPath, sha256: timestampSha256 },
+      },
+      retime: {
+        sourceGenerationId,
+        sourceDraft: structuredClone(sourceDraft),
+        speedRatio: input.speedRatio,
+      },
+    });
+    const createdArtifacts: Array<{
+      relativePath: string;
+      identity: CreatedFileIdentity;
+    }> = [];
+    let commitStarted = false;
+    try {
+      await assertSourceStorageDirectories(openProject.packagePath);
+      const audioIdentity = await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        audioPath,
+        audioBytes,
+        maximumNarrationAudioBytes,
+        this.fileSystemBoundary,
+      );
+      createdArtifacts.push({ relativePath: audioPath, identity: audioIdentity });
+      const timestampsIdentity = await createOrVerifySourceStorageFile(
+        openProject.packagePath,
+        timestampPath,
+        serializedTimestamps,
+        maximumNarrationTimestampsBytes,
+        this.fileSystemBoundary,
+      );
+      createdArtifacts.push({
+        relativePath: timestampPath,
+        identity: timestampsIdentity,
+      });
+      commitStarted = true;
+      await this.dagStateStore.replaceNarrationDownloadedDraft(
+        openProject.packagePath,
+        openProject.manifest.id,
+        input.sourceId,
+        input.expectedGenerationId,
+        checkpoint,
+        [
+          {
+            name: "narration_audio",
+            artifactId: narrationArtifactId("audio", generationId),
+            sha256: audioSha256,
+          },
+          {
+            name: "provider_timestamps",
+            artifactId: narrationArtifactId("timestamps", generationId),
+            sha256: timestampSha256,
+          },
+        ],
+      );
+      return checkpoint;
+    } catch (error) {
+      if (!commitStarted) {
+        await Promise.allSettled(
+          createdArtifacts
+            .filter(({ identity }) => identity.created)
+            .map(({ relativePath, identity }) =>
+              rollbackCreatedSourceStorageFile(
+                openProject.packagePath,
+                relativePath,
+                identity,
+                this.fileSystemBoundary,
+              ),
+            ),
+        );
+      }
+      throw asProjectProblem("narration.retime_failed", error);
+    }
   }
 
   async lockNarration(
@@ -12795,6 +13294,9 @@ export class ProjectStore {
       model: checkpoint.settings.model,
       voice: { ...checkpoint.settings.voice },
       charactersPerMinute: checkpoint.settings.charactersPerMinute,
+      ...(checkpoint.retime === undefined
+        ? {}
+        : { speedRatio: checkpoint.retime.speedRatio }),
       pausesSeconds: { ...checkpoint.settings.pausesSeconds },
       ...(checkpoint.settings.pronunciationDictionary === undefined
         ? {}
@@ -15278,6 +15780,39 @@ function normalizeNarrationTimings(
   return normalized;
 }
 
+function scaleNarrationTimingSegments(
+  timings: readonly NarrationTimingSegment[],
+  sourceDurationFrames: number,
+  targetDurationFrames: number,
+): NarrationTimingSegment[] {
+  if (
+    timings.length === 0 ||
+    targetDurationFrames < timings.length ||
+    sourceDurationFrames <= 0
+  ) {
+    throw new ProductionProblem(
+      "narration.retime_invalid",
+      "The narration timing segments cannot fit the adjusted duration.",
+    );
+  }
+  const scale = targetDurationFrames / sourceDurationFrames;
+  let previousEndFrame = 0;
+  return timings.map((timing, index) => {
+    const remainingSegments = timings.length - index - 1;
+    const latestEndFrame = targetDurationFrames - remainingSegments;
+    const startFrame = Math.min(
+      latestEndFrame - 1,
+      Math.max(previousEndFrame, Math.round(timing.startFrame * scale)),
+    );
+    const endFrame = Math.min(
+      latestEndFrame,
+      Math.max(startFrame + 1, Math.round(timing.endFrame * scale)),
+    );
+    previousEndFrame = endFrame;
+    return { ...timing, startFrame, endFrame };
+  });
+}
+
 function narrationArtifactId(
   kind: "audio" | "timestamps" | "master",
   generationId: string,
@@ -15394,6 +15929,19 @@ interface VerifiedNarrationDraft {
   };
   audioBytes: Buffer;
   timestamps: NormalizedNarrationTimestamps;
+}
+
+function narrationSourceDraftCheckpoint(
+  checkpoint: NarrationGenerationCheckpoint,
+  generationId: string,
+  draft: NarrationDraftReference,
+): NarrationGenerationCheckpoint {
+  const { retime: _retime, ...providerCheckpoint } = checkpoint;
+  return {
+    ...providerCheckpoint,
+    generationId,
+    draft: structuredClone(draft),
+  };
 }
 
 async function readVerifiedNarrationDraft(
@@ -17959,7 +18507,12 @@ const maximumNarrationOverrideCharacters = 2_000_000;
 const maximumNarrationAudioBytes = 64 * 1024 * 1024;
 const maximumNarrationTimestampsBytes = 32 * 1024 * 1024;
 const maximumNarrationMasterBytes = 32 * 1024 * 1024;
+const maximumNarrationRetimeDurationDriftFrames = 3;
 const maximumPronunciationLexiconBytes = 256 * 1024;
+const maximumNarrationVoiceAssetsBytes = 1024 * 1024;
+const maximumNarrationVoicePreviewBytes = 16 * 1024 * 1024;
+const narrationVoiceAssetsRelativePath =
+  "sources/narration/voice-assets.v1.json";
 const maximumBgmAudioBytes = 512 * 1024 * 1024;
 const maximumBgmAudioStreamChunkBytes = 64 * 1024;
 const maximumBgmAudioHeaderBytes = 1024 * 1024;
@@ -19768,6 +20321,28 @@ async function readSourceStorageContentAddressedUtf8(
   );
 }
 
+async function readSourceStorageContentAddressedBytes(
+  packagePath: string,
+  relativePath: string,
+  maximumBytes: number,
+  expectedSha256: string,
+  boundary: Readonly<ProjectStoreFileSystemBoundary> = {},
+): Promise<Buffer | null> {
+  return withStableSourceStorageDirectories(
+    packagePath,
+    { access: "read", relativePath },
+    boundary,
+    async () => {
+      const bytes = await readBoundedRegularFileBytes(
+        join(packagePath, relativePath),
+        maximumBytes,
+        { requireSingleLink: true },
+      );
+      return sha256(bytes) === expectedSha256 ? bytes : null;
+    },
+  );
+}
+
 async function createOrVerifySourceStorageFile(
   packagePath: string,
   relativePath: string,
@@ -21531,6 +22106,33 @@ async function realFileExists(path: string): Promise<boolean> {
     throw projectLayoutProblem();
   }
   return true;
+}
+
+async function assertProjectMutableFileTarget(path: string): Promise<void> {
+  const metadata = await lstatIfPresent(path);
+  if (metadata === null) {
+    return;
+  }
+  if (metadata.isSymbolicLink()) {
+    throw projectSymlinkProblem();
+  }
+  if (!metadata.isFile() || metadata.nlink !== 1) {
+    throw projectLayoutProblem();
+  }
+}
+
+function emptyNarrationVoiceAssetsDocument(): NarrationVoiceAssetsDocument {
+  return { schemaVersion: 1, genderAssignments: [], previews: [] };
+}
+
+function cloneNarrationVoiceAssetsDocument(
+  document: NarrationVoiceAssetsDocument,
+): NarrationVoiceAssetsDocument {
+  return {
+    schemaVersion: 1,
+    genderAssignments: document.genderAssignments.map((entry) => ({ ...entry })),
+    previews: document.previews.map((entry) => ({ ...entry })),
+  };
 }
 
 async function lstatIfPresent(path: string) {

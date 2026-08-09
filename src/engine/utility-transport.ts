@@ -164,6 +164,13 @@ export type ProductionUtilityNarrationAdapterRequest =
       kind: "narration-adapter-request";
       protocolVersion: typeof productionUtilityProtocolVersion;
       id: string;
+      operation: "list_voices";
+      payload: Record<string, never>;
+    }
+  | {
+      kind: "narration-adapter-request";
+      protocolVersion: typeof productionUtilityProtocolVersion;
+      id: string;
       operation: "preview" | "submit";
       payload: NarrationSynthesisRequest;
     }

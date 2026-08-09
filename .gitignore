@@ -20,7 +20,8 @@ test-results/
 prototypes/codex-ui/server.log
 
 # Local source material is imported at runtime and may contain private scripts.
-资产/
+资产/*
+!资产/古风静态漫bgm.wav
 
 # Runtime secrets and browser state must never enter source control.
 secrets.enc.json
