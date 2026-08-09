@@ -728,7 +728,7 @@ function parseMiniMaxVoice(value: unknown): MiniMaxVoiceMetadata {
     throw invalidVoiceCatalog();
   }
   const name =
-    value.voice_name === undefined
+    value.voice_name === undefined || value.voice_name === ""
       ? value.voice_id
       : isProviderVoiceText(value.voice_name, 160)
         ? value.voice_name

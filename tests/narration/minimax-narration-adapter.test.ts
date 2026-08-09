@@ -47,6 +47,7 @@ test("MiniMax exposes only Mandarin system voices and activated cloned voices th
         voice_cloning: [
           {
             voice_id: "my_clone_001",
+            voice_name: "",
             description: [],
             created_time: "2026-08-01"
           }
