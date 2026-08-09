@@ -323,64 +323,68 @@ export function VoiceCatalog({
         </div>
       </header>
 
-      {loading ? (
-        <p className="narration-voice-catalog-status" role="status">
-          {text("voice.catalog.loading")}
-        </p>
-      ) : problemCode === null ? null : (
-        <div className="narration-voice-catalog-status" role="alert">
-          <span>{text("voice.catalog.loadFailed")}</span>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => void onReload()}
-          >
-            {text("voice.catalog.retry")}
-          </button>
-        </div>
-      )}
-
-      {groups.length === 0 ? (
-        <p className="narration-voice-empty" role="status">
-          {text("voice.catalog.empty")}
-        </p>
-      ) : (
-        <div className="narration-voice-groups">
-          {groups.map((group) => (
-            <section
-              className="narration-voice-group"
-              aria-labelledby={`voice-group-${group.id}`}
-              key={group.id}
+      <div className="narration-voice-catalog-body">
+        {loading ? (
+          <p className="narration-voice-catalog-status" role="status">
+            {text("voice.catalog.loading")}
+          </p>
+        ) : problemCode === null ? null : (
+          <div className="narration-voice-catalog-status" role="alert">
+            <span>{text("voice.catalog.loadFailed")}</span>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void onReload()}
             >
-              <h4 id={`voice-group-${group.id}`}>
-                {text(narrationVoiceGroupCopy[group.id])}
-                <span>{group.voices.length}</span>
-              </h4>
-              <div className="narration-voice-grid">
-                {group.voices.map((voice) => (
-                  <VoiceCatalogCard
-                    key={voice.id}
-                    voice={voice}
-                    selected={voice.id === selectedVoiceId}
-                    disabled={disabled}
-                    onSelect={onSelect}
-                    onAssignGender={onAssignGender}
-                    previewUrl={previewVoiceId === voice.id ? previewUrl : null}
-                    previewActive={previewVoiceId === voice.id}
-                    previewLoading={previewLoadingId === voice.id}
-                    onPreview={onPreview}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
-        </div>
-      )}
-      {previewProblemCode === null ? null : (
-        <p className="narration-voice-preview-problem" role="alert">
-          {text("voice.catalog.previewFailed")}
-        </p>
-      )}
+              {text("voice.catalog.retry")}
+            </button>
+          </div>
+        )}
+
+        {groups.length === 0 ? (
+          <p className="narration-voice-empty" role="status">
+            {text("voice.catalog.empty")}
+          </p>
+        ) : (
+          <div className="narration-voice-groups">
+            {groups.map((group) => (
+              <section
+                className="narration-voice-group"
+                aria-labelledby={`voice-group-${group.id}`}
+                key={group.id}
+              >
+                <h4 id={`voice-group-${group.id}`}>
+                  {text(narrationVoiceGroupCopy[group.id])}
+                  <span>{group.voices.length}</span>
+                </h4>
+                <div className="narration-voice-grid">
+                  {group.voices.map((voice) => (
+                    <VoiceCatalogCard
+                      key={voice.id}
+                      voice={voice}
+                      selected={voice.id === selectedVoiceId}
+                      disabled={disabled}
+                      onSelect={onSelect}
+                      onAssignGender={onAssignGender}
+                      previewUrl={
+                        previewVoiceId === voice.id ? previewUrl : null
+                      }
+                      previewActive={previewVoiceId === voice.id}
+                      previewLoading={previewLoadingId === voice.id}
+                      onPreview={onPreview}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+        {previewProblemCode === null ? null : (
+          <p className="narration-voice-preview-problem" role="alert">
+            {text("voice.catalog.previewFailed")}
+          </p>
+        )}
+      </div>
     </section>
   );
 }
@@ -446,6 +450,12 @@ function VoiceCatalogCard({
         className="narration-voice-choice"
         type="button"
         aria-pressed={selected}
+        aria-label={formatCopy(
+          selected
+            ? "voice.catalog.selectedLabel"
+            : "voice.catalog.selectLabel",
+          { name: voice.name },
+        )}
         aria-describedby={voice.gender === null ? unassignedHintId : undefined}
         disabled={disabled || voice.gender === null}
         onClick={() => onSelect(voice)}
@@ -466,11 +476,11 @@ function VoiceCatalogCard({
             )}
           </span>
         </span>
-        {selected ? (
-          <span className="narration-voice-selected">
-            {text("voice.catalog.selected")}
-          </span>
-        ) : null}
+        <span className="narration-voice-selected">
+          {text(
+            selected ? "voice.catalog.selected" : "voice.catalog.select",
+          )}
+        </span>
       </button>
       {voice.gender === null ? (
         <div className="narration-voice-assignment" id={unassignedHintId}>

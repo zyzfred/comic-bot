@@ -88,6 +88,43 @@ test("each voice fingerprint exposes an accessible name", async () => {
   ).not.toBeNull();
 });
 
+test("an unselected voice exposes an explicit named selection action", async () => {
+  const onChangeSettings = vi.fn();
+
+  await act(async () => {
+    root.render(
+      createElement(NarrationWorkspace, {
+        ...workspaceProps(),
+        voiceOptions: [
+          {
+            id: "Chinese (Mandarin)_Warm_Friend",
+            name: "温暖女声",
+            gender: "female",
+            origin: "system",
+          },
+        ],
+        onChangeSettings,
+      }),
+    );
+  });
+
+  const select = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="选择音色：温暖女声"]',
+  );
+  expect(select).not.toBeNull();
+  expect(select?.textContent).toContain("选择");
+
+  await act(async () => select!.click());
+  expect(onChangeSettings).toHaveBeenCalledWith(
+    {
+      ...settings,
+      voiceId: "Chinese (Mandarin)_Warm_Friend",
+      voiceGender: "female",
+    },
+    { confirmLockedMasterInvalidation: false },
+  );
+});
+
 test("retime recovery retries the requested speed instead of only reloading", async () => {
   const onReload = vi.fn();
   const onRetimeDraft = vi.fn();

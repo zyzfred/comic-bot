@@ -1188,7 +1188,7 @@ test("an unsynced Project revision blocks narration commands while keeping reloa
     "旁白设置已更新，但项目版本尚未同步。重新载入后可继续操作。",
   );
   expect(markup).toMatch(
-    /class="narration-voice-choice"[^>]*aria-pressed="true" disabled=""/u,
+    /class="narration-voice-choice"[^>]*aria-pressed="true"[^>]*disabled=""/u,
   );
   expect(markup).toMatch(
     /<button class="button button-secondary" type="button" disabled="">生成试听<\/button>/u,
