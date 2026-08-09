@@ -20,6 +20,7 @@ const finalWorkspaceHarness = vi.hoisted(() => ({
     renderFinal: vi.fn(),
     retry: vi.fn(),
     cancel: vi.fn(),
+    revealFinal: vi.fn(),
     reloadDelivery: vi.fn(),
     exportDelivery: vi.fn(),
     toggleSafeArea: vi.fn(),

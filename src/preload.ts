@@ -108,6 +108,8 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.episodeRenderCancel, request),
   getEpisodeRenderVideo: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeRenderVideo, request),
+  revealEpisodeRenderVideo: (request) =>
+    ipcRenderer.invoke(desktopChannels.episodeRenderReveal, request),
   releaseEpisodeRenderVideo: (request) =>
     ipcRenderer.invoke(desktopChannels.episodeRenderVideoRelease, request),
   getEpisodeDelivery: (request) =>

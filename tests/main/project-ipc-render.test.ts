@@ -6,6 +6,7 @@ import { desktopChannels } from "../../src/shared/desktop-api";
 
 const electronBoundary = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  showItemInFolder: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
@@ -14,6 +15,7 @@ vi.mock("electron", () => ({
     getFocusedWindow: () => null,
   },
   dialog: { showOpenDialog: vi.fn() },
+  shell: { showItemInFolder: electronBoundary.showItemInFolder },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       electronBoundary.handlers.set(channel, handler);
@@ -27,6 +29,7 @@ vi.mock("../../src/main/trusted-ipc", () => ({
 
 afterEach(() => {
   electronBoundary.handlers.clear();
+  electronBoundary.showItemInFolder.mockReset();
 });
 
 test("render IPC starts and cancels only revision-bound background runs", async () => {
@@ -121,6 +124,71 @@ test("render video IPC grants only a current Utility authority as an opaque capa
     input: { episodeId: request.episodeId, kind: request.kind },
   });
   expect(release).not.toHaveBeenCalled();
+});
+
+test("render reveal IPC validates current final authority and shows only that MP4 in Finder", async () => {
+  const request = { ...renderVideoRequest(), kind: "final" as const };
+  const authority = { ...renderVideoAuthority(), kind: "final" as const };
+  authority.relativePath = `episodes/${request.episodeId}/renders/final.mp4`;
+  const projectIdentity = {
+    schemaVersion: 2,
+    projectId: "project_fixture_001",
+    packagePath: "/Users/private/fixture.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  const inspect = vi.fn(async (query: { type: string }) =>
+    query.type === "project.runtime_identity" ? projectIdentity : authority,
+  );
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }));
+
+  const result = await handler(desktopChannels.episodeRenderReveal)(
+    {},
+    request,
+  );
+
+  expect(result).toEqual({ ok: true, value: null });
+  expect(electronBoundary.showItemInFolder).toHaveBeenCalledWith(
+    "/Users/private/fixture.staticcomic/episodes/episode_fixture_001/renders/final.mp4",
+  );
+  expect(JSON.stringify(result)).not.toMatch(/Users|relativePath|episodes\//u);
+  expect(inspect).toHaveBeenCalledWith({
+    type: "episode.render_media",
+    input: { episodeId: request.episodeId, kind: "final" },
+  });
+});
+
+test("render reveal IPC refuses to locate a final whose authority changes during the request", async () => {
+  const request = { ...renderVideoRequest(), kind: "final" as const };
+  const authority = {
+    ...renderVideoAuthority(),
+    kind: "final" as const,
+    relativePath: `episodes/${request.episodeId}/renders/final.mp4`,
+  };
+  const projectIdentity = {
+    schemaVersion: 2,
+    projectId: "project_fixture_001",
+    packagePath: "/Users/private/fixture.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  let authorityReads = 0;
+  const inspect = vi.fn(async (query: { type: string }) => {
+    if (query.type === "project.runtime_identity") return projectIdentity;
+    authorityReads += 1;
+    return authorityReads === 1
+      ? authority
+      : { ...authority, sha256: "c".repeat(64) };
+  });
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }));
+
+  await expect(
+    handler(desktopChannels.episodeRenderReveal)({}, request),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "render.video_stale", retryable: true },
+  });
+  expect(electronBoundary.showItemInFolder).not.toHaveBeenCalled();
 });
 
 test("render video IPC fails closed and revokes the capability when authority changes", async () => {

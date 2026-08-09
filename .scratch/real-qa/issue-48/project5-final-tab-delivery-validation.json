@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "validatedAt": "2026-08-09T14:08:24Z",
+  "sourceProject": "测试项目5.staticcomic",
+  "validationCopy": "APFS clone; source Project was not mutated",
+  "episodeId": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+  "finalVideo": {
+    "width": 2560,
+    "height": 1440,
+    "framesPerSecond": 30,
+    "frameCount": 9347,
+    "bytes": 1287670488,
+    "sha256": "229b4785a1e2f79a5fa1b192b6d7e93450a6ad6237f28ce66141d7c9e39aae38"
+  },
+  "delivery": {
+    "statusAfterReopen": "complete",
+    "statusAfterExplicitExport": "complete",
+    "bundleId": "delivery_5cf7a1e42440829cf564b3eb98b7b94eff0e8067f6da5f6bafc3ce67288d30c7",
+    "bundleName": "第 1 集.delivery_5cf7a1e42440.staticcomic-delivery",
+    "fileCount": 298,
+    "totalBytes": 2150241580,
+    "finderMetadataFilesIgnored": 6,
+    "unknownExtraFilesAllowed": false,
+    "reusedExistingDirectory": true,
+    "zipCreated": false,
+    "verification": {
+      "schemasValid": true,
+      "filesPresent": true,
+      "videoPlayable": true,
+      "videoPropertiesMatch": true,
+      "secretsScanPassed": true
+    }
+  },
+  "test": {
+    "interface": "ProductionEngine project.open -> episode.delivery -> episode.delivery.export -> episode.delivery",
+    "result": "passed",
+    "durationMilliseconds": 84292
+  }
+}

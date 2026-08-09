@@ -54,6 +54,7 @@ test("the preload exposes provider-neutral Episode render and opaque video chann
   await api!.startEpisodeRender(start);
   await api!.cancelEpisodeRender(cancel);
   await api!.getEpisodeRenderVideo(video);
+  await api!.revealEpisodeRenderVideo(video);
   await api!.releaseEpisodeRenderVideo(release);
 
   expect(electronBoundary.invoke.mock.calls).toEqual([
@@ -61,6 +62,7 @@ test("the preload exposes provider-neutral Episode render and opaque video chann
     [desktopChannels.episodeRenderStart, start],
     [desktopChannels.episodeRenderCancel, cancel],
     [desktopChannels.episodeRenderVideo, video],
+    [desktopChannels.episodeRenderReveal, video],
     [desktopChannels.episodeRenderVideoRelease, release],
   ]);
 });

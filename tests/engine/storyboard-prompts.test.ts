@@ -2014,6 +2014,20 @@ test("final rendering and Delivery Bundle export cross the real Project package 
   );
   expect(roles).not.toContain("bgm_track");
   expect(roles).not.toContain("bgm_mix");
+  await writeFile(
+    join(fixture.packagePath, "delivery", delivery.bundleName!, ".DS_Store"),
+    Buffer.from("00000001427564310000100000000800", "hex"),
+  );
+  await writeFile(
+    join(
+      fixture.packagePath,
+      "delivery",
+      delivery.bundleName!,
+      "images",
+      ".DS_Store",
+    ),
+    Buffer.from("00000001427564310000100000000800", "hex"),
+  );
   const upstreamBeforeReopen = {
     browserCalls: browser.generateCalls.length,
     renderCalls: renderAdapter.renderCalls,

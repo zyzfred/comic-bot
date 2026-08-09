@@ -446,6 +446,7 @@ function ActiveFinalWorkspaceStage({
       onCancel={() => void finalWorkspace.cancel()}
       onRetry={() => void finalWorkspace.retry()}
       onReload={() => void finalWorkspace.reload()}
+      onRevealFinal={() => void finalWorkspace.revealFinal()}
       onExportDelivery={() => void finalWorkspace.exportDelivery()}
       onReloadDelivery={() => void finalWorkspace.reloadDelivery()}
       onToggleSafeArea={finalWorkspace.toggleSafeArea}

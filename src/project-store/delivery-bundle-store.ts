@@ -30,6 +30,17 @@ const maximumBundleBytes = 128 * 1024 * 1024 * 1024;
 const maximumBundleTreeEntries = MAXIMUM_DELIVERY_MANIFEST_FILES * 3 + 1;
 const maximumBundlePathDepth = 32;
 const maximumSerializedManifestBytes = 64 * 1024 * 1024;
+const maximumFinderMetadataBytes = 16 * 1024 * 1024;
+const finderDesktopServicesStorePrefix = Uint8Array.of(
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x42,
+  0x75,
+  0x64,
+  0x31,
+);
 const maximumRecoveredBundleStages = 64;
 const maximumDeliveryDirectoryScanEntries = 4_096;
 const deliveryTransactionTails = new Map<string, Promise<void>>();
@@ -608,6 +619,12 @@ async function bundleTreeMatches(
           return false;
         }
         if (!(await visit(path, relativePath, depth + 1))) return false;
+      } else if (metadata.isFile() && entry.name === ".DS_Store") {
+        await inspectBoundedRegularFile({
+          path,
+          maximumBytes: maximumFinderMetadataBytes,
+          expectedPrefix: finderDesktopServicesStorePrefix,
+        });
       } else if (metadata.isFile()) {
         if (!addObserved(observed, `file:${pathIdentity(relativePath)}`)) {
           return false;
@@ -649,6 +666,7 @@ async function inspectBoundedRegularFile(input: {
   path: string;
   expectedBytes?: number;
   expectedSha256?: string;
+  expectedPrefix?: Uint8Array;
   maximumBytes: number;
   signal?: AbortSignal;
   beforePathVerification?: () => void | Promise<void>;
@@ -667,6 +685,8 @@ async function inspectBoundedRegularFile(input: {
       !opened.isFile() ||
       opened.nlink !== 1n ||
       opened.size > BigInt(input.maximumBytes) ||
+      (input.expectedPrefix !== undefined &&
+        opened.size < BigInt(input.expectedPrefix.byteLength)) ||
       (input.expectedBytes !== undefined &&
         opened.size !== BigInt(input.expectedBytes))
     ) {
@@ -679,6 +699,7 @@ async function inspectBoundedRegularFile(input: {
       Math.min(1024 * 1024, Math.max(1, byteLength)),
     );
     let position = 0;
+    let prefixPosition = 0;
     while (position < byteLength) {
       input.signal?.throwIfAborted();
       const { bytesRead } = await handle.read(
@@ -689,6 +710,21 @@ async function inspectBoundedRegularFile(input: {
       );
       if (bytesRead <= 0) {
         throw new Error("delivery bundle file changed while reading");
+      }
+      if (
+        input.expectedPrefix !== undefined &&
+        prefixPosition < input.expectedPrefix.byteLength
+      ) {
+        const comparedBytes = Math.min(
+          bytesRead,
+          input.expectedPrefix.byteLength - prefixPosition,
+        );
+        for (let index = 0; index < comparedBytes; index += 1) {
+          if (buffer[index] !== input.expectedPrefix[prefixPosition + index]) {
+            throw new Error("delivery bundle file signature mismatch");
+          }
+        }
+        prefixPosition += comparedBytes;
       }
       digest.update(buffer.subarray(0, bytesRead));
       position += bytesRead;

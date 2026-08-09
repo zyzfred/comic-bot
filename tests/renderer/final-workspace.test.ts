@@ -44,6 +44,7 @@ function renderFinalWorkspace(
       onCancel: vi.fn(),
       onRetry: vi.fn(),
       onReload: vi.fn(),
+      onRevealFinal: vi.fn(),
       onExportDelivery: vi.fn(),
       onReloadDelivery: vi.fn(),
       onToggleSafeArea: vi.fn(),
@@ -307,6 +308,8 @@ test("成片完成后展示素材包动作、完成清单与五项验证", () =>
   });
 
   expect(markup).toContain(">导出素材包<");
+  expect(markup).toContain(">预览成片<");
+  expect(markup).toContain(">在 Finder 中显示<");
   expect(markup).toContain("交付素材包");
   expect(markup).toContain("已导出 18 个文件");
   expect(markup).toContain("成片与旁白");
@@ -459,6 +462,7 @@ test("稳定渲染问题码映射到最短的中文恢复行动", () => {
   const tools = finalProblemPresentation("render.tools_missing");
   const authority = finalProblemPresentation("render.authority_changed");
   const timeout = finalProblemPresentation("render.timeout");
+  const reveal = finalProblemPresentation("render.reveal_failed");
 
   expect(tools).toEqual({
     title: "视频工具尚未就绪",
@@ -478,9 +482,15 @@ test("稳定渲染问题码映射到最短的中文恢复行动", () => {
     action: "retry",
     actionLabel: "再试一次",
   });
-  expect(Object.values({ ...tools, ...authority, ...timeout }).join(" ")).not.toContain(
-    "render.",
-  );
+  expect(reveal).toEqual({
+    title: "无法在 Finder 中显示成片",
+    body: "成片文件仍保留。请再试一次。",
+    action: "retry",
+    actionLabel: "再试一次",
+  });
+  expect(
+    Object.values({ ...tools, ...authority, ...timeout, ...reveal }).join(" "),
+  ).not.toContain("render.");
 });
 
 test("工作台初次载入失败时显示可操作错误且不提供无效生成按钮", () => {
@@ -550,6 +560,57 @@ test("视频授权不可用时保留预览已生成状态并建议重新载入",
   expect(markup).toContain("成片文件已保留");
   expect(markup).toContain(">重新载入<");
   expect(markup).not.toContain(">再试一次<");
+});
+
+test("成片预览授权暂不可用时仍保留预览、Finder 与导出动作", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 8,
+      totalShotCount: 8,
+      timeline: {
+        durationFrames: 9_000,
+        fps: 30,
+        width: 1_440,
+        height: 2_560,
+        shotCount: 8,
+        subtitleCount: 32,
+      },
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 9_000,
+        width: 1_440,
+        height: 2_560,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+    problemCode: "render.video_unavailable",
+    delivery: {
+      projectRevision: "a".repeat(64),
+      timelineRevision: 7,
+      episodeId: "episode_fixture",
+      status: "ready",
+      bundleId: null,
+      bundleName: null,
+      fileCount: 0,
+      totalBytes: 0,
+      verification: null,
+      warning: null,
+      problem: null,
+    },
+  });
+
+  expect(markup).toContain("暂时无法显示视频");
+  expect(markup).toContain(">预览成片<");
+  expect(markup).toContain(">在 Finder 中显示<");
+  expect(markup).toContain(">导出素材包<");
+  expect(markup).not.toContain(">重新载入<");
 });
 
 test("取消后使用显式 retryTarget 恢复原成片任务", () => {

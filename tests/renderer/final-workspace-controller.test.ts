@@ -409,6 +409,45 @@ test("控制器不会从已完成 authority 重复发起同输入渲染", async 
   expect(client.start).not.toHaveBeenCalled();
 });
 
+test("控制器只定位当前已完成的最终成片", async () => {
+  const finalSnapshot = {
+    ...previewSnapshot,
+    status: "final",
+    preview: null,
+    final: {
+      kind: "final",
+      frameCount: 9_000,
+      width: 1_440,
+      height: 2_560,
+    },
+  } satisfies FinalWorkspaceSnapshot;
+  const client = {
+    load: vi.fn().mockResolvedValue({ ok: true, value: finalSnapshot }),
+    start: vi.fn(),
+    cancel: vi.fn(),
+    loadVideo: vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        mediaUrl:
+          "static-comic-media://video/56565656565656565656565656565656",
+      },
+    }),
+    revealVideo: vi.fn().mockResolvedValue({ ok: true, value: null }),
+    releaseVideo: vi.fn(),
+  } satisfies FinalWorkspaceClient;
+  const controller = new FinalWorkspaceController(client);
+  await controller.setEpisode("episode_fixture");
+
+  await controller.revealFinal();
+
+  expect(client.revealVideo).toHaveBeenCalledWith(finalSnapshot, "final");
+  expect(controller.state).toMatchObject({
+    operation: null,
+    problemCode: null,
+    snapshot: finalSnapshot,
+  });
+});
+
 test("成片完成后读取交付状态并只在用户操作时导出", async () => {
   const finalSnapshot = {
     ...previewSnapshot,
@@ -878,7 +917,7 @@ test("Desktop 适配层封装渲染权威与不透明视频授权", async () => 
   expect(desktop.releaseEpisodeRenderVideo).toHaveBeenCalledWith({ mediaUrl });
 });
 
-test("Desktop 适配层导出绑定 Project、Timeline 与用户所见成片", async () => {
+test("Desktop 适配层定位与导出都绑定 Project、Timeline 与用户所见成片", async () => {
   const rawFinal = {
     projectRevision: "a".repeat(64),
     timelineRevision: 7,
@@ -917,11 +956,16 @@ test("Desktop 适配层导出绑定 Project、Timeline 与用户所见成片", a
     ok: true,
     value: complete,
   });
+  const revealEpisodeRenderVideo = vi.fn().mockResolvedValue({
+    ok: true,
+    value: null,
+  });
   const desktop = {
     getEpisodeRender: vi.fn().mockResolvedValue({ ok: true, value: rawFinal }),
     startEpisodeRender: vi.fn(),
     cancelEpisodeRender: vi.fn(),
     getEpisodeRenderVideo: vi.fn(),
+    revealEpisodeRenderVideo,
     releaseEpisodeRenderVideo: vi.fn(),
     getEpisodeDelivery: vi.fn().mockResolvedValue({ ok: true, value: ready }),
     exportEpisodeDelivery,
@@ -935,6 +979,7 @@ test("Desktop 适配层导出绑定 Project、Timeline 与用户所见成片", a
   expect(loaded.ok).toBe(true);
   if (!loaded.ok) return;
   await client.loadDelivery?.(loaded.value);
+  await client.revealVideo?.(loaded.value, "final");
   await client.exportDelivery?.(loaded.value);
 
   expect(desktop.getEpisodeDelivery).toHaveBeenCalledWith({
@@ -945,6 +990,13 @@ test("Desktop 适配层导出绑定 Project、Timeline 与用户所见成片", a
     expectedProjectRevision: "a".repeat(64),
     expectedTimelineRevision: 7,
     expectedFinalVideoSha256: "b".repeat(64),
+  });
+  expect(desktop.revealEpisodeRenderVideo).toHaveBeenCalledWith({
+    episodeId: "episode_fixture",
+    kind: "final",
+    expectedProjectRevision: "a".repeat(64),
+    expectedTimelineRevision: 7,
+    expectedSha256: "b".repeat(64),
   });
   expect(JSON.stringify(exportEpisodeDelivery.mock.calls)).not.toMatch(
     /packagePath|expectedRenderManifestRevision/u,

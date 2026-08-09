@@ -1445,6 +1445,56 @@ export function registerProjectIpc(
   );
 
   ipcMain.handle(
+    desktopChannels.episodeRenderReveal,
+    async (
+      event,
+      request: EpisodeRenderVideoRequest,
+    ): Promise<DesktopResult<null>> => {
+      if (!isTrustedMainFrame(event) || !isEpisodeRenderVideoRequest(request)) {
+        return rejectedRequest();
+      }
+      try {
+        const identityBefore = projectRuntimeIdentityProjection(
+          await engine.inspect({ type: "project.runtime_identity" }),
+        );
+        const authorityBefore = episodeRenderMediaAuthorityProjection(
+          await engine.inspect({
+            type: "episode.render_media",
+            input: { episodeId: request.episodeId, kind: request.kind },
+          }),
+          request,
+        );
+        const identityAfter = projectRuntimeIdentityProjection(
+          await engine.inspect({ type: "project.runtime_identity" }),
+        );
+        const authorityAfter = episodeRenderMediaAuthorityProjection(
+          await engine.inspect({
+            type: "episode.render_media",
+            input: { episodeId: request.episodeId, kind: request.kind },
+          }),
+          request,
+        );
+        assertEpisodeRenderVideoAuthority(
+          request,
+          identityBefore,
+          authorityBefore,
+          identityAfter,
+          authorityAfter,
+        );
+        shell.showItemInFolder(
+          join(
+            identityAfter.packagePath,
+            ...authorityAfter.relativePath.split("/"),
+          ),
+        );
+        return { ok: true, value: null };
+      } catch (error) {
+        return problemResult(error, "render.reveal_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
     desktopChannels.episodeDelivery,
     async (
       event,

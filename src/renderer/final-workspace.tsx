@@ -1,4 +1,5 @@
 import copy from "../../docs/copy.zh-CN.json";
+import { useRef } from "react";
 import type {
   EpisodeDeliverySnapshot,
   EpisodeDeliveryVerification,
@@ -48,6 +49,7 @@ export interface FinalWorkspaceSnapshot {
 export type FinalWorkspaceOperation =
   | FinalRenderTarget
   | "cancel"
+  | "reveal"
   | "delivery"
   | null;
 
@@ -68,6 +70,7 @@ export interface FinalWorkspaceProps {
   onCancel(): void;
   onRetry(): void;
   onReload(): void;
+  onRevealFinal(): void;
   onExportDelivery(): void;
   onReloadDelivery(): void;
   onToggleSafeArea(): void;
@@ -106,10 +109,12 @@ export function FinalWorkspace({
   onCancel,
   onRetry,
   onReload,
+  onRevealFinal,
   onExportDelivery,
   onReloadDelivery,
   onToggleSafeArea,
 }: FinalWorkspaceProps) {
+  const videoRef = useRef<HTMLVideoElement>(null);
   const phase = snapshot?.status ?? "not_started";
   const busy = loading || operation !== null || phase === "running";
   const timeline = snapshot?.timeline ?? null;
@@ -129,6 +134,7 @@ export function FinalWorkspace({
       : visibleProblemCode !== null &&
     (phase === "failed" ||
       visibleProblemCode === "render.video_unavailable" ||
+      visibleProblemCode === "render.reveal_failed" ||
       visibleProblemCode === "render.interrupted")
       ? finalProblemPresentation(visibleProblemCode)
       : null;
@@ -185,7 +191,7 @@ export function FinalWorkspace({
             >
               {copy["action.cancel"]}
             </button>
-          ) : problem !== null ? (
+          ) : problem !== null && phase !== "final" ? (
             <button
               type="button"
               disabled={operation !== null}
@@ -219,25 +225,48 @@ export function FinalWorkspace({
               {copy["action.renderFinal"]}
             </button>
           ) : phase === "final" ? (
-            <button
-              type="button"
-              disabled={
-                deliveryProblem === null
-                  ? !canExportDelivery
-                  : deliveryBusy
-              }
-              onClick={
-                deliveryProblem?.action === "reload"
-                  ? onReloadDelivery
-                  : onExportDelivery
-              }
-            >
-              {deliveryExporting
-                ? copy["delivery.status.exporting"]
-                : deliveryLoading
-                  ? copy["delivery.status.loading"]
-                : deliveryProblem?.actionLabel ?? copy["action.exportBundle"]}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (videoRef.current === null) {
+                    onReload();
+                    return;
+                  }
+                  void videoRef.current.play().catch(() => undefined);
+                }}
+              >
+                {copy["action.previewFinal"]}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onRevealFinal}
+              >
+                {copy["action.revealFinal"]}
+              </button>
+              <button
+                type="button"
+                disabled={
+                  deliveryProblem === null
+                    ? !canExportDelivery
+                    : deliveryBusy
+                }
+                onClick={
+                  deliveryProblem?.action === "reload"
+                    ? onReloadDelivery
+                    : onExportDelivery
+                }
+              >
+                {deliveryExporting
+                  ? copy["delivery.status.exporting"]
+                  : deliveryLoading
+                    ? copy["delivery.status.loading"]
+                    : deliveryProblem?.actionLabel ??
+                      copy["action.exportBundle"]}
+              </button>
+            </>
           ) : null}
         </div>
       </header>
@@ -284,6 +313,7 @@ export function FinalWorkspace({
               </div>
             ) : (
               <video
+                ref={videoRef}
                 controls
                 preload="metadata"
                 src={renderableVideoUrl}
@@ -623,6 +653,14 @@ export function finalProblemPresentation(code: string): FinalProblemPresentation
       body: copy["final.problem.videoUnavailable.body"],
       action: "reload",
       actionLabel: copy["action.reload"],
+    };
+  }
+  if (code === "render.reveal_failed") {
+    return {
+      title: copy["final.problem.revealFailed.title"],
+      body: copy["final.problem.revealFailed.body"],
+      action: "retry",
+      actionLabel: copy["action.tryAgain"],
     };
   }
   if (code === "render.authority_changed") {

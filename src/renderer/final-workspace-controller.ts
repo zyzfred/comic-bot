@@ -44,6 +44,10 @@ export interface FinalWorkspaceClient {
     snapshot: FinalWorkspaceSnapshot,
     target: FinalRenderTarget,
   ): Promise<FinalWorkspaceClientResult<{ mediaUrl: string }>>;
+  revealVideo?(
+    snapshot: FinalWorkspaceSnapshot,
+    target: FinalRenderTarget,
+  ): Promise<FinalWorkspaceClientResult<null>>;
   releaseVideo(mediaUrl: string): void | Promise<void>;
   loadDelivery?(
     snapshot: FinalWorkspaceSnapshot,
@@ -78,6 +82,7 @@ type FinalRenderDesktopBoundary = Pick<
   | "startEpisodeRender"
   | "cancelEpisodeRender"
   | "getEpisodeRenderVideo"
+  | "revealEpisodeRenderVideo"
   | "releaseEpisodeRenderVideo"
   | "getEpisodeDelivery"
   | "exportEpisodeDelivery"
@@ -153,6 +158,26 @@ export function createDesktopFinalWorkspaceClient(
       });
       return result.ok
         ? { ok: true, value: { mediaUrl: result.value.mediaUrl } }
+        : finalClientFailure(result.problem);
+    },
+    revealVideo: async (snapshot, target) => {
+      const raw = rawSnapshots.get(snapshot.episodeId);
+      const output = target === "preview" ? raw?.preview : raw?.final;
+      if (raw === undefined || output === null || output === undefined) {
+        return {
+          ok: false,
+          problem: { code: "render.video_unavailable", retryable: true },
+        };
+      }
+      const result = await desktop.revealEpisodeRenderVideo({
+        episodeId: snapshot.episodeId,
+        kind: target,
+        expectedProjectRevision: raw.projectRevision,
+        expectedTimelineRevision: raw.timelineRevision,
+        expectedSha256: output.sha256,
+      });
+      return result.ok
+        ? { ok: true, value: null }
         : finalClientFailure(result.problem);
     },
     releaseVideo: async (mediaUrl) => {
@@ -320,6 +345,7 @@ export interface FinalWorkspaceViewController
   renderFinal(): Promise<void>;
   retry(): Promise<void>;
   cancel(): Promise<void>;
+  revealFinal(): Promise<void>;
   reloadDelivery(): Promise<void>;
   exportDelivery(): Promise<void>;
   toggleSafeArea(): void;
@@ -536,6 +562,44 @@ export class FinalWorkspaceController {
     await this.#loadDelivery(snapshot, () =>
       this.#isCurrentWorkspace(workspaceRequestId, episodeId),
     );
+  }
+
+  async revealFinal(): Promise<void> {
+    const snapshot = this.#state.snapshot;
+    const episodeId = this.#episodeId;
+    if (
+      this.#disposed ||
+      snapshot === null ||
+      episodeId === null ||
+      snapshot.status !== "final" ||
+      snapshot.final === null ||
+      this.#state.operation !== null ||
+      this.#client.revealVideo === undefined
+    ) {
+      return;
+    }
+    const workspaceRequestId = this.#workspaceRequestId;
+    const mutationRequestId = ++this.#mutationRequestId;
+    const isCurrent = () =>
+      this.#isCurrentMutation(
+        workspaceRequestId,
+        mutationRequestId,
+        episodeId,
+      );
+    this.#patchState({ operation: "reveal", problemCode: null });
+    try {
+      const result = await this.#client.revealVideo(snapshot, "final");
+      if (!isCurrent()) return;
+      if (!result.ok) {
+        this.#patchState({ problemCode: result.problem.code });
+      }
+    } catch {
+      if (isCurrent()) {
+        this.#patchState({ problemCode: "render.reveal_failed" });
+      }
+    } finally {
+      if (isCurrent()) this.#patchState({ operation: null });
+    }
   }
 
   async exportDelivery(): Promise<void> {
@@ -939,6 +1003,7 @@ export function useFinalWorkspace({
     renderFinal: () => mutate(() => controller.renderFinal()),
     retry: () => mutate(() => controller.retry()),
     cancel: () => mutate(() => controller.cancel()),
+    revealFinal: () => controller.revealFinal(),
     reloadDelivery: () => controller.reloadDelivery(),
     exportDelivery: () => mutate(() => controller.exportDelivery()),
     toggleSafeArea: () => controller.toggleSafeArea(),

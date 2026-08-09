@@ -31,6 +31,10 @@ import type {
 } from "../../src/shared/delivery-contract";
 
 const temporaryRoots: string[] = [];
+const finderDesktopServicesStoreFixture = Buffer.from(
+  "00000001427564310000100000000800",
+  "hex",
+);
 
 afterEach(async () => {
   await Promise.all(
@@ -119,6 +123,39 @@ test("reuses an already complete identical Bundle without reading Project source
   await expect(
     readFile(join(packagePath, "delivery/episode_one-idempotent/视频/成片.mp4")),
   ).resolves.toEqual(fixture.bytesByRole.get("final_video"));
+});
+
+test("reuses a complete Bundle with authentic Finder metadata but rejects a same-name impostor", async () => {
+  const packagePath = await createProjectPackage();
+  const fixture = await createRequiredBundleFiles(packagePath);
+  const request = {
+    packagePath,
+    bundleRelativePath: "delivery/episode_one-finder-metadata",
+    manifest: deliveryManifest(fixture.files),
+    entries: fixture.entries,
+  };
+  const store = new DeliveryBundleStore();
+  await store.exportBundle(request);
+  const bundlePath = join(packagePath, request.bundleRelativePath);
+  await writeFile(
+    join(bundlePath, ".DS_Store"),
+    finderDesktopServicesStoreFixture,
+  );
+  await writeFile(
+    join(bundlePath, "视频", ".DS_Store"),
+    finderDesktopServicesStoreFixture,
+  );
+
+  await expect(store.exportBundle(request)).resolves.toMatchObject({
+    status: "reused",
+  });
+
+  await writeFile(join(bundlePath, ".DS_Store"), "not Finder metadata", {
+    mode: 0o600,
+  });
+  await expect(store.exportBundle(request)).rejects.toMatchObject({
+    code: "delivery_bundle.conflict",
+  });
 });
 
 test("reports a conflict instead of reusing or overwriting a same-name Bundle with extra content", async () => {

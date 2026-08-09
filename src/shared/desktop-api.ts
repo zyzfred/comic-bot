@@ -121,6 +121,7 @@ export const desktopChannels = {
   episodeRenderStart: "episode.render.start",
   episodeRenderCancel: "episode.render.cancel",
   episodeRenderVideo: "episode.render.video",
+  episodeRenderReveal: "episode.render.reveal",
   episodeRenderVideoRelease: "episode.render.video-release",
   episodeDelivery: "episode.delivery",
   episodeDeliveryExport: "episode.delivery.export",
@@ -700,6 +701,9 @@ export interface StaticComicDesktopApi {
   getEpisodeRenderVideo(
     request: EpisodeRenderVideoRequest
   ): Promise<DesktopResult<EpisodeRenderVideoHandle>>;
+  revealEpisodeRenderVideo(
+    request: EpisodeRenderVideoRequest
+  ): Promise<DesktopResult<null>>;
   releaseEpisodeRenderVideo(
     request: ReleaseEpisodeRenderVideoRequest
   ): Promise<DesktopResult<null>>;
