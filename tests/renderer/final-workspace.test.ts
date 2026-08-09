@@ -610,7 +610,37 @@ test("成片预览授权暂不可用时仍保留预览、Finder 与导出动作"
   expect(markup).toContain(">预览成片<");
   expect(markup).toContain(">在 Finder 中显示<");
   expect(markup).toContain(">导出素材包<");
-  expect(markup).not.toContain(">重新载入<");
+  expect(markup).toContain(">重新载入<");
+});
+
+test("Finder 定位期间成片权威变化时显示原因与重新载入动作", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 8,
+      totalShotCount: 8,
+      timeline: null,
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 9_000,
+        width: 2_560,
+        height: 1_440,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+    problemCode: "render.video_stale",
+  });
+
+  expect(markup).toContain("成片已更新");
+  expect(markup).toContain("当前成片已发生变化。请重新载入后再试。");
+  expect(markup).toContain(">重新载入<");
+  expect(markup).toContain(">在 Finder 中显示<");
 });
 
 test("取消后使用显式 retryTarget 恢复原成片任务", () => {

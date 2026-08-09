@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -52,6 +52,54 @@ test("已完成成片可在项目中播放并从受信桌面边界在 Finder 中
   expect(play).toHaveBeenCalledOnce();
   expect(onReload).not.toHaveBeenCalled();
   expect(onRevealFinal).toHaveBeenCalledOnce();
+});
+
+test("首次预览时如果尚无视频授权，重新载入后继续播放", async () => {
+  const onReload = vi.fn();
+  const play = vi
+    .spyOn(HTMLMediaElement.prototype, "play")
+    .mockResolvedValue(undefined);
+
+  function ReloadHarness() {
+    const [videoUrl, setVideoUrl] = useState<string | null>(null);
+    return createElement(FinalWorkspace, {
+      ...finalWorkspaceProps(),
+      videoUrl,
+      onReload: () => {
+        onReload();
+        setVideoUrl(
+          "static-comic-media://video/78787878787878787878787878787878",
+        );
+      },
+    });
+  }
+  await act(async () => root.render(createElement(ReloadHarness)));
+
+  await act(async () => button("预览成片").click());
+
+  expect(onReload).toHaveBeenCalledOnce();
+  expect(play).toHaveBeenCalledOnce();
+});
+
+test("播放器拒绝播放时显示可恢复的中文原因", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(
+    new DOMException("playback rejected", "NotAllowedError"),
+  );
+  const onReload = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(FinalWorkspace, {
+        ...finalWorkspaceProps(),
+        onReload,
+      }),
+    ),
+  );
+
+  await act(async () => button("预览成片").click());
+
+  expect(container.textContent).toContain("无法开始播放");
+  await act(async () => button("重新载入").click());
+  expect(onReload).toHaveBeenCalledOnce();
 });
 
 function finalWorkspaceProps(): FinalWorkspaceProps {

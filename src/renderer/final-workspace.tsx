@@ -1,5 +1,5 @@
 import copy from "../../docs/copy.zh-CN.json";
-import { useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   EpisodeDeliverySnapshot,
   EpisodeDeliveryVerification,
@@ -115,6 +115,8 @@ export function FinalWorkspace({
   onToggleSafeArea,
 }: FinalWorkspaceProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const pendingPlaybackRef = useRef(false);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
   const phase = snapshot?.status ?? "not_started";
   const busy = loading || operation !== null || phase === "running";
   const timeline = snapshot?.timeline ?? null;
@@ -127,13 +129,19 @@ export function FinalWorkspace({
   const visibleProblemCode =
     problemCode ??
     snapshot?.problem?.code ??
-    (phase === "failed" ? "render.failed" : null);
+    (playbackFailed
+      ? "render.playback_failed"
+      : phase === "failed"
+        ? "render.failed"
+        : null);
   const problem =
     visibleProblemCode !== null && snapshot === null
       ? finalWorkspaceUnavailablePresentation()
       : visibleProblemCode !== null &&
     (phase === "failed" ||
       visibleProblemCode === "render.video_unavailable" ||
+      visibleProblemCode === "render.video_stale" ||
+      visibleProblemCode === "render.playback_failed" ||
       visibleProblemCode === "render.reveal_failed" ||
       visibleProblemCode === "render.interrupted")
       ? finalProblemPresentation(visibleProblemCode)
@@ -166,6 +174,28 @@ export function FinalWorkspace({
       delivery?.status === "complete" ||
       (delivery?.status === "failed" &&
         delivery.problem?.retryable === true));
+  const playFinalVideo = useCallback((player: HTMLVideoElement) => {
+    pendingPlaybackRef.current = false;
+    setPlaybackFailed(false);
+    void player.play().catch(() => {
+      setPlaybackFailed(true);
+    });
+  }, []);
+  useEffect(() => {
+    if (
+      !pendingPlaybackRef.current ||
+      renderableVideoUrl === null ||
+      videoKind !== "final" ||
+      videoRef.current === null
+    ) {
+      return;
+    }
+    playFinalVideo(videoRef.current);
+  }, [playFinalVideo, renderableVideoUrl, videoKind]);
+  useEffect(() => {
+    pendingPlaybackRef.current = false;
+    setPlaybackFailed(false);
+  }, [snapshot?.episodeId]);
   return (
     <section
       className="final-workspace"
@@ -230,11 +260,13 @@ export function FinalWorkspace({
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  if (videoRef.current === null) {
+                  if (videoRef.current === null || videoKind !== "final") {
+                    pendingPlaybackRef.current = true;
+                    setPlaybackFailed(false);
                     onReload();
                     return;
                   }
-                  void videoRef.current.play().catch(() => undefined);
+                  playFinalVideo(videoRef.current);
                 }}
               >
                 {copy["action.previewFinal"]}
@@ -274,6 +306,18 @@ export function FinalWorkspace({
         <aside className="final-render-problem" role="alert">
           <strong>{problem.title}</strong>
           <span>{problem.body}</span>
+          {phase === "final" && problem.action === "reload" ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setPlaybackFailed(false);
+                onReload();
+              }}
+            >
+              {problem.actionLabel}
+            </button>
+          ) : null}
         </aside>
       )}
       {manualPaddingSeconds === null ? null : (
@@ -651,6 +695,22 @@ export function finalProblemPresentation(code: string): FinalProblemPresentation
     return {
       title: copy["final.problem.videoUnavailable.title"],
       body: copy["final.problem.videoUnavailable.body"],
+      action: "reload",
+      actionLabel: copy["action.reload"],
+    };
+  }
+  if (code === "render.video_stale") {
+    return {
+      title: copy["final.problem.videoStale.title"],
+      body: copy["final.problem.videoStale.body"],
+      action: "reload",
+      actionLabel: copy["action.reload"],
+    };
+  }
+  if (code === "render.playback_failed") {
+    return {
+      title: copy["final.problem.playbackFailed.title"],
+      body: copy["final.problem.playbackFailed.body"],
       action: "reload",
       actionLabel: copy["action.reload"],
     };

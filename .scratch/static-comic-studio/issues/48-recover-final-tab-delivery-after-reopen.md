@@ -44,7 +44,8 @@ unchanged.
   `complete` with all five verification checks passing. The real tracer passed
   in 84.292 seconds.
 - Final/Delivery focused regression: 217/217 passed across 19 files.
-- Full suite on Node 24.18.0: 2,250 passed, 1 skipped, 0 failed across 199
+- Code-review follow-up Final-stage regression: 47/47 passed across 6 files.
+- Full suite on Node 24.18.0: 2,253 passed, 1 skipped, 0 failed across 199
   files.
 - TypeScript, Schema 26/26, Chinese copy 4/4, 715-file secret scan, and
   `git diff --check` passed.
