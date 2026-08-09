@@ -88,6 +88,27 @@ test("each voice fingerprint exposes an accessible name", async () => {
   ).not.toBeNull();
 });
 
+test("retime recovery retries the requested speed instead of only reloading", async () => {
+  const onReload = vi.fn();
+  const onRetimeDraft = vi.fn();
+
+  await act(async () => {
+    root.render(
+      createElement(NarrationWorkspace, {
+        ...workspaceProps(),
+        problemCode: "narration.retime_tools_missing",
+        onReload,
+        onRetimeDraft,
+      }),
+    );
+  });
+
+  await act(async () => button("重新应用").click());
+
+  expect(onRetimeDraft).toHaveBeenCalledOnce();
+  expect(onReload).not.toHaveBeenCalled();
+});
+
 const settings: NarrationWorkspaceSettings = {
   voiceId: "Chinese (Mandarin)_Gentleman",
   voiceGender: "male",

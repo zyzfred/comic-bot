@@ -12,7 +12,7 @@ export interface NarrationVoicePreviewAsset {
   cacheKey: string;
   relativePath: string;
   sha256: string;
-  byteLength: number;
+  byteLength?: number;
   mediaType: "audio/mpeg";
   durationMilliseconds: number;
   sampleRateHz: number;
@@ -40,8 +40,9 @@ export class NarrationVoiceAssetsContractProblem extends Error {
 }
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
-const validateNarrationVoiceAssets =
-  ajv.compile<NarrationVoiceAssetsDocument>(narrationVoiceAssetsSchema);
+const validateNarrationVoiceAssets = ajv.compile<NarrationVoiceAssetsDocument>(
+  narrationVoiceAssetsSchema,
+);
 
 export function assertNarrationVoiceAssetsDocument(
   value: unknown,
@@ -65,9 +66,10 @@ export function assertNarrationVoiceAssetsDocument(
   const previewKeys = new Set<string>();
   for (const preview of value.previews) {
     const canonicalId = canonicalVoiceId(preview.voiceId);
-    const pathSha = /^sources\/narration\/voice-preview\.([a-f0-9]{64})\.mp3$/u.exec(
-      preview.relativePath,
-    )?.[1];
+    const pathSha =
+      /^sources\/narration\/voice-preview\.([a-f0-9]{64})\.mp3$/u.exec(
+        preview.relativePath,
+      )?.[1];
     if (
       canonicalId === null ||
       pathSha !== preview.sha256 ||

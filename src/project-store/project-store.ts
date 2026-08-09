@@ -4678,7 +4678,9 @@ export class ProjectStore {
         { requireSingleLink: true },
       );
       const renderedSubtitles = renderPunctuationFreeSrt(sourceSubtitles);
-      if (Buffer.byteLength(renderedSubtitles, "utf8") > maximumEpisodeSrtBytes) {
+      if (
+        Buffer.byteLength(renderedSubtitles, "utf8") > maximumEpisodeSrtBytes
+      ) {
         throw renderInputsMissingProblem();
       }
       await atomicWriteFile(
@@ -5129,19 +5131,13 @@ export class ProjectStore {
       input.expectedFinalTimelineSha256,
       "render.authority_changed",
     );
-    assertSha256Value(
-      input.adapterFingerprintSha256,
-      "render.adapter_invalid",
-    );
+    assertSha256Value(input.adapterFingerprintSha256, "render.adapter_invalid");
     assertSha256Value(
       input.renderConfigurationSha256,
       "render.configuration_invalid",
     );
     const openProject = await this.inspectVerifiedProject();
-    const episode = findEpisodeReference(
-      openProject.manifest,
-      input.episodeId,
-    );
+    const episode = findEpisodeReference(openProject.manifest, input.episodeId);
     const dag = await this.dagStateStore.inspect(
       openProject.packagePath,
       openProject.manifest.id,
@@ -7539,7 +7535,9 @@ export class ProjectStore {
         this.fileSystemBoundary,
       );
       if (serialized === null) throw candidateManifestInvalidProblem();
-      const value = JSON.parse(serialized) as Partial<CandidateManifestDocument>;
+      const value = JSON.parse(
+        serialized,
+      ) as Partial<CandidateManifestDocument>;
       const shotGenerationInputs = Array.isArray(value.shots)
         ? value.shots.map((shot) => ({
             shotId: shot.shotId,
@@ -8463,13 +8461,10 @@ export class ProjectStore {
       openProject.revision,
       episode.timelineRevision,
     );
-    const validated = assertValidStoryboardDirectorOutput(
-      output,
-      {
-        ...storyboardValidationExpectations(prepared, expectedAgentRunId),
-        ...cadenceWindow,
-      },
-    );
+    const validated = assertValidStoryboardDirectorOutput(output, {
+      ...storyboardValidationExpectations(prepared, expectedAgentRunId),
+      ...cadenceWindow,
+    });
     const serialized = serializeBoundedEpisodeAgentDocument(
       validated,
       maximumStoryboardDirectorOutputBytes,
@@ -8530,13 +8525,10 @@ export class ProjectStore {
         openProject.revision,
         episode.timelineRevision,
       );
-      return assertValidStoryboardDirectorOutput(
-        value,
-        {
-          ...storyboardValidationExpectations(prepared, value.agentRunId),
-          ...cadenceWindow,
-        },
-      );
+      return assertValidStoryboardDirectorOutput(value, {
+        ...storyboardValidationExpectations(prepared, value.agentRunId),
+        ...cadenceWindow,
+      });
     } catch (error) {
       if (
         error instanceof SyntaxError ||
@@ -11631,8 +11623,7 @@ export class ProjectStore {
           const recoverableShots = imageGenerationProjection.shots.filter(
             ({ node }) => {
               const checkpoint = node.checkpoint as
-                | DagImageGenerationCheckpoint
-                | undefined;
+                DagImageGenerationCheckpoint | undefined;
               return (
                 checkpoint?.browser !== undefined &&
                 checkpoint.promptManifestRevision ===
@@ -11652,8 +11643,7 @@ export class ProjectStore {
         }
         const storyboardNode = prepared.dag.storyboard;
         const persistedStoryboardInputHashes = storyboardNode?.inputHashes as
-          | DagStoryboardInputHashes
-          | undefined;
+          DagStoryboardInputHashes | undefined;
         const legacyStoryboardContractSha256 =
           STORYBOARD_LEGACY_CONTRACT_VERSIONS.map((version) =>
             sha256(version),
@@ -11717,8 +11707,7 @@ export class ProjectStore {
         ) {
           const promptNode = prepared.dag.promptCompilation;
           const persistedPromptInputHashes = promptNode?.inputHashes as
-            | DagPromptCompilationInputHashes
-            | undefined;
+            DagPromptCompilationInputHashes | undefined;
           const promptExecution =
             legacyStoryboardContractSha256 !== undefined &&
             promptNode !== null &&
@@ -11732,16 +11721,13 @@ export class ProjectStore {
                     persistedPromptInputHashes.output_schema_sha256,
                   runtimeExecutionFingerprint:
                     persistedPromptInputHashes.runtime_execution_fingerprint,
-                  contractSha256:
-                    persistedPromptInputHashes.contract_version,
+                  contractSha256: persistedPromptInputHashes.contract_version,
                 }
               : promptConfiguration === null
                 ? null
                 : {
                     ...promptConfiguration,
-                    contractSha256: sha256(
-                      PROMPT_COMPILATION_CONTRACT_VERSION,
-                    ),
+                    contractSha256: sha256(PROMPT_COMPILATION_CONTRACT_VERSION),
                   };
           const currentPromptInputs = {
             storyboardSha256: prepared.storyboard.sha256,
@@ -11851,8 +11837,7 @@ export class ProjectStore {
           run.runner.executionFingerprint !==
             input.execution.runtimeExecutionFingerprint ||
           run.inputHashes.profile !== input.execution.profileSha256 ||
-          run.inputHashes.outputSchema !==
-            input.execution.outputSchemaSha256 ||
+          run.inputHashes.outputSchema !== input.execution.outputSchemaSha256 ||
           run.inputHashes.runtime !==
             input.execution.runtimeExecutionFingerprint ||
           run.inputHashes.contract !== input.execution.contractSha256 ||
@@ -11869,8 +11854,7 @@ export class ProjectStore {
       timeline_sha256: input.currentInputs.timelineSha256,
       beat_map_sha256: input.currentInputs.beatMapSha256,
       character_designs_sha256: input.currentInputs.characterDesignsSha256,
-      primary_aspect_ratio_sha256:
-        input.currentInputs.primaryAspectRatioSha256,
+      primary_aspect_ratio_sha256: input.currentInputs.primaryAspectRatioSha256,
       allowed_source_ratios_sha256:
         input.currentInputs.allowedSourceRatiosSha256,
       agent_profile_sha256: input.execution.profileSha256,
@@ -12782,8 +12766,7 @@ export class ProjectStore {
       );
     }
     if (
-      Buffer.byteLength(serialized, "utf8") >
-      maximumNarrationVoiceAssetsBytes
+      Buffer.byteLength(serialized, "utf8") > maximumNarrationVoiceAssetsBytes
     ) {
       throw new ProductionProblem(
         "narration.voice_assets_invalid",
@@ -12819,7 +12802,7 @@ export class ProjectStore {
 
   async inspectNarrationVoicePreview(
     cacheKey: string,
-  ): Promise<NarrationVoicePreviewAsset | null> {
+  ): Promise<(NarrationVoicePreviewAsset & { byteLength: number }) | null> {
     if (!/^[a-f0-9]{64}$/u.test(cacheKey)) {
       throw new ProductionProblem(
         "narration.voice_preview_invalid",
@@ -12842,10 +12825,14 @@ export class ProjectStore {
         preview.sha256,
         this.fileSystemBoundary,
       );
-      if (bytes === null || bytes.byteLength !== preview.byteLength) {
+      if (
+        bytes === null ||
+        (preview.byteLength !== undefined &&
+          bytes.byteLength !== preview.byteLength)
+      ) {
         throw new Error("checksum");
       }
-      return { ...preview };
+      return { ...preview, byteLength: bytes.byteLength };
     } catch (error) {
       if (
         error instanceof BoundedRegularFileProblem &&
@@ -12865,7 +12852,7 @@ export class ProjectStore {
     voiceId: string;
     cacheKey: string;
     artifact: NarrationDownloadedArtifact;
-  }): Promise<NarrationVoicePreviewAsset> {
+  }): Promise<NarrationVoicePreviewAsset & { byteLength: number }> {
     const operation = this.narrationVoiceAssetsWriteQueue.then(() =>
       this.performPersistNarrationVoicePreview(input),
     );
@@ -12880,7 +12867,7 @@ export class ProjectStore {
     voiceId: string;
     cacheKey: string;
     artifact: NarrationDownloadedArtifact;
-  }): Promise<NarrationVoicePreviewAsset> {
+  }): Promise<NarrationVoicePreviewAsset & { byteLength: number }> {
     const openProject = await this.inspectVerifiedProject();
     const audioBytes = Buffer.from(input.artifact.audioBytes);
     if (
@@ -12895,7 +12882,7 @@ export class ProjectStore {
       );
     }
     const audioSha256 = sha256(audioBytes);
-    const preview: NarrationVoicePreviewAsset = {
+    const preview: NarrationVoicePreviewAsset & { byteLength: number } = {
       voiceId: input.voiceId,
       cacheKey: input.cacheKey,
       relativePath: `sources/narration/voice-preview.${audioSha256}.mp3`,
@@ -12918,8 +12905,7 @@ export class ProjectStore {
         ],
       });
       if (
-        Buffer.byteLength(serialized, "utf8") >
-        maximumNarrationVoiceAssetsBytes
+        Buffer.byteLength(serialized, "utf8") > maximumNarrationVoiceAssetsBytes
       ) {
         throw new Error("voice assets limit");
       }
@@ -13100,7 +13086,8 @@ export class ProjectStore {
           );
     const audioBytes = Buffer.from(input.artifact.audioBytes);
     if (
-      input.artifact.mediaType !== current.checkpoint.settings.audio.mediaType ||
+      input.artifact.mediaType !==
+        current.checkpoint.settings.audio.mediaType ||
       input.artifact.sampleRateHz !==
         current.checkpoint.settings.audio.sampleRateHz ||
       input.artifact.channels !== current.checkpoint.settings.audio.channels ||
@@ -13138,8 +13125,7 @@ export class ProjectStore {
     const audioPath =
       `sources/narration/${generationId}.audio.` +
       current.checkpoint.settings.audio.format;
-    const timestampPath =
-      `sources/narration/${generationId}.timestamps.json`;
+    const timestampPath = `sources/narration/${generationId}.timestamps.json`;
     const serializedTimestamps = `${JSON.stringify(
       {
         schemaVersion: 1,
@@ -13182,7 +13168,10 @@ export class ProjectStore {
         maximumNarrationAudioBytes,
         this.fileSystemBoundary,
       );
-      createdArtifacts.push({ relativePath: audioPath, identity: audioIdentity });
+      createdArtifacts.push({
+        relativePath: audioPath,
+        identity: audioIdentity,
+      });
       const timestampsIdentity = await createOrVerifySourceStorageFile(
         openProject.packagePath,
         timestampPath,
@@ -15162,11 +15151,9 @@ async function recoverCharacterDesignOutputFromAgentRun(input: {
     run.profileId !== input.profileId ||
     run.profileSha256 !== input.configuration.profileSha256 ||
     run.outputSchemaSha256 !== input.configuration.outputSchemaSha256 ||
-    run.runner.executionFingerprint !==
-      input.runtimeExecutionFingerprint ||
+    run.runner.executionFingerprint !== input.runtimeExecutionFingerprint ||
     run.inputHashes.profile !== input.configuration.profileSha256 ||
-    run.inputHashes.outputSchema !==
-      input.configuration.outputSchemaSha256 ||
+    run.inputHashes.outputSchema !== input.configuration.outputSchemaSha256 ||
     run.inputHashes.runtime !== input.runtimeExecutionFingerprint ||
     run.inputHashes.contract !== contractSha256 ||
     run.inputHashes.source !== input.source.sha256 ||
@@ -19720,19 +19707,19 @@ async function prepareCandidateGenerationInputAuthority(input: {
     }
   }
   const usedReferenceIds = new Set(
-    input.promptManifest.prompts.flatMap(({ localReferenceIds }) =>
-      localReferenceIds,
+    input.promptManifest.prompts.flatMap(
+      ({ localReferenceIds }) => localReferenceIds,
     ),
   );
-  const referenceArtifactsById: Record<
-    string,
-    CandidateReferenceArtifact
-  > = {};
+  const referenceArtifactsById: Record<string, CandidateReferenceArtifact> = {};
   for (const referenceId of usedReferenceIds) {
     const reference = localReferenceById.get(referenceId);
     if (reference === undefined) throw candidateManifestInvalidProblem();
     referenceArtifactsById[referenceId] =
-      await inspectProjectCandidateReferenceArtifact(input.packagePath, reference);
+      await inspectProjectCandidateReferenceArtifact(
+        input.packagePath,
+        reference,
+      );
   }
 
   const storedShotById = new Map(
@@ -19812,18 +19799,18 @@ async function prepareCandidateGenerationInputAuthority(input: {
       continuityReferenceArtifactsByShotId[prompt.shotId] ??
       pendingContinuityReference(prompt);
     const inputHashes = await candidateGenerationInputHashes({
-          promptItem: prompt,
-          referenceArtifacts: prompt.localReferenceIds.map(
-            (referenceId) => referenceArtifactsById[referenceId]!,
-          ),
-          ...(continuityReferenceArtifact === undefined
-            ? {}
-            : { continuityReferenceArtifact }),
-          imageGenerationConfigurationSha256:
-            input.imageGenerationConfigurationSha256,
-          adapterVersion: "jimeng-browser/v1",
-          requestedCandidates: 4,
-        });
+      promptItem: prompt,
+      referenceArtifacts: prompt.localReferenceIds.map(
+        (referenceId) => referenceArtifactsById[referenceId]!,
+      ),
+      ...(continuityReferenceArtifact === undefined
+        ? {}
+        : { continuityReferenceArtifact }),
+      imageGenerationConfigurationSha256:
+        input.imageGenerationConfigurationSha256,
+      adapterVersion: "jimeng-browser/v1",
+      requestedCandidates: 4,
+    });
     shotGenerationInputs.push({ shotId: prompt.shotId, inputHashes });
     generationInputSha256ByShotId.set(
       prompt.shotId,
@@ -19849,8 +19836,7 @@ function lockedCandidateGenerationInputs(
   );
   for (const node of dag.nodes) {
     const checkpoint = node.checkpoint as
-      | DagImageGenerationCheckpoint
-      | undefined;
+      DagImageGenerationCheckpoint | undefined;
     if (
       node.type !== "images.generate" ||
       node.scope.episodeId !== episodeId ||
@@ -22131,7 +22117,9 @@ function cloneNarrationVoiceAssetsDocument(
 ): NarrationVoiceAssetsDocument {
   return {
     schemaVersion: 1,
-    genderAssignments: document.genderAssignments.map((entry) => ({ ...entry })),
+    genderAssignments: document.genderAssignments.map((entry) => ({
+      ...entry,
+    })),
     previews: document.previews.map((entry) => ({ ...entry })),
   };
 }

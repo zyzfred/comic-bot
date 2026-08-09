@@ -39,8 +39,7 @@ export interface NarrationCommandOptions {
   confirmedUncertainGenerationId?: string;
 }
 
-export interface NarrationSettingsChangeOptions
-  extends NarrationCommandOptions {}
+export interface NarrationSettingsChangeOptions extends NarrationCommandOptions {}
 
 export type NarrationWorkspaceStatus =
   | "not_ready"
@@ -179,6 +178,7 @@ const statusCopy: Record<NarrationWorkspaceStatus, CopyKey> = {
 
 type NarrationRecoveryAction =
   | "reload"
+  | "retime"
   | "retry"
   | "preview"
   | "open_script"
@@ -330,7 +330,11 @@ export function VoiceCatalog({
       ) : problemCode === null ? null : (
         <div className="narration-voice-catalog-status" role="alert">
           <span>{text("voice.catalog.loadFailed")}</span>
-          <button type="button" disabled={disabled} onClick={() => void onReload()}>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void onReload()}
+          >
             {text("voice.catalog.retry")}
           </button>
         </div>
@@ -361,9 +365,7 @@ export function VoiceCatalog({
                     disabled={disabled}
                     onSelect={onSelect}
                     onAssignGender={onAssignGender}
-                    previewUrl={
-                      previewVoiceId === voice.id ? previewUrl : null
-                    }
+                    previewUrl={previewVoiceId === voice.id ? previewUrl : null}
                     previewActive={previewVoiceId === voice.id}
                     previewLoading={previewLoadingId === voice.id}
                     onPreview={onPreview}
@@ -775,6 +777,8 @@ export function NarrationWorkspace({
   const runProblemRecovery = (action: NarrationRecoveryAction): void => {
     if (action === "reload") {
       onReload();
+    } else if (action === "retime") {
+      onRetimeDraft();
     } else if (action === "retry") {
       requestRetry();
     } else if (action === "preview") {
@@ -1294,11 +1298,13 @@ export function NarrationWorkspace({
                   {text(
                     problemPresentation.action === "reload"
                       ? "action.reload"
-                      : problemPresentation.action === "open_script"
-                        ? "action.openScript"
-                      : problemPresentation.action === "open_settings"
-                        ? "action.openSettings"
-                        : "action.tryAgain",
+                      : problemPresentation.action === "retime"
+                        ? "action.reapply"
+                        : problemPresentation.action === "open_script"
+                          ? "action.openScript"
+                          : problemPresentation.action === "open_settings"
+                            ? "action.openSettings"
+                            : "action.tryAgain",
                   )}
                 </button>
               )}
@@ -1347,7 +1353,10 @@ export function NarrationWorkspace({
             />
           ) : null}
 
-          <footer className="narration-actions" aria-label={text("voice.actions")}>
+          <footer
+            className="narration-actions"
+            aria-label={text("voice.actions")}
+          >
             <button
               className="button button-secondary"
               type="button"
@@ -1581,9 +1590,7 @@ function syncNarrationPlaybackHighlight(
   isPlaying: boolean,
 ): void {
   const panel = audio.closest<HTMLElement>(".narration-master-panel");
-  const list = panel?.querySelector<HTMLOListElement>(
-    ".narration-timing-list",
-  );
+  const list = panel?.querySelector<HTMLOListElement>(".narration-timing-list");
   if (list === null || list === undefined) {
     return;
   }
@@ -1750,7 +1757,7 @@ function narrationProblemPresentation(
     return {
       title: "voice.problem.retimeTools.title",
       body: "voice.problem.retimeTools.body",
-      action: "reload",
+      action: "retime",
     };
   }
   if (
@@ -1760,7 +1767,7 @@ function narrationProblemPresentation(
     return {
       title: "voice.problem.retime.title",
       body: "voice.problem.retime.body",
-      action: "reload",
+      action: "retime",
     };
   }
   if (code.startsWith("pronunciation_lexicon.")) {
@@ -1928,10 +1935,7 @@ function isPronunciationDictionaryValid(
   for (const entry of entries) {
     const canonicalTerm = entry.term.normalize("NFC");
     if (
-      !isPronunciationTextValid(
-        entry.term,
-        MAX_PRONUNCIATION_TERM_LENGTH,
-      ) ||
+      !isPronunciationTextValid(entry.term, MAX_PRONUNCIATION_TERM_LENGTH) ||
       !isPronunciationTextValid(
         entry.pronunciation,
         MAX_PRONUNCIATION_VALUE_LENGTH,

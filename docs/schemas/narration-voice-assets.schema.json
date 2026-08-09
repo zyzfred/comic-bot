@@ -46,7 +46,6 @@
         "cacheKey",
         "relativePath",
         "sha256",
-        "byteLength",
         "mediaType",
         "durationMilliseconds",
         "sampleRateHz",

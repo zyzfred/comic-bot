@@ -50,16 +50,24 @@ const providerSettings: SourceNarrationSnapshot["settings"] = {
 test("voice search normalizes names and IDs while gender and clone filters compose", () => {
   const voices = [
     { id: "mandarin_male", name: "沉稳叙事", gender: "male", origin: "system" },
-    { id: "mandarin_female", name: "温暖讲述", gender: "female", origin: "system" },
+    {
+      id: "mandarin_female",
+      name: "温暖讲述",
+      gender: "female",
+      origin: "system",
+    },
     { id: "clone_robot", name: "机械克隆", gender: "male", origin: "cloned" },
   ] as const;
 
-  expect(filterNarrationVoices(voices, "male", "叙事").map(({ id }) => id))
-    .toEqual(["mandarin_male"]);
-  expect(filterNarrationVoices(voices, "female", "MANDARIN").map(({ id }) => id))
-    .toEqual(["mandarin_female"]);
-  expect(filterNarrationVoices(voices, "cloned", "ｒｏｂｏｔ").map(({ id }) => id))
-    .toEqual(["clone_robot"]);
+  expect(
+    filterNarrationVoices(voices, "male", "叙事").map(({ id }) => id),
+  ).toEqual(["mandarin_male"]);
+  expect(
+    filterNarrationVoices(voices, "female", "MANDARIN").map(({ id }) => id),
+  ).toEqual(["mandarin_female"]);
+  expect(
+    filterNarrationVoices(voices, "cloned", "ｒｏｂｏｔ").map(({ id }) => id),
+  ).toEqual(["clone_robot"]);
 });
 
 function snapshot(
@@ -88,17 +96,13 @@ test("an edited pronunciation dictionary can be saved explicitly and will auto-s
   const markup = renderWorkspace({
     settings: {
       ...settings,
-      pronunciationDictionary: [
-        { term: "韩立", pronunciation: "han2 li4" },
-      ],
+      pronunciationDictionary: [{ term: "韩立", pronunciation: "han2 li4" }],
     },
     pronunciationDictionaryDirty: true,
     onSavePronunciationDictionary: vi.fn(),
   });
 
-  expect(markup).toContain(
-    "词典保存在项目中，试听和生成前会自动保存。",
-  );
+  expect(markup).toContain("词典保存在项目中，试听和生成前会自动保存。");
   expect(markup).toContain(">保存词典<");
   expect(markup).toMatch(
     /class="button button-secondary narration-pronunciation-save" type="button">/u,
@@ -283,7 +287,7 @@ test("every listed voice can be auditioned and the active card owns the single p
   expect(markup).toContain('aria-label="试听音色：未归类克隆声"');
   expect(markup).toContain('aria-label="正在试听：沉稳叙事"');
   expect(markup).toContain(`src="${playbackUrl}"`);
-  expect(markup).toContain("autoPlay=\"\"");
+  expect(markup).toContain('autoPlay=""');
   expect(markup.match(/<audio/gu)).toHaveLength(1);
 });
 
@@ -345,7 +349,7 @@ test("missing local retime tools explain the recovery without regenerating narra
 
   expect(markup).toContain("无法调整整体语速");
   expect(markup).toContain("安装 FFmpeg");
-  expect(markup).toContain(">重新载入<");
+  expect(markup).toContain(">重新应用<");
 });
 
 test.each(["not_ready", "stale"] as const)(
@@ -414,9 +418,7 @@ test.each([
   });
 
   expect(markup).toContain("请先完成剧本分析");
-  expect(markup).toContain(
-    "旁白依赖当前剧本分析。更新后即可生成。",
-  );
+  expect(markup).toContain("旁白依赖当前剧本分析。更新后即可生成。");
   expect(markup).toMatch(
     new RegExp(
       `<button class="button button-primary" type="button" disabled="">${label}<\\/button>`,
@@ -538,9 +540,7 @@ test("restoring the voice and pauses that produced a ready draft restores lock",
 });
 
 test("adding or removing a pronunciation entry makes a ready draft stale until the generated dictionary is restored", () => {
-  const generatedDictionary = [
-    { term: "韩立", pronunciation: "han2 li4" },
-  ];
+  const generatedDictionary = [{ term: "韩立", pronunciation: "han2 li4" }];
   const readyDraft = snapshot({
     status: "ready_to_lock",
     settings: {
@@ -755,9 +755,7 @@ test("preview progress, playback and failure each have an accessible status", ()
     }),
   });
   expect(failedMarkup).toContain("试听未生成");
-  expect(failedMarkup).toContain(
-    "请检查声音设置或网络连接，然后再试一次。",
-  );
+  expect(failedMarkup).toContain("请检查声音设置或网络连接，然后再试一次。");
   expect(failedMarkup).not.toContain("preview.private_failure");
 
   const timedOutMarkup = renderWorkspace({
@@ -769,9 +767,7 @@ test("preview progress, playback and failure each have an accessible status", ()
     }),
   });
   expect(timedOutMarkup).toContain("试听生成超时");
-  expect(timedOutMarkup).toContain(
-    "MiniMax 未在预期时间内返回。请再试一次。",
-  );
+  expect(timedOutMarkup).toContain("MiniMax 未在预期时间内返回。请再试一次。");
   expect(timedOutMarkup).toContain(">再试一次<");
   expect(timedOutMarkup).not.toContain("narration.preview_timed_out");
 });
@@ -790,21 +786,21 @@ test("a failed generation offers retry copy without exposing its raw problem cod
   expect(markup).not.toContain("provider.private_failure");
 });
 
-test.each([
-  "narration.checkpoint_invalid",
-  "narration.artifact_invalid",
-])("a non-retryable failure never falls through to paid generation: %s", (code) => {
-  const markup = renderWorkspace({
-    snapshot: snapshot({
-      status: "failed",
-      problem: { code, retryable: false },
-    }),
-  });
+test.each(["narration.checkpoint_invalid", "narration.artifact_invalid"])(
+  "a non-retryable failure never falls through to paid generation: %s",
+  (code) => {
+    const markup = renderWorkspace({
+      snapshot: snapshot({
+        status: "failed",
+        problem: { code, retryable: false },
+      }),
+    });
 
-  expect(markup).not.toContain(">再试一次<");
-  expect(markup).not.toContain(">生成旁白<");
-  expect(markup).not.toContain(">我已确认，重新生成<");
-});
+    expect(markup).not.toContain(">再试一次<");
+    expect(markup).not.toContain(">生成旁白<");
+    expect(markup).not.toContain(">我已确认，重新生成<");
+  },
+);
 
 test("a credential rejection requires an explicit confirmation and a safe state before formal narration can be resubmitted", () => {
   const safeMarkup = renderWorkspace({
@@ -940,9 +936,7 @@ test("a safe credential resubmission invokes the formal retry action", async () 
       }),
     }),
   );
-  expect(
-    findButton(unsafeWorkspace, "我已更新服务设置，重新生成"),
-  ).toBeNull();
+  expect(findButton(unsafeWorkspace, "我已更新服务设置，重新生成")).toBeNull();
 });
 
 test("an uncertain paid submission hides blind retry and requires a dedicated confirmation", () => {
@@ -1053,7 +1047,7 @@ test("remote credential, local settings, and output problems use distinct Chines
   });
   expect(credentialMarkup).toContain("无法使用语音服务");
   expect(credentialMarkup).toContain(
-    "语音服务未接受当前 API 密钥或服务区域。请在设置中确认 API 密钥来源与服务区域一致，然后再试一次。"
+    "语音服务未接受当前 API 密钥或服务区域。请在设置中确认 API 密钥来源与服务区域一致，然后再试一次。",
   );
   expect(credentialMarkup).toContain(">打开设置<");
   expect(credentialMarkup).not.toContain(">再试一次<");
@@ -1225,24 +1219,14 @@ test("locked-master changes run only after the parent confirmation callback appr
   const rejectInvalidation = vi.fn().mockResolvedValue(false);
 
   await expect(
-    runWithNarrationMasterGuard(
-      true,
-      "generate",
-      rejectInvalidation,
-      action,
-    ),
+    runWithNarrationMasterGuard(true, "generate", rejectInvalidation, action),
   ).resolves.toBe(false);
   expect(rejectInvalidation).toHaveBeenCalledWith("generate");
   expect(action).not.toHaveBeenCalled();
 
   const confirmInvalidation = vi.fn().mockResolvedValue(true);
   await expect(
-    runWithNarrationMasterGuard(
-      true,
-      "settings",
-      confirmInvalidation,
-      action,
-    ),
+    runWithNarrationMasterGuard(true, "settings", confirmInvalidation, action),
   ).resolves.toBe(true);
   expect(confirmInvalidation).toHaveBeenCalledWith("settings");
   expect(action).toHaveBeenLastCalledWith({

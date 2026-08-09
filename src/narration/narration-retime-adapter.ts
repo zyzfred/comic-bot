@@ -21,13 +21,12 @@ export interface NarrationRetimeAdapter {
     request: Readonly<NarrationRetimeRequest>,
     options: { signal: AbortSignal },
   ): Promise<NarrationRetimeArtifact>;
+  cancel?(): void;
 }
 
 export class NarrationRetimeAdapterProblem extends Error {
   constructor(
-    readonly code:
-      | "narration.retime_tools_missing"
-      | "narration.retime_failed",
+    readonly code: "narration.retime_tools_missing" | "narration.retime_failed",
     readonly retryable: boolean,
     options: { cause?: unknown } = {},
   ) {

@@ -373,6 +373,7 @@
   "action.exportBundle": "导出素材包",
   "action.tryAgain": "再试一次",
   "action.reload": "重新载入",
+  "action.reapply": "重新应用",
   "action.openScript": "前往剧本",
   "action.openSettings": "打开设置",
   "action.openAgentSettings": "打开 Agent 设置",
