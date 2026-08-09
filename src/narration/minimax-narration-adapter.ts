@@ -686,7 +686,7 @@ function parseMiniMaxVoiceCatalog(
   const voices: NarrationVoiceCatalogItem[] = [];
   const ids = new Set<string>();
   for (const value of response.system_voice) {
-    const voice = parseMiniMaxVoice(value);
+    const voice = parseMiniMaxVoice(value, { normalizePaddedId: true });
     if (!isMandarinSystemVoice(voice)) {
       continue;
     }
@@ -717,11 +717,12 @@ interface MiniMaxVoiceMetadata {
 
 function parseMiniMaxVoice(
   value: unknown,
-  options: { allowEmptyName?: boolean } = {}
+  options: { allowEmptyName?: boolean; normalizePaddedId?: boolean } = {}
 ): MiniMaxVoiceMetadata {
-  if (!isRecord(value) || !isProviderVoiceText(value.voice_id, 256)) {
+  if (!isRecord(value)) {
     throw invalidVoiceCatalog();
   }
+  const id = normalizeMiniMaxVoiceId(value.voice_id, options);
   const description = value.description;
   if (
     !Array.isArray(description) ||
@@ -733,7 +734,7 @@ function parseMiniMaxVoice(
   const name =
     value.voice_name === undefined ||
     (options.allowEmptyName === true && value.voice_name === "")
-      ? value.voice_id
+      ? id
       : isProviderVoiceText(value.voice_name, 160)
         ? value.voice_name
         : null;
@@ -741,10 +742,30 @@ function parseMiniMaxVoice(
     throw invalidVoiceCatalog();
   }
   return {
-    id: value.voice_id,
+    id,
     name,
     descriptions: [...description]
   };
+}
+
+function normalizeMiniMaxVoiceId(
+  value: unknown,
+  options: { normalizePaddedId?: boolean }
+): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > 256 ||
+    /[\u0000-\u001f\u007f]/u.test(value)
+  ) {
+    throw invalidVoiceCatalog();
+  }
+  const normalized =
+    options.normalizePaddedId === true ? value.trim() : value;
+  if (!isProviderVoiceText(normalized, 256)) {
+    throw invalidVoiceCatalog();
+  }
+  return normalized;
 }
 
 function isMandarinSystemVoice(voice: MiniMaxVoiceMetadata): boolean {

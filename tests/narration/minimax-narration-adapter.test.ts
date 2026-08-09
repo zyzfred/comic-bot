@@ -104,6 +104,58 @@ test("MiniMax exposes only Mandarin system voices and activated cloned voices th
   });
 });
 
+test("an excluded non-Mandarin voice with provider padding cannot suppress eligible catalog voices", async () => {
+  const adapter = new MiniMaxAsyncNarrationAdapter({
+    resolveApiKey: async () => "credential",
+    resolveProviderSpeed: async () => 1,
+    fetch: async () =>
+      jsonResponse({
+        system_voice: [
+          {
+            voice_id: "Chinese (Mandarin)_Reliable_Executive",
+            voice_name: "Steady Executive",
+            description: ["标准普通话男声。"],
+            created_time: "1970-01-01",
+          },
+          {
+            voice_id: "English_excluded_fixture ",
+            voice_name: "Excluded English Fixture",
+            description: ["An English fixture voice."],
+            created_time: "1970-01-01",
+          },
+        ],
+        voice_cloning: [
+          {
+            voice_id: "my_clone_001",
+            voice_name: "",
+            description: [],
+            created_time: "2026-08-01",
+          },
+        ],
+        voice_generation: [],
+        base_resp: { status_code: 0, status_msg: "success" },
+      }),
+    decodeDownloadedOutput: async () => {
+      throw new Error("download is not part of this test");
+    },
+  });
+
+  await expect(adapter.listVoices()).resolves.toEqual([
+    {
+      id: "Chinese (Mandarin)_Reliable_Executive",
+      name: "Steady Executive",
+      gender: "male",
+      origin: "system",
+    },
+    {
+      id: "my_clone_001",
+      name: "my_clone_001",
+      gender: null,
+      origin: "cloned",
+    },
+  ]);
+});
+
 test("MiniMax rejects an unnamed system voice instead of masking malformed catalog data", async () => {
   const adapter = new MiniMaxAsyncNarrationAdapter({
     resolveApiKey: async () => "credential",
