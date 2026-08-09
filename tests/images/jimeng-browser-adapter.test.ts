@@ -8,6 +8,7 @@ import {
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -44,6 +45,8 @@ const webp9x16 = (() => {
   bytes.writeUInt16LE(16, 28);
   return bytes;
 })();
+const webp360x203 = sizedFixtureWebp(360, 203);
+const webp2560x1440 = sizedFixtureWebp(2_560, 1_440);
 const freshReferencePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
@@ -384,6 +387,188 @@ test("production selectors retain all four current JiMeng workspace results with
   }
 }, 30_000);
 
+test("production selectors download each 2K original instead of persisting its workspace thumbnail", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateBody: webp360x203,
+    candidateMediaType: "image/webp",
+    originalCandidateBody: webp2560x1440,
+    originalCandidateMediaType: "image/webp",
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-originals-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await runPaidGeneration(adapter, {
+      ...generationRequest(),
+      sourceRatio: "16:9",
+    });
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected four downloaded workspace originals");
+    }
+    expect(
+      completed.candidates.map(({ ordinal, width, height, byteLength }) => ({
+        ordinal,
+        width,
+        height,
+        byteLength,
+      })),
+    ).toEqual(
+      [1, 2, 3, 4].map((ordinal) => ({
+        ordinal,
+        width: 2_560,
+        height: 1_440,
+        byteLength: webp2560x1440.byteLength,
+      })),
+    );
+    await expect(
+      Promise.all(
+        completed.candidates.map(({ stagingPath }) => readFile(stagingPath)),
+      ),
+    ).resolves.toEqual([
+      webp2560x1440,
+      webp2560x1440,
+      webp2560x1440,
+      webp2560x1440,
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test.each([
+  ["after the download event", true],
+  ["during the provider blob fetch", false],
+] as const)(
+  "a stalled workspace original download %s is cancelled within the adapter timeout",
+  async (_phase, directOriginalDownload) => {
+    const fixture = await startCurrentWorkspaceFixture({
+      directOriginalDownload,
+      originalCandidateBody: webp2560x1440,
+      originalCandidateMediaType: "image/webp",
+      originalDownloadDelayMs: 5_000,
+    });
+    const rootPath = await mkdtemp(
+      join(tmpdir(), "static-comic-jimeng-current-workspace-stalled-download-"),
+    );
+    temporaryRoots.push(rootPath);
+    const adapter = testAdapter(
+      rootPath,
+      fixture.url,
+      [],
+      undefined,
+      250,
+      typedProductionSelectors,
+    );
+    try {
+      await adapter.open();
+      const startedAt = Date.now();
+      await expect(
+        runPaidGeneration(adapter, {
+          ...generationRequest(),
+          sourceRatio: "16:9",
+        }),
+      ).rejects.toMatchObject({
+        code: "browser.generation_failed",
+        recoveryStage: "candidate_download",
+      });
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      expect(fixture.originalDownloadRequests).toBe(4);
+      expect(fixture.originalDownloadCancellations).toBe(4);
+      await expect(
+        readdir(join(rootPath, "candidate-staging")).catch(() => []),
+      ).resolves.toEqual([]);
+    } finally {
+      await adapter.close();
+      await fixture.close();
+    }
+  },
+  30_000,
+);
+
+test("a declared oversized blob original is aborted before its body is buffered", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    originalCandidateBody: webp2560x1440,
+    originalCandidateMediaType: "image/webp",
+    originalDeclaredLengthBytes: 24 * 1024 * 1024 + 1,
+    originalDownloadDelayMs: 5_000,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-oversized-download-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const startedAt = Date.now();
+    await expect(
+      runPaidGeneration(adapter, {
+        ...generationRequest(),
+        sourceRatio: "16:9",
+      }),
+    ).rejects.toMatchObject({
+      code: "browser.generation_failed",
+      recoveryStage: "candidate_download",
+    });
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(fixture.originalDownloadRequests).toBe(4);
+    expect(fixture.originalDownloadCancellations).toBe(4);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production recovery keeps the four-image result when a later derivative shares its workspace", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    trailingSingleResult: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-derivative-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await runPaidGeneration(adapter, generationRequest());
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected the original four-image result");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
+      1, 2, 3, 4,
+    ]);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors accept the exact visible completion label outside a button", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     completedMarkerTag: "span",
@@ -405,7 +590,9 @@ test("production selectors accept the exact visible completion label outside a b
     const completed = await runPaidGeneration(adapter, generationRequest());
     expect(completed.status).toBe("completed");
     if (completed.status !== "completed") {
-      throw new Error("expected four images under the visible completion label");
+      throw new Error(
+        "expected four images under the visible completion label",
+      );
     }
     expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
       1, 2, 3, 4,
@@ -447,7 +634,9 @@ test("production selectors ignore a current JiMeng result action icon while reta
     const completed = await adapter.generate(request, submitted.checkpoint);
     expect(completed.status).toBe("completed");
     if (completed.status !== "completed") {
-      throw new Error("expected four current workspace images beside an action icon");
+      throw new Error(
+        "expected four current workspace images beside an action icon",
+      );
     }
     expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([
       1, 2, 3, 4,
@@ -625,6 +814,38 @@ test("production selectors preserve three current workspace images when the rema
     ]);
     expect(completed.failedOrdinals).toEqual([4]);
     expect(completed.incompleteReason).toBe("provider_busy");
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("production selectors retain a terminal two-image workspace without inventing candidates", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    candidateOrdinals: [1, 2],
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-current-workspace-two-images-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await runPaidGeneration(adapter, generationRequest());
+    expect(completed.status).toBe("completed");
+    if (completed.status !== "completed") {
+      throw new Error("expected a terminal partial workspace result");
+    }
+    expect(completed.candidates.map(({ ordinal }) => ordinal)).toEqual([1, 2]);
+    expect(completed.failedOrdinals).toEqual([3, 4]);
+    expect(completed.incompleteReason).toBe("result_incomplete");
   } finally {
     await adapter.close();
     await fixture.close();
@@ -864,6 +1085,7 @@ test("production selectors recover a submitted workspace from its matching recen
     ]);
     expect(fixture.startPageLoads).toBe(1);
     expect(fixture.workspaceLoads).toBe(1);
+    expect(fixture.submitRequests).toBe(0);
   } finally {
     await adapter.close();
     await fixture.close();
@@ -923,6 +1145,68 @@ test("production selectors recover clickable workspace results from matching ded
     ]);
     expect(fixture.startPageLoads).toBe(startPageLoadsBeforeRecovery);
     expect(fixture.workspaceLoads).toBe(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("submitted recovery can move from one verified history workspace to the next", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    clickableCandidates: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-sequential-workspace-history-"),
+  );
+  temporaryRoots.push(rootPath);
+  const bootstrap = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  await bootstrap.open();
+  await bootstrap.close();
+  const workspaceOrigin = new URL(fixture.url).origin;
+  await writeBrowserHistory(
+    join(rootPath, "dedicated-profile"),
+    `${workspaceOrigin}/ai-tool/generate?workspace=workspace-current-1`,
+  );
+  await writeBrowserHistory(
+    join(rootPath, "dedicated-profile"),
+    `${workspaceOrigin}/ai-tool/generate?workspace=workspace-current-2`,
+  );
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  const checkpoint = (ordinal: 1 | 2) => ({
+    adapterVersion: "jimeng-browser/v1" as const,
+    phase: "submitted" as const,
+    shotId: `shot_fixture_00${ordinal}`,
+    generationInputSha256: (ordinal === 1 ? "a" : "b").repeat(64),
+    submissionId: `submission_raw_${createHash("sha256")
+      .update(`workspace-current-${ordinal}`)
+      .digest("hex")}`,
+  });
+  try {
+    await adapter.open();
+    const first = await adapter.generate(generationRequest(), checkpoint(1));
+    expect(first.status).toBe("completed");
+    const secondRequest = {
+      ...generationRequest(),
+      shotId: "shot_fixture_002",
+      generationInputSha256: "b".repeat(64),
+    };
+    const second = await adapter.generate(secondRequest, checkpoint(2));
+    expect(second.status).toBe("completed");
+    expect(fixture.workspaceLoads).toBe(2);
   } finally {
     await adapter.close();
     await fixture.close();
@@ -2244,6 +2528,9 @@ interface CurrentWorkspaceFixture {
   readonly url: string;
   readonly startPageLoads: number;
   readonly workspaceLoads: number;
+  readonly submitRequests: number;
+  readonly originalDownloadRequests: number;
+  readonly originalDownloadCancellations: number;
   close(): Promise<void>;
 }
 
@@ -2253,6 +2540,11 @@ async function startCurrentWorkspaceFixture(
     candidateOrdinals?: readonly number[];
     candidateBody?: Buffer;
     candidateMediaType?: "image/png" | "image/webp";
+    originalCandidateBody?: Buffer;
+    originalCandidateMediaType?: "image/png" | "image/webp";
+    directOriginalDownload?: boolean;
+    originalDownloadDelayMs?: number;
+    originalDeclaredLengthBytes?: number;
     clickableCandidates?: boolean;
     completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
@@ -2261,15 +2553,20 @@ async function startCurrentWorkspaceFixture(
     verificationDelayMs?: number;
     recentWorkspaceLinks?: readonly string[];
     terminalFailure?: "SystemBusy";
+    trailingSingleResult?: boolean;
   } = {},
 ): Promise<CurrentWorkspaceFixture> {
   let startPageLoads = 0;
   let workspaceLoads = 0;
+  let submitRequests = 0;
+  let originalDownloadRequests = 0;
+  let originalDownloadCancellations = 0;
   const server = createServer((request, response) => {
     if (
       request.method === "POST" &&
       request.url === "/current-workspace-submit"
     ) {
+      submitRequests += 1;
       respondJson(response, { ok: true });
       return;
     }
@@ -2281,11 +2578,46 @@ async function startCurrentWorkspaceFixture(
     }
     if (
       request.method === "GET" &&
-      request.url === "/ai-tool/generate?workspace=workspace-current-1"
+      (request.url === "/ai-tool/generate?workspace=workspace-current-1" ||
+        request.url === "/ai-tool/generate?workspace=workspace-current-2")
     ) {
       workspaceLoads += 1;
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(currentWorkspaceResultHtml(options));
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      request.url?.startsWith("/candidate/current-workspace/original/") === true
+    ) {
+      originalDownloadRequests += 1;
+      const candidateBody =
+        options.originalCandidateBody ?? options.candidateBody ?? png;
+      response.writeHead(200, {
+        "content-length":
+          options.originalDeclaredLengthBytes ?? candidateBody.byteLength,
+        "content-type":
+          options.originalCandidateMediaType ??
+          options.candidateMediaType ??
+          "image/png",
+      });
+      if ((options.originalDownloadDelayMs ?? 0) > 0) {
+        const split = Math.min(8, candidateBody.byteLength);
+        let completed = false;
+        response.write(candidateBody.subarray(0, split));
+        const finish = setTimeout(() => {
+          if (!response.destroyed) {
+            completed = true;
+            response.end(candidateBody.subarray(split));
+          }
+        }, options.originalDownloadDelayMs);
+        response.once("close", () => {
+          clearTimeout(finish);
+          if (!completed) originalDownloadCancellations += 1;
+        });
+      } else {
+        response.end(candidateBody);
+      }
       return;
     }
     if (
@@ -2323,6 +2655,15 @@ async function startCurrentWorkspaceFixture(
     },
     get workspaceLoads() {
       return workspaceLoads;
+    },
+    get submitRequests() {
+      return submitRequests;
+    },
+    get originalDownloadRequests() {
+      return originalDownloadRequests;
+    },
+    get originalDownloadCancellations() {
+      return originalDownloadCancellations;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {
@@ -2892,6 +3233,7 @@ function currentWorkspaceStartHtml(
       </div>
       <div role="radiogroup" data-setting="ratio">
         <button type="button" role="radio" aria-label="9:16">9:16</button>
+        <button type="button" role="radio" aria-label="16:9">16:9</button>
       </div>
       <div role="radiogroup" data-setting="quality">
         <button type="button" role="radio" aria-label="高清 2K">高清 2K</button>
@@ -2929,18 +3271,18 @@ function currentWorkspaceResultHtml(
     omitCompletedMarker?: boolean;
     verificationDelayMs?: number;
     terminalFailure?: "SystemBusy";
+    trailingSingleResult?: boolean;
+    originalCandidateBody?: Buffer;
+    directOriginalDownload?: boolean;
   } = {},
 ): string {
-  const initiallyVisibleCandidates = options.candidateOrdinals ??
+  const initiallyVisibleCandidates =
+    options.candidateOrdinals ??
     (options.delayedCandidates ? [1] : [1, 2, 3, 4]);
   const delayedCandidates = options.delayedCandidates
     ? [2, 3, 4]
         .map((ordinal) =>
-          workspaceCandidateHtml(
-            ordinal,
-            options.duplicateTaskCards,
-            options.clickableCandidates,
-          ),
+          workspaceCandidateHtml(ordinal, options.duplicateTaskCards, true),
         )
         .join("")
     : "";
@@ -2977,7 +3319,7 @@ function currentWorkspaceResultHtml(
                   workspaceCandidateHtml(
                     ordinal,
                     options.duplicateTaskCards,
-                    options.clickableCandidates,
+                    true,
                   ),
                 )
                 .join("")
@@ -2987,7 +3329,7 @@ function currentWorkspaceResultHtml(
                     ? workspaceCandidateHtml(
                         ordinal,
                         options.duplicateTaskCards,
-                        options.clickableCandidates,
+                        true,
                       )
                     : `<span class="workspace-terminal-failure-production-fixture">${options.terminalFailure}</span>`,
                 )
@@ -3004,11 +3346,49 @@ function currentWorkspaceResultHtml(
       </div>
       <button type="button">再次生成</button>
     </article>
+    ${
+      options.trailingSingleResult
+        ? `<article class="current-workspace-derivative-production-fixture">
+             <img src="/candidate/current-workspace/derivative.png" alt="衍生结果" style="width:240px;height:135px">
+             <button type="button">重新编辑</button>
+           </article>`
+        : ""
+    }
+    ${`<dialog role="dialog" class="original-preview-production-fixture">
+             <button type="button" data-original-download><span>下</span><span>载</span><span aria-hidden="true">原图</span></button>
+           </dialog>
+           <script>
+             const originalDialog = document.querySelector('.original-preview-production-fixture');
+             let activeOriginalOrdinal = 1;
+             document.addEventListener('click', (event) => {
+               const candidate = event.target.closest('[data-workspace-candidate-ordinal]');
+               if (candidate === null) return;
+               activeOriginalOrdinal = Number(candidate.dataset.workspaceCandidateOrdinal);
+               originalDialog.showModal();
+             });
+             document.querySelector('[data-original-download]').addEventListener('click', async () => {
+               const originalUrl = '/candidate/current-workspace/original/' + activeOriginalOrdinal + '.webp';
+               let blobUrl = null;
+               if (${options.directOriginalDownload === true ? "false" : "true"}) {
+                 const response = await fetch(originalUrl);
+                 blobUrl = URL.createObjectURL(await response.blob());
+               }
+               const anchor = document.createElement('a');
+               anchor.href = blobUrl ?? originalUrl;
+               anchor.download = 'candidate-' + activeOriginalOrdinal + '.webp';
+               document.body.append(anchor);
+               anchor.click();
+               anchor.remove();
+               if (blobUrl !== null) {
+                 setTimeout(() => URL.revokeObjectURL(blobUrl), 0);
+               }
+             });
+           </script>`}
     ${verification}
     ${
       delayedCandidates.length === 0
         ? ""
-        : `<script>setTimeout(() => document.querySelector('.current-workspace-candidates-production-fixture')?.insertAdjacentHTML('beforeend', ${JSON.stringify(delayedCandidates)}), 150);</script>`
+        : `<script>setTimeout(() => document.querySelector('.current-workspace-candidates-production-fixture')?.insertAdjacentHTML('beforeend', ${JSON.stringify(delayedCandidates)}), 2_500);</script>`
     }
   </body></html>`;
 }
@@ -3020,11 +3400,21 @@ function workspaceCandidateHtml(
 ): string {
   const image = `<img src="/candidate/current-workspace/${ordinal}.png" alt="候选 ${ordinal}">`;
   const candidate = clickableCandidate
-    ? `<button type="button" class="clickable-result-production-fixture">${image}</button>`
+    ? `<button type="button" role="button" class="clickable-result-production-fixture" data-workspace-candidate-ordinal="${ordinal}">${image}</button>`
     : image;
   return duplicateTaskCards
     ? `<div class="result-card-production-fixture" data-task-id="workspace-current-1">${candidate}</div>`
     : candidate;
+}
+
+function sizedFixtureWebp(width: number, height: number): Buffer {
+  const bytes = Buffer.from(
+    "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+    "base64",
+  );
+  bytes.writeUInt16LE(width, 26);
+  bytes.writeUInt16LE(height, 28);
+  return bytes;
 }
 
 function generationRequest() {

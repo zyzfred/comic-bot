@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 2,
+  "id": "project_30513f38-4afc-4b3e-84cf-401d18fb5d62",
+  "title": "测试项目5",
+  "createdAt": "2026-08-06T13:49:19.904Z",
+  "updatedAt": "2026-08-09T04:11:30.906Z",
+  "primaryAspectRatio": "16:9",
+  "output": {
+    "resolutionPreset": "2k",
+    "fps": 30,
+    "width": 2560,
+    "height": 1440,
+    "videoCodec": "h264",
+    "audioCodec": "aac"
+  },
+  "durationPolicy": {
+    "minimumSeconds": 300,
+    "preferredCharactersPerMinute": 320,
+    "fallbackCharactersPerMinute": 300,
+    "minimumStoryCompleteness": 0.8,
+    "allowStoryExtension": true,
+    "shortfallPolicy": "manual_editing"
+  },
+  "narration": {
+    "provider": "minimax",
+    "model": "speech-2.8-turbo",
+    "defaultGender": "male",
+    "voiceId": "Chinese (Mandarin)_Gentleman",
+    "secretSlotId": "secret_slot_minimax_api_key",
+    "pausesSeconds": {
+      "intraSentence": 0.1,
+      "interSentence": 0.1,
+      "paragraph": 0.1
+    }
+  },
+  "imageGeneration": {
+    "provider": "jimeng_chrome",
+    "model": "jimeng-5.0-lite",
+    "quality": "2k",
+    "requestedCandidates": 4,
+    "selectionPolicy": "first_successful",
+    "allowedSourceRatios": [
+      "16:9"
+    ],
+    "maxAttemptsPerShot": 3
+  },
+  "sources": [
+    {
+      "id": "source_4a106a3a-1923-41c6-8697-8b2ac65087c5",
+      "relativePath": "sources/source_4a106a3a-1923-41c6-8697-8b2ac65087c5.a92c11d0142d10a83fba5f7ad74ffd8d4fbd0d8921a8df905505377a7b07bc4c.txt",
+      "originalFilename": "凡人1-洗稿.txt",
+      "sha256": "a92c11d0142d10a83fba5f7ad74ffd8d4fbd0d8921a8df905505377a7b07bc4c",
+      "importedAt": "2026-08-06T13:51:34.741Z",
+      "analysisPath": "sources/analysis/source_4a106a3a-1923-41c6-8697-8b2ac65087c5.404e17a324325f94fafa60e8ddf70d228e393934a1f14c0c8378f3a48561b873.c21bb7c5c4059b925d6887c506920c53949518f941b107cb41c7a1d5c38f8403.analysis.json",
+      "analysisCacheKey": "404e17a324325f94fafa60e8ddf70d228e393934a1f14c0c8378f3a48561b873",
+      "analysisConfigurationKey": "cf796f0ba0d1c24b5b5683243a96bc239a3e7bdef37439ab2931f0c375cf7bea",
+      "characterDesignsPath": "characters/source_4a106a3a-1923-41c6-8697-8b2ac65087c5.a92c11d0142d10a83fba5f7ad74ffd8d4fbd0d8921a8df905505377a7b07bc4c.df2ecf5725965a1ee805d08ddefae6ca69b094735e2fe3938d4cd41dc5020bc6.character-designs.json",
+      "characterDesignsSha256": "df2ecf5725965a1ee805d08ddefae6ca69b094735e2fe3938d4cd41dc5020bc6",
+      "narrationMasterPath": "sources/narration/source_4a106a3a-1923-41c6-8697-8b2ac65087c5.a92c11d0142d10a83fba5f7ad74ffd8d4fbd0d8921a8df905505377a7b07bc4c.fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d.master.json",
+      "narrationMasterSha256": "fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d",
+      "narrationAlignmentPath": "sources/narration/source_4a106a3a-1923-41c6-8697-8b2ac65087c5.fb5500af808a100cfc924621e245aebea892219ecf288f1d07b1ac6bb70c038d.55907a4ad34993ae732d1ed61a927784e82aca400bcd1a1f4d64687d704ff056.alignment.json",
+      "narrationAlignmentSha256": "55907a4ad34993ae732d1ed61a927784e82aca400bcd1a1f4d64687d704ff056"
+    }
+  ],
+  "episodes": [
+    {
+      "id": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+      "sourceId": "source_4a106a3a-1923-41c6-8697-8b2ac65087c5",
+      "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/episode.01c4577ec183b864fc1dc227359d8fbdab94d5c9e7a873be256f427c8eba8c4f.json",
+      "episodeSha256": "01c4577ec183b864fc1dc227359d8fbdab94d5c9e7a873be256f427c8eba8c4f",
+      "timelinePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/timeline.0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783.json",
+      "timelineSha256": "0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783",
+      "srtPath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/subtitles.ceeb33df491076ef45db6617f5e267d04592421c62453f246a4d5f3719c6ed82.recovery-307ceb20-d6e8-4848-b796-748e68766a05.srt",
+      "srtSha256": "ceeb33df491076ef45db6617f5e267d04592421c62453f246a4d5f3719c6ed82",
+      "ordinal": 1,
+      "status": "draft",
+      "actualDurationFrames": 9347,
+      "manualPaddingFrames": 0,
+      "sourceStartFrame": 0,
+      "sourceEndFrame": 9347,
+      "timelineRevision": 2,
+      "bgm": {
+        "beatMapPath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/bgm/beat-map.05c0db747cc3db829b76ef67b0b7312a1eefd851ce308ea5d31c9e5dc57b1264.json",
+        "beatMapSha256": "05c0db747cc3db829b76ef67b0b7312a1eefd851ce308ea5d31c9e5dc57b1264"
+      },
+      "storyboard": {
+        "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/storyboard/storyboard.41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce.json",
+        "sha256": "41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce",
+        "revision": 2,
+        "timelineSha256": "0b0202722d1764e5809512317b82fa86221b59912ae2ed2ff68d724166a74783",
+        "beatMapSha256": "05c0db747cc3db829b76ef67b0b7312a1eefd851ce308ea5d31c9e5dc57b1264",
+        "characterDesignsSha256": "df2ecf5725965a1ee805d08ddefae6ca69b094735e2fe3938d4cd41dc5020bc6",
+        "approvalStatus": "approved"
+      },
+      "promptManifest": {
+        "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/storyboard/prompt-manifest.15375b0188724d5ade4348d8d8ad13f333ccf796fa5cc44fe8f50cd9bfb444ae.json",
+        "sha256": "15375b0188724d5ade4348d8d8ad13f333ccf796fa5cc44fe8f50cd9bfb444ae",
+        "revision": 1,
+        "storyboardSha256": "41ac528f5182d90012bb90bf318f6959110952076771f819fcffa1402faa66ce",
+        "characterDesignsSha256": "df2ecf5725965a1ee805d08ddefae6ca69b094735e2fe3938d4cd41dc5020bc6",
+        "imageGenerationConfigurationSha256": "357a3dd27a193d055f0e6b4d6363b79ffc47068dc15417cd0d29bcc0fb6a2253"
+      },
+      "candidateManifest": {
+        "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/images/candidate-manifest.d973f051d686c8768bd77606cd07b7355f79a10bfa8dd9d9d950a541e7f37082.json",
+        "sha256": "d973f051d686c8768bd77606cd07b7355f79a10bfa8dd9d9d950a541e7f37082",
+        "revision": 64,
+        "promptManifestRevision": 1,
+        "promptManifestSha256": "15375b0188724d5ade4348d8d8ad13f333ccf796fa5cc44fe8f50cd9bfb444ae",
+        "imageGenerationConfigurationSha256": "357a3dd27a193d055f0e6b4d6363b79ffc47068dc15417cd0d29bcc0fb6a2253"
+      },
+      "selectionManifest": {
+        "relativePath": "episodes/episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001/images/selection-manifest.d792e24e844a582344a5451814ed215905577b741cefdb1e36bfa1a75dab3df4.json",
+        "sha256": "d792e24e844a582344a5451814ed215905577b741cefdb1e36bfa1a75dab3df4",
+        "revision": 67,
+        "candidateManifestRevision": 64,
+        "candidateManifestSha256": "d973f051d686c8768bd77606cd07b7355f79a10bfa8dd9d9d950a541e7f37082"
+      }
+    }
+  ],
+  "agentProfileRefs": {
+    "scriptEditor": "agent_profile_script_editor",
+    "characterDesigner": "agent_profile_character_designer",
+    "storyboardDirector": "agent_profile_storyboard_director",
+    "promptWriter": "agent_profile_prompt_writer",
+    "timelineReviewer": "agent_profile_timeline_reviewer"
+  },
+  "defaultBgmAssetIds": []
+}

@@ -16,8 +16,10 @@ import {
   chromium,
   errors,
   type BrowserContext,
+  type Download,
   type Locator,
   type Page,
+  type Response as PlaywrightResponse,
 } from "playwright-core";
 
 import {
@@ -49,7 +51,7 @@ const profileMarker = {
   profileKind: "dedicated_jimeng",
 } as const;
 const maximumProfileMarkerBytes = 4 * 1024;
-const maximumCandidateBytes = 32 * 1024 * 1024;
+const maximumCandidateBytes = maximumLocalReferenceBytes;
 const maximumReferenceImages = 16;
 const maximumReferenceCapabilityBytes = 128 * 1024 * 1024;
 const maximumSubmissionBaselineIds = 256;
@@ -60,6 +62,9 @@ const workspaceHistoryReadTimeoutMs = 2_000;
 const maximumWorkspaceCandidateAncestors = 64;
 const maximumWorkspaceCandidateElements = 32;
 const minimumWorkspaceCandidateDimensionPx = 48;
+const partialWorkspaceResultPollMs = 100;
+const partialWorkspaceResultMaximumWaitMs = 3_000;
+const maximumWorkspaceDownloadWaitMs = 30_000;
 const sqliteExecutablePath = "/usr/bin/sqlite3";
 // JiMeng task identifiers are provider-owned opaque strings.  Keep their raw
 // value out of our portable checkpoint, but allow a reasonably sized value so
@@ -71,8 +76,7 @@ const maximumCandidateRedirects = 3;
 const productionAuthenticationSettleMs = 1_500;
 
 type WorkspaceResultSlot =
-  | { kind: "candidate"; item: Locator }
-  | { kind: "provider_busy" };
+  { kind: "candidate"; item: Locator } | { kind: "provider_busy" };
 
 export const JIMENG_PRODUCTION_START_URL =
   "https://jimeng.jianying.com/ai-tool/home/?type=image";
@@ -123,6 +127,11 @@ export interface JimengBrowserSelectorPack {
     candidateItem: string;
     providerBusyMarker?: string;
     recoveryLink: string;
+    candidatePreview?: {
+      activationTarget: string;
+      dialog: string;
+      downloadAction: string;
+    };
   };
 }
 
@@ -730,8 +739,8 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         workspaceOrigin,
       );
       if (
-        activeWorkspaceSubmissionId === null &&
-        checkpoint.submissionId.startsWith("submission_raw_")
+        checkpoint.submissionId.startsWith("submission_raw_") &&
+        activeWorkspaceSubmissionId !== checkpoint.submissionId
       ) {
         const recoveredWorkspace = await navigateToMatchingWorkspace(
           page,
@@ -803,6 +812,26 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
             request.sourceRatio,
             signal,
           ),
+        (ordinal, item, href) => {
+          const preview =
+            this.options.selectorPack.workspaceResult?.candidatePreview;
+          return preview === undefined
+            ? this.stageCandidateFromUrl(
+                page,
+                ordinal,
+                href,
+                request.sourceRatio,
+                signal,
+              )
+            : this.stageCandidateFromWorkspaceDownload(
+                page,
+                item,
+                ordinal,
+                preview,
+                request.sourceRatio,
+                signal,
+              );
+        },
         (token) => this.releaseStagedCandidate(token),
         this.options.selectorPack,
         workspaceOrigin,
@@ -812,10 +841,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         throw abortedProblem(signal.reason);
       }
       if (error instanceof BrowserImageGeneratorProblem) {
-        if (
-          error.recoveryStage === "unknown" &&
-          recoveryStage !== "unknown"
-        ) {
+        if (error.recoveryStage === "unknown" && recoveryStage !== "unknown") {
           throw new BrowserImageGeneratorProblem(error.code, error.retryable, {
             cause: error,
             recoveryStage,
@@ -1030,6 +1056,205 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       await handle?.close();
       await unlinkIfSameFile(stagingPath, openedFile);
       throw error;
+    }
+  }
+
+  private async stageCandidateFromWorkspaceDownload(
+    page: Page,
+    item: Locator,
+    ordinal: 1 | 2 | 3 | 4,
+    preview: NonNullable<
+      NonNullable<
+        JimengBrowserSelectorPack["workspaceResult"]
+      >["candidatePreview"]
+    >,
+    sourceRatio: JimengBrowserAutomationGenerationRequest["sourceRatio"],
+    signal?: AbortSignal,
+  ): Promise<BrowserImageCandidateDownload> {
+    let download: Download | null = null;
+    let rejectOversizedResponse!: (error: unknown) => void;
+    let oversizedResponseDetected = false;
+    const oversizedResponse = new Promise<never>((_resolve, reject) => {
+      rejectOversizedResponse = reject;
+    });
+    const observeResponse = (response: PlaywrightResponse): void => {
+      if (oversizedResponseDetected) return;
+      let responseUrl: URL;
+      try {
+        responseUrl = new URL(response.url());
+      } catch {
+        return;
+      }
+      const headers = response.headers();
+      const declaredLength = Number(headers["content-length"]);
+      if (
+        this.allowedDownloadOrigins.has(responseUrl.origin) &&
+        headers["content-type"]?.toLowerCase().startsWith("image/") === true &&
+        Number.isSafeInteger(declaredLength) &&
+        declaredLength > maximumCandidateBytes
+      ) {
+        oversizedResponseDetected = true;
+        rejectOversizedResponse(resourceProblem());
+      }
+    };
+    page.on("response", observeResponse);
+    const dialogs = page.locator(preview.dialog);
+    try {
+      throwIfBrowserAborted(signal);
+      const activationTarget = item.locator(preview.activationTarget).first();
+      await abortable(
+        activationTarget.click({ timeout: this.timeoutMs }),
+        signal,
+      );
+      const dialog = dialogs.last();
+      await abortable(
+        dialog.waitFor({ state: "visible", timeout: this.timeoutMs }),
+        signal,
+      );
+      const downloadTimeoutMs = Math.min(
+        this.timeoutMs,
+        maximumWorkspaceDownloadWaitMs,
+      );
+      const [startedDownload] = await abortable(
+        Promise.race([
+          Promise.all([
+            page.waitForEvent("download", { timeout: downloadTimeoutMs }),
+            dialog
+              .locator(preview.downloadAction)
+              .click({ timeout: downloadTimeoutMs }),
+          ]).then(([started]) => [started] as const),
+          oversizedResponse,
+        ]),
+        signal,
+      );
+      download = startedDownload;
+      throwIfBrowserAborted(signal);
+      let downloadUrl: URL;
+      try {
+        downloadUrl = new URL(startedDownload.url());
+      } catch {
+        throw invalidResult();
+      }
+      if (
+        downloadUrl.protocol !== "http:" &&
+        downloadUrl.protocol !== "https:" &&
+        downloadUrl.protocol !== "blob:"
+      ) {
+        throw invalidResult();
+      }
+      if (
+        downloadUrl.username.length > 0 ||
+        downloadUrl.password.length > 0 ||
+        !this.allowedDownloadOrigins.has(downloadUrl.origin)
+      ) {
+        throw invalidResult();
+      }
+      const downloadedPath = await waitForWorkspaceDownload(
+        startedDownload,
+        downloadTimeoutMs,
+        signal,
+      );
+      const verified = await readLocalReferenceCandidate(downloadedPath);
+      if (
+        verified.bytes.byteLength < 1 ||
+        verified.bytes.byteLength > maximumCandidateBytes
+      ) {
+        throw resourceProblem();
+      }
+      const dimensions = imageDimensions(verified.bytes, verified.mediaType);
+      assertReasonableSourceRatio(dimensions, sourceRatio);
+      const stagingRoot = await this.ensureStagingRootIdentity();
+      const stagingToken = `image_stage_${randomUUID()}`;
+      const stagingPath = join(
+        stagingRoot.canonicalPath,
+        `${stagingToken}.${verified.extension}`,
+      );
+      let handle: Awaited<ReturnType<typeof open>> | null = null;
+      let openedFile: { device: bigint; inode: bigint } | null = null;
+      try {
+        const stagingRootIdentity = await inspectDirectoryIdentity(
+          stagingRoot.canonicalPath,
+        );
+        handle = await open(
+          stagingPath,
+          constants.O_CREAT |
+            constants.O_EXCL |
+            constants.O_WRONLY |
+            constants.O_NOFOLLOW,
+          0o600,
+        );
+        const openedMetadata = await handle.stat({ bigint: true });
+        if (!openedMetadata.isFile() || openedMetadata.nlink !== 1n) {
+          throw profileProblem();
+        }
+        openedFile = {
+          device: openedMetadata.dev,
+          inode: openedMetadata.ino,
+        };
+        await writeAll(handle, verified.bytes);
+        await handle.sync();
+        const afterWrite = await handle.stat({ bigint: true });
+        if (
+          !afterWrite.isFile() ||
+          afterWrite.nlink !== 1n ||
+          afterWrite.dev !== openedMetadata.dev ||
+          afterWrite.ino !== openedMetadata.ino ||
+          afterWrite.size !== BigInt(verified.bytes.byteLength)
+        ) {
+          throw profileProblem();
+        }
+        await assertDirectoryIdentity(stagingRootIdentity);
+        await handle.close();
+        handle = null;
+        await syncDirectory(stagingRoot.canonicalPath);
+        const publishedMetadata = await lstat(stagingPath, { bigint: true });
+        if (
+          publishedMetadata.isSymbolicLink() ||
+          !publishedMetadata.isFile() ||
+          publishedMetadata.nlink !== 1n ||
+          publishedMetadata.dev !== openedMetadata.dev ||
+          publishedMetadata.ino !== openedMetadata.ino ||
+          publishedMetadata.size !== BigInt(verified.bytes.byteLength)
+        ) {
+          throw profileProblem();
+        }
+        await assertDirectoryIdentity(stagingRootIdentity);
+        const timeout = setTimeout(() => {
+          void this.releaseStagedCandidate(stagingToken).catch(() => undefined);
+        }, stagedCandidateTtlMs);
+        timeout.unref?.();
+        this.stagedCandidates.set(stagingToken, {
+          device: publishedMetadata.dev,
+          inode: publishedMetadata.ino,
+          path: stagingPath,
+          timeout,
+        });
+        return {
+          ordinal,
+          stagingToken,
+          stagingPath,
+          byteLength: verified.bytes.byteLength,
+          sha256: verified.sha256,
+          mediaType: verified.mediaType,
+          ...dimensions,
+        };
+      } catch (error) {
+        await handle?.close();
+        await unlinkIfSameFile(stagingPath, openedFile);
+        throw error;
+      }
+    } finally {
+      page.off("response", observeResponse);
+      if (download === null) {
+        await abortPendingWorkspaceDownload(page, this.timeoutMs);
+      } else {
+        await cleanupWorkspaceDownload(download, this.timeoutMs);
+      }
+      await page.keyboard.press("Escape").catch(() => undefined);
+      await dialogs
+        .last()
+        .waitFor({ state: "hidden", timeout: Math.min(this.timeoutMs, 2_000) })
+        .catch(() => undefined);
     }
   }
 
@@ -1803,11 +2028,9 @@ async function configureGeneration(
     await page.locator(selectors.controls.prompt).fill(request.prompt, {
       timeout: timeoutMs,
     });
-    await page
-      .locator(selectors.controls.negativePrompt)
-      .fill("", {
-        timeout: timeoutMs,
-      });
+    await page.locator(selectors.controls.negativePrompt).fill("", {
+      timeout: timeoutMs,
+    });
     await page
       .locator(selectors.controls.references)
       .setInputFiles([...authorizedReferenceFiles], { timeout: timeoutMs });
@@ -2136,7 +2359,7 @@ async function inspectGenerationPageState(
     workspaceIsSelected &&
     (workspaceCompletedMarkerCount > 0 || workspaceProviderBusyCount > 0)
   ) {
-    const completedWorkspace = await workspaceCompletedCandidateItems(
+    const completedWorkspace = await workspaceCompletedCandidateItemsSnapshot(
       page,
       workspaceSubmissionId,
       selectors,
@@ -2324,23 +2547,32 @@ async function navigateToMatchingWorkspace(
   if (pageMatch === undefined) {
     return false;
   }
-  const matchingHref =
-    pageMatch ??
-    matchingWorkspaceHref(
-      await readDedicatedBrowserWorkspaceHistory(
-        profileDirectory,
-        workspaceOrigin,
-        workspace.pathPrefix,
-        signal,
-      ),
-      page.url(),
-      expectedSubmissionId,
-      selectors,
-      workspaceOrigin,
-    );
+  const historyHrefs =
+    pageMatch === null
+      ? await readDedicatedBrowserWorkspaceHistory(
+          profileDirectory,
+          workspaceOrigin,
+          workspace.pathPrefix,
+          signal,
+        )
+      : [];
+  const historyMatch =
+    pageMatch === null
+      ? matchingWorkspaceHref(
+          historyHrefs,
+          page.url(),
+          expectedSubmissionId,
+          selectors,
+          workspaceOrigin,
+        )
+      : null;
+  const matchingHref = pageMatch ?? historyMatch;
   if (matchingHref === null || matchingHref === undefined) return false;
   await abortable(
-    page.goto(matchingHref, { timeout: timeoutMs, waitUntil: "domcontentloaded" }),
+    page.goto(matchingHref, {
+      timeout: timeoutMs,
+      waitUntil: "domcontentloaded",
+    }),
     signal,
   );
   return (
@@ -2393,9 +2625,9 @@ async function readDedicatedBrowserWorkspaceHistory(
   signal?: AbortSignal,
 ): Promise<readonly string[]> {
   throwIfBrowserAborted(signal);
-  const historyUri = `${pathToFileURL(
-    join(profileDirectory, "Default", "History"),
-  ).href}?mode=ro&immutable=1`;
+  const historyUri = `${
+    pathToFileURL(join(profileDirectory, "Default", "History")).href
+  }?mode=ro&immutable=1`;
   const query = [
     "SELECT url FROM urls",
     `WHERE url LIKE ${sqliteStringLiteral(`${workspaceOrigin}${workspacePathPrefix}%`)}`,
@@ -2505,6 +2737,11 @@ async function readCompletedGeneration(
     ordinal: 1 | 2 | 3 | 4,
     href: string,
   ) => Promise<BrowserImageCandidateDownload>,
+  stageWorkspaceCandidate: (
+    ordinal: 1 | 2 | 3 | 4,
+    item: Locator,
+    href: string,
+  ) => Promise<BrowserImageCandidateDownload>,
   releaseCandidate: (stagingToken: string) => Promise<void>,
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
@@ -2524,7 +2761,7 @@ async function readCompletedGeneration(
     return readWorkspaceCompletedGeneration(
       workspaceCandidates.items,
       submissionId,
-      stageCandidate,
+      stageWorkspaceCandidate,
       releaseCandidate,
       workspaceCandidates.incompleteReason,
     );
@@ -2544,9 +2781,7 @@ async function readCompletedGeneration(
     const completedMarkerCount =
       selectors.workspaceResult === undefined
         ? 0
-        : await page
-            .locator(selectors.workspaceResult.completedMarker)
-            .count();
+        : await page.locator(selectors.workspaceResult.completedMarker).count();
     throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
       recoveryStage:
         completedMarkerCount === 0
@@ -2610,10 +2845,14 @@ async function readCompletedGeneration(
       }
     }
     if (candidates.length === 0) {
-      throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
-        recoveryStage:
-          count === 0 ? "candidate_collection" : "candidate_download",
-      });
+      throw new BrowserImageGeneratorProblem(
+        "browser.generation_failed",
+        true,
+        {
+          recoveryStage:
+            count === 0 ? "candidate_collection" : "candidate_download",
+        },
+      );
     }
   } catch (error) {
     await Promise.allSettled(
@@ -2627,6 +2866,51 @@ async function readCompletedGeneration(
 }
 
 async function workspaceCompletedCandidateItems(
+  page: Page,
+  submissionId: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+): Promise<{
+  items: readonly WorkspaceResultSlot[];
+  incompleteReason?: BrowserImageIncompleteReason;
+} | null> {
+  const initial = await workspaceCompletedCandidateItemsSnapshot(
+    page,
+    submissionId,
+    selectors,
+    workspaceOrigin,
+  );
+  if (
+    initial === null ||
+    initial.items.length === 4 ||
+    initial.incompleteReason === "provider_busy"
+  ) {
+    return initial;
+  }
+  let best = initial;
+  const deadline = Date.now() + partialWorkspaceResultMaximumWaitMs;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(
+      Math.max(
+        1,
+        Math.min(partialWorkspaceResultPollMs, deadline - Date.now()),
+      ),
+    );
+    const observed = await workspaceCompletedCandidateItemsSnapshot(
+      page,
+      submissionId,
+      selectors,
+      workspaceOrigin,
+    );
+    if (observed === null) continue;
+    if (observed.incompleteReason === "provider_busy") return observed;
+    if (observed.items.length >= best.items.length) best = observed;
+    if (best.items.length === 4) return best;
+  }
+  return best;
+}
+
+async function workspaceCompletedCandidateItemsSnapshot(
   page: Page,
   submissionId: string,
   selectors: JimengBrowserSelectorPack,
@@ -2654,30 +2938,47 @@ async function workspaceCompletedCandidateItems(
   if (markerCount === 0 && providerBusyCount === 0) {
     return null;
   }
-  const anchor =
-    markerCount > 0 ? markers.last() : providerBusyMarkers!.last();
-  const ancestors = anchor.locator("xpath=ancestor::*");
-  const ancestorCount = await ancestors.count();
-  for (
-    let index = 0;
-    index < Math.min(ancestorCount, maximumWorkspaceCandidateAncestors);
-    index += 1
-  ) {
-    const items = await visibleWorkspaceResultSlots(
-      ancestors.nth(index),
-      workspace.candidateItem,
-      workspace.providerBusyMarker,
-    );
-    if (items.length === 4) {
-      return {
-        items,
-        ...(items.some(({ kind }) => kind === "provider_busy")
-          ? { incompleteReason: "provider_busy" as const }
-          : {}),
-      };
+  const anchors: Locator[] = [];
+  for (let index = markerCount - 1; index >= 0; index -= 1) {
+    anchors.push(markers.nth(index));
+  }
+  if (anchors.length === 0 && providerBusyMarkers !== null) {
+    for (let index = providerBusyCount - 1; index >= 0; index -= 1) {
+      anchors.push(providerBusyMarkers.nth(index));
     }
   }
-  return null;
+  let best: {
+    items: readonly WorkspaceResultSlot[];
+    incompleteReason?: BrowserImageIncompleteReason;
+  } | null = null;
+  for (const anchor of anchors) {
+    const ancestors = anchor.locator("xpath=ancestor::*");
+    const ancestorCount = await ancestors.count();
+    for (
+      let index = 0;
+      index < Math.min(ancestorCount, maximumWorkspaceCandidateAncestors);
+      index += 1
+    ) {
+      const items = await visibleWorkspaceResultSlots(
+        ancestors.nth(index),
+        workspace.candidateItem,
+        workspace.providerBusyMarker,
+      );
+      if (items.length >= 1 && items.length <= 4) {
+        const result = {
+          items,
+          ...(items.some(({ kind }) => kind === "provider_busy")
+            ? { incompleteReason: "provider_busy" as const }
+            : {}),
+        };
+        if (best === null || result.items.length > best.items.length) {
+          best = result;
+        }
+        break;
+      }
+    }
+  }
+  return best;
 }
 
 async function classifyWorkspaceRecoveryStage(
@@ -2727,6 +3028,7 @@ async function readWorkspaceCompletedGeneration(
   submissionId: string,
   stageCandidate: (
     ordinal: 1 | 2 | 3 | 4,
+    item: Locator,
     href: string,
   ) => Promise<BrowserImageCandidateDownload>,
   releaseCandidate: (stagingToken: string) => Promise<void>,
@@ -2756,7 +3058,7 @@ async function readWorkspaceCompletedGeneration(
         continue;
       }
       try {
-        candidates.push(await stageCandidate(ordinal, href));
+        candidates.push(await stageCandidate(ordinal, item, href));
       } catch (error) {
         if (
           error instanceof BrowserImageGeneratorProblem &&
@@ -2768,15 +3070,22 @@ async function readWorkspaceCompletedGeneration(
         failedStage ??= "candidate_download";
       }
     }
+    for (let ordinal = count + 1; ordinal <= 4; ordinal += 1) {
+      failedOrdinals.push(ordinal as 1 | 2 | 3 | 4);
+    }
     if (candidates.length === 0) {
       if (terminalIncompleteReason === "provider_busy") {
         throw new BrowserImageGeneratorProblem("browser.provider_busy", true, {
           recoveryStage: "candidate_collection",
         });
       }
-      throw new BrowserImageGeneratorProblem("browser.generation_failed", true, {
-        recoveryStage: failedStage ?? "candidate_collection",
-      });
+      throw new BrowserImageGeneratorProblem(
+        "browser.generation_failed",
+        true,
+        {
+          recoveryStage: failedStage ?? "candidate_collection",
+        },
+      );
     }
   } catch (error) {
     await Promise.allSettled(
@@ -2817,19 +3126,14 @@ async function visibleWorkspaceResultSlots(
   const slots: WorkspaceResultSlot[] = [];
   for (let index = 0; index < count; index += 1) {
     const item = items.nth(index);
-    const kind = await item.evaluate(
-      (node, minimumDimension) => {
-        if (!(node instanceof HTMLImageElement)) return "provider_busy";
-        const bounds = node.getBoundingClientRect();
-        return (
-          bounds.width >= minimumDimension &&
-          bounds.height >= minimumDimension
-        )
-          ? "candidate"
-          : "ignored";
-      },
-      minimumWorkspaceCandidateDimensionPx,
-    );
+    const kind = await item.evaluate((node, minimumDimension) => {
+      if (!(node instanceof HTMLImageElement)) return "provider_busy";
+      const bounds = node.getBoundingClientRect();
+      return bounds.width >= minimumDimension &&
+        bounds.height >= minimumDimension
+        ? "candidate"
+        : "ignored";
+    }, minimumWorkspaceCandidateDimensionPx);
     if (kind === "candidate") slots.push({ kind, item });
     if (kind === "provider_busy") slots.push({ kind });
   }
@@ -3283,6 +3587,101 @@ async function abortable<T>(
     if (abort !== null) {
       signal.removeEventListener("abort", abort);
     }
+  }
+}
+
+async function waitForWorkspaceDownload(
+  download: Download,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
+  timeout.unref?.();
+  const completionSignal =
+    signal === undefined
+      ? timeoutController.signal
+      : AbortSignal.any([signal, timeoutController.signal]);
+  try {
+    const [failure, path] = await abortable(
+      Promise.all([download.failure(), download.path()]),
+      completionSignal,
+    );
+    if (failure !== null) {
+      throw new BrowserImageGeneratorProblem("browser.generation_failed", true);
+    }
+    if (path === null) throw invalidResult();
+    return path;
+  } catch (error) {
+    if (timedOut || signal?.aborted === true) {
+      await settleDownloadAction(
+        download.cancel().catch(() => undefined),
+        Math.min(timeoutMs, 2_000),
+      );
+    }
+    if (signal?.aborted === true) throw abortedProblem(signal.reason);
+    if (timedOut) {
+      throw new BrowserImageGeneratorProblem(
+        "browser.generation_failed",
+        true,
+        { cause: error },
+      );
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function cleanupWorkspaceDownload(
+  download: Download | null,
+  timeoutMs: number,
+): Promise<void> {
+  if (download === null) return;
+  const cleanupTimeoutMs = Math.min(timeoutMs, 2_000);
+  await settleDownloadAction(
+    download.cancel().catch(() => undefined),
+    cleanupTimeoutMs,
+  );
+  await settleDownloadAction(
+    download.delete().catch(() => undefined),
+    cleanupTimeoutMs,
+  );
+}
+
+async function abortPendingWorkspaceDownload(
+  page: Page,
+  timeoutMs: number,
+): Promise<void> {
+  await page
+    .reload({
+      timeout: Math.min(timeoutMs, 2_000),
+      waitUntil: "domcontentloaded",
+    })
+    .catch(async () => {
+      await page.evaluate(() => window.stop()).catch(() => undefined);
+    });
+}
+
+async function settleDownloadAction(
+  action: Promise<unknown>,
+  timeoutMs: number,
+): Promise<void> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      action,
+      new Promise<void>((resolve) => {
+        timeout = setTimeout(resolve, timeoutMs);
+        timeout.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
   }
 }
 

@@ -1,0 +1,4207 @@
+{
+  "schemaVersion": 2,
+  "projectId": "project_30513f38-4afc-4b3e-84cf-401d18fb5d62",
+  "episodeId": "episode_4a106a3a-1923-41c6-8697-8b2ac65087c5_001",
+  "recoveryMode": "continue-existing-submitted-checkpoints",
+  "baseline": {
+    "projectSnapshotSha256": "e795857866799d38c7bddc7adde8535486ed61d1019c972c908764856469da13",
+    "candidateManifestRevision": 64,
+    "candidateManifestSha256": "d973f051d686c8768bd77606cd07b7355f79a10bfa8dd9d9d950a541e7f37082",
+    "selectionManifestRevision": 67,
+    "selectionManifestSha256": "d792e24e844a582344a5451814ed215905577b741cefdb1e36bfa1a75dab3df4",
+    "dagStateSha256": "b6920c9e7b0b737f71ff946ab2e5b59623cffe027bf572a6bb9d42ab04c5594d"
+  },
+  "recovered": {
+    "projectSha256": "81791ae49b5da4d84a62b3f5fae742eb447832b7c7aab10e3fc9a5d05547c6fc",
+    "candidateManifestRevision": 65,
+    "candidateManifestSha256": "8c2a7ed0fc38850fe8d77d8ba159be4ed2ec3ba6cc64307cbcedff8de6cf4b2c",
+    "selectionManifestRevision": 68,
+    "selectionManifestSha256": "7e07c345c6b070864d9d279ba93a19fa2cf9ad9db427b32ee668f694a41dcdec",
+    "dagStateSha256": "cc9a694b7383e066e65c7b74f9d93101b48b6d264eb7dee14838f49c1f1e9cdd",
+    "shotCount": 62,
+    "candidateCount": 243,
+    "selectedCount": 62,
+    "minimumLongEdge": 2560,
+    "totalCandidateBytes": 856208719,
+    "allArtifactHashesVerified": true,
+    "allArtifactByteCountsVerified": true,
+    "allGenerationInputsPreserved": true,
+    "allSelectedOrdinalsPreserved": true,
+    "allAttemptsPreserved": true
+  },
+  "repeatSubmissionEvidence": {
+    "productionRecoveryFixtureSubmitRequests": 0,
+    "fixtureTest": "production selectors recover a submitted workspace from its matching recent-task link",
+    "retiredSubmissionLedgerSha256BeforeRecovery": "ccf914346011d32ebd46fb909fd1bd6f330fcb78cebbfea38961d64a575c5e2d",
+    "retiredSubmissionLedgerSha256AfterRecovery": "ccf914346011d32ebd46fb909fd1bd6f330fcb78cebbfea38961d64a575c5e2d",
+    "beforeRecoveryHashBasis": "the ledger file mtime predates the earliest recovered download and remained unchanged",
+    "retiredSubmissionLedgerLastModifiedAt": "2026-08-08T15:46:38.508Z",
+    "earliestRecoveredCandidateDownloadedAt": "2026-08-09T04:40:45.358Z",
+    "ledgerPredatesRecovery": true,
+    "ledgerEntryCount": 125,
+    "submittedIdentityCount": 62,
+    "submittedIdentitySetSha256": "19330c4603911cb28b66b58ee0ec2cfdc71b10780f2c77ee4a8511c6f7fa052f",
+    "submittedIdentitySha256ByShot": [
+      {
+        "shotId": "shot_001",
+        "identitySha256": "3cf6517523f0238fd9f5ee15da3b04f21ec6929b75a809ca045ccacf6691d628"
+      },
+      {
+        "shotId": "shot_002",
+        "identitySha256": "1873f1c3c1501ebcde9d284b5e1ed583e837241bd0dc00fd1e60ae2bb3f43af2"
+      },
+      {
+        "shotId": "shot_003",
+        "identitySha256": "4e44692b7723c2cebb58459e048c5c44ba265955dce9605bcb4356dce4427de4"
+      },
+      {
+        "shotId": "shot_004",
+        "identitySha256": "410ec2224f62877203bafe1bb8384474db81c415bb5c15756c45413456f9b60d"
+      },
+      {
+        "shotId": "shot_005",
+        "identitySha256": "f67f57ae3cd9f7687e60e7e311d52ea4431d6c589803290a20e9d2eabd2e08a5"
+      },
+      {
+        "shotId": "shot_006",
+        "identitySha256": "0fa56856e55018eeef89224100bf9636e0f880873a4df922845dc24432c1a399"
+      },
+      {
+        "shotId": "shot_007",
+        "identitySha256": "20003874ba77c2caa39946f5a9bfdeffd10d56cac576687c3e716e5f010dcfdc"
+      },
+      {
+        "shotId": "shot_008",
+        "identitySha256": "92b0673190a557aa618c0e1b132708f46ec08911fbb44b35ab560b945ee87c49"
+      },
+      {
+        "shotId": "shot_009",
+        "identitySha256": "b58ff3b4e38355ca55dfb375556a208140559a3d3f065a0e09c1938a3a68df9e"
+      },
+      {
+        "shotId": "shot_010",
+        "identitySha256": "9194b2c69d574e59b24b24f3d9a44b561e2f7d6ff912c8c48ecd68e9e47050e7"
+      },
+      {
+        "shotId": "shot_011",
+        "identitySha256": "a7ddd4ff504cd171830738cb8da633ae95e4a6c462c938cce562c75038fc3f5e"
+      },
+      {
+        "shotId": "shot_012",
+        "identitySha256": "ce988beffb1c3ca3d793eaaea2a042a91ca100c08a8fb63a418b8191a4aab442"
+      },
+      {
+        "shotId": "shot_013",
+        "identitySha256": "2024b42200bd4b8ddd2cbde198e3f61e361efa7004aa67b2fd64b6679a839fab"
+      },
+      {
+        "shotId": "shot_014",
+        "identitySha256": "f1b9021df00be834e194f2d936f6428fb581139defc15436be519d5baa96a2e8"
+      },
+      {
+        "shotId": "shot_015",
+        "identitySha256": "31360e0f27129c1f205e21dcca7d28e27fb424a3575c0512ddcf6c12fcf63488"
+      },
+      {
+        "shotId": "shot_016",
+        "identitySha256": "97451686ab942391d23d17bc32bba640d8499e20bd77519e3dd56d7167cfb4ec"
+      },
+      {
+        "shotId": "shot_017",
+        "identitySha256": "65422be663dd23e34d7098997145833a8d45a0179d3f8990a4f462b67e3787c4"
+      },
+      {
+        "shotId": "shot_018",
+        "identitySha256": "510d76c94bdbfe672704b48f2c27857b5e082d89da8a36cc07e3fbc9a8894439"
+      },
+      {
+        "shotId": "shot_019",
+        "identitySha256": "3d86f6c513413b4de75e5da3071b7cea87a0dba1504628df36f41c33bb7afa76"
+      },
+      {
+        "shotId": "shot_020",
+        "identitySha256": "f8d3044af6534604031adef9b9e90445557334ba5437f6998d0340cec6f6e841"
+      },
+      {
+        "shotId": "shot_021",
+        "identitySha256": "b853690ca3b9b03f4501a9ebf7052d5ce137c67e722b426adfe2d28ec65c516e"
+      },
+      {
+        "shotId": "shot_022",
+        "identitySha256": "8569fbeeedc11164a5a68ce759efd26520e6ef1c84bafc7764e6e5eb52a9eb22"
+      },
+      {
+        "shotId": "shot_023",
+        "identitySha256": "1da48a57541e2dfebfeb195e165c8c74f18bd7870bbcac865dc23ab85bedfba3"
+      },
+      {
+        "shotId": "shot_024",
+        "identitySha256": "b495c4a888c33368327582750696b0f23fba31a6ee89332c42b0959c37cd93dc"
+      },
+      {
+        "shotId": "shot_025",
+        "identitySha256": "4b28e57a24851c64c60b5850f05c83a9c0b1179254ded93e4b662b39c54d2860"
+      },
+      {
+        "shotId": "shot_026",
+        "identitySha256": "7a5acb22e87750150222ecd6a1f50b4b5119bdd52d3f01a3aac31d3653a55f22"
+      },
+      {
+        "shotId": "shot_027",
+        "identitySha256": "5d2feb22840df52d4bbfc1797c232ee85ad1873caf363a7cb91be595681a41c1"
+      },
+      {
+        "shotId": "shot_028",
+        "identitySha256": "b89e5f17d9b0ed850b6539abf440013f0c4cd2222bd703aa7a2ccccd3039177e"
+      },
+      {
+        "shotId": "shot_029",
+        "identitySha256": "a492cbb7e09df04a2de8f85d18f2c281f3501f21b175a2947728d7dafb424e65"
+      },
+      {
+        "shotId": "shot_030",
+        "identitySha256": "7b206f200afe07892cbf1f8cd51ac956e179a86fe15dd87639cd23435f5c20f7"
+      },
+      {
+        "shotId": "shot_031",
+        "identitySha256": "03496eb3483b0af2eaaa099110e9e6e17a2fe170cd2709a4de01165653f14a36"
+      },
+      {
+        "shotId": "shot_032",
+        "identitySha256": "9efaa36589e918ba60da266971990f334849f901ef5c29aa1e2c4a0a24d80cb3"
+      },
+      {
+        "shotId": "shot_033",
+        "identitySha256": "a5eb77730c7a26272722af949e49374341120e5c6583f45592c1c487ad9bb970"
+      },
+      {
+        "shotId": "shot_034",
+        "identitySha256": "e461df0cc46574ef448c660145d178b145836a00f5574a45864658e59eb49f54"
+      },
+      {
+        "shotId": "shot_035",
+        "identitySha256": "16b0e222d8729d0526a686d48de2fc6c5b30b893b8696e8322f1374975908717"
+      },
+      {
+        "shotId": "shot_036",
+        "identitySha256": "6f99cfa02bbee54b43c27027a3b81a17fd05c4e7b49f6b90855865f2905e19fe"
+      },
+      {
+        "shotId": "shot_037",
+        "identitySha256": "05314a76f3316ab09c9c610cc6e6e1fa871a3110a58765e0e2cf49c660de6ca6"
+      },
+      {
+        "shotId": "shot_038",
+        "identitySha256": "13547895be91ef91454c053ebf0524acd78f26519c5745a0eb83cf87aacd6d4d"
+      },
+      {
+        "shotId": "shot_039",
+        "identitySha256": "582724f397c079c05c36cc199c2024b3ca90917edbf7c331b21e10fe58843b27"
+      },
+      {
+        "shotId": "shot_040",
+        "identitySha256": "0b196ff995c80cbebdaee8642b0b2a6d244a0bf786c43381ca826e2d41f34df3"
+      },
+      {
+        "shotId": "shot_041",
+        "identitySha256": "e146bee75889dbce5248c3e91022b41dec5277d09c8a2403d9d9c8d8ebec7892"
+      },
+      {
+        "shotId": "shot_042",
+        "identitySha256": "c9b251b59c2f451a4f762df85f8b4b0941bf9660121362e513c98ea9f56d0ad6"
+      },
+      {
+        "shotId": "shot_043",
+        "identitySha256": "31a0af2a418b05449531aa7b56146e315efbcdb534f72bd6904878a3a5f62d81"
+      },
+      {
+        "shotId": "shot_044",
+        "identitySha256": "c1451c501b350175e530e47535d712d485b426a45fb4a223fca81f6f32316eb7"
+      },
+      {
+        "shotId": "shot_045",
+        "identitySha256": "5c7ce63ce39f5e323d2fa89b6d0e2916630f7dbc67854528cd9a2bf7df39a2e9"
+      },
+      {
+        "shotId": "shot_046",
+        "identitySha256": "63c32e8eb5ba32d35bc7e9d1ecc6d4796d68986414d38682a66cf98bf6436a59"
+      },
+      {
+        "shotId": "shot_047",
+        "identitySha256": "e67cddb5dfb02ba7e53f7aafb0b813feda345a7080fdfd0c1b3d5ab4ea83f59a"
+      },
+      {
+        "shotId": "shot_048",
+        "identitySha256": "b583d166d5c6c280e08d52be27bb76b986e6fcb0993ad1cef430eef8e3f53400"
+      },
+      {
+        "shotId": "shot_049",
+        "identitySha256": "6d91b3dc354ebf0aa84fcf688cb0e70ec8170f7fd22e3b60cf62dacc74d396f1"
+      },
+      {
+        "shotId": "shot_050",
+        "identitySha256": "df71c5af80a8eb074c5c793d1fb95149a66ea71f31bc89c737565ed369e6e48a"
+      },
+      {
+        "shotId": "shot_051",
+        "identitySha256": "226192e345ede8d3da316f3420f40e81bd5afe85a474526b642eb21f76ac1285"
+      },
+      {
+        "shotId": "shot_052",
+        "identitySha256": "c2a1249171264599c1bbc2bd8084767125b4eb64e06ecf3ed02960e9b3d49b3f"
+      },
+      {
+        "shotId": "shot_053",
+        "identitySha256": "fd3d4569c6c0161ffb81b9e7ac3729db7ad8b040f2ef97a4709961c1f618fb23"
+      },
+      {
+        "shotId": "shot_054",
+        "identitySha256": "f8472baa2693d55a53f33323ec9d6d01b50849e7dbb6790c3072a7a2f87a68d3"
+      },
+      {
+        "shotId": "shot_055",
+        "identitySha256": "f48fb28a9c03eb7f5ba86c212dfb3875aa3825ac46793a483d98fe7237e17b12"
+      },
+      {
+        "shotId": "shot_056",
+        "identitySha256": "a81146e03dc882b2bd8374810ae2598747850e279b508f6901d9240d44f90d2b"
+      },
+      {
+        "shotId": "shot_057",
+        "identitySha256": "66c7a6ac9c87be9c970914c756a31be128fd8f00beb6d7331dbf8f8fffc2b30c"
+      },
+      {
+        "shotId": "shot_058",
+        "identitySha256": "12377dbdb791cda5149dbc3e1c5ae01f501191c61a36c8a86c764c8d212cff4f"
+      },
+      {
+        "shotId": "shot_059",
+        "identitySha256": "282e7ae38c1c86858b156a9143cb4a50a1734385005aafb722a4990fc228f149"
+      },
+      {
+        "shotId": "shot_060",
+        "identitySha256": "dedf90c40b7db447306ca01a32c9e361b751940639a898c43031b222c4571244"
+      },
+      {
+        "shotId": "shot_061",
+        "identitySha256": "96c3c1145a119c942ea79252af42da04d8a6bbf1d5708f16b52511858e2b6d50"
+      },
+      {
+        "shotId": "shot_062",
+        "identitySha256": "20bc0b5d5442cc206fdc2ed3744cfe55f2a74f7613169183a2c1801b39be67fc"
+      }
+    ],
+    "attemptsRemainExactlyOne": true,
+    "repeatedSubmissionDetectedByProjectEvidence": false
+  },
+  "shots": [
+    {
+      "shotId": "shot_001",
+      "generationInputSha256Before": "ba010d3593e261ae44033a178ba11e9c5e95b678d3c5da09797cec082f0ba42e",
+      "generationInputSha256After": "ba010d3593e261ae44033a178ba11e9c5e95b678d3c5da09797cec082f0ba42e",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "c63b6594ec3bf19b2cd5a2b3342a4313e42275f43d4bd3e5215710c1adfb92b1",
+          "actualSha256": "c63b6594ec3bf19b2cd5a2b3342a4313e42275f43d4bd3e5215710c1adfb92b1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4312591,
+          "actualBytes": 4312591,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "b5df40cf6e782f8dd6688e994f46865bee1ee0742cc0b484c997a41c0b8c25ef",
+          "actualSha256": "b5df40cf6e782f8dd6688e994f46865bee1ee0742cc0b484c997a41c0b8c25ef",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3194433,
+          "actualBytes": 3194433,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "478ab1c12efcd32e66498e2b777746b0d0042c173345636ac26db29f71b1f50a",
+          "actualSha256": "478ab1c12efcd32e66498e2b777746b0d0042c173345636ac26db29f71b1f50a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3317810,
+          "actualBytes": 3317810,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "8aeb41d73eaf90cce348907bb59159ce1ada6bde90e04593c9ac63968f872845",
+          "actualSha256": "8aeb41d73eaf90cce348907bb59159ce1ada6bde90e04593c9ac63968f872845",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3435705,
+          "actualBytes": 3435705,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_002",
+      "generationInputSha256Before": "36b391c82185a8336d6277fa53e946ae8d2f94edfe1a7cdca32942ac7a5cd061",
+      "generationInputSha256After": "36b391c82185a8336d6277fa53e946ae8d2f94edfe1a7cdca32942ac7a5cd061",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "0f5d6ad8ba68e5ad8effbf337336072a4035544b08b0204581251cf663193685",
+          "actualSha256": "0f5d6ad8ba68e5ad8effbf337336072a4035544b08b0204581251cf663193685",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3413955,
+          "actualBytes": 3413955,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "637abf07ece9dada888eb9b460edd650e98a9090f08d0b9925a6e0f050447a4c",
+          "actualSha256": "637abf07ece9dada888eb9b460edd650e98a9090f08d0b9925a6e0f050447a4c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3243619,
+          "actualBytes": 3243619,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "e8dcad76f24b6547394a8d7ea8d381284954c5c9b5cdee9e2327a63aac6698b1",
+          "actualSha256": "e8dcad76f24b6547394a8d7ea8d381284954c5c9b5cdee9e2327a63aac6698b1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2524462,
+          "actualBytes": 2524462,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "006ec043f05367fa44ccba1b3935ec82dba0d03d1452d230ece6681e9885a3a1",
+          "actualSha256": "006ec043f05367fa44ccba1b3935ec82dba0d03d1452d230ece6681e9885a3a1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3045944,
+          "actualBytes": 3045944,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_003",
+      "generationInputSha256Before": "8762ce0cf36681c8a1aa2dd60a48b9ee371c3cbb8c81a41b07774952d3e6a08a",
+      "generationInputSha256After": "8762ce0cf36681c8a1aa2dd60a48b9ee371c3cbb8c81a41b07774952d3e6a08a",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "1c058c4fc520f53b4d612bf31a8f9152c5724b562c44d9fcae048cc28094f3bb",
+          "actualSha256": "1c058c4fc520f53b4d612bf31a8f9152c5724b562c44d9fcae048cc28094f3bb",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2842664,
+          "actualBytes": 2842664,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "ed75b79b5937f894fe7e93dd1df6b6fd8f1b34b9d7ab59a599e8c0b47e8e361f",
+          "actualSha256": "ed75b79b5937f894fe7e93dd1df6b6fd8f1b34b9d7ab59a599e8c0b47e8e361f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3544574,
+          "actualBytes": 3544574,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "b2376ad3bfd344a1b9549bbe827a6a303e9a598dc9c4acaaa218f27894938494",
+          "actualSha256": "b2376ad3bfd344a1b9549bbe827a6a303e9a598dc9c4acaaa218f27894938494",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2514484,
+          "actualBytes": 2514484,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "00075d7059151d89fdab4cd0e35a3f3d9b2d9c6c938b58a51c632bdf283e9c1d",
+          "actualSha256": "00075d7059151d89fdab4cd0e35a3f3d9b2d9c6c938b58a51c632bdf283e9c1d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3437545,
+          "actualBytes": 3437545,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_004",
+      "generationInputSha256Before": "99c6d7e6b77797f92f012bc6bd89bab7333e52b0c0cf54fcaeebe04461e33533",
+      "generationInputSha256After": "99c6d7e6b77797f92f012bc6bd89bab7333e52b0c0cf54fcaeebe04461e33533",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "ebc280a490745d6bdacbe7479bef7f41ee3d6b1155feb378cdde2d7fd4da34b4",
+          "actualSha256": "ebc280a490745d6bdacbe7479bef7f41ee3d6b1155feb378cdde2d7fd4da34b4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3533207,
+          "actualBytes": 3533207,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "32e396885de1193f9f04ad99a74338ac99a2fad0e308ac2fb118dafc9c6d9689",
+          "actualSha256": "32e396885de1193f9f04ad99a74338ac99a2fad0e308ac2fb118dafc9c6d9689",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4007538,
+          "actualBytes": 4007538,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "6a827fe07aac6c577eaec339231b8972042fddc2872daa0bc0bb4348d13e8048",
+          "actualSha256": "6a827fe07aac6c577eaec339231b8972042fddc2872daa0bc0bb4348d13e8048",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4271409,
+          "actualBytes": 4271409,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "13653711a126cfa7786f7e9687e537ebe04e24eb35416324fd04450939460d0b",
+          "actualSha256": "13653711a126cfa7786f7e9687e537ebe04e24eb35416324fd04450939460d0b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3672230,
+          "actualBytes": 3672230,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_005",
+      "generationInputSha256Before": "c8d7f99c73102ad2c96b68cc21fd1d227b8d34ea15dfe0191d4ad5220c529529",
+      "generationInputSha256After": "c8d7f99c73102ad2c96b68cc21fd1d227b8d34ea15dfe0191d4ad5220c529529",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "212c93124d65b8a946e304309497c534425ba4b5b6f99a259a9e0d26061e8521",
+          "actualSha256": "212c93124d65b8a946e304309497c534425ba4b5b6f99a259a9e0d26061e8521",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4242141,
+          "actualBytes": 4242141,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "802b5d99b11355be10cd47a8ae83f37462173a69e9da1720dbd1cca5b99ed71a",
+          "actualSha256": "802b5d99b11355be10cd47a8ae83f37462173a69e9da1720dbd1cca5b99ed71a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4109982,
+          "actualBytes": 4109982,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "25be1c5e6442a976b6e0ffb064673857a61fa710a2b5a7a0e17ebce79542ab86",
+          "actualSha256": "25be1c5e6442a976b6e0ffb064673857a61fa710a2b5a7a0e17ebce79542ab86",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3360212,
+          "actualBytes": 3360212,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "f729aa8bdf4d2dac496bc975101932f784841759dbd976f3afa142162c14b0ba",
+          "actualSha256": "f729aa8bdf4d2dac496bc975101932f784841759dbd976f3afa142162c14b0ba",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3601749,
+          "actualBytes": 3601749,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_006",
+      "generationInputSha256Before": "b60d0abaeffdc21c9d4257c93e5a67b154f671386188e8e5b0bc7cfbdea39d7e",
+      "generationInputSha256After": "b60d0abaeffdc21c9d4257c93e5a67b154f671386188e8e5b0bc7cfbdea39d7e",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "0d7ff626888888e6d105f1879f12c2a12e8e9b40fbb0422115ad19633277b86d",
+          "actualSha256": "0d7ff626888888e6d105f1879f12c2a12e8e9b40fbb0422115ad19633277b86d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4400599,
+          "actualBytes": 4400599,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "2fe5ce8f2768250d2c1f0c19595670308e8765ad3f9d73c42a39b74ed56dee1b",
+          "actualSha256": "2fe5ce8f2768250d2c1f0c19595670308e8765ad3f9d73c42a39b74ed56dee1b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4420023,
+          "actualBytes": 4420023,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "702b9115bc642e8fe820cdf388457e8caaff59bdda34d97adaf8d052bbd239b0",
+          "actualSha256": "702b9115bc642e8fe820cdf388457e8caaff59bdda34d97adaf8d052bbd239b0",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4368889,
+          "actualBytes": 4368889,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "b72c270f43966a361ab60f82966dd34007cb8e366fcf19ce254f92ea5a174ab6",
+          "actualSha256": "b72c270f43966a361ab60f82966dd34007cb8e366fcf19ce254f92ea5a174ab6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4456409,
+          "actualBytes": 4456409,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_007",
+      "generationInputSha256Before": "1b7da1af652d9e9146f808c0dc053f31e17e5dd827b86abbf1405a33422d1549",
+      "generationInputSha256After": "1b7da1af652d9e9146f808c0dc053f31e17e5dd827b86abbf1405a33422d1549",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "032e4efe07c2e4e76663e106e855e7812e3bd582d33c733ba9bad42ae79ff2c4",
+          "actualSha256": "032e4efe07c2e4e76663e106e855e7812e3bd582d33c733ba9bad42ae79ff2c4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3746148,
+          "actualBytes": 3746148,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "248f02d13db1414a0bc343398f628e3620b770bc29893990cbba80eb43d94a0b",
+          "actualSha256": "248f02d13db1414a0bc343398f628e3620b770bc29893990cbba80eb43d94a0b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4191395,
+          "actualBytes": 4191395,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "9191b4957e526ea84400a2b678461b806e08be2c5af004fac2db6283e84bc459",
+          "actualSha256": "9191b4957e526ea84400a2b678461b806e08be2c5af004fac2db6283e84bc459",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4436115,
+          "actualBytes": 4436115,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "6ae86a813af27fea92576ac100799aa60fae17e07efaa22e565f319eba57cc94",
+          "actualSha256": "6ae86a813af27fea92576ac100799aa60fae17e07efaa22e565f319eba57cc94",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3665515,
+          "actualBytes": 3665515,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_008",
+      "generationInputSha256Before": "2f97fdaeebc074807f88570615e6dacacfc20d0e42181fc0ece69960729f8a0c",
+      "generationInputSha256After": "2f97fdaeebc074807f88570615e6dacacfc20d0e42181fc0ece69960729f8a0c",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "54c599e53bb331b451bda0de710e1119072b1cb53272cb9215f6d614672676cc",
+          "actualSha256": "54c599e53bb331b451bda0de710e1119072b1cb53272cb9215f6d614672676cc",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3807627,
+          "actualBytes": 3807627,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "9aa383d3b3e76b2bc33f7706de7ec4009844d19061ef4562f2666afdd7d2fc2c",
+          "actualSha256": "9aa383d3b3e76b2bc33f7706de7ec4009844d19061ef4562f2666afdd7d2fc2c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3630172,
+          "actualBytes": 3630172,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "58b44a8ea16a234bfced76c489dac6d7f2c7592c8867d067a2ba1cfd9dc7bfd6",
+          "actualSha256": "58b44a8ea16a234bfced76c489dac6d7f2c7592c8867d067a2ba1cfd9dc7bfd6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3427823,
+          "actualBytes": 3427823,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "1a9e0afd7cc40103bef6919302b1693db2a6f0b9546c4856eb0b6501cab7fca2",
+          "actualSha256": "1a9e0afd7cc40103bef6919302b1693db2a6f0b9546c4856eb0b6501cab7fca2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3189129,
+          "actualBytes": 3189129,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_009",
+      "generationInputSha256Before": "e852d50336d917db4a5bfc88378a5963d8a62466a455c423cda1857ff18a37d6",
+      "generationInputSha256After": "e852d50336d917db4a5bfc88378a5963d8a62466a455c423cda1857ff18a37d6",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "a2e303fe87a69dc8d3d116f46009796abe7d1575629460b54c82e71b5ac15ac1",
+          "actualSha256": "a2e303fe87a69dc8d3d116f46009796abe7d1575629460b54c82e71b5ac15ac1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2754026,
+          "actualBytes": 2754026,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "befa38153b2ab7e73b5e196a23144ba92d3cef73436e4e354255be41b40ef6da",
+          "actualSha256": "befa38153b2ab7e73b5e196a23144ba92d3cef73436e4e354255be41b40ef6da",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3070928,
+          "actualBytes": 3070928,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "650bb1ce0c244a6a88d307dc89bcbbfd8c107a5e627f25301b96fed47698c4c8",
+          "actualSha256": "650bb1ce0c244a6a88d307dc89bcbbfd8c107a5e627f25301b96fed47698c4c8",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3119430,
+          "actualBytes": 3119430,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "f1e4b7075ca3bbc9445cac86b781fa783c3a1120e5e16ae16b90eb0f00337796",
+          "actualSha256": "f1e4b7075ca3bbc9445cac86b781fa783c3a1120e5e16ae16b90eb0f00337796",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3084841,
+          "actualBytes": 3084841,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_010",
+      "generationInputSha256Before": "0d2cac28f78de0b602e81a2b9cc2b5b4796c2acbd341392f944afccf1e779f94",
+      "generationInputSha256After": "0d2cac28f78de0b602e81a2b9cc2b5b4796c2acbd341392f944afccf1e779f94",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "1cf6fdbd0f526d00ee8cb595c769557db2db961692b597838c18831ccbda18de",
+          "actualSha256": "1cf6fdbd0f526d00ee8cb595c769557db2db961692b597838c18831ccbda18de",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4069961,
+          "actualBytes": 4069961,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "872b2270fcf4a326cf3bee0c46532a7037cd327b09d2d408919b5d44da520b0f",
+          "actualSha256": "872b2270fcf4a326cf3bee0c46532a7037cd327b09d2d408919b5d44da520b0f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3592622,
+          "actualBytes": 3592622,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "efc624f29f0ae1cd409b7981dfc243a41a8499dcae25d3003d326f20673a8e7d",
+          "actualSha256": "efc624f29f0ae1cd409b7981dfc243a41a8499dcae25d3003d326f20673a8e7d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3852021,
+          "actualBytes": 3852021,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "e3960a8b06bac32e7295a595524affb995c2c0d3a712ff819ca7882186eb8be7",
+          "actualSha256": "e3960a8b06bac32e7295a595524affb995c2c0d3a712ff819ca7882186eb8be7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3556957,
+          "actualBytes": 3556957,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_011",
+      "generationInputSha256Before": "6c13e38f48a0cb546169d44657b42d19716ede1a4fa42d33b534e47ca5a00cd1",
+      "generationInputSha256After": "6c13e38f48a0cb546169d44657b42d19716ede1a4fa42d33b534e47ca5a00cd1",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "9a2e1de9349774e6a57c5d299c3f40d9dc24e95aaaf60d1e313ea5b94f7eeaaf",
+          "actualSha256": "9a2e1de9349774e6a57c5d299c3f40d9dc24e95aaaf60d1e313ea5b94f7eeaaf",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2091674,
+          "actualBytes": 2091674,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "2306d4b2110e772345b4139840fd10f71bd0ce3b20628a1c3694588c706d87d7",
+          "actualSha256": "2306d4b2110e772345b4139840fd10f71bd0ce3b20628a1c3694588c706d87d7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 1977259,
+          "actualBytes": 1977259,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "8dd448e9dff3dce51748c9027c1c92169a942b1d17a307904aab6dcd4df0df26",
+          "actualSha256": "8dd448e9dff3dce51748c9027c1c92169a942b1d17a307904aab6dcd4df0df26",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2216224,
+          "actualBytes": 2216224,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "1a972c3ef434f082f8668d3a1bf4c6510330de2c58e39459d6060f79cb04cb72",
+          "actualSha256": "1a972c3ef434f082f8668d3a1bf4c6510330de2c58e39459d6060f79cb04cb72",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2219931,
+          "actualBytes": 2219931,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_012",
+      "generationInputSha256Before": "c66c78804b5ba96478b6a01143f8cfe71eda4089a14cdb24a06da542020f9d97",
+      "generationInputSha256After": "c66c78804b5ba96478b6a01143f8cfe71eda4089a14cdb24a06da542020f9d97",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "325b564f2e070112a1ef7977a0308e6428f163b49c76c56330b5033b97bf7c94",
+          "actualSha256": "325b564f2e070112a1ef7977a0308e6428f163b49c76c56330b5033b97bf7c94",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3273350,
+          "actualBytes": 3273350,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "a86c304f8308d3c0396b4ac21a51f8d6a0a80fd3872d62704a38f0329e88e1ca",
+          "actualSha256": "a86c304f8308d3c0396b4ac21a51f8d6a0a80fd3872d62704a38f0329e88e1ca",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3134417,
+          "actualBytes": 3134417,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "5fe2d5e4bb599dfd24040c25555c634fa5cda001348074070147304bebb7510f",
+          "actualSha256": "5fe2d5e4bb599dfd24040c25555c634fa5cda001348074070147304bebb7510f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3689143,
+          "actualBytes": 3689143,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "2247ee1ae77c615eded5c39a8d0eacdee575cd4b35eace65bceb603dcd596bca",
+          "actualSha256": "2247ee1ae77c615eded5c39a8d0eacdee575cd4b35eace65bceb603dcd596bca",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3236041,
+          "actualBytes": 3236041,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_013",
+      "generationInputSha256Before": "57dc1306bef75ace6040072685219cb23f76578ed68886606926b3d50fc90012",
+      "generationInputSha256After": "57dc1306bef75ace6040072685219cb23f76578ed68886606926b3d50fc90012",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "01e919cbb7d195c47f9afe12aaae6040882abf64ce749f6e4f88b0c958b2649c",
+          "actualSha256": "01e919cbb7d195c47f9afe12aaae6040882abf64ce749f6e4f88b0c958b2649c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2657437,
+          "actualBytes": 2657437,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "0c8b6ee4a0910193bb0f09b47cc1b7e969eb479328b5637b46106dbd125b089a",
+          "actualSha256": "0c8b6ee4a0910193bb0f09b47cc1b7e969eb479328b5637b46106dbd125b089a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2618438,
+          "actualBytes": 2618438,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "a5ddd39e654b938d472eb1e2b7d369871efea91ded4f00f35eec70089cce8ad6",
+          "actualSha256": "a5ddd39e654b938d472eb1e2b7d369871efea91ded4f00f35eec70089cce8ad6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3429551,
+          "actualBytes": 3429551,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "4d2f44283daedc57e90f4703205446dc5b71ec6a72485e6efb105eaa47c6bc50",
+          "actualSha256": "4d2f44283daedc57e90f4703205446dc5b71ec6a72485e6efb105eaa47c6bc50",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2649774,
+          "actualBytes": 2649774,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_014",
+      "generationInputSha256Before": "87274ae867aecdd0f16e217c592896ab0c84f641753d7dbb0974945ce9d9a516",
+      "generationInputSha256After": "87274ae867aecdd0f16e217c592896ab0c84f641753d7dbb0974945ce9d9a516",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "622b410a231902bc9358980950285b69187d468fafb58fef146d253d213f1739",
+          "actualSha256": "622b410a231902bc9358980950285b69187d468fafb58fef146d253d213f1739",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2580841,
+          "actualBytes": 2580841,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "6854de582a47bceb8329eb7bb18f3db62db1cf2a6460e487bbf1140ada3f9ecc",
+          "actualSha256": "6854de582a47bceb8329eb7bb18f3db62db1cf2a6460e487bbf1140ada3f9ecc",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2784585,
+          "actualBytes": 2784585,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "9c78a5e8ff378113f87a482c937774e8f85335e9534def8c792eaaac05f1c30c",
+          "actualSha256": "9c78a5e8ff378113f87a482c937774e8f85335e9534def8c792eaaac05f1c30c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2917001,
+          "actualBytes": 2917001,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "d72eb9675110e5e9d83222c0b993cf16130b93c2d1165fe9c55496bf8cb68bf6",
+          "actualSha256": "d72eb9675110e5e9d83222c0b993cf16130b93c2d1165fe9c55496bf8cb68bf6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2702749,
+          "actualBytes": 2702749,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_015",
+      "generationInputSha256Before": "dacb777507949967e9e2d9e11f1827b6d7b4a3fb18b3a7be41965667ef18f72c",
+      "generationInputSha256After": "dacb777507949967e9e2d9e11f1827b6d7b4a3fb18b3a7be41965667ef18f72c",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "ffe83956b0412791001186582241ec520e11d277fe31e0ad9a4337ee036e431f",
+          "actualSha256": "ffe83956b0412791001186582241ec520e11d277fe31e0ad9a4337ee036e431f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2718080,
+          "actualBytes": 2718080,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "f415692c28069ae1344e7f86b7812c96e2d41ed87d6ff353dc374e29b863a2aa",
+          "actualSha256": "f415692c28069ae1344e7f86b7812c96e2d41ed87d6ff353dc374e29b863a2aa",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2846374,
+          "actualBytes": 2846374,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "d9c6c6208e453a12e07920b27e34d440af6c90f3970ff61957a6bc73b80dc5f0",
+          "actualSha256": "d9c6c6208e453a12e07920b27e34d440af6c90f3970ff61957a6bc73b80dc5f0",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2819114,
+          "actualBytes": 2819114,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "9148eaed4a5fa64bf8a902753531e756eea2e8e2d3debdaf57be3ba606c654e4",
+          "actualSha256": "9148eaed4a5fa64bf8a902753531e756eea2e8e2d3debdaf57be3ba606c654e4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3144147,
+          "actualBytes": 3144147,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_016",
+      "generationInputSha256Before": "b485cf4077146ca3353f14172046e471619bd1f78b4752cae56b18dcee45dfe6",
+      "generationInputSha256After": "b485cf4077146ca3353f14172046e471619bd1f78b4752cae56b18dcee45dfe6",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "c98d0910310156d54732887e7f10c6a86fdc3981e0a96877b710258b315278b8",
+          "actualSha256": "c98d0910310156d54732887e7f10c6a86fdc3981e0a96877b710258b315278b8",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2375059,
+          "actualBytes": 2375059,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "3333b7fc4fd783fecf71af4d56d48907cfad79ba70c856ff15b588a191094306",
+          "actualSha256": "3333b7fc4fd783fecf71af4d56d48907cfad79ba70c856ff15b588a191094306",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2429669,
+          "actualBytes": 2429669,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "be086da59be1b46ce89aaad1090602b4de5f5316b2c30dc944abcdfaa647363e",
+          "actualSha256": "be086da59be1b46ce89aaad1090602b4de5f5316b2c30dc944abcdfaa647363e",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2477781,
+          "actualBytes": 2477781,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "b7d52a22fcdf3ef891b34be1fc99e5208a473fc34893a1c8cb0d8fd412951035",
+          "actualSha256": "b7d52a22fcdf3ef891b34be1fc99e5208a473fc34893a1c8cb0d8fd412951035",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3646137,
+          "actualBytes": 3646137,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_017",
+      "generationInputSha256Before": "3701f5fd3d4dfba200b6e6f22b0ce416d2c6181aa6045a8d452b3ddc512e9005",
+      "generationInputSha256After": "3701f5fd3d4dfba200b6e6f22b0ce416d2c6181aa6045a8d452b3ddc512e9005",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "9ee9fe36bc7205914cb251c7d82cb8e8138fa688114e4c64398afe939630cb0f",
+          "actualSha256": "9ee9fe36bc7205914cb251c7d82cb8e8138fa688114e4c64398afe939630cb0f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2021579,
+          "actualBytes": 2021579,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "4ba0cf9875940e15ab090b9f086fe1f0f1301a276a84a2d4c2c607a53276c7ef",
+          "actualSha256": "4ba0cf9875940e15ab090b9f086fe1f0f1301a276a84a2d4c2c607a53276c7ef",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2050464,
+          "actualBytes": 2050464,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "1212c7b29da00f7b60e9bd4ce676d2b44e28faff66aa26fa76154d693c2cadd4",
+          "actualSha256": "1212c7b29da00f7b60e9bd4ce676d2b44e28faff66aa26fa76154d693c2cadd4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2190372,
+          "actualBytes": 2190372,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "fac2f8b697f9e1dc5d9171e656344b11cf69a69172cd6b65c8dd4002ec1861b4",
+          "actualSha256": "fac2f8b697f9e1dc5d9171e656344b11cf69a69172cd6b65c8dd4002ec1861b4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3406769,
+          "actualBytes": 3406769,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_018",
+      "generationInputSha256Before": "1cf0f56cde00e987839ccfe848accc8da2c762aa114909410c51a1ee61988407",
+      "generationInputSha256After": "1cf0f56cde00e987839ccfe848accc8da2c762aa114909410c51a1ee61988407",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "0d321c1cc75816bae9059373afe65b3d38c2bd4b032b956435a24b3719fc3dc6",
+          "actualSha256": "0d321c1cc75816bae9059373afe65b3d38c2bd4b032b956435a24b3719fc3dc6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3291364,
+          "actualBytes": 3291364,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "c96d14f1ecd5d1418ae65f5489dac7f3bde0ff303b08d78796d2f43033080b10",
+          "actualSha256": "c96d14f1ecd5d1418ae65f5489dac7f3bde0ff303b08d78796d2f43033080b10",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2991530,
+          "actualBytes": 2991530,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "a9e50af899187c28ecaddd0faa7d4108a31ed70e8c90fc2f1e1ebca9757f97b3",
+          "actualSha256": "a9e50af899187c28ecaddd0faa7d4108a31ed70e8c90fc2f1e1ebca9757f97b3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2979511,
+          "actualBytes": 2979511,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "7d27f95871b5d6258297c5cc9e930aa4119fb00e966a04eaf0ad02d9c72a0d2f",
+          "actualSha256": "7d27f95871b5d6258297c5cc9e930aa4119fb00e966a04eaf0ad02d9c72a0d2f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3902748,
+          "actualBytes": 3902748,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_019",
+      "generationInputSha256Before": "2b4151c67f89e97a373ce60eafad76b538a6a6a455196739edbfc51098fe5207",
+      "generationInputSha256After": "2b4151c67f89e97a373ce60eafad76b538a6a6a455196739edbfc51098fe5207",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "c0cfad48552218118466eca5e4a95b4f0f135f4abe5b7bd6d770a3111e54231f",
+          "actualSha256": "c0cfad48552218118466eca5e4a95b4f0f135f4abe5b7bd6d770a3111e54231f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2407901,
+          "actualBytes": 2407901,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "9d40eebc04047226d5a1b4e99e1eb4de9abdfbd87b0c124a20f64562393a21aa",
+          "actualSha256": "9d40eebc04047226d5a1b4e99e1eb4de9abdfbd87b0c124a20f64562393a21aa",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2237192,
+          "actualBytes": 2237192,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "d0a6d9c2579dc9a686d5d226385c17ee6be0bc6cacd2c20d8d673d82bdd3380f",
+          "actualSha256": "d0a6d9c2579dc9a686d5d226385c17ee6be0bc6cacd2c20d8d673d82bdd3380f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2417682,
+          "actualBytes": 2417682,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "e19b9078ddcfc110598b72897833fc9240718899de8bf8d791b92298d7e413c8",
+          "actualSha256": "e19b9078ddcfc110598b72897833fc9240718899de8bf8d791b92298d7e413c8",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2220259,
+          "actualBytes": 2220259,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_020",
+      "generationInputSha256Before": "35d1f58d6c93c7d800496b349a45e44d9023f16babccee43c3693caab44b45d9",
+      "generationInputSha256After": "35d1f58d6c93c7d800496b349a45e44d9023f16babccee43c3693caab44b45d9",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "6cc69f6e51385e370fecce98188fa318e9c55e4dd025952723a5d6fc964a63f8",
+          "actualSha256": "6cc69f6e51385e370fecce98188fa318e9c55e4dd025952723a5d6fc964a63f8",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4427902,
+          "actualBytes": 4427902,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "2e5f72c99a101f5e2c0cec7c9f0d03e006851c4d724ddc7839b4971eaaaeacf3",
+          "actualSha256": "2e5f72c99a101f5e2c0cec7c9f0d03e006851c4d724ddc7839b4971eaaaeacf3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4123927,
+          "actualBytes": 4123927,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "4d2c6d36d35676c01737e1602b2f884b91aeabecc508551074c084843a7de7e3",
+          "actualSha256": "4d2c6d36d35676c01737e1602b2f884b91aeabecc508551074c084843a7de7e3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3853538,
+          "actualBytes": 3853538,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "2ed0e8748879c7348bcf451b2b34760c07739f008d27baf19231faa2f834ae1d",
+          "actualSha256": "2ed0e8748879c7348bcf451b2b34760c07739f008d27baf19231faa2f834ae1d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3886517,
+          "actualBytes": 3886517,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_021",
+      "generationInputSha256Before": "8bcb5f502cd08a36bd65b19a4f496b10fb00ef7a3842d24b705744e57c76d8ca",
+      "generationInputSha256After": "8bcb5f502cd08a36bd65b19a4f496b10fb00ef7a3842d24b705744e57c76d8ca",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "830098b2437a890a507e48c1fd775b0c8372cd8d44935557b3818dc5ae456455",
+          "actualSha256": "830098b2437a890a507e48c1fd775b0c8372cd8d44935557b3818dc5ae456455",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2349540,
+          "actualBytes": 2349540,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "9b7d3ddc60aaae531837e138c1682fd3df5680f444fc0d21ef375d55acdcd2df",
+          "actualSha256": "9b7d3ddc60aaae531837e138c1682fd3df5680f444fc0d21ef375d55acdcd2df",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2318870,
+          "actualBytes": 2318870,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "45a4a5c8a5c1ba98a1d262535e35c571c0629de29c5e874b4f550a1e73458483",
+          "actualSha256": "45a4a5c8a5c1ba98a1d262535e35c571c0629de29c5e874b4f550a1e73458483",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3471164,
+          "actualBytes": 3471164,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "01ea73e22d26a35da8ec8568b8848e86199d37e27f88b1556256041604a6cdd1",
+          "actualSha256": "01ea73e22d26a35da8ec8568b8848e86199d37e27f88b1556256041604a6cdd1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2206415,
+          "actualBytes": 2206415,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_022",
+      "generationInputSha256Before": "822db6304064fb3e3348922fa368b634fb5fc956c55d9b7e458158d1e7ba1e6a",
+      "generationInputSha256After": "822db6304064fb3e3348922fa368b634fb5fc956c55d9b7e458158d1e7ba1e6a",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "dc1735ed758866fdf94c3d01388ce94b75dbc85b015d3f3222d552c4a233eeae",
+          "actualSha256": "dc1735ed758866fdf94c3d01388ce94b75dbc85b015d3f3222d552c4a233eeae",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4124608,
+          "actualBytes": 4124608,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "39eb2835cbf1830b44cc21e6b0a98c5186ea49a0ab48289590336dc77a999b6a",
+          "actualSha256": "39eb2835cbf1830b44cc21e6b0a98c5186ea49a0ab48289590336dc77a999b6a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3920212,
+          "actualBytes": 3920212,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "a2165d0bf3f0f88296e5e4f9e58554bad4f8b6f8da398736286faf4a09747648",
+          "actualSha256": "a2165d0bf3f0f88296e5e4f9e58554bad4f8b6f8da398736286faf4a09747648",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3339735,
+          "actualBytes": 3339735,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "83636546987616db7eaa9ea3ba1294bb92467b6de14b6300d5376fd54a01bbeb",
+          "actualSha256": "83636546987616db7eaa9ea3ba1294bb92467b6de14b6300d5376fd54a01bbeb",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3489124,
+          "actualBytes": 3489124,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_023",
+      "generationInputSha256Before": "dee73e627725469b83107bcf8976fe68f4eb823cb5211a96cdc7bd3455269e04",
+      "generationInputSha256After": "dee73e627725469b83107bcf8976fe68f4eb823cb5211a96cdc7bd3455269e04",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "e9f8538b9940273b10210b50c3111fb99a0967de24d097cebf60b5d00c9e1c6a",
+          "actualSha256": "e9f8538b9940273b10210b50c3111fb99a0967de24d097cebf60b5d00c9e1c6a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2830195,
+          "actualBytes": 2830195,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "6e97b3288a7a1d8e37e2b95fd18ab3eab25ef5bc581cd9700b017c94220f820a",
+          "actualSha256": "6e97b3288a7a1d8e37e2b95fd18ab3eab25ef5bc581cd9700b017c94220f820a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2435191,
+          "actualBytes": 2435191,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "beb37824d37e08119a2c5f58a4fa616ddd46dfa7b264c4edbf1bfd4001f5b3d5",
+          "actualSha256": "beb37824d37e08119a2c5f58a4fa616ddd46dfa7b264c4edbf1bfd4001f5b3d5",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2700280,
+          "actualBytes": 2700280,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "064dc41da137e1936f21be8376c9bf738be31ff5dd5bafc069e84bce6dff86e2",
+          "actualSha256": "064dc41da137e1936f21be8376c9bf738be31ff5dd5bafc069e84bce6dff86e2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2556884,
+          "actualBytes": 2556884,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_024",
+      "generationInputSha256Before": "b66876e213bdf998f666d42c802161ba840d4e507f942cfc24111265bb76be34",
+      "generationInputSha256After": "b66876e213bdf998f666d42c802161ba840d4e507f942cfc24111265bb76be34",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "8b3d7070dd9e3165a4d45a4e5524c29d69f7479d38f314cb15bcc4ff65c48f41",
+          "actualSha256": "8b3d7070dd9e3165a4d45a4e5524c29d69f7479d38f314cb15bcc4ff65c48f41",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3869945,
+          "actualBytes": 3869945,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "2b7641215d0c11971f871947b36edec3ebef3452fb76c7e01da931749d14928c",
+          "actualSha256": "2b7641215d0c11971f871947b36edec3ebef3452fb76c7e01da931749d14928c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3934960,
+          "actualBytes": 3934960,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "00de8d48836004e1134f47bf26b25e1bd30f2303bb24dce8ccfe30bb3f9af1e6",
+          "actualSha256": "00de8d48836004e1134f47bf26b25e1bd30f2303bb24dce8ccfe30bb3f9af1e6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3674857,
+          "actualBytes": 3674857,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "a417613a840338b5c65b25ba1ca3008c77411669fdebc0922acdbe02f3b7afe1",
+          "actualSha256": "a417613a840338b5c65b25ba1ca3008c77411669fdebc0922acdbe02f3b7afe1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3395083,
+          "actualBytes": 3395083,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_025",
+      "generationInputSha256Before": "8eb5fadedc06693b2785fcc93f11e32571a7c15803fc104a03d6e4ac39f1d254",
+      "generationInputSha256After": "8eb5fadedc06693b2785fcc93f11e32571a7c15803fc104a03d6e4ac39f1d254",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "5e5845592b511234f6f2c09851589024528a23e83fa9e0ab2c4d8061de89d9f5",
+          "actualSha256": "5e5845592b511234f6f2c09851589024528a23e83fa9e0ab2c4d8061de89d9f5",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4325664,
+          "actualBytes": 4325664,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "8fac80e6d1aba22bea3f5c19ab09901434c5d1df37d1c2b4bf282e84544e4383",
+          "actualSha256": "8fac80e6d1aba22bea3f5c19ab09901434c5d1df37d1c2b4bf282e84544e4383",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4129848,
+          "actualBytes": 4129848,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "c9081c77ba7fa4fd52f0ce647e4e0c5e2d0f46ab9b1de3a9d25b30695b7ccc14",
+          "actualSha256": "c9081c77ba7fa4fd52f0ce647e4e0c5e2d0f46ab9b1de3a9d25b30695b7ccc14",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4301491,
+          "actualBytes": 4301491,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "b6f0900008f08cd53523354d81b96ed31f97be0a0e4a18c8fde6b214f6470023",
+          "actualSha256": "b6f0900008f08cd53523354d81b96ed31f97be0a0e4a18c8fde6b214f6470023",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4094936,
+          "actualBytes": 4094936,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_026",
+      "generationInputSha256Before": "c4ada938af7ff749dc283be0f313e48d8664998180798270fd447dae93775acc",
+      "generationInputSha256After": "c4ada938af7ff749dc283be0f313e48d8664998180798270fd447dae93775acc",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "42dbf58d435f82724338824f99d62a40573ed7204a3b6916fdad3901d62d3f22",
+          "actualSha256": "42dbf58d435f82724338824f99d62a40573ed7204a3b6916fdad3901d62d3f22",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3375126,
+          "actualBytes": 3375126,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "f2775a5f5996e9c4773ab7dcc807acffb4fd39b161ade8119d936485264e619d",
+          "actualSha256": "f2775a5f5996e9c4773ab7dcc807acffb4fd39b161ade8119d936485264e619d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3125943,
+          "actualBytes": 3125943,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "9a9336def5a658c940b3a34f9fd5625227fdbe761a37bf1ab1f0ed646b1a92f2",
+          "actualSha256": "9a9336def5a658c940b3a34f9fd5625227fdbe761a37bf1ab1f0ed646b1a92f2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3420164,
+          "actualBytes": 3420164,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "2a71263effed6f6f718ce6fffab7c42147340a7bd30d1a3dd3dd2dd02ba53133",
+          "actualSha256": "2a71263effed6f6f718ce6fffab7c42147340a7bd30d1a3dd3dd2dd02ba53133",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3215692,
+          "actualBytes": 3215692,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_027",
+      "generationInputSha256Before": "f139e4b7872582f1bfa40f2e8763f48ea5f5b3802d10500186629f5a2e938588",
+      "generationInputSha256After": "f139e4b7872582f1bfa40f2e8763f48ea5f5b3802d10500186629f5a2e938588",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "441dac692a86bf8097b64e41d3cb13c5f76d77bbd60e69504a6d35cac54d965c",
+          "actualSha256": "441dac692a86bf8097b64e41d3cb13c5f76d77bbd60e69504a6d35cac54d965c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4294013,
+          "actualBytes": 4294013,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "9d48b41339368b1a436d5936b9a4208c09c3db9957eab30a609eeff31425cf5b",
+          "actualSha256": "9d48b41339368b1a436d5936b9a4208c09c3db9957eab30a609eeff31425cf5b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4308177,
+          "actualBytes": 4308177,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "5c77465a936742a7d572b3c01e79dedb06c4334d8ce25e48633a65e376b97ad6",
+          "actualSha256": "5c77465a936742a7d572b3c01e79dedb06c4334d8ce25e48633a65e376b97ad6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4096007,
+          "actualBytes": 4096007,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "cf6245410dc43942966af309496eea0554867baf00f3be2261ba1d3b3a76cb94",
+          "actualSha256": "cf6245410dc43942966af309496eea0554867baf00f3be2261ba1d3b3a76cb94",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4133181,
+          "actualBytes": 4133181,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_028",
+      "generationInputSha256Before": "601ab129b8eb6d84b0b94563520b274e7f3c541a78404a0935f862a7e5c09d7a",
+      "generationInputSha256After": "601ab129b8eb6d84b0b94563520b274e7f3c541a78404a0935f862a7e5c09d7a",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "69c26a70ef6095f677974570295653da3cd68cdab0b4043febb355383f1e4a9a",
+          "actualSha256": "69c26a70ef6095f677974570295653da3cd68cdab0b4043febb355383f1e4a9a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4713187,
+          "actualBytes": 4713187,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "64523de283c7d94fb99bbbc82748dfefe6dbfb699faead299f3e85c23b1781c7",
+          "actualSha256": "64523de283c7d94fb99bbbc82748dfefe6dbfb699faead299f3e85c23b1781c7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4233482,
+          "actualBytes": 4233482,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "0c93d9a11af6beb191585b076cb9efdfc36fc36f141bb57b7e4ffcc3137c8ef1",
+          "actualSha256": "0c93d9a11af6beb191585b076cb9efdfc36fc36f141bb57b7e4ffcc3137c8ef1",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4853602,
+          "actualBytes": 4853602,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "f7d6d847cdabc67ccbcb77dcd03b16be0ae13de7f55abbe7726d728da242b41b",
+          "actualSha256": "f7d6d847cdabc67ccbcb77dcd03b16be0ae13de7f55abbe7726d728da242b41b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4331355,
+          "actualBytes": 4331355,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_029",
+      "generationInputSha256Before": "9f97d350261caa414ca67c7650be7b3ab4bd7da144b628cae67f15025e6dbcf7",
+      "generationInputSha256After": "9f97d350261caa414ca67c7650be7b3ab4bd7da144b628cae67f15025e6dbcf7",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 3,
+      "candidateCountAfter": 3,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "ee5c86c0432328893af8a20ba52897c2106f4d1e0d376704dac5bb522560ebb3",
+          "actualSha256": "ee5c86c0432328893af8a20ba52897c2106f4d1e0d376704dac5bb522560ebb3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4058237,
+          "actualBytes": 4058237,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "9b8bfb4380138bf0f60787c9d335dfc0c1bf2ffe3982bbd107eb5357cc180df6",
+          "actualSha256": "9b8bfb4380138bf0f60787c9d335dfc0c1bf2ffe3982bbd107eb5357cc180df6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4302252,
+          "actualBytes": 4302252,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "35f6a060545775bf9a7b170d48b4dadb01c0bd53712ee106b38f867cc69e65f2",
+          "actualSha256": "35f6a060545775bf9a7b170d48b4dadb01c0bd53712ee106b38f867cc69e65f2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4452229,
+          "actualBytes": 4452229,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_030",
+      "generationInputSha256Before": "9957d9b61006f5217f6c6278e45773b253965792825d8ae54fd43834375b3ac2",
+      "generationInputSha256After": "9957d9b61006f5217f6c6278e45773b253965792825d8ae54fd43834375b3ac2",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "5265e9702317bec009f556fe3da6e2a6ce9b06758007d43cdd6be9672ed28edd",
+          "actualSha256": "5265e9702317bec009f556fe3da6e2a6ce9b06758007d43cdd6be9672ed28edd",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4916163,
+          "actualBytes": 4916163,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "897900d0db778cdc9e4585eb3aa32801c701b96d6a90924a141238050097213f",
+          "actualSha256": "897900d0db778cdc9e4585eb3aa32801c701b96d6a90924a141238050097213f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2837630,
+          "actualBytes": 2837630,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "b7edd52adf06e3c76122baaadef59f2e83a156a359bbd8cce79f6ad70f95f022",
+          "actualSha256": "b7edd52adf06e3c76122baaadef59f2e83a156a359bbd8cce79f6ad70f95f022",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3781147,
+          "actualBytes": 3781147,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "d763d3112657f0831f37166a317619eec49801ea6ccc6e2fca874c2d6b324f3a",
+          "actualSha256": "d763d3112657f0831f37166a317619eec49801ea6ccc6e2fca874c2d6b324f3a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4186017,
+          "actualBytes": 4186017,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_031",
+      "generationInputSha256Before": "28cbcf1acbd5985fbf588dc374d6ba110ddd1e4bc05c24eee2fc5dbc42bac7c6",
+      "generationInputSha256After": "28cbcf1acbd5985fbf588dc374d6ba110ddd1e4bc05c24eee2fc5dbc42bac7c6",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "45f57ac9824d59d4b3f22fa9fa70d373160bdf6e9af125bfef712161c7761d99",
+          "actualSha256": "45f57ac9824d59d4b3f22fa9fa70d373160bdf6e9af125bfef712161c7761d99",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5506121,
+          "actualBytes": 5506121,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "b08778fe91d4900193bf6c7a128c16e8c84b18ce1087805d5cfb300f9a9e32aa",
+          "actualSha256": "b08778fe91d4900193bf6c7a128c16e8c84b18ce1087805d5cfb300f9a9e32aa",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4470926,
+          "actualBytes": 4470926,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "38a26d7039c782b6d67b241935be46655beaa61f6f0084dd6673fbafd4ff155d",
+          "actualSha256": "38a26d7039c782b6d67b241935be46655beaa61f6f0084dd6673fbafd4ff155d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5076270,
+          "actualBytes": 5076270,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "aab6bb15047d14f777234a408fa84f800a00ad96dd65d5f68d633ad6a6d9a2a9",
+          "actualSha256": "aab6bb15047d14f777234a408fa84f800a00ad96dd65d5f68d633ad6a6d9a2a9",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4646914,
+          "actualBytes": 4646914,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_032",
+      "generationInputSha256Before": "f35c47668af847fbf2c8673cd925e5f713d348ff8299998fe028751adfb1325d",
+      "generationInputSha256After": "f35c47668af847fbf2c8673cd925e5f713d348ff8299998fe028751adfb1325d",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "02a6ef924e1c97366029c43e79ac1b7490ac4dd29dd60485281dabd881913d33",
+          "actualSha256": "02a6ef924e1c97366029c43e79ac1b7490ac4dd29dd60485281dabd881913d33",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4332921,
+          "actualBytes": 4332921,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "87566398230dbbad0007c39d02f3ffb833f5f5e3b5e1984ac90f2d746a92175d",
+          "actualSha256": "87566398230dbbad0007c39d02f3ffb833f5f5e3b5e1984ac90f2d746a92175d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5179146,
+          "actualBytes": 5179146,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "d315e35156a2362434afa915b5922c291abfb12f118b1206bb769f414aecd83d",
+          "actualSha256": "d315e35156a2362434afa915b5922c291abfb12f118b1206bb769f414aecd83d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5391825,
+          "actualBytes": 5391825,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "5be78472d3855da60eb35546151030eba27f00a85cf56e8474d1fb8e9a0591d3",
+          "actualSha256": "5be78472d3855da60eb35546151030eba27f00a85cf56e8474d1fb8e9a0591d3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5750701,
+          "actualBytes": 5750701,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_033",
+      "generationInputSha256Before": "f5d2290595395fbf1aea8c249c766bdd21f4f2615621832201941b63ec258de9",
+      "generationInputSha256After": "f5d2290595395fbf1aea8c249c766bdd21f4f2615621832201941b63ec258de9",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "74bc52904315fbe229126b8521d18d49dad35810afe9cf2067fd71864f540f67",
+          "actualSha256": "74bc52904315fbe229126b8521d18d49dad35810afe9cf2067fd71864f540f67",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4789938,
+          "actualBytes": 4789938,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "db26e27825c0c47d3aea02042a7e8c0cf51b524e6445171b54bf87fb9001e67d",
+          "actualSha256": "db26e27825c0c47d3aea02042a7e8c0cf51b524e6445171b54bf87fb9001e67d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4253048,
+          "actualBytes": 4253048,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "d87803a509ea886e163609e11d8b4f65956612b645b757a4aa6b839634b8c39b",
+          "actualSha256": "d87803a509ea886e163609e11d8b4f65956612b645b757a4aa6b839634b8c39b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4138499,
+          "actualBytes": 4138499,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "b2cbec0f92fbda27c7bd510190bbb86e6be0455ef6891d10fb1b93d1266c8e99",
+          "actualSha256": "b2cbec0f92fbda27c7bd510190bbb86e6be0455ef6891d10fb1b93d1266c8e99",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4522072,
+          "actualBytes": 4522072,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_034",
+      "generationInputSha256Before": "be1f7cea1d4014a29f0b9cabe3b91809ab1bf28a8630d43ffa51ebef41d08cd1",
+      "generationInputSha256After": "be1f7cea1d4014a29f0b9cabe3b91809ab1bf28a8630d43ffa51ebef41d08cd1",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "3a2218a3cfb9ad7a3d32d45fa5a173f17cbed4a09eba39e1c625e75526072e64",
+          "actualSha256": "3a2218a3cfb9ad7a3d32d45fa5a173f17cbed4a09eba39e1c625e75526072e64",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3712776,
+          "actualBytes": 3712776,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "9825dce3c99a63380d66bda203b7b5d0f947ea6f24d11bccb0f472bb2102522a",
+          "actualSha256": "9825dce3c99a63380d66bda203b7b5d0f947ea6f24d11bccb0f472bb2102522a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4332759,
+          "actualBytes": 4332759,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "dda25f7ff9c3921077acb4600197b9640117bfd734276bf8d235f5af3dc963ab",
+          "actualSha256": "dda25f7ff9c3921077acb4600197b9640117bfd734276bf8d235f5af3dc963ab",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3993738,
+          "actualBytes": 3993738,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "5a91d0dc9672c63240627242ffb78388bb6dfe6ef8dab7049ec3a5cf780594a6",
+          "actualSha256": "5a91d0dc9672c63240627242ffb78388bb6dfe6ef8dab7049ec3a5cf780594a6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4573378,
+          "actualBytes": 4573378,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_035",
+      "generationInputSha256Before": "7d9ec0b365766aff2dd57a5f3ff11cfae9c4a0b1e97eeccc2c2fa158f6190686",
+      "generationInputSha256After": "7d9ec0b365766aff2dd57a5f3ff11cfae9c4a0b1e97eeccc2c2fa158f6190686",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "a3c5bb3b7665b5c440ba2115a5318ffb0255f96a470915dbf9946abf07f64c84",
+          "actualSha256": "a3c5bb3b7665b5c440ba2115a5318ffb0255f96a470915dbf9946abf07f64c84",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3679286,
+          "actualBytes": 3679286,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "4fc50766ed7a76e232ff38e73c43df7410a1ff36d723906139d3d5f572ecb635",
+          "actualSha256": "4fc50766ed7a76e232ff38e73c43df7410a1ff36d723906139d3d5f572ecb635",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3923818,
+          "actualBytes": 3923818,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "29e94bdf6149fa1f462fc94902c74d289000a180b6fdf68644d6d3d1e451efce",
+          "actualSha256": "29e94bdf6149fa1f462fc94902c74d289000a180b6fdf68644d6d3d1e451efce",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3690413,
+          "actualBytes": 3690413,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "b0772cde6b81639fd6b9eceb084f3f147e0c93170f7a5eb0cbbe426e65775107",
+          "actualSha256": "b0772cde6b81639fd6b9eceb084f3f147e0c93170f7a5eb0cbbe426e65775107",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4277024,
+          "actualBytes": 4277024,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_036",
+      "generationInputSha256Before": "07d2d6f7fc65f427b8d234882b989bd3e58960824c05774786ef84babf55c0f6",
+      "generationInputSha256After": "07d2d6f7fc65f427b8d234882b989bd3e58960824c05774786ef84babf55c0f6",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "5b58d166790c988aca3a0ef786d215b743bc4f9ad0bab82bf331c812cd2df333",
+          "actualSha256": "5b58d166790c988aca3a0ef786d215b743bc4f9ad0bab82bf331c812cd2df333",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3410930,
+          "actualBytes": 3410930,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "932c879d7a73b7a763420205f7a25816611bb84c68348e7a9797417dc35ab305",
+          "actualSha256": "932c879d7a73b7a763420205f7a25816611bb84c68348e7a9797417dc35ab305",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4697704,
+          "actualBytes": 4697704,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "ec6c5f194cfb9d9363a101e83a3d4644664efd9fde4c981e74379afa576ca157",
+          "actualSha256": "ec6c5f194cfb9d9363a101e83a3d4644664efd9fde4c981e74379afa576ca157",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4092168,
+          "actualBytes": 4092168,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "26031ba80b75207e079bfc2a4e3e3fdd000512dd449ffa84485f36441f5901b5",
+          "actualSha256": "26031ba80b75207e079bfc2a4e3e3fdd000512dd449ffa84485f36441f5901b5",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4374774,
+          "actualBytes": 4374774,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_037",
+      "generationInputSha256Before": "2cd1e93f8183a21554231e313160a57cfa9015db9893d022783615b3a4ad9ce8",
+      "generationInputSha256After": "2cd1e93f8183a21554231e313160a57cfa9015db9893d022783615b3a4ad9ce8",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 2,
+      "candidateCountAfter": 2,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "259ce55e5c5df60aec8af53ac3f4602d37b8117edf225dfa956ac48dfde3b103",
+          "actualSha256": "259ce55e5c5df60aec8af53ac3f4602d37b8117edf225dfa956ac48dfde3b103",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3587134,
+          "actualBytes": 3587134,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "261434792c97a9d76491ed623fdb67837bb8e89e58ed2469c9608659b598dfb7",
+          "actualSha256": "261434792c97a9d76491ed623fdb67837bb8e89e58ed2469c9608659b598dfb7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3365134,
+          "actualBytes": 3365134,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_038",
+      "generationInputSha256Before": "9e69b4fa360708f6907de1de4167ea7c5676998c18ff7c7df624469596ba1a8c",
+      "generationInputSha256After": "9e69b4fa360708f6907de1de4167ea7c5676998c18ff7c7df624469596ba1a8c",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "7346bbb583a8e3b560873de1e9f169faac3787447bef32b4bcf8b6728650f63b",
+          "actualSha256": "7346bbb583a8e3b560873de1e9f169faac3787447bef32b4bcf8b6728650f63b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3598534,
+          "actualBytes": 3598534,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "3d85cee9f9ccb65461b03b4ee632654a240988f70301dd8bd858bdcfe5f11309",
+          "actualSha256": "3d85cee9f9ccb65461b03b4ee632654a240988f70301dd8bd858bdcfe5f11309",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3233369,
+          "actualBytes": 3233369,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "f9a7df882cceb8d3116279b4574185569e21ad3376dce0a31f2617769fd648f6",
+          "actualSha256": "f9a7df882cceb8d3116279b4574185569e21ad3376dce0a31f2617769fd648f6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3384309,
+          "actualBytes": 3384309,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "6186490b15cecac4677eca556db6eb1538a9ea09b81784b4efbafce76b377ef9",
+          "actualSha256": "6186490b15cecac4677eca556db6eb1538a9ea09b81784b4efbafce76b377ef9",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3749314,
+          "actualBytes": 3749314,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_039",
+      "generationInputSha256Before": "1ff5266c81262e02b591272aefde35f34463f8c9ced8e33f2d312b4fa277b082",
+      "generationInputSha256After": "1ff5266c81262e02b591272aefde35f34463f8c9ced8e33f2d312b4fa277b082",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "8a4accff078288edd0b0e533ea37f63dd5e473155ceb38c40918202007746b36",
+          "actualSha256": "8a4accff078288edd0b0e533ea37f63dd5e473155ceb38c40918202007746b36",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3113037,
+          "actualBytes": 3113037,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "67c932a66e1cc9251e8e5797a91da6097fcc919e876904c0d120c5799b3259ec",
+          "actualSha256": "67c932a66e1cc9251e8e5797a91da6097fcc919e876904c0d120c5799b3259ec",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3513339,
+          "actualBytes": 3513339,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "05cb2a3b0ef5b4a10e429a52a53d8d1d4ea7ab7de49a0f32e88534bf467838c5",
+          "actualSha256": "05cb2a3b0ef5b4a10e429a52a53d8d1d4ea7ab7de49a0f32e88534bf467838c5",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3633262,
+          "actualBytes": 3633262,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "4e09436ccb5fe47825ace9bc1f870e31419802c32c6786e2278fec400fba09f2",
+          "actualSha256": "4e09436ccb5fe47825ace9bc1f870e31419802c32c6786e2278fec400fba09f2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3216085,
+          "actualBytes": 3216085,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_040",
+      "generationInputSha256Before": "95071dfe86c28edc0bcfeb3dc590fedfb11927cb091c0d770d40b87a1853b2e4",
+      "generationInputSha256After": "95071dfe86c28edc0bcfeb3dc590fedfb11927cb091c0d770d40b87a1853b2e4",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "e6fdbe64e7876f967751013f1642f734342abe4bbfdfa51eca3a1ccfbe52ff90",
+          "actualSha256": "e6fdbe64e7876f967751013f1642f734342abe4bbfdfa51eca3a1ccfbe52ff90",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3019820,
+          "actualBytes": 3019820,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "737a9ebf8ef8354614c995cf04a54020082aa0ea0f54cca8874000fcbebeacb2",
+          "actualSha256": "737a9ebf8ef8354614c995cf04a54020082aa0ea0f54cca8874000fcbebeacb2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3281376,
+          "actualBytes": 3281376,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "69710a831a3b66a03c672b8572aa546ccc8d6ca6a37b84dca05e586cb391e1a4",
+          "actualSha256": "69710a831a3b66a03c672b8572aa546ccc8d6ca6a37b84dca05e586cb391e1a4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2981282,
+          "actualBytes": 2981282,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "2f1af5427ef9d02a76abb4674eb75d31565f852afb5d0072e79c71036002ce3d",
+          "actualSha256": "2f1af5427ef9d02a76abb4674eb75d31565f852afb5d0072e79c71036002ce3d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3261392,
+          "actualBytes": 3261392,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_041",
+      "generationInputSha256Before": "bfb651cadb7872c9eab1e00f164b91dada57a21b28c407845191875a0e426077",
+      "generationInputSha256After": "bfb651cadb7872c9eab1e00f164b91dada57a21b28c407845191875a0e426077",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "3ac4449ac83d0c351ea8d07d99cac560f67894ec4155aabbfd14d8b5eea316c7",
+          "actualSha256": "3ac4449ac83d0c351ea8d07d99cac560f67894ec4155aabbfd14d8b5eea316c7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3755674,
+          "actualBytes": 3755674,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "0ddb3b6df0d941c3eee5edca6f25a92adb14190fc3e7ac40923abf04172494d5",
+          "actualSha256": "0ddb3b6df0d941c3eee5edca6f25a92adb14190fc3e7ac40923abf04172494d5",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3658019,
+          "actualBytes": 3658019,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "f99c89662736998a32194247b278194df8b708090d6ad50bc663521603752a10",
+          "actualSha256": "f99c89662736998a32194247b278194df8b708090d6ad50bc663521603752a10",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3785881,
+          "actualBytes": 3785881,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "03dae8b0ea7623460795c7e24a28c0c79239da7c292e1b6d176fea83302396ed",
+          "actualSha256": "03dae8b0ea7623460795c7e24a28c0c79239da7c292e1b6d176fea83302396ed",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3993010,
+          "actualBytes": 3993010,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_042",
+      "generationInputSha256Before": "536deca4a268d653f3eeee3cafaf4b954ae5ba0cc310d2432f6ace90c500d5b2",
+      "generationInputSha256After": "536deca4a268d653f3eeee3cafaf4b954ae5ba0cc310d2432f6ace90c500d5b2",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "5105985b679c880a29779eaadd72d00ac141eb401d3edccd18a04fcf434ef74e",
+          "actualSha256": "5105985b679c880a29779eaadd72d00ac141eb401d3edccd18a04fcf434ef74e",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3434704,
+          "actualBytes": 3434704,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "6454d03d6600e328b000ea95a3ae2fe4bd181a2b6b0b68296ed37f5e4c0ba944",
+          "actualSha256": "6454d03d6600e328b000ea95a3ae2fe4bd181a2b6b0b68296ed37f5e4c0ba944",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3192234,
+          "actualBytes": 3192234,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "0a9eed465775823dca9b740d5d03c7adb89341d78b4446e42e88d3eb7234ec28",
+          "actualSha256": "0a9eed465775823dca9b740d5d03c7adb89341d78b4446e42e88d3eb7234ec28",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3202601,
+          "actualBytes": 3202601,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "f7494a9fcd76e514931adb39621189e5870d8f70670aa2c8377d19b13ed42695",
+          "actualSha256": "f7494a9fcd76e514931adb39621189e5870d8f70670aa2c8377d19b13ed42695",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2921093,
+          "actualBytes": 2921093,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_043",
+      "generationInputSha256Before": "e6e6cd8b1dd965f0846cd6884a7b21bf87f7e9a8d45b717e4d4df954d5de47c1",
+      "generationInputSha256After": "e6e6cd8b1dd965f0846cd6884a7b21bf87f7e9a8d45b717e4d4df954d5de47c1",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "ceb5b28e8bf3d0e9b64ac346abaa2812549219bf7cff7bc055706858aa5c816d",
+          "actualSha256": "ceb5b28e8bf3d0e9b64ac346abaa2812549219bf7cff7bc055706858aa5c816d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2671755,
+          "actualBytes": 2671755,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "f04e719ac9d075f0c519c5fc2b6b692a4e493f5f4c7e6252de9759fca904c9c9",
+          "actualSha256": "f04e719ac9d075f0c519c5fc2b6b692a4e493f5f4c7e6252de9759fca904c9c9",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3336265,
+          "actualBytes": 3336265,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "1e697072e81f1d6c52ca5a95bc7f29b66f15459634b005051ce1d8dc325784ef",
+          "actualSha256": "1e697072e81f1d6c52ca5a95bc7f29b66f15459634b005051ce1d8dc325784ef",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3618425,
+          "actualBytes": 3618425,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "e0ae1573eb90d8b7d1bd6500cf1557807810f7dcc024143700ec658176f9a6c2",
+          "actualSha256": "e0ae1573eb90d8b7d1bd6500cf1557807810f7dcc024143700ec658176f9a6c2",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2969145,
+          "actualBytes": 2969145,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_044",
+      "generationInputSha256Before": "9465f4ecaa6846bb9c4276f227bfddd397d5bd17f0def07f808a81aa31418018",
+      "generationInputSha256After": "9465f4ecaa6846bb9c4276f227bfddd397d5bd17f0def07f808a81aa31418018",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "ec6fd607aaf0bf61773b04d3c891b4e22f32f00a7f341defb45d785f8ada0c76",
+          "actualSha256": "ec6fd607aaf0bf61773b04d3c891b4e22f32f00a7f341defb45d785f8ada0c76",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2798768,
+          "actualBytes": 2798768,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "ec6bc08104a5cbe37dbf332060cca3d7e0f51db082bd155658204e39e128d5b3",
+          "actualSha256": "ec6bc08104a5cbe37dbf332060cca3d7e0f51db082bd155658204e39e128d5b3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3150398,
+          "actualBytes": 3150398,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "c6ce1b3fd7b0ef957a6be9d249c94e2e9769032da3c2751d75bec8d45b4ec057",
+          "actualSha256": "c6ce1b3fd7b0ef957a6be9d249c94e2e9769032da3c2751d75bec8d45b4ec057",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3053881,
+          "actualBytes": 3053881,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "2899961ea6727736e620dc70a263219c53f963cf7ae1f289837e0e7838751c1d",
+          "actualSha256": "2899961ea6727736e620dc70a263219c53f963cf7ae1f289837e0e7838751c1d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2672328,
+          "actualBytes": 2672328,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_045",
+      "generationInputSha256Before": "28fa5ffb7577a512c7314df037375ff18b760056f35d8017953addc1d7793fdf",
+      "generationInputSha256After": "28fa5ffb7577a512c7314df037375ff18b760056f35d8017953addc1d7793fdf",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "a1d7a442a680996e5dbec296926cb239d87eb52d751c7c799e6c52ab5bddca9a",
+          "actualSha256": "a1d7a442a680996e5dbec296926cb239d87eb52d751c7c799e6c52ab5bddca9a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3831782,
+          "actualBytes": 3831782,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "d2fe828e3fe1827ae14d39d11c693228563b3330f4542aec2acd7592a2246a4d",
+          "actualSha256": "d2fe828e3fe1827ae14d39d11c693228563b3330f4542aec2acd7592a2246a4d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3175612,
+          "actualBytes": 3175612,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "5d2a7f30de7b17867b0eae20825743fc8e59e1e8607430531a6dee7aa3d807b4",
+          "actualSha256": "5d2a7f30de7b17867b0eae20825743fc8e59e1e8607430531a6dee7aa3d807b4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3674123,
+          "actualBytes": 3674123,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "c2ee6f7fd745425d9dd9cb7a8708f7841b932f38f73d5b0a6b2e5fc296a8693f",
+          "actualSha256": "c2ee6f7fd745425d9dd9cb7a8708f7841b932f38f73d5b0a6b2e5fc296a8693f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3621837,
+          "actualBytes": 3621837,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_046",
+      "generationInputSha256Before": "61143e2b0936b8d0f609459d9b77bf1782a1cb1a35c4f43978863e3c97c4efad",
+      "generationInputSha256After": "61143e2b0936b8d0f609459d9b77bf1782a1cb1a35c4f43978863e3c97c4efad",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "09c6b235bfa629fb55f6e036b756c0ad7eb8d93a696fa4852dd6dfdea82c7062",
+          "actualSha256": "09c6b235bfa629fb55f6e036b756c0ad7eb8d93a696fa4852dd6dfdea82c7062",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3200874,
+          "actualBytes": 3200874,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "c5130560ad34f025ce0d33b37508945d38db6f3d8cf5a4db6842bc7c2abab093",
+          "actualSha256": "c5130560ad34f025ce0d33b37508945d38db6f3d8cf5a4db6842bc7c2abab093",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3169019,
+          "actualBytes": 3169019,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "b9fcc17623840dcf05529080178cbfd73096d26375be4b22d5f205c1c3e5fd53",
+          "actualSha256": "b9fcc17623840dcf05529080178cbfd73096d26375be4b22d5f205c1c3e5fd53",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3350500,
+          "actualBytes": 3350500,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "6c15bddc0b6d708fccbbaed76e04ffc83dfbe6137f07128265893cfd2e6a38c4",
+          "actualSha256": "6c15bddc0b6d708fccbbaed76e04ffc83dfbe6137f07128265893cfd2e6a38c4",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3343483,
+          "actualBytes": 3343483,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_047",
+      "generationInputSha256Before": "5e29e8fb4b5e482e2e66db119154321de898cefc180558a5876063a582570d5a",
+      "generationInputSha256After": "5e29e8fb4b5e482e2e66db119154321de898cefc180558a5876063a582570d5a",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 3,
+      "candidateCountAfter": 3,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "266f73c816ac6b9fa09024b0f8b91f2cd62a765231978d3e3b055382aac01dad",
+          "actualSha256": "266f73c816ac6b9fa09024b0f8b91f2cd62a765231978d3e3b055382aac01dad",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2765170,
+          "actualBytes": 2765170,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "53998e6baaedbbbcd7eab0e7ea4fe648efe08f4aa2803c4c15bb211f1c1a3281",
+          "actualSha256": "53998e6baaedbbbcd7eab0e7ea4fe648efe08f4aa2803c4c15bb211f1c1a3281",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2607632,
+          "actualBytes": 2607632,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "58290e535d5de151d108af207ef0b4179266742ae44dd2690da86235f888de42",
+          "actualSha256": "58290e535d5de151d108af207ef0b4179266742ae44dd2690da86235f888de42",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2686951,
+          "actualBytes": 2686951,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_048",
+      "generationInputSha256Before": "b6a71d2d2acba51cbe3b94aae5d225d56d61c07ddb38d488017855dbd36fc12d",
+      "generationInputSha256After": "b6a71d2d2acba51cbe3b94aae5d225d56d61c07ddb38d488017855dbd36fc12d",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "59e65b027699f572dd7241e5ef060aa5fe32fac4ea497a78e699f7bc95529171",
+          "actualSha256": "59e65b027699f572dd7241e5ef060aa5fe32fac4ea497a78e699f7bc95529171",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2567380,
+          "actualBytes": 2567380,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "01de21ffd2fe73f288ada20344f24ef4b5b54694c94ef40aa122cbc4f438e281",
+          "actualSha256": "01de21ffd2fe73f288ada20344f24ef4b5b54694c94ef40aa122cbc4f438e281",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2587384,
+          "actualBytes": 2587384,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "3ec4b4e2fa9540da78adf29d84669294018ca11aadb9d15ca9af2f41fba02e31",
+          "actualSha256": "3ec4b4e2fa9540da78adf29d84669294018ca11aadb9d15ca9af2f41fba02e31",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3301262,
+          "actualBytes": 3301262,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "37d463dd5df9dbbacf3d88fe790255fd81d11aada728059f8f98a51f8e7f34fe",
+          "actualSha256": "37d463dd5df9dbbacf3d88fe790255fd81d11aada728059f8f98a51f8e7f34fe",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3239908,
+          "actualBytes": 3239908,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_049",
+      "generationInputSha256Before": "e155780291816106a82d5680a2c84fc77912ca30e82e431dcf3c3f541b689707",
+      "generationInputSha256After": "e155780291816106a82d5680a2c84fc77912ca30e82e431dcf3c3f541b689707",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "2adebc1b345408d7dfc950adbb627cd3791e50aedb2112d46e391c821ad53352",
+          "actualSha256": "2adebc1b345408d7dfc950adbb627cd3791e50aedb2112d46e391c821ad53352",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3200232,
+          "actualBytes": 3200232,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "921ada7ad03bacf67db41f93dd0ddeed6f0c3790b860c1e1bd19b147defadb66",
+          "actualSha256": "921ada7ad03bacf67db41f93dd0ddeed6f0c3790b860c1e1bd19b147defadb66",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3350823,
+          "actualBytes": 3350823,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "1c60d3c497c881f1021a928207554f688e9a3dd467c98fa825b34c21ce87b943",
+          "actualSha256": "1c60d3c497c881f1021a928207554f688e9a3dd467c98fa825b34c21ce87b943",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3657440,
+          "actualBytes": 3657440,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "1bf4e813eb954e77f5b8ed1877b69bd8d6b687ec2e3f9be450c0364f71a19e1d",
+          "actualSha256": "1bf4e813eb954e77f5b8ed1877b69bd8d6b687ec2e3f9be450c0364f71a19e1d",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2374967,
+          "actualBytes": 2374967,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_050",
+      "generationInputSha256Before": "a0955a6e4296a2d5592c9bef99bbd55ad5e0827694dfae53aa6478066599f82f",
+      "generationInputSha256After": "a0955a6e4296a2d5592c9bef99bbd55ad5e0827694dfae53aa6478066599f82f",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 3,
+      "candidateCountAfter": 3,
+      "selectedOrdinalBefore": 2,
+      "selectedOrdinalAfter": 2,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 2,
+          "sha256": "e547d15a0dd49b77bac312c32d39edb5212c08c2c0289ff65befbde63f74056a",
+          "actualSha256": "e547d15a0dd49b77bac312c32d39edb5212c08c2c0289ff65befbde63f74056a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2292898,
+          "actualBytes": 2292898,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "a1b3e55731327ee53fe814620d69ac0f195a61a33f9fbc8e556e5c900edc3bf3",
+          "actualSha256": "a1b3e55731327ee53fe814620d69ac0f195a61a33f9fbc8e556e5c900edc3bf3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3160605,
+          "actualBytes": 3160605,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "27b70e59e2b8deca91eae9c847b5f5d34bec8abb4c72fc46242e0978e238cc5e",
+          "actualSha256": "27b70e59e2b8deca91eae9c847b5f5d34bec8abb4c72fc46242e0978e238cc5e",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2408686,
+          "actualBytes": 2408686,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_051",
+      "generationInputSha256Before": "b34fb89a691e8866f1e4047e43556f0cfa7266f6c45cb8f32efb31ad9fda4e12",
+      "generationInputSha256After": "b34fb89a691e8866f1e4047e43556f0cfa7266f6c45cb8f32efb31ad9fda4e12",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "d26be21ed719e5db8212a7d9d6cdbba31c841f99cc804311c6a99c59804117b5",
+          "actualSha256": "d26be21ed719e5db8212a7d9d6cdbba31c841f99cc804311c6a99c59804117b5",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4059396,
+          "actualBytes": 4059396,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "8b74f6de5d12ec46c32ad0a09e9b3708ca158ccb6f19ff88cb1deccdedb02c82",
+          "actualSha256": "8b74f6de5d12ec46c32ad0a09e9b3708ca158ccb6f19ff88cb1deccdedb02c82",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4023563,
+          "actualBytes": 4023563,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "873b6a4d4c01a5f6946a65ebcc04100fefed5b61d917b064e9941dae818e84d7",
+          "actualSha256": "873b6a4d4c01a5f6946a65ebcc04100fefed5b61d917b064e9941dae818e84d7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3833930,
+          "actualBytes": 3833930,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "1c08ec5785fbc1757a8f4d0bb23a9a42a2078b1457097fb1fd58b7c1ed0a87f3",
+          "actualSha256": "1c08ec5785fbc1757a8f4d0bb23a9a42a2078b1457097fb1fd58b7c1ed0a87f3",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3746233,
+          "actualBytes": 3746233,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_052",
+      "generationInputSha256Before": "9a6bd2d61f29b2478a7b3f9b712c0c09e5fd7535b277215dd485bafcc1cf176e",
+      "generationInputSha256After": "9a6bd2d61f29b2478a7b3f9b712c0c09e5fd7535b277215dd485bafcc1cf176e",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "15deef1eec94584252ce7833e62d00ae440519a0443f6accc879e6270ca54a3f",
+          "actualSha256": "15deef1eec94584252ce7833e62d00ae440519a0443f6accc879e6270ca54a3f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 1610047,
+          "actualBytes": 1610047,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "3f2dd99fde493cf841da88cad0a9747cbe0cb536b7fbe78b693520b4cf1e3380",
+          "actualSha256": "3f2dd99fde493cf841da88cad0a9747cbe0cb536b7fbe78b693520b4cf1e3380",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 1714750,
+          "actualBytes": 1714750,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "bb452c1090f65af8fd1e85dc609bee47110915ac48efaf9ae8cc319f1b6b2acd",
+          "actualSha256": "bb452c1090f65af8fd1e85dc609bee47110915ac48efaf9ae8cc319f1b6b2acd",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 1786602,
+          "actualBytes": 1786602,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "3b31b085cd23c02d8571835c648d13c9199706e8ed18513e03162f306cc2ff85",
+          "actualSha256": "3b31b085cd23c02d8571835c648d13c9199706e8ed18513e03162f306cc2ff85",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 1718790,
+          "actualBytes": 1718790,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_053",
+      "generationInputSha256Before": "95dd2e3ecfa2bc5b133514c6093c75522d43498937d0ab3e7978e95b784bc527",
+      "generationInputSha256After": "95dd2e3ecfa2bc5b133514c6093c75522d43498937d0ab3e7978e95b784bc527",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "95aa863d3de09f6469089505c1c4491916b011cb64e6ecf9995cabdaf71ff967",
+          "actualSha256": "95aa863d3de09f6469089505c1c4491916b011cb64e6ecf9995cabdaf71ff967",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3040606,
+          "actualBytes": 3040606,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "bfc50fe7ee58c93349482bf44aebaae22e122188bfd6c5958418f9831f29a1c6",
+          "actualSha256": "bfc50fe7ee58c93349482bf44aebaae22e122188bfd6c5958418f9831f29a1c6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4279442,
+          "actualBytes": 4279442,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "9f055d83d8da27b40d179f0eebd318c3deb73117a7ece4315cdacea94fd9cf48",
+          "actualSha256": "9f055d83d8da27b40d179f0eebd318c3deb73117a7ece4315cdacea94fd9cf48",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3025455,
+          "actualBytes": 3025455,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "4c10a5d99f85a5b6a4a103315fb0ae27f7c0aa2ec4d5568ef33c1e0d5e194e53",
+          "actualSha256": "4c10a5d99f85a5b6a4a103315fb0ae27f7c0aa2ec4d5568ef33c1e0d5e194e53",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4006793,
+          "actualBytes": 4006793,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_054",
+      "generationInputSha256Before": "217a6efd55e3a835e7dc430d46b8c1ee04c641dc3e3217af3553693e10d480db",
+      "generationInputSha256After": "217a6efd55e3a835e7dc430d46b8c1ee04c641dc3e3217af3553693e10d480db",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "b7a6e8c1f717512529fc8838181da048297ab31de65c5b3d2f71012e5815f28c",
+          "actualSha256": "b7a6e8c1f717512529fc8838181da048297ab31de65c5b3d2f71012e5815f28c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4499376,
+          "actualBytes": 4499376,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "5631da5f39285e7b5eb6423d73de35ed63abeea50fcd58e4c1ab5f56a7562763",
+          "actualSha256": "5631da5f39285e7b5eb6423d73de35ed63abeea50fcd58e4c1ab5f56a7562763",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5121989,
+          "actualBytes": 5121989,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "e8c1f1ea94543c3be65ac8f884dccd7ef371f20efc3660b96a40460e357c3131",
+          "actualSha256": "e8c1f1ea94543c3be65ac8f884dccd7ef371f20efc3660b96a40460e357c3131",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3681906,
+          "actualBytes": 3681906,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "9288cc5ede9ec2bc66bb8067ef1871ddec50ab58ff76c9a3b33d13dfc9e5983c",
+          "actualSha256": "9288cc5ede9ec2bc66bb8067ef1871ddec50ab58ff76c9a3b33d13dfc9e5983c",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4408478,
+          "actualBytes": 4408478,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_055",
+      "generationInputSha256Before": "3c3b14d7051dc6ab5b8b79aebfc8e863af6c85f53557d2973714eb2e01379ed7",
+      "generationInputSha256After": "3c3b14d7051dc6ab5b8b79aebfc8e863af6c85f53557d2973714eb2e01379ed7",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "56f72a1c396d0c85af9e735fd5cecf8a944ec6977a57f4596eb13aaca4ba2d16",
+          "actualSha256": "56f72a1c396d0c85af9e735fd5cecf8a944ec6977a57f4596eb13aaca4ba2d16",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3145808,
+          "actualBytes": 3145808,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "c06b43aa0878a16f54ee99794629936e349347b81d9f0cc7e935589a41eb2489",
+          "actualSha256": "c06b43aa0878a16f54ee99794629936e349347b81d9f0cc7e935589a41eb2489",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4170478,
+          "actualBytes": 4170478,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "777f85cf9ec8110638c6b9fe27191f29cf48f0a5567f6ac937d3aced852583e6",
+          "actualSha256": "777f85cf9ec8110638c6b9fe27191f29cf48f0a5567f6ac937d3aced852583e6",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3947572,
+          "actualBytes": 3947572,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "f4ae64a4b487128fc3de18e5b9890c8548e9a32d9494d25fdbe6ce5c45142a7e",
+          "actualSha256": "f4ae64a4b487128fc3de18e5b9890c8548e9a32d9494d25fdbe6ce5c45142a7e",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4404481,
+          "actualBytes": 4404481,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_056",
+      "generationInputSha256Before": "d7845073e2ead5ab4b40964dc00639f6d4f85e1de28acf3a8c3f652c8a944111",
+      "generationInputSha256After": "d7845073e2ead5ab4b40964dc00639f6d4f85e1de28acf3a8c3f652c8a944111",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "c994c3fbcff810c537f6757752f1becc87add4c505c0bdc770b7328e812cc031",
+          "actualSha256": "c994c3fbcff810c537f6757752f1becc87add4c505c0bdc770b7328e812cc031",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2285909,
+          "actualBytes": 2285909,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "54bd190bc140f99f505a0566e9e95c454e97455152f6a978689b47831af8cb1a",
+          "actualSha256": "54bd190bc140f99f505a0566e9e95c454e97455152f6a978689b47831af8cb1a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3510759,
+          "actualBytes": 3510759,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "816631866cda48b266a1037b6ac0a6b5b4f966932d83c65745fb97874d4c9fcb",
+          "actualSha256": "816631866cda48b266a1037b6ac0a6b5b4f966932d83c65745fb97874d4c9fcb",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2564427,
+          "actualBytes": 2564427,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "9d4d3812e26d48a2dccda223eb7628dadaa7daf153bbc0fc5aa5c7cfddf0097b",
+          "actualSha256": "9d4d3812e26d48a2dccda223eb7628dadaa7daf153bbc0fc5aa5c7cfddf0097b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3526760,
+          "actualBytes": 3526760,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_057",
+      "generationInputSha256Before": "3f9af08e69b61e70e7eab1d73d1030d47418a238900adee5018a2273fa47960e",
+      "generationInputSha256After": "3f9af08e69b61e70e7eab1d73d1030d47418a238900adee5018a2273fa47960e",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "596c3595abe48990d1735f04f0bb8533368941fa3ae2514453e60c50744a1949",
+          "actualSha256": "596c3595abe48990d1735f04f0bb8533368941fa3ae2514453e60c50744a1949",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3884799,
+          "actualBytes": 3884799,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "cbf092817096e7cd310a738c8630cdb6a45c10bf36a421915e5577ac03442e57",
+          "actualSha256": "cbf092817096e7cd310a738c8630cdb6a45c10bf36a421915e5577ac03442e57",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3215524,
+          "actualBytes": 3215524,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "01d3f37c0ebef41cfcfd165bf26e5687f9cfc4e8acf8b25756c546d914ad3029",
+          "actualSha256": "01d3f37c0ebef41cfcfd165bf26e5687f9cfc4e8acf8b25756c546d914ad3029",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3797859,
+          "actualBytes": 3797859,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "76a27670aacdb115d3d6a212a71db833cbe92508008713501f6800f040cfa04a",
+          "actualSha256": "76a27670aacdb115d3d6a212a71db833cbe92508008713501f6800f040cfa04a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3284642,
+          "actualBytes": 3284642,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_058",
+      "generationInputSha256Before": "936f91b2e0d3c27bb323f10fb225d8961fbaff729c2e3af55195f72cc8ffe676",
+      "generationInputSha256After": "936f91b2e0d3c27bb323f10fb225d8961fbaff729c2e3af55195f72cc8ffe676",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "5153ce6570546432efc5ede912f020b717c66c22324b30316a185de7bbe64328",
+          "actualSha256": "5153ce6570546432efc5ede912f020b717c66c22324b30316a185de7bbe64328",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5586905,
+          "actualBytes": 5586905,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "f1cb0f796e497ef4fd2b73e20458e224916975c32c4b6f915f69d9e4b5cbc8f7",
+          "actualSha256": "f1cb0f796e497ef4fd2b73e20458e224916975c32c4b6f915f69d9e4b5cbc8f7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5653690,
+          "actualBytes": 5653690,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "cbfdd15ecc9ffa5a0f013e8a082caca0dc92efe9c157cc5c3d9f9ae0e6b95618",
+          "actualSha256": "cbfdd15ecc9ffa5a0f013e8a082caca0dc92efe9c157cc5c3d9f9ae0e6b95618",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 5108279,
+          "actualBytes": 5108279,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "33b0c889a507dc04f2e655172339715e5fb1b974102e590ff668f95e5f2cc595",
+          "actualSha256": "33b0c889a507dc04f2e655172339715e5fb1b974102e590ff668f95e5f2cc595",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 6517646,
+          "actualBytes": 6517646,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_059",
+      "generationInputSha256Before": "7548ba23a44ceac47caf0cff99ac29b70d4e90682890648946f37726b4b1c087",
+      "generationInputSha256After": "7548ba23a44ceac47caf0cff99ac29b70d4e90682890648946f37726b4b1c087",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "b096cad621364a9b4d36d9aaeeebf865c3ca13d18b4b8504d2611e0f5f46016f",
+          "actualSha256": "b096cad621364a9b4d36d9aaeeebf865c3ca13d18b4b8504d2611e0f5f46016f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4662920,
+          "actualBytes": 4662920,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "bb4c256ba449acaa46b243a851bbb45ac71623ae8109e37aa49bbe7344dbb72b",
+          "actualSha256": "bb4c256ba449acaa46b243a851bbb45ac71623ae8109e37aa49bbe7344dbb72b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3917736,
+          "actualBytes": 3917736,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "694f0858592f6dc16abca39f5654acd12fc451769570b7d33f64095bd4ab5c51",
+          "actualSha256": "694f0858592f6dc16abca39f5654acd12fc451769570b7d33f64095bd4ab5c51",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4318033,
+          "actualBytes": 4318033,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "688378e1b5ca5eceb3671fb4e27529de0839a7c8ff7b5a1fd044af75e8704391",
+          "actualSha256": "688378e1b5ca5eceb3671fb4e27529de0839a7c8ff7b5a1fd044af75e8704391",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4400041,
+          "actualBytes": 4400041,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_060",
+      "generationInputSha256Before": "7dfee6c6533bd414d6cecbdeab032473e482557deb2fb37a018bedb5f9572a9f",
+      "generationInputSha256After": "7dfee6c6533bd414d6cecbdeab032473e482557deb2fb37a018bedb5f9572a9f",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "209e740c8b3a38abff8273c9480176ff793a4756c8e19ce804d80b02986aad8f",
+          "actualSha256": "209e740c8b3a38abff8273c9480176ff793a4756c8e19ce804d80b02986aad8f",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3912281,
+          "actualBytes": 3912281,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "7400ae817c6e0b7b5cf3ad15d65cad7574c02bd9e6af851f0602189c96953913",
+          "actualSha256": "7400ae817c6e0b7b5cf3ad15d65cad7574c02bd9e6af851f0602189c96953913",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3440066,
+          "actualBytes": 3440066,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "7e7d923753bdfc54d46db4ebd6aeabb62daf275d86f79618402b4bec357e4979",
+          "actualSha256": "7e7d923753bdfc54d46db4ebd6aeabb62daf275d86f79618402b4bec357e4979",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3863406,
+          "actualBytes": 3863406,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "22d156a94bae5905c1804aac6d99b3d538bc410458f1052669c6f69ff56b3a40",
+          "actualSha256": "22d156a94bae5905c1804aac6d99b3d538bc410458f1052669c6f69ff56b3a40",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3360096,
+          "actualBytes": 3360096,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_061",
+      "generationInputSha256Before": "9a4e9c8b4a5c2e998609b157219b15e73dd742269f16621c97ae1b4e01adc61d",
+      "generationInputSha256After": "9a4e9c8b4a5c2e998609b157219b15e73dd742269f16621c97ae1b4e01adc61d",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "3dfb4c15e32c085fa8eb5deec44994358781e8d4675a325b04e2f887cfe18d7a",
+          "actualSha256": "3dfb4c15e32c085fa8eb5deec44994358781e8d4675a325b04e2f887cfe18d7a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2670257,
+          "actualBytes": 2670257,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "571580db54d83bf5e7db1078cd9c9dc854db93e14831687018ed360603d5c0ae",
+          "actualSha256": "571580db54d83bf5e7db1078cd9c9dc854db93e14831687018ed360603d5c0ae",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2978387,
+          "actualBytes": 2978387,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "bab276ea438847063b7462e41184e4eab1372b28ec150ef59ad0b57c633f00f0",
+          "actualSha256": "bab276ea438847063b7462e41184e4eab1372b28ec150ef59ad0b57c633f00f0",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2439997,
+          "actualBytes": 2439997,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "f6b6d7dbdb8c1bfe84ec50a4112b7bfc60de331a491c746253220e817523ff4b",
+          "actualSha256": "f6b6d7dbdb8c1bfe84ec50a4112b7bfc60de331a491c746253220e817523ff4b",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 2517626,
+          "actualBytes": 2517626,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    },
+    {
+      "shotId": "shot_062",
+      "generationInputSha256Before": "125812fce17ee39e06e878c826e5c15d26bb62158af17217278d789c8b7dcf31",
+      "generationInputSha256After": "125812fce17ee39e06e878c826e5c15d26bb62158af17217278d789c8b7dcf31",
+      "generationInputPreserved": true,
+      "candidateCountBefore": 4,
+      "candidateCountAfter": 4,
+      "selectedOrdinalBefore": 1,
+      "selectedOrdinalAfter": 1,
+      "selectedOrdinalPreserved": true,
+      "attemptsBefore": 1,
+      "attemptsAfter": 1,
+      "attemptsPreserved": true,
+      "candidates": [
+        {
+          "ordinal": 1,
+          "sha256": "de5b3a12c8b7e24eff496f08859526e04dca96a79ef980843784a33160a440a7",
+          "actualSha256": "de5b3a12c8b7e24eff496f08859526e04dca96a79ef980843784a33160a440a7",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4469357,
+          "actualBytes": 4469357,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 2,
+          "sha256": "8fcd92c91aa981953517c984199dddf2349051b84fb81654300eaf6f3f31d069",
+          "actualSha256": "8fcd92c91aa981953517c984199dddf2349051b84fb81654300eaf6f3f31d069",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 3834442,
+          "actualBytes": 3834442,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 3,
+          "sha256": "492afb9e3a9a88c6293c432d0a8debd581575835fa0110d544e1a6f036c388fe",
+          "actualSha256": "492afb9e3a9a88c6293c432d0a8debd581575835fa0110d544e1a6f036c388fe",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4580581,
+          "actualBytes": 4580581,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        },
+        {
+          "ordinal": 4,
+          "sha256": "71e9fe772def51b6f8ff578682cc3624cdec9ab7f27283bb17204bbe9981fd0a",
+          "actualSha256": "71e9fe772def51b6f8ff578682cc3624cdec9ab7f27283bb17204bbe9981fd0a",
+          "hashVerified": true,
+          "width": 2560,
+          "height": 1440,
+          "bytes": 4529793,
+          "actualBytes": 4529793,
+          "byteCountVerified": true,
+          "mediaType": "image/png"
+        }
+      ]
+    }
+  ]
+}

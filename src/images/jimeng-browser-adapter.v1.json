@@ -32,6 +32,11 @@
     "completedMarker": ":text-is(\"重新编辑\"):visible",
     "candidateItem": "img[src]",
     "providerBusyMarker": ":text-is(\"SystemBusy\"):visible",
-    "recoveryLink": "[href*='/ai-tool/generate'][href*='workspace=']"
+    "recoveryLink": "[href*='/ai-tool/generate'][href*='workspace=']",
+    "candidatePreview": {
+      "activationTarget": "xpath=ancestor::*[@role='button'][1]",
+      "dialog": "[role='dialog']:visible",
+      "downloadAction": "button:has-text(\"下载\")"
+    }
   }
 }
