@@ -213,6 +213,7 @@ test("a voice preview is synthesized once and then reused from the Project asset
     ),
     sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
     mediaType: "audio/mpeg",
+    byteLength: audioBytes.byteLength,
     durationMilliseconds: 2_400,
   });
   await expect(

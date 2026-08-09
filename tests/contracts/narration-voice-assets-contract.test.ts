@@ -21,6 +21,7 @@ describe("narration voice assets contract", () => {
           cacheKey: "a".repeat(64),
           relativePath: `sources/narration/voice-preview.${"b".repeat(64)}.mp3`,
           sha256: "b".repeat(64),
+          byteLength: 7,
           mediaType: "audio/mpeg",
           durationMilliseconds: 2_400,
           sampleRateHz: 32_000,

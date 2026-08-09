@@ -22,6 +22,7 @@ export interface NarrationVoicePreviewReference {
   voiceId: string;
   relativePath: string;
   sha256: string;
+  byteLength: number;
   mediaType: "audio/mpeg";
   durationMilliseconds: number;
   sampleRateHz: number;

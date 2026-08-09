@@ -62,7 +62,7 @@ export interface NarrationWorkspaceController {
   assignVoiceGender(
     voiceId: string,
     gender: "male" | "female",
-  ): Promise<void>;
+  ): Promise<boolean>;
   previewVoice(voiceId: string): Promise<void>;
   changeDraftSpeedRatio(speedRatio: number): void;
   retimeDraft(): Promise<void>;
@@ -1363,17 +1363,19 @@ export function useNarrationWorkspace({
           gender,
         });
         if (requestId !== voiceCatalogRequestIdRef.current) {
-          return;
+          return false;
         }
         if (!result.ok) {
           setVoiceCatalogProblemCode(result.problem.code);
-          return;
+          return false;
         }
         setVoiceOptions(result.value.voices);
+        return true;
       } catch {
         if (requestId === voiceCatalogRequestIdRef.current) {
           setVoiceCatalogProblemCode("narration.voice_assignment_failed");
         }
+        return false;
       } finally {
         if (requestId === voiceCatalogRequestIdRef.current) {
           setVoiceCatalogLoading(false);

@@ -437,7 +437,7 @@ function NarrationWorkspaceControllerHarness() {
               assignVoiceGender(
                 voiceId: string,
                 gender: "male" | "female",
-              ): Promise<void>;
+              ): Promise<boolean>;
             }
           ).assignVoiceGender("clone_han_li", "female"),
       },

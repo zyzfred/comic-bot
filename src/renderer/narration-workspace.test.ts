@@ -224,6 +224,7 @@ test("MiniMax voices are grouped by gender and origin with distinct voice finger
   expect(markup).toContain("全部");
   expect(markup).toContain("男声");
   expect(markup).toContain("女声");
+  expect(markup).toContain("已克隆");
   expect(markup).toContain("待归类");
   expect(markup).toContain("系统音色");
   expect(markup).toContain("克隆音色");
@@ -344,7 +345,7 @@ test("missing local retime tools explain the recovery without regenerating narra
 
   expect(markup).toContain("无法调整整体语速");
   expect(markup).toContain("安装 FFmpeg");
-  expect(markup).not.toContain(">再试一次<");
+  expect(markup).toContain(">重新载入<");
 });
 
 test.each(["not_ready", "stale"] as const)(

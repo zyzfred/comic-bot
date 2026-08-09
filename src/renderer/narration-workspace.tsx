@@ -99,7 +99,7 @@ export interface NarrationWorkspaceProps {
   onAssignVoiceGender?: (
     voiceId: string,
     gender: "male" | "female",
-  ) => void | Promise<void>;
+  ) => boolean | Promise<boolean>;
   voicePreviewUrl?: string | null;
   voicePreviewVoiceId?: string | null;
   voicePreviewLoadingId?: string | null;
@@ -448,7 +448,12 @@ function VoiceCatalogCard({
         disabled={disabled || voice.gender === null}
         onClick={() => onSelect(voice)}
       >
-        <VoiceFingerprint bars={fingerprint.bars} />
+        <VoiceFingerprint
+          bars={fingerprint.bars}
+          label={formatCopy("voice.catalog.fingerprintLabel", {
+            name: voice.name,
+          })}
+        />
         <span className="narration-voice-identity">
           <strong>{voice.name}</strong>
           <span>
@@ -523,12 +528,19 @@ function VoiceCatalogCard({
   );
 }
 
-function VoiceFingerprint({ bars }: { bars: readonly number[] }) {
+function VoiceFingerprint({
+  bars,
+  label,
+}: {
+  bars: readonly number[];
+  label: string;
+}) {
   return (
     <svg
       className="narration-voice-fingerprint"
       viewBox="0 0 44 32"
-      aria-hidden="true"
+      role="img"
+      aria-label={label}
     >
       {bars.map((height, index) => (
         <rect
@@ -612,7 +624,7 @@ export function NarrationWorkspace({
   voiceCatalogLoading = false,
   voiceCatalogProblemCode = null,
   onReloadVoiceCatalog = () => {},
-  onAssignVoiceGender = () => {},
+  onAssignVoiceGender = () => false,
   voicePreviewUrl = null,
   voicePreviewVoiceId = null,
   voicePreviewLoadingId = null,
@@ -895,7 +907,17 @@ export function NarrationWorkspace({
                   voiceGender: voice.gender,
                 });
               }}
-              onAssignGender={onAssignVoiceGender}
+              onAssignGender={async (voiceId, gender) => {
+                const assigned = await onAssignVoiceGender(voiceId, gender);
+                if (!assigned) {
+                  return;
+                }
+                requestSettingsChange({
+                  ...settings,
+                  voiceId,
+                  voiceGender: gender,
+                });
+              }}
               previewUrl={voicePreviewUrl}
               previewVoiceId={voicePreviewVoiceId}
               previewLoadingId={voicePreviewLoadingId}
@@ -1728,7 +1750,7 @@ function narrationProblemPresentation(
     return {
       title: "voice.problem.retimeTools.title",
       body: "voice.problem.retimeTools.body",
-      action: null,
+      action: "reload",
     };
   }
   if (
@@ -1738,7 +1760,7 @@ function narrationProblemPresentation(
     return {
       title: "voice.problem.retime.title",
       body: "voice.problem.retime.body",
-      action: null,
+      action: "reload",
     };
   }
   if (code.startsWith("pronunciation_lexicon.")) {

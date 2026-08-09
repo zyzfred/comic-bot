@@ -12842,7 +12842,7 @@ export class ProjectStore {
         preview.sha256,
         this.fileSystemBoundary,
       );
-      if (bytes === null) {
+      if (bytes === null || bytes.byteLength !== preview.byteLength) {
         throw new Error("checksum");
       }
       return { ...preview };
@@ -12900,6 +12900,7 @@ export class ProjectStore {
       cacheKey: input.cacheKey,
       relativePath: `sources/narration/voice-preview.${audioSha256}.mp3`,
       sha256: audioSha256,
+      byteLength: audioBytes.byteLength,
       mediaType: "audio/mpeg",
       durationMilliseconds: input.artifact.durationMilliseconds,
       sampleRateHz: input.artifact.sampleRateHz,

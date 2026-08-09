@@ -5012,6 +5012,7 @@ function sameNarrationVoicePreviewReference(
     left.voiceId === right.voiceId &&
     left.relativePath === right.relativePath &&
     left.sha256 === right.sha256 &&
+    left.byteLength === right.byteLength &&
     left.mediaType === right.mediaType &&
     left.durationMilliseconds === right.durationMilliseconds &&
     left.sampleRateHz === right.sampleRateHz &&
