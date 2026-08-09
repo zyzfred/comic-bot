@@ -686,7 +686,7 @@ function parseMiniMaxVoiceCatalog(
   const voices: NarrationVoiceCatalogItem[] = [];
   const ids = new Set<string>();
   for (const value of response.system_voice) {
-    const voice = parseMiniMaxVoice(value, { normalizePaddedId: true });
+    const voice = parseMiniMaxVoice(value, "system");
     if (!isMandarinSystemVoice(voice)) {
       continue;
     }
@@ -698,7 +698,7 @@ function parseMiniMaxVoiceCatalog(
     });
   }
   for (const value of response.voice_cloning) {
-    const voice = parseMiniMaxVoice(value, { allowEmptyName: true });
+    const voice = parseMiniMaxVoice(value, "cloned");
     appendVoice(voices, ids, {
       id: voice.id,
       name: voice.name,
@@ -715,14 +715,16 @@ interface MiniMaxVoiceMetadata {
   descriptions: string[];
 }
 
+type MiniMaxVoiceOrigin = "system" | "cloned";
+
 function parseMiniMaxVoice(
   value: unknown,
-  options: { allowEmptyName?: boolean; normalizePaddedId?: boolean } = {}
+  origin: MiniMaxVoiceOrigin
 ): MiniMaxVoiceMetadata {
   if (!isRecord(value)) {
     throw invalidVoiceCatalog();
   }
-  const id = normalizeMiniMaxVoiceId(value.voice_id, options);
+  const id = normalizeMiniMaxVoiceId(value.voice_id, origin);
   const description = value.description;
   if (
     !Array.isArray(description) ||
@@ -733,7 +735,7 @@ function parseMiniMaxVoice(
   }
   const name =
     value.voice_name === undefined ||
-    (options.allowEmptyName === true && value.voice_name === "")
+    (origin === "cloned" && value.voice_name === "")
       ? id
       : isProviderVoiceText(value.voice_name, 160)
         ? value.voice_name
@@ -750,7 +752,7 @@ function parseMiniMaxVoice(
 
 function normalizeMiniMaxVoiceId(
   value: unknown,
-  options: { normalizePaddedId?: boolean }
+  origin: MiniMaxVoiceOrigin
 ): string {
   if (
     typeof value !== "string" ||
@@ -760,8 +762,7 @@ function normalizeMiniMaxVoiceId(
   ) {
     throw invalidVoiceCatalog();
   }
-  const normalized =
-    options.normalizePaddedId === true ? value.trim() : value;
+  const normalized = origin === "system" ? value.trim() : value;
   if (!isProviderVoiceText(normalized, 256)) {
     throw invalidVoiceCatalog();
   }
