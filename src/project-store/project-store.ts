@@ -241,6 +241,7 @@ import {
   type DagImageGenerationCheckpoint,
   type DagImageGenerationInputHashes,
   type DagImageGenerationReconciliationShot,
+  type DagRetiredImageGenerationCheckpoint,
   type DagImageSelectionReconciliationShot,
   type DagFinalTimelineInputHashes,
   type DagVideoRenderCheckpoint,
@@ -1262,6 +1263,7 @@ export class ProjectStore {
       if (!deferRuntimeAuthorityReconciliation) {
         await reconcileCharacterDesignConfiguration(
           this.dagStateStore,
+          this.agentRunStore,
           canonicalPackagePath,
           value,
           resolveCharacterDesignerRuntime,
@@ -1412,6 +1414,7 @@ export class ProjectStore {
     const projectIdentity = await this.inspectRuntimeIdentity();
     await reconcileCharacterDesignConfiguration(
       this.dagStateStore,
+      this.agentRunStore,
       openProject.packagePath,
       openProject.manifest,
       resolveRuntime,
@@ -4025,6 +4028,16 @@ export class ProjectStore {
             episode,
             storedCandidateManifest,
           );
+    const [dagState, retiredImageGenerationCheckpoints] = await Promise.all([
+      this.dagStateStore.inspect(
+        openProject.packagePath,
+        openProject.manifest.id,
+      ),
+      this.dagStateStore.inspectRetiredImageGenerationCheckpoints(
+        openProject.packagePath,
+        openProject.manifest.id,
+      ),
+    ]);
     const {
       referenceArtifactsById,
       continuityReferenceArtifactsByShotId,
@@ -4038,12 +4051,10 @@ export class ProjectStore {
       candidateManifest: storedCandidateManifest?.document ?? null,
       selectionManifest: storedSelectionManifest?.document ?? null,
       lockedGenerationInputsByShotId: lockedCandidateGenerationInputs(
-        await this.dagStateStore.inspect(
-          openProject.packagePath,
-          openProject.manifest.id,
-        ),
+        dagState,
         episode.id,
         storedCandidateManifest?.document ?? null,
+        retiredImageGenerationCheckpoints,
       ),
     });
     const rootIdentity = this.currentProjectRootIdentity;
@@ -7272,6 +7283,16 @@ export class ProjectStore {
       if (storedCandidateManifest === null) {
         throw candidateManifestInvalidProblem();
       }
+      const [dagState, retiredImageGenerationCheckpoints] = await Promise.all([
+        this.dagStateStore.inspect(
+          openProject.packagePath,
+          openProject.manifest.id,
+        ),
+        this.dagStateStore.inspectRetiredImageGenerationCheckpoints(
+          openProject.packagePath,
+          openProject.manifest.id,
+        ),
+      ]);
       const { shotGenerationInputs } =
         await prepareCandidateGenerationInputAuthority({
           packagePath: openProject.packagePath,
@@ -7281,12 +7302,10 @@ export class ProjectStore {
           candidateManifest: storedCandidateManifest.document,
           selectionManifest: null,
           lockedGenerationInputsByShotId: lockedCandidateGenerationInputs(
-            await this.dagStateStore.inspect(
-              openProject.packagePath,
-              openProject.manifest.id,
-            ),
+            dagState,
             episode.id,
             storedCandidateManifest.document,
+            retiredImageGenerationCheckpoints,
           ),
         });
       const candidateManifest = validatePreparedCandidateManifestInputs(
@@ -11525,28 +11544,40 @@ export class ProjectStore {
                   ...storyboardConfiguration,
                   contractSha256: sha256(STORYBOARD_CONTRACT_VERSION),
                 };
+        const currentStoryboardInputs = {
+          timelineSha256: prepared.timelineSha256,
+          beatMapSha256: prepared.beatMapSha256,
+          characterDesignsSha256: prepared.characterDesignsSha256,
+          primaryAspectRatioSha256: sha256Canonical(
+            prepared.primaryAspectRatio,
+          ),
+          allowedSourceRatiosSha256: sha256Canonical(
+            prepared.allowedSourceRatios,
+          ),
+        };
+        const storyboardInputHashes =
+          prepared.storyboard !== null &&
+          storyboardNode !== null &&
+          storyboardExecution !== null
+            ? storyboardDagAuthorityIsCurrent(
+                storyboardNode,
+                currentStoryboardInputs,
+                storyboardExecution,
+              )
+              ? (storyboardNode.inputHashes as DagStoryboardInputHashes)
+              : await this.recoverStoryboardInputHashesFromAgentRuns({
+                  prepared,
+                  profileId:
+                    openProject.manifest.agentProfileRefs.storyboardDirector,
+                  execution: storyboardExecution,
+                  currentInputs: currentStoryboardInputs,
+                })
+            : null;
         if (
           prepared.storyboard !== null &&
           storyboardNode !== null &&
-          storyboardExecution !== null &&
-          storyboardDagAuthorityIsCurrent(
-            storyboardNode,
-            {
-              timelineSha256: prepared.timelineSha256,
-              beatMapSha256: prepared.beatMapSha256,
-              characterDesignsSha256: prepared.characterDesignsSha256,
-              primaryAspectRatioSha256: sha256Canonical(
-                prepared.primaryAspectRatio,
-              ),
-              allowedSourceRatiosSha256: sha256Canonical(
-                prepared.allowedSourceRatios,
-              ),
-            },
-            storyboardExecution,
-          )
+          storyboardInputHashes !== null
         ) {
-          const storyboardInputHashes =
-            storyboardNode.inputHashes as DagStoryboardInputHashes;
           const promptNode = prepared.dag.promptCompilation;
           const persistedPromptInputHashes = promptNode?.inputHashes as
             | DagPromptCompilationInputHashes
@@ -11575,23 +11606,34 @@ export class ProjectStore {
                       PROMPT_COMPILATION_CONTRACT_VERSION,
                     ),
                   };
-          const promptAuthority =
+          const currentPromptInputs = {
+            storyboardSha256: prepared.storyboard.sha256,
+            characterDesignsSha256: prepared.characterDesignsSha256,
+            imageGenerationConfigurationSha256:
+              prepared.imageGenerationConfigurationSha256,
+          };
+          const promptInputHashes =
             prepared.promptManifest !== null &&
             promptNode !== null &&
-            promptExecution !== null &&
-            promptDagAuthorityIsCurrent(
-              promptNode,
-              {
-                storyboardSha256: prepared.storyboard.sha256,
-                characterDesignsSha256: prepared.characterDesignsSha256,
-                imageGenerationConfigurationSha256:
-                  prepared.imageGenerationConfigurationSha256,
-              },
-              promptExecution,
-            )
+            promptExecution !== null
+              ? promptDagAuthorityIsCurrent(
+                  promptNode,
+                  currentPromptInputs,
+                  promptExecution,
+                )
+                ? (promptNode.inputHashes as DagPromptCompilationInputHashes)
+                : await this.recoverPromptInputHashesFromAgentRun({
+                    prepared,
+                    profileId:
+                      openProject.manifest.agentProfileRefs.promptWriter,
+                    execution: promptExecution,
+                    currentInputs: currentPromptInputs,
+                  })
+              : null;
+          const promptAuthority =
+            prepared.promptManifest !== null && promptInputHashes !== null
               ? {
-                  inputHashes:
-                    promptNode.inputHashes as DagPromptCompilationInputHashes,
+                  inputHashes: promptInputHashes,
                   output: {
                     name: "prompt_manifest",
                     artifactId: `artifact_prompt_manifest_${reference.id}`,
@@ -11625,6 +11667,139 @@ export class ProjectStore {
         recoverableImageGenerationProjection,
       );
     }
+  }
+
+  private async recoverStoryboardInputHashesFromAgentRuns(input: {
+    prepared: PreparedEpisodeStoryboardGeneration;
+    profileId: string;
+    execution: {
+      profileSha256: string;
+      outputSchemaSha256: string;
+      runtimeExecutionFingerprint: string;
+      contractSha256: string;
+    };
+    currentInputs: {
+      timelineSha256: string;
+      beatMapSha256: string;
+      characterDesignsSha256: string;
+      primaryAspectRatioSha256: string;
+      allowedSourceRatiosSha256: string;
+    };
+  }): Promise<DagStoryboardInputHashes | null> {
+    const storyboard = input.prepared.storyboard?.document;
+    if (storyboard === undefined) return null;
+    const runIds = storyboard.agentRunIds ?? [storyboard.agentRunId];
+    if (runIds.length === 0 || new Set(runIds).size !== runIds.length) {
+      return null;
+    }
+    const runs = await Promise.all(
+      runIds.map((runId) =>
+        this.agentRunStore.read(
+          input.prepared.packagePath,
+          input.prepared.projectId,
+          runId,
+        ),
+      ),
+    );
+    if (
+      runs.some(
+        (run) =>
+          run === null ||
+          run.status !== "succeeded" ||
+          run.role !== "storyboard_director" ||
+          run.sourceId !== input.prepared.source.id ||
+          run.profileId !== input.profileId ||
+          run.profileSha256 !== input.execution.profileSha256 ||
+          run.outputSchemaSha256 !== input.execution.outputSchemaSha256 ||
+          run.runner.executionFingerprint !==
+            input.execution.runtimeExecutionFingerprint ||
+          run.inputHashes.profile !== input.execution.profileSha256 ||
+          run.inputHashes.outputSchema !==
+            input.execution.outputSchemaSha256 ||
+          run.inputHashes.runtime !==
+            input.execution.runtimeExecutionFingerprint ||
+          run.inputHashes.contract !== input.execution.contractSha256 ||
+          run.inputHashes.timeline !== input.currentInputs.timelineSha256 ||
+          run.inputHashes.beatMap !== input.currentInputs.beatMapSha256 ||
+          run.inputHashes.characterDesigns !==
+            input.currentInputs.characterDesignsSha256 ||
+          run.output?.valid !== true,
+      )
+    ) {
+      return null;
+    }
+    return {
+      timeline_sha256: input.currentInputs.timelineSha256,
+      beat_map_sha256: input.currentInputs.beatMapSha256,
+      character_designs_sha256: input.currentInputs.characterDesignsSha256,
+      primary_aspect_ratio_sha256:
+        input.currentInputs.primaryAspectRatioSha256,
+      allowed_source_ratios_sha256:
+        input.currentInputs.allowedSourceRatiosSha256,
+      agent_profile_sha256: input.execution.profileSha256,
+      output_schema_sha256: input.execution.outputSchemaSha256,
+      runtime_execution_fingerprint:
+        input.execution.runtimeExecutionFingerprint,
+      contract_version: input.execution.contractSha256,
+    };
+  }
+
+  private async recoverPromptInputHashesFromAgentRun(input: {
+    prepared: PreparedEpisodeStoryboardGeneration;
+    profileId: string;
+    execution: {
+      profileSha256: string;
+      outputSchemaSha256: string;
+      runtimeExecutionFingerprint: string;
+      contractSha256: string;
+    };
+    currentInputs: {
+      storyboardSha256: string;
+      characterDesignsSha256: string;
+      imageGenerationConfigurationSha256: string;
+    };
+  }): Promise<DagPromptCompilationInputHashes | null> {
+    const promptManifest = input.prepared.promptManifest?.document;
+    if (promptManifest === undefined) return null;
+    const run = await this.agentRunStore.read(
+      input.prepared.packagePath,
+      input.prepared.projectId,
+      promptManifest.agentRunId,
+    );
+    if (
+      run === null ||
+      run.status !== "succeeded" ||
+      run.role !== "prompt_writer" ||
+      run.sourceId !== input.prepared.source.id ||
+      run.profileId !== input.profileId ||
+      run.profileSha256 !== input.execution.profileSha256 ||
+      run.outputSchemaSha256 !== input.execution.outputSchemaSha256 ||
+      run.runner.executionFingerprint !==
+        input.execution.runtimeExecutionFingerprint ||
+      run.inputHashes.profile !== input.execution.profileSha256 ||
+      run.inputHashes.outputSchema !== input.execution.outputSchemaSha256 ||
+      run.inputHashes.runtime !== input.execution.runtimeExecutionFingerprint ||
+      run.inputHashes.contract !== input.execution.contractSha256 ||
+      run.inputHashes.storyboard !== input.currentInputs.storyboardSha256 ||
+      run.inputHashes.characterDesigns !==
+        input.currentInputs.characterDesignsSha256 ||
+      run.inputHashes.imageGeneration !==
+        input.currentInputs.imageGenerationConfigurationSha256 ||
+      run.output?.valid !== true
+    ) {
+      return null;
+    }
+    return {
+      storyboard_sha256: input.currentInputs.storyboardSha256,
+      character_designs_sha256: input.currentInputs.characterDesignsSha256,
+      image_generation_configuration_sha256:
+        input.currentInputs.imageGenerationConfigurationSha256,
+      agent_profile_sha256: input.execution.profileSha256,
+      output_schema_sha256: input.execution.outputSchemaSha256,
+      runtime_execution_fingerprint:
+        input.execution.runtimeExecutionFingerprint,
+      contract_version: input.execution.contractSha256,
+    };
   }
 
   async readEpisodeTimelineBundle(
@@ -14187,6 +14362,7 @@ async function reconcileScriptAnalysisConfiguration(
 
 async function reconcileCharacterDesignConfiguration(
   store: DagStateStore,
+  agentRunStore: AgentRunStore,
   packagePath: string,
   manifest: ProjectManifest,
   resolveRuntime: CharacterDesignerRuntimeResolver | undefined,
@@ -14197,14 +14373,26 @@ async function reconcileCharacterDesignConfiguration(
     readCharacterDesignerConfiguration(packagePath, manifest),
   ]);
   const sourceNodes = indexDagSourceNodes(state);
-  const hasSucceededAgentCharacterDesigns = manifest.sources.some(({ id }) => {
+  const catalogs = new Map<string, CharacterDesignCatalogDocument>();
+  await Promise.all(
+    manifest.sources.map(async (source) => {
+      const catalog = await readRecoverableCharacterDesignCatalog(
+        packagePath,
+        manifest.id,
+        source,
+      );
+      if (catalog !== null) catalogs.set(source.id, catalog);
+    }),
+  );
+  const needsAgentRuntime = manifest.sources.some(({ id }) => {
     const node = sourceNodes.characters.get(id);
     return (
-      node?.status === "succeeded" &&
-      !isManualCharacterDesignInputHashes(node.inputHashes)
+      (node?.status === "succeeded" &&
+        !isManualCharacterDesignInputHashes(node.inputHashes)) ||
+      catalogs.get(id)?.agentRunId !== undefined
     );
   });
-  const runtimeExecutionFingerprint = hasSucceededAgentCharacterDesigns
+  const runtimeExecutionFingerprint = needsAgentRuntime
     ? await resolveCharacterDesignerRuntimeExecutionFingerprint(
         resolveRuntime,
         resolveRequest,
@@ -14215,6 +14403,23 @@ async function reconcileCharacterDesignConfiguration(
   for (const source of manifest.sources) {
     const node = sourceNodes.characters.get(source.id);
     if (node?.status !== "succeeded") {
+      const catalog = catalogs.get(source.id);
+      const recovered =
+        catalog === undefined ||
+        configuration === null ||
+        runtimeExecutionFingerprint === null
+          ? null
+          : await recoverCharacterDesignOutputFromAgentRun({
+              agentRunStore,
+              packagePath,
+              projectId: manifest.id,
+              source,
+              catalog,
+              profileId: manifest.agentProfileRefs.characterDesigner,
+              configuration,
+              runtimeExecutionFingerprint,
+            });
+      if (recovered !== null) outputRepairs.push(recovered);
       continue;
     }
     const configurationMatches = isManualCharacterDesignInputHashes(
@@ -14265,6 +14470,103 @@ async function reconcileCharacterDesignConfiguration(
       outputRepairs,
     });
   }
+}
+
+async function readRecoverableCharacterDesignCatalog(
+  packagePath: string,
+  projectId: string,
+  source: ProjectManifest["sources"][number],
+): Promise<CharacterDesignCatalogDocument | null> {
+  if (
+    source.characterDesignsPath === undefined ||
+    source.characterDesignsSha256 === undefined ||
+    source.analysisPath === undefined
+  ) {
+    return null;
+  }
+  try {
+    const serialized = await readContentAddressedUtf8(
+      join(packagePath, source.characterDesignsPath),
+      maximumCharacterDesignCatalogBytes,
+      source.characterDesignsSha256,
+    );
+    if (serialized === null) return null;
+    return assertValidCharacterDesignCatalog(JSON.parse(serialized), {
+      projectId,
+      sourceId: source.id,
+      sourceSha256: source.sha256,
+      analysisSha256: analysisContentSha256(source.analysisPath),
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function recoverCharacterDesignOutputFromAgentRun(input: {
+  agentRunStore: AgentRunStore;
+  packagePath: string;
+  projectId: string;
+  source: ProjectManifest["sources"][number];
+  catalog: CharacterDesignCatalogDocument;
+  profileId: string;
+  configuration: {
+    profileSha256: string;
+    outputSchemaSha256: string;
+  };
+  runtimeExecutionFingerprint: string;
+}): Promise<DagCharacterDesignOutputRepair | null> {
+  const runId = input.catalog.agentRunId;
+  if (
+    runId === undefined ||
+    input.source.analysisPath === undefined ||
+    input.source.characterDesignsSha256 === undefined
+  ) {
+    return null;
+  }
+  const run = await input.agentRunStore.read(
+    input.packagePath,
+    input.projectId,
+    runId,
+  );
+  const analysisSha256 = analysisContentSha256(input.source.analysisPath);
+  const contractSha256 = sha256("character-designs/v1");
+  if (
+    run === null ||
+    run.status !== "succeeded" ||
+    run.role !== "character_designer" ||
+    run.sourceId !== input.source.id ||
+    run.profileId !== input.profileId ||
+    run.profileSha256 !== input.configuration.profileSha256 ||
+    run.outputSchemaSha256 !== input.configuration.outputSchemaSha256 ||
+    run.runner.executionFingerprint !==
+      input.runtimeExecutionFingerprint ||
+    run.inputHashes.profile !== input.configuration.profileSha256 ||
+    run.inputHashes.outputSchema !==
+      input.configuration.outputSchemaSha256 ||
+    run.inputHashes.runtime !== input.runtimeExecutionFingerprint ||
+    run.inputHashes.contract !== contractSha256 ||
+    run.inputHashes.source !== input.source.sha256 ||
+    run.inputHashes.analysis !== analysisSha256 ||
+    run.output?.valid !== true
+  ) {
+    return null;
+  }
+  return {
+    sourceId: input.source.id,
+    inputHashes: {
+      source_sha256: input.source.sha256,
+      analysis_sha256: analysisSha256,
+      agent_profile_sha256: input.configuration.profileSha256,
+      output_schema_sha256: input.configuration.outputSchemaSha256,
+      runtime_execution_fingerprint: input.runtimeExecutionFingerprint,
+      contract_version: contractSha256,
+    },
+    output: {
+      name: "character_designs",
+      artifactId: `artifact_character_designs_${input.source.id}`,
+      sha256: input.source.characterDesignsSha256,
+    },
+  };
 }
 
 function isManualCharacterDesignInputHashes(
@@ -18864,6 +19166,7 @@ function lockedCandidateGenerationInputs(
   dag: Readonly<DagStateDocument>,
   episodeId: string,
   candidateManifest: Readonly<CandidateManifestDocument> | null,
+  retiredCheckpoints: readonly DagRetiredImageGenerationCheckpoint[],
 ): ReadonlyMap<string, CandidateGenerationInputHashes> {
   const locked = new Map<string, CandidateGenerationInputHashes>();
   const candidateShotById = new Map(
@@ -18896,7 +19199,51 @@ function lockedCandidateGenerationInputs(
       structuredClone(node.inputHashes) as CandidateGenerationInputHashes,
     );
   }
+  const retiredByShotId = new Map<string, CandidateGenerationInputHashes>();
+  for (const retired of retiredCheckpoints) {
+    if (retired.episodeId !== episodeId || locked.has(retired.shotId)) {
+      continue;
+    }
+    const candidateShot = candidateShotById.get(retired.shotId);
+    if (
+      candidateShot === undefined ||
+      candidateShot.candidates.length === 0 ||
+      retired.inputHashes.generation_input_sha256 !==
+        candidateShot.generationInputSha256
+    ) {
+      continue;
+    }
+    const previous = retiredByShotId.get(retired.shotId);
+    if (
+      previous !== undefined &&
+      !sameCandidateGenerationInputHashes(previous, retired.inputHashes)
+    ) {
+      throw candidateManifestInvalidProblem();
+    }
+    retiredByShotId.set(
+      retired.shotId,
+      structuredClone(retired.inputHashes) as CandidateGenerationInputHashes,
+    );
+  }
+  for (const [shotId, inputHashes] of retiredByShotId) {
+    locked.set(shotId, inputHashes);
+  }
   return locked;
+}
+
+function sameCandidateGenerationInputHashes(
+  left: Readonly<CandidateGenerationInputHashes>,
+  right: Readonly<DagImageGenerationInputHashes>,
+): boolean {
+  return (
+    left.generation_input_sha256 === right.generation_input_sha256 &&
+    left.prompt_item_sha256 === right.prompt_item_sha256 &&
+    left.reference_assets_sha256 === right.reference_assets_sha256 &&
+    left.image_generation_configuration_sha256 ===
+      right.image_generation_configuration_sha256 &&
+    left.browser_adapter_sha256 === right.browser_adapter_sha256 &&
+    left.candidate_contract_sha256 === right.candidate_contract_sha256
+  );
 }
 
 function pendingContinuityReference(

@@ -127,7 +127,41 @@ export class CandidateSelectionCoordinator {
       const episode = current.manifest.episodes.find(
         ({ id }) => id === episodeId,
       );
-      if (episode?.candidateManifest === undefined) continue;
+      if (
+        episode?.candidateManifest === undefined ||
+        episode.promptManifest === undefined
+      ) {
+        continue;
+      }
+      const generationPrepared =
+        await this.projectStore.prepareEpisodeCandidateGeneration(
+          episodeId,
+          current.revision,
+          episode.promptManifest.revision,
+        );
+      if (generationPrepared.candidateManifest === null) continue;
+      const candidateByShotId = new Map(
+        generationPrepared.candidateManifest.document.shots.map((shot) => [
+          shot.shotId,
+          shot,
+        ]),
+      );
+      await this.projectStore.reconcileEpisodeImageGenerationNodes(
+        episodeId,
+        generationPrepared.shotGenerationInputs.map(
+          ({ shotId, inputHashes }) => ({
+            shotId,
+            inputHashes,
+            outputs: (
+              candidateByShotId.get(shotId)?.candidates ?? []
+            ).map(({ artifact }) => ({
+              name: "candidate_image",
+              artifactId: artifact.artifactId,
+              sha256: artifact.sha256,
+            })),
+          }),
+        ),
+      );
       const prepared =
         await this.projectStore.prepareEpisodeCandidateSelection(
           episodeId,

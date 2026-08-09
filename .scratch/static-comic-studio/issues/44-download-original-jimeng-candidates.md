@@ -1,7 +1,7 @@
 # 44 — Download original JiMeng candidate images
 
 **Category:** bug
-**Status:** completed
+**Status:** complete
 **Blocked by:** 43 — Keep image failures visible and retryable
 
 ## Problem

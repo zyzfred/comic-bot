@@ -705,6 +705,50 @@ export class DagStateStore {
     });
   }
 
+  async inspectRetiredImageGenerationCheckpoints(
+    packagePath: string,
+    projectId: string,
+  ): Promise<DagRetiredImageGenerationCheckpoint[]> {
+    assertProjectId(projectId);
+    return withDagStateMutation(packagePath, async () => {
+      try {
+        const statePath = await stateDocumentPath(packagePath);
+        await this.inspect(packagePath, projectId);
+        const ledgerPath = join(
+          dirname(statePath),
+          "retired-image-submissions.json",
+        );
+        const existing = await inspectExistingPath(ledgerPath);
+        if (existing === "missing") return [];
+        if (existing !== "file") {
+          throw new DagStateStoreProblem("dag_state.layout_invalid");
+        }
+        const serialized = await readStoredUtf8(
+          ledgerPath,
+          maximumDagStateBytes,
+        );
+        let value: unknown;
+        try {
+          value = JSON.parse(serialized) as unknown;
+        } catch (error) {
+          throw new DagStateStoreProblem("dag_state.invalid", {
+            cause: error,
+          });
+        }
+        const ledger = assertRetiredImageGenerationCheckpointLedger(value);
+        if (
+          serializeRetiredImageGenerationCheckpointLedger(ledger) !==
+          serialized
+        ) {
+          throw new DagStateStoreProblem("dag_state.conflict");
+        }
+        return structuredClone(ledger.entries);
+      } catch (error) {
+        throw asDagStateProblem(error);
+      }
+    });
+  }
+
   async registerSource(
     packagePath: string,
     projectId: string,
@@ -6451,7 +6495,7 @@ export class DagStateStore {
           }
           assertCharacterDesignAnalysisAuthority(analysis, repair.inputHashes);
           if (
-            characters.status !== "succeeded" ||
+            characters.status === "succeeded" &&
             !equalJson(characters.inputHashes, repair.inputHashes)
           ) {
             throw new DagStateStoreProblem("dag_state.conflict");

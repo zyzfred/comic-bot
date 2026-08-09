@@ -1629,6 +1629,155 @@ test("Candidate selection defaults to ordinal one and a manual choice changes on
   expect(afterSelections.slice(1)).toEqual(beforeSelections.slice(1));
 });
 
+test("reopening restores completed Character, Storyboard, Prompt, and Candidate Images from durable lineage without another provider request", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_before_lineage_recovery",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const completed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  const requestsBeforeReopen = browser.requests.length;
+  expect(completed.shots).toHaveLength(3);
+  expect(completed.shots.every(({ attempts }) => attempts === 1)).toBe(true);
+
+  await fixture.engine.execute({
+    type: "project.close",
+    commandId: "command_close_before_lineage_recovery",
+  });
+  const dagPath = join(fixture.packagePath, "dag/state.json");
+  const dag = JSON.parse(await readFile(dagPath, "utf8")) as {
+    revision: number;
+    updatedAt: string;
+    nodes: Array<Record<string, unknown>>;
+    pendingInteractions: Array<{ nodeId: string }>;
+  };
+  const staleNodeIds = new Set<string>();
+  for (const node of dag.nodes) {
+    if (
+      ![
+        "characters.extract",
+        "storyboard.generate",
+        "storyboard.review",
+        "prompts.compile",
+        "images.generate",
+        "images.select_default",
+      ].includes(String(node.type))
+    ) {
+      continue;
+    }
+    staleNodeIds.add(String(node.id));
+    node.status = "stale";
+    node.inputHashes = {};
+    node.outputs = [];
+    delete node.cacheKey;
+    delete node.startedAt;
+    delete node.finishedAt;
+    delete node.checkpoint;
+    delete node.problem;
+  }
+  dag.revision += 1;
+  dag.updatedAt = new Date().toISOString();
+  dag.pendingInteractions = dag.pendingInteractions.filter(
+    ({ nodeId }) => !staleNodeIds.has(nodeId),
+  );
+  await writeFile(dagPath, `${JSON.stringify(dag, null, 2)}\n`, "utf8");
+
+  const reopened = createProductionEngine({
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+  });
+  engines.push(reopened);
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_for_lineage_recovery",
+    input: { packagePath: fixture.packagePath },
+  });
+  const restored = await reopened.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(browser.requests).toHaveLength(requestsBeforeReopen);
+  expect(restored.shots).toHaveLength(3);
+  expect(restored.shots).toEqual(
+    completed.shots.map((shot) => ({
+      ...shot,
+      problem: null,
+    })),
+  );
+  const restoredDag = JSON.parse(await readFile(dagPath, "utf8")) as {
+    nodes: Array<{
+      type: string;
+      scope: { sourceId?: string; episodeId?: string };
+      status: string;
+      attempts: number;
+      inputHashes: Record<string, string>;
+      outputs: unknown[];
+    }>;
+  };
+  const restoredAuthorityNodes = restoredDag.nodes.filter(
+    ({ type, scope }) =>
+      type === "characters.extract" ||
+      (["storyboard.generate", "storyboard.review", "prompts.compile"].includes(
+        type,
+      ) && scope.episodeId === fixture.episodeId),
+  );
+  expect(restoredAuthorityNodes).toHaveLength(4);
+  expect(
+    restoredAuthorityNodes.map(({ type, status, inputHashes }) => ({
+      type,
+      status,
+      hasInputs: Object.keys(inputHashes).length > 0,
+    })),
+  ).toEqual([
+    { type: "characters.extract", status: "succeeded", hasInputs: true },
+    { type: "storyboard.generate", status: "succeeded", hasInputs: true },
+    { type: "storyboard.review", status: "succeeded", hasInputs: true },
+    { type: "prompts.compile", status: "succeeded", hasInputs: true },
+  ]);
+  const generationNodes = restoredDag.nodes.filter(
+    ({ type, scope }) =>
+      type === "images.generate" && scope.episodeId === fixture.episodeId,
+  );
+  expect(generationNodes).toHaveLength(3);
+  expect(
+    generationNodes.map(({ status, attempts, inputHashes, outputs }) => ({
+      status,
+      attempts,
+      generationInputSha256: inputHashes.generation_input_sha256,
+      outputCount: outputs.length,
+    })),
+  ).toEqual(
+    completed.shots.map((shot) => ({
+      status: "succeeded",
+      attempts: 1,
+      generationInputSha256: shot.generationInputSha256,
+      outputCount: shot.candidates.length,
+    })),
+  );
+});
+
 test("final rendering and Delivery Bundle export cross the real Project package and survive reopen without upstream work", async () => {
   let secretScanFailure:
     "delivery.secret_detected" | "delivery.secret_scan_failed" | null = null;
@@ -2543,6 +2692,54 @@ test("final rendering and Delivery Bundle export cross the real Project package 
     problem: { code: "delivery.secret_scan_failed", retryable: true },
   });
   expect(await readdir(join(fixture.packagePath, "delivery"))).toEqual([]);
+
+  await reopened.execute({
+    type: "project.close",
+    commandId: "command_close_before_renderer_upgrade",
+  });
+  const upgradedRenderAdapter = new PackageFixtureRenderAdapter(
+    "package-fixture-render/v2-smooth-motion",
+  );
+  const upgradedEngine = createProductionEngine({
+    projectStore: new ProjectStore(
+      {},
+      undefined,
+      deliverySecretScanner,
+      upgradedRenderAdapter,
+    ),
+    agentRunner: fixture.agentRunner,
+    browserImageGenerator: browser,
+    renderAdapter: upgradedRenderAdapter,
+  });
+  engines.push(upgradedEngine);
+  await upgradedEngine.execute({
+    type: "project.open",
+    commandId: "command_open_after_renderer_upgrade",
+    input: { packagePath: fixture.packagePath },
+  });
+  await expect(
+    upgradedEngine.inspect({
+      type: "episode.delivery",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({ status: "not_ready", bundleId: null });
+  await expect(
+    upgradedEngine.inspect({
+      type: "episode.render_media",
+      input: { episodeId: fixture.episodeId, kind: "final" },
+    }),
+  ).rejects.toMatchObject({ code: "render.media_not_found" });
+  const upgradedDag = JSON.parse(
+    await readFile(join(fixture.packagePath, "dag/state.json"), "utf8"),
+  ) as { nodes: Array<Record<string, unknown>> };
+  expect(
+    upgradedDag.nodes.find(
+      (node) =>
+        node.type === "video.render" &&
+        (node.scope as Record<string, unknown> | undefined)?.episodeId ===
+          fixture.episodeId,
+    ),
+  ).toMatchObject({ status: "ready", outputs: [] });
 });
 
 test("Candidate Image generation persists both paid-submission checkpoints before advancing the browser", async () => {
@@ -2704,8 +2901,7 @@ test("three real Selection publications bound a persistently racing Candidate re
           candidateOrdinal: candidate.ordinal,
           candidateArtifactSha256: candidate.sha256,
           expectedProjectRevision: arguments_[1],
-          expectedCandidateManifestRevision:
-            before.candidateManifestRevision!,
+          expectedCandidateManifestRevision: before.candidateManifestRevision!,
           expectedSelectionManifestRevision: selectionRevision,
         },
       });
@@ -3526,9 +3722,11 @@ test("explicit Candidate Image regeneration discards a failed submitting checkpo
     "submitting",
     "submitted",
   ]);
-  expect([
-    ...new Set(browser.requests.map(({ shotId }) => shotId)),
-  ]).toEqual(["shot_001", "shot_002", "shot_003"]);
+  expect([...new Set(browser.requests.map(({ shotId }) => shotId))]).toEqual([
+    "shot_001",
+    "shot_002",
+    "shot_003",
+  ]);
   const regenerated = await fixture.engine.inspect({
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
@@ -3646,7 +3844,11 @@ test("a failed single-Shot recovery returns without starting untouched ready Sho
     input: { episodeId: fixture.episodeId },
   });
   expect(after.shots).toMatchObject([
-    { shotId: "shot_001", status: "failed", problem: { code: "images.page_changed" } },
+    {
+      shotId: "shot_001",
+      status: "failed",
+      problem: { code: "images.page_changed" },
+    },
     { shotId: "shot_002", status: "not_started", attempts: 0 },
     { shotId: "shot_003", status: "not_started", attempts: 0 },
   ]);
@@ -6741,9 +6943,10 @@ const candidateFixtureWebp = Buffer.from(
 );
 
 class PackageFixtureRenderAdapter implements RenderAdapter {
-  readonly renderVersion = "package-fixture-render/v1";
   renderCalls = 0;
   verifyCalls = 0;
+
+  constructor(readonly renderVersion: string = "package-fixture-render/v1") {}
 
   async verifyOutput(request: RenderOutputVerificationRequest): Promise<void> {
     this.verifyCalls += 1;
