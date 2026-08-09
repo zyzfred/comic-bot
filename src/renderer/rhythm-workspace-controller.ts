@@ -748,8 +748,10 @@ export function useRhythmWorkspace({
   planRef.current = plan;
   const loadRequestRef = useRef(0);
   const operationRef = useRef(0);
+  const onProjectStateChangedRef = useRef(onProjectStateChanged);
   const audioLoaderRef = useRef<RhythmAudioGrantLoader | null>(null);
   const auditionTargetRef = useRef<string | null>(null);
+  onProjectStateChangedRef.current = onProjectStateChanged;
   const identityRef = useRef<RhythmOperationContext>({
     episodeId,
     projectRevision,
@@ -820,15 +822,16 @@ export function useRhythmWorkspace({
   );
 
   const notifyProjectStateChanged = useCallback(async () => {
-    if (onProjectStateChanged === undefined) {
+    const callback = onProjectStateChangedRef.current;
+    if (callback === undefined) {
       return;
     }
     try {
-      await onProjectStateChanged();
+      await callback();
     } catch {
       // The BGM projection already carries the authoritative Project revision.
     }
-  }, [onProjectStateChanged]);
+  }, []);
 
   const reload = useCallback(async () => {
     const requestId = ++loadRequestRef.current;
