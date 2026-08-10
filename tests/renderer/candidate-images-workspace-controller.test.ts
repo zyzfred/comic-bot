@@ -12,6 +12,7 @@ import {
   retryFailedCandidateImageShots,
   selectCandidateImage,
   shouldDisplayCandidateImagesProblem,
+  shouldRefreshCandidateImagesForProductionEvent,
   startCandidateImageGeneration,
   updateCandidateImageModel,
   type CandidateImagesOperation,
@@ -87,9 +88,10 @@ test("仅有效快照上的可停止生图操作吸收瞬时读取错误", () =>
   ).toBe(true);
 });
 
-test("迟到的生图结果不能覆盖已切换的 Episode、Project 修订或后续操作", () => {
+test("迟到的生图结果不能覆盖已切换的 Project、Episode、修订或后续操作", () => {
   const started = {
     requestId: 4,
+    projectId: "project_first",
     episodeId: "episode_first",
     projectRevision: "a".repeat(64),
   };
@@ -106,6 +108,12 @@ test("迟到的生图结果不能覆盖已切换的 Episode、Project 修订或�
   expect(
     isCandidateImagesOperationIdentityCurrent(started, {
       ...started,
+      projectId: "project_second",
+    }),
+  ).toBe(false);
+  expect(
+    isCandidateImagesOperationIdentityCurrent(started, {
+      ...started,
       projectRevision: "b".repeat(64),
     }),
   ).toBe(false);
@@ -114,6 +122,31 @@ test("迟到的生图结果不能覆盖已切换的 Episode、Project 修订或�
       ...started,
       requestId: 5,
     }),
+  ).toBe(false);
+});
+
+test("候选图生产事件只刷新当前项目中的当前分集", () => {
+  const event = {
+    cursor: 41,
+    type: "images.shot.failed",
+    projectId: "project_first",
+    episodeId: "episode_first",
+    occurredAt: "2026-08-10T00:00:00.000Z",
+  };
+
+  expect(
+    shouldRefreshCandidateImagesForProductionEvent(
+      event,
+      "project_first",
+      "episode_first",
+    ),
+  ).toBe(true);
+  expect(
+    shouldRefreshCandidateImagesForProductionEvent(
+      { ...event, projectId: "project_second" },
+      "project_first",
+      "episode_first",
+    ),
   ).toBe(false);
 });
 

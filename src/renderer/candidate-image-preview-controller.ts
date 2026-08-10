@@ -6,6 +6,8 @@ import type {
 export interface CandidateImagePreviewDescriptor
   extends EpisodeCandidateImagePreviewRequest {
   key: string;
+  /** Renderer-only project session fence; it never crosses the IPC boundary. */
+  projectSessionId: string;
 }
 
 export type CandidateImagePreviewState =
@@ -129,7 +131,7 @@ export class CandidateImagePreviewGrantController {
   }
 
   async #load(descriptor: CandidateImagePreviewDescriptor): Promise<void> {
-    const { key, ...request } = descriptor;
+    const { key, projectSessionId: _projectSessionId, ...request } = descriptor;
     try {
       const result = await this.#boundary.getEpisodeCandidateImagePreview(
         request,
@@ -182,6 +184,7 @@ function samePreviewAuthority(
 ): boolean {
   return (
     first.key === second.key &&
+    first.projectSessionId === second.projectSessionId &&
     first.episodeId === second.episodeId &&
     first.shotId === second.shotId &&
     first.candidateId === second.candidateId &&

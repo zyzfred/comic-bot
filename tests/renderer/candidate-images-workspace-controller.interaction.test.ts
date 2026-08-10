@@ -150,6 +150,39 @@ test("同 Episode 切换 Project 修订时立即隐藏旧快照并释放其预�
   expect(controller.snapshot).toBeNull();
 });
 
+test("同 Episode、同修订的另一项目不能复用旧候选图快照", async () => {
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: initialSnapshot }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController({
+    projectId: "project_first",
+    projectRevision: initialSnapshot.projectRevision,
+    episodeId: initialSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  await controller.reload();
+  controller = renderController({
+    projectId: "project_first",
+    projectRevision: initialSnapshot.projectRevision,
+    episodeId: initialSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+  expect(controller.snapshot).toEqual(initialSnapshot);
+
+  controller = renderController({
+    projectId: "project_second",
+    projectRevision: initialSnapshot.projectRevision,
+    episodeId: initialSnapshot.episodeId,
+    onProjectStateChanged: vi.fn(),
+  });
+
+  expect(controller.snapshot).toBeNull();
+});
+
 test("停止的候选图任务已有失败产物时仍可切换即梦模型", async () => {
   const stoppedSnapshot = {
     ...initialSnapshot,
@@ -506,10 +539,12 @@ test("用户主动重新生成单镜时穿透 Renderer 边界并采纳逐镜快�
 });
 
 function renderController({
+  projectId = "project_fixture",
   projectRevision,
   episodeId,
   onProjectStateChanged,
 }: {
+  projectId?: string;
   projectRevision: string;
   episodeId: string | null;
   onProjectStateChanged(): void | Promise<void>;
@@ -517,6 +552,7 @@ function renderController({
   hookHarness.stateCursor = 0;
   hookHarness.refCursor = 0;
   return useCandidateImagesWorkspace({
+    projectId,
     projectRevision,
     selectedEpisodeId: episodeId,
     onProjectStateChanged,

@@ -58,6 +58,8 @@ export type {
 type CopyKey = keyof typeof copy;
 
 export interface CandidateImagesWorkspaceProps {
+  /** Project session fences preview grants when two projects share an Episode revision. */
+  projectId?: string;
   snapshot: EpisodeCandidateImagesSnapshot | null;
   episodeOptions: readonly { id: string; label: string }[];
   selectedEpisodeId: string | null;
@@ -873,14 +875,16 @@ export function CandidateImagesInspector({
 }
 
 function previewIdentityFor(
+  projectSessionId: string,
   snapshot: EpisodeCandidateImagesSnapshot | null,
 ): string {
   return snapshot === null
     ? "none"
-    : `${snapshot.projectRevision}\u0000${snapshot.episodeId}\u0000${snapshot.candidateManifestRevision ?? "none"}`;
+    : `${projectSessionId}\u0000${snapshot.projectRevision}\u0000${snapshot.episodeId}\u0000${snapshot.candidateManifestRevision ?? "none"}`;
 }
 
 function candidatePreviewDescriptors(
+  projectSessionId: string,
   snapshot: EpisodeCandidateImagesSnapshot | null,
   shots: readonly CandidateGalleryShot[],
 ): CandidateImagePreviewDescriptor[] {
@@ -888,10 +892,11 @@ function candidatePreviewDescriptors(
     return [];
   }
   const candidateManifestRevision = snapshot.candidateManifestRevision;
-  const previewIdentity = previewIdentityFor(snapshot);
+  const previewIdentity = previewIdentityFor(projectSessionId, snapshot);
   return shots.flatMap(({ shot }) =>
     shot.candidates.map((candidate) => ({
       key: candidatePreviewKey(previewIdentity, shot.shotId, candidate),
+      projectSessionId,
       episodeId: snapshot.episodeId,
       shotId: shot.shotId,
       candidateId: candidate.id,
@@ -943,6 +948,7 @@ function useCandidateImagePreviewGrants(
 }
 
 export function CandidateImagesWorkspace({
+  projectId = "project_unknown",
   snapshot,
   selectedEpisodeId,
   episodeOptions,
@@ -1056,11 +1062,11 @@ export function CandidateImagesWorkspace({
     [gallery.shots, virtualWindow.rows],
   );
   const previewDescriptors = useMemo(
-    () => candidatePreviewDescriptors(snapshot, mountedGalleryShots),
-    [mountedGalleryShots, snapshot],
+    () => candidatePreviewDescriptors(projectId, snapshot, mountedGalleryShots),
+    [mountedGalleryShots, projectId, snapshot],
   );
   const previews = useCandidateImagePreviewGrants(previewDescriptors);
-  const previewIdentity = previewIdentityFor(snapshot);
+  const previewIdentity = previewIdentityFor(projectId, snapshot);
   const effectiveFocusedCandidate =
     focusedCandidate !== null &&
     gallery.shots.some(

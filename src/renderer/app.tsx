@@ -4166,6 +4166,7 @@ function ProjectWorkspace({
     },
   });
   const candidateImagesWorkspace = useCandidateImagesWorkspace({
+    projectId: snapshot.project.id,
     projectRevision: storyboardApprovalTransition.candidateProjectRevision,
     selectedEpisodeId: episodeWorkspace.selectedEpisodeId,
     onProjectStateChanged: async () => {
@@ -4750,6 +4751,7 @@ function ProjectWorkspace({
             />
           ) : selectedStage === "stage.images" ? (
             <CandidateImagesWorkspace
+              projectId={snapshot.project.id}
               snapshot={candidateImagesWorkspace.snapshot}
               episodeOptions={rhythmEpisodeOptions}
               selectedEpisodeId={episodeWorkspace.selectedEpisodeId}

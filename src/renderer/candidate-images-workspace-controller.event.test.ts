@@ -86,6 +86,46 @@ test("a completed shot appears and defaults to its first candidate while the bat
   expect(getEpisodeCandidateImages).toHaveBeenCalledTimes(2);
 });
 
+test("a production event from another project cannot reload an identical Episode", async () => {
+  let productionListener: ((event: DesktopProductionEvent) => void) | null =
+    null;
+  const initial = candidateSnapshot(false);
+  const getEpisodeCandidateImages = vi
+    .fn()
+    .mockResolvedValue({ ok: true, value: initial });
+  const boundary = {
+    getEpisodeCandidateImages,
+    onProductionEvent: vi.fn((listener) => {
+      productionListener = listener;
+      return () => {};
+    }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateWorkspaceHarness, { projectId: "project_current" }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(getEpisodeCandidateImages).toHaveBeenCalledOnce(),
+  );
+
+  await act(async () => {
+    productionListener?.({
+      cursor: 17,
+      type: "images.shot.failed",
+      projectId: "project_previous",
+      episodeId: initial.episodeId,
+      occurredAt: "2026-08-10T00:00:00.000Z",
+    });
+    await Promise.resolve();
+  });
+
+  expect(getEpisodeCandidateImages).toHaveBeenCalledOnce();
+  expect(controllerState().dataset.candidateCount).toBe("0");
+});
+
 test("bursts of shot events coalesce to one active and one trailing snapshot reload", async () => {
   let productionListener: ((event: DesktopProductionEvent) => void) | null =
     null;
@@ -704,15 +744,18 @@ test("a late stop response cannot overwrite a newer operation after leaving and 
 });
 
 function CandidateWorkspaceHarness({
+  projectId = "project_fixture",
   projectRevision = "a".repeat(64),
   selectedEpisodeId = "episode_first",
   onFailureNotice,
 }: {
+  projectId?: string;
   projectRevision?: string;
   selectedEpisodeId?: string;
   onFailureNotice?(notice: CandidateImagesFailureNotice): void;
 }) {
   const controller = useCandidateImagesWorkspace({
+    projectId,
     projectRevision,
     selectedEpisodeId,
     onProjectStateChanged: async () => {},

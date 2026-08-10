@@ -20,10 +20,12 @@ const candidateImagesRefreshEvents = new Set([
 
 export function shouldRefreshCandidateImagesForProductionEvent(
   event: DesktopProductionEvent,
+  selectedProjectId: string,
   selectedEpisodeId: string | null,
 ): boolean {
   return (
     selectedEpisodeId !== null &&
+    event.projectId === selectedProjectId &&
     event.episodeId === selectedEpisodeId &&
     candidateImagesRefreshEvents.has(event.type)
   );
@@ -40,6 +42,7 @@ export type RetryFailedCandidateImageShotsResult =
 
 export interface CandidateImagesOperationIdentity {
   requestId: number;
+  projectId: string;
   episodeId: string | null;
   projectRevision: string;
 }
@@ -396,6 +399,7 @@ export function isCandidateImagesOperationIdentityCurrent(
 ): boolean {
   return (
     started.requestId === current.requestId &&
+    started.projectId === current.projectId &&
     started.episodeId === current.episodeId &&
     started.projectRevision === current.projectRevision
   );
@@ -422,6 +426,7 @@ export interface CandidateImagesWorkspaceController {
 }
 
 export interface UseCandidateImagesWorkspaceOptions {
+  projectId: string;
   projectRevision: string;
   selectedEpisodeId: string | null;
   onProjectStateChanged(): void | Promise<void>;
@@ -429,6 +434,7 @@ export interface UseCandidateImagesWorkspaceOptions {
 }
 
 export function useCandidateImagesWorkspace({
+  projectId,
   projectRevision,
   selectedEpisodeId,
   onProjectStateChanged,
@@ -448,6 +454,7 @@ export function useCandidateImagesWorkspace({
   const loadRequestRef = useRef(0);
   const operationRequestRef = useRef(0);
   const workspaceIdentityRef = useRef({
+    projectId,
     episodeId: selectedEpisodeId,
     projectRevision,
   });
@@ -471,10 +478,12 @@ export function useCandidateImagesWorkspace({
   const projectStateChangedRef = useRef(onProjectStateChanged);
   const failureNoticeRef = useRef(onFailureNotice);
   const nextWorkspaceIdentity = {
+    projectId,
     episodeId: selectedEpisodeId,
     projectRevision,
   };
   if (
+    workspaceIdentityRef.current.projectId !== nextWorkspaceIdentity.projectId ||
     workspaceIdentityRef.current.episodeId !==
       nextWorkspaceIdentity.episodeId ||
     workspaceIdentityRef.current.projectRevision !==
@@ -482,6 +491,9 @@ export function useCandidateImagesWorkspace({
   ) {
     loadRequestRef.current += 1;
     operationRequestRef.current += 1;
+    snapshotOwnerRef.current = null;
+    snapshotRef.current = null;
+    pendingFailureEventsRef.current.splice(0);
   }
   workspaceIdentityRef.current = nextWorkspaceIdentity;
   projectStateChangedRef.current = onProjectStateChanged;
@@ -523,6 +535,7 @@ export function useCandidateImagesWorkspace({
   const reloadSnapshot = useCallback(async () => {
     const started = { ...workspaceIdentityRef.current };
     const requestId = ++loadRequestRef.current;
+    const operationRequestId = operationRequestRef.current;
     if (started.episodeId === null) {
       snapshotOwnerRef.current = null;
       snapshotRef.current = null;
@@ -532,8 +545,15 @@ export function useCandidateImagesWorkspace({
       setLoading(false);
       return null;
     }
+    const snapshotBelongsToLoad =
+      snapshotOwnerRef.current !== null &&
+      snapshotOwnerRef.current.projectId === started.projectId &&
+      snapshotOwnerRef.current.episodeId === started.episodeId &&
+      snapshotOwnerRef.current.projectRevision === started.projectRevision;
     setSnapshot((current) =>
-      current?.episodeId === started.episodeId ? current : null,
+      current?.episodeId === started.episodeId && snapshotBelongsToLoad
+        ? current
+        : null,
     );
     setLoading(true);
     setProblemCode(null);
@@ -541,6 +561,8 @@ export function useCandidateImagesWorkspace({
     problemOwnerRef.current = null;
     const loadIsCurrent = () =>
       requestId === loadRequestRef.current &&
+      operationRequestId === operationRequestRef.current &&
+      workspaceIdentityRef.current.projectId === started.projectId &&
       workspaceIdentityRef.current.episodeId === started.episodeId &&
       workspaceIdentityRef.current.projectRevision === started.projectRevision;
     try {
@@ -550,6 +572,7 @@ export function useCandidateImagesWorkspace({
       );
       if (!loadIsCurrent()) return null;
       if (!result.ok) {
+        problemOwnerRef.current = currentOperationIdentity(operationRequestId);
         setProblemCode(result.problem.code);
         setProblemContext("load");
         return null;
@@ -558,6 +581,7 @@ export function useCandidateImagesWorkspace({
       return result.value;
     } catch {
       if (loadIsCurrent()) {
+        problemOwnerRef.current = currentOperationIdentity(operationRequestId);
         setProblemCode("images.workspace_failed");
         setProblemContext("load");
       }
@@ -565,7 +589,7 @@ export function useCandidateImagesWorkspace({
     } finally {
       if (loadIsCurrent()) setLoading(false);
     }
-  }, [adopt]);
+  }, [adopt, currentOperationIdentity]);
 
   const reload = useCallback(async () => {
     await reloadSnapshot();
@@ -578,7 +602,7 @@ export function useCandidateImagesWorkspace({
     pendingFailureEventsRef.current.splice(0);
     operationOwnerRef.current = null;
     void reload();
-  }, [projectRevision, reload, selectedEpisodeId]);
+  }, [projectId, projectRevision, reload, selectedEpisodeId]);
 
   useEffect(
     () =>
@@ -586,6 +610,7 @@ export function useCandidateImagesWorkspace({
         if (
           !shouldRefreshCandidateImagesForProductionEvent(
             event,
+            workspaceIdentityRef.current.projectId,
             workspaceIdentityRef.current.episodeId,
           )
         ) {
@@ -725,13 +750,13 @@ export function useCandidateImagesWorkspace({
   const snapshotOwner = snapshotOwnerRef.current;
   const snapshotBelongsToCurrentWorkspace =
     snapshotOwner !== null &&
+    snapshotOwner.projectId === projectId &&
     snapshotOwner.episodeId === selectedEpisodeId &&
     snapshotOwner.projectRevision === projectRevision;
   const visibleSnapshot =
     selectedEpisodeId !== null &&
     snapshot?.episodeId === selectedEpisodeId &&
-    (snapshot.projectRevision === projectRevision ||
-      snapshotBelongsToCurrentWorkspace)
+    snapshotBelongsToCurrentWorkspace
       ? snapshot
       : null;
   const visibleOperation = identityOwnerIsCurrent(operationOwnerRef.current)
@@ -744,8 +769,8 @@ export function useCandidateImagesWorkspace({
       problemCode,
       problemContext,
     }) &&
-    (problemOwnerRef.current === null ||
-      identityOwnerIsCurrent(problemOwnerRef.current));
+    problemOwnerRef.current !== null &&
+    identityOwnerIsCurrent(problemOwnerRef.current);
 
   const generate = useCallback(async () => {
     if (

@@ -8,6 +8,7 @@ import {
 function descriptor(index: number): CandidateImagePreviewDescriptor {
   return {
     key: `preview-${index}`,
+    projectSessionId: "project_fixture",
     episodeId: "episode_fixture",
     shotId: `shot-${index}`,
     candidateId: `candidate-${index}`,
@@ -358,5 +359,57 @@ test("同 key 的 authority 变化会先释放旧 grant，再申请新 grant", a
     status: "ready",
     mediaUrl: `static-comic-media://image/${"b".repeat(32)}`,
   });
+  controller.dispose();
+});
+
+test("同一候选图切换项目会释放旧授权，并且项目身份不跨 IPC", async () => {
+  const getEpisodeCandidateImagePreview = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      value: {
+        mediaUrl: `static-comic-media://image/${"a".repeat(32)}`,
+        mediaType: "image/png",
+        byteLength: 128,
+      },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      value: {
+        mediaUrl: `static-comic-media://image/${"b".repeat(32)}`,
+        mediaType: "image/png",
+        byteLength: 128,
+      },
+    });
+  const releaseEpisodeCandidateImagePreview = vi
+    .fn()
+    .mockResolvedValue({ ok: true, value: null });
+  const controller = new CandidateImagePreviewGrantController({
+    boundary: {
+      getEpisodeCandidateImagePreview,
+      releaseEpisodeCandidateImagePreview,
+    },
+    onChange: vi.fn(),
+  });
+  const firstProject = descriptor(7);
+  const secondProject = {
+    ...firstProject,
+    projectSessionId: "project_second",
+  };
+
+  controller.replace([firstProject]);
+  await Promise.resolve();
+  await Promise.resolve();
+  controller.replace([secondProject]);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(releaseEpisodeCandidateImagePreview).toHaveBeenCalledWith({
+    mediaUrl: `static-comic-media://image/${"a".repeat(32)}`,
+  });
+  expect(getEpisodeCandidateImagePreview).toHaveBeenCalledTimes(2);
+  expect(getEpisodeCandidateImagePreview.mock.calls[1]?.[0]).not.toHaveProperty(
+    "projectSessionId",
+  );
   controller.dispose();
 });

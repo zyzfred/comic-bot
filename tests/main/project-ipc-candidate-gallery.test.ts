@@ -378,6 +378,56 @@ test("Candidate preview IPC fails closed on stale CAS and revokes a grant if aut
   expect(release).not.toHaveBeenCalled();
 });
 
+test("Candidate preview IPC revokes a delayed grant when the active Project session changes", async () => {
+  const request = candidatePreviewRequest();
+  const authority = candidatePreviewAuthority();
+  const firstProject = {
+    schemaVersion: 2,
+    projectId: "project_first_001",
+    packagePath: "/Users/private/first.staticcomic",
+    device: "16777234",
+    inode: "987654",
+  };
+  const secondProject = {
+    ...firstProject,
+    projectId: "project_second_001",
+    packagePath: "/Users/private/second.staticcomic",
+    inode: "987655",
+  };
+  let identityReads = 0;
+  const inspect = vi.fn(async (query: { type: string }) => {
+    if (query.type !== "project.runtime_identity") return authority;
+    identityReads += 1;
+    return identityReads < 3 ? firstProject : secondProject;
+  });
+  const mediaUrl =
+    "static-comic-media://image/abcdef0123456789abcdef0123456789";
+  const grantCandidateImage = vi.fn().mockResolvedValue({
+    mediaUrl,
+    mediaType: authority.mediaType,
+    byteLength: authority.bytes,
+  });
+  const release = vi.fn();
+  registerProjectIpc(engineWith({ execute: vi.fn(), inspect }), {
+    narrationMediaGrants: {
+      grant: vi.fn(),
+      grantCandidateImage,
+      release,
+      revokeAll: vi.fn(),
+    },
+  });
+
+  await expect(
+    handler(desktopChannels.episodeCandidateImagePreview)({}, request),
+  ).resolves.toEqual({
+    ok: false,
+    problem: { code: "images.preview_stale", retryable: true },
+  });
+
+  expect(grantCandidateImage).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledWith(mediaUrl);
+});
+
 test("Candidate preview IPC rejects extra request or Utility fields without exposing a path", async () => {
   const request = candidatePreviewRequest();
   const inspect = vi.fn().mockResolvedValue({
