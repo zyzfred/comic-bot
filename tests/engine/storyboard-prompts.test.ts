@@ -602,7 +602,7 @@ test("Engine-owned Storyboard cadence and motion geometry are repaired without a
   );
 });
 
-test("Candidate Image generation resumes human takeover, preserves partial results, and retries only the failed Shot", async () => {
+test("Candidate Image generation resumes human takeover, preserves partial results, and explicitly continues unstarted ready Shots", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   const fixture = await createStoryboardFixture({
     browserImageGenerator: browser,
@@ -726,6 +726,44 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     },
   ]);
   expect(
+    browser.generateCalls.some(({ shotId }) => shotId === "shot_003"),
+  ).toBe(false);
+
+  const callsBeforeExplicitQueueContinuation = browser.generateCalls.length;
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_unstarted_candidate_images",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: retried.projectRevision,
+      expectedPromptManifestRevision: retried.promptManifestRevision!,
+    },
+  });
+  const continued = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(continued).toMatchObject({
+    status: "partial",
+    completedShotCount: 3,
+    interaction: null,
+    shots: [
+      { shotId: "shot_001", status: "partial", attempts: 1 },
+      { shotId: "shot_002", status: "partial", attempts: 2 },
+      { shotId: "shot_003", status: "partial", attempts: 1 },
+    ],
+  });
+  expect(
+    browser.generateCalls.slice(callsBeforeExplicitQueueContinuation),
+  ).toEqual([
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
+  ]);
+  expect(
     browser.requests.map(({ shotId, model, quality, sourceRatio }) => ({
       shotId,
       model,
@@ -781,6 +819,24 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
       quality: "2k",
       sourceRatio: "9:16",
     },
+    {
+      shotId: "shot_003",
+      model: "jimeng-5.0-lite",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-5.0-lite",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
+    {
+      shotId: "shot_003",
+      model: "jimeng-5.0-lite",
+      quality: "2k",
+      sourceRatio: "9:16",
+    },
   ]);
   expect(JSON.stringify(browser.requests)).not.toContain(fixture.packagePath);
   await expect(
@@ -788,7 +844,7 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).resolves.toMatchObject({
     stageStates: {
       "stage.storyboard": "complete",
-      "stage.images": "ready",
+      "stage.images": "complete",
     },
   });
 
@@ -813,21 +869,14 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   const callsBeforeQueueContinuation = browser.generateCalls.length;
   await reopened.execute({
     type: "production.run",
-    commandId: "command_continue_ready_candidate_images_after_reopen",
+    commandId: "command_skip_completed_candidate_images_after_reopen",
     input: {
       target: { kind: "candidate_images", episodeId: fixture.episodeId },
       expectedProjectRevision: restored.projectRevision,
       expectedPromptManifestRevision: restored.promptManifestRevision!,
     },
   });
-  expect(browser.generateCalls.slice(callsBeforeQueueContinuation)).toEqual([
-    { shotId: "shot_003", submissionId: null },
-    { shotId: "shot_003", submissionId: null },
-    {
-      shotId: "shot_003",
-      submissionId: "submission_fixture_shot_003",
-    },
-  ]);
+  expect(browser.generateCalls.slice(callsBeforeQueueContinuation)).toEqual([]);
 
   const restoredShot = restored.shots.find(
     ({ candidates }) => candidates.length > 0,

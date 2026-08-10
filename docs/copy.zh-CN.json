@@ -366,6 +366,7 @@
   "images.openingBrowser": "正在打开…",
   "action.startImages": "开始生图",
   "action.continueImages": "继续生图",
+  "action.continueRemainingImages": "继续生成剩余 {count} 个镜头",
   "action.retryFailures": "重试失败项",
   "action.generatePreview": "生成预览",
   "action.renderFinal": "渲染成片",

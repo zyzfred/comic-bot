@@ -184,6 +184,10 @@ export class CandidateImageCoordinator {
       ({ node }) => node.status === "waiting_for_user",
     );
     if (waiting === undefined) {
+      if (dag.shots.some(({ node }) => node.status === "ready")) {
+        await this.driveReadyShots(input.episodeId, false, signal);
+        return;
+      }
       throw new ProductionProblem(
         "images.takeover_not_required",
         "Candidate Image generation is not waiting for user action.",

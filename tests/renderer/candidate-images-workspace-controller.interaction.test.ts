@@ -59,6 +59,60 @@ const initialSnapshot = {
   interaction: null,
 } satisfies EpisodeCandidateImagesSnapshot;
 
+const partiallyGeneratedSnapshot = {
+  ...initialSnapshot,
+  candidateManifestRevision: 1,
+  selectionManifestRevision: 1,
+  status: "partial" as const,
+  totalShotCount: 2,
+  completedShotCount: 1,
+  shots: [
+    {
+      shotId: "shot_complete",
+      prompt: "云海山门",
+      negativePrompt: "",
+      model: "jimeng-4.6" as const,
+      sourceRatio: "16:9" as const,
+      generationInputSha256: "b".repeat(64),
+      status: "ready" as const,
+      attempts: 1,
+      candidates: [
+        {
+          id: "candidate_complete_01",
+          ordinal: 1 as const,
+          sha256: "c".repeat(64),
+          mediaType: "image/png" as const,
+          bytes: 1,
+          width: 512,
+          height: 288,
+        },
+      ],
+      failedOrdinals: [],
+      selection: {
+        candidateId: "candidate_complete_01",
+        ordinal: 1 as const,
+        sha256: "c".repeat(64),
+        mode: "default" as const,
+      },
+      problem: null,
+    },
+    {
+      shotId: "shot_unstarted",
+      prompt: "云海远望",
+      negativePrompt: "",
+      model: "jimeng-4.6" as const,
+      sourceRatio: "16:9" as const,
+      generationInputSha256: "d".repeat(64),
+      status: "not_started" as const,
+      attempts: 0,
+      candidates: [],
+      failedOrdinals: [],
+      selection: null,
+      problem: null,
+    },
+  ],
+} satisfies EpisodeCandidateImagesSnapshot;
+
 beforeEach(() => {
   hookHarness.stateCursor = 0;
   hookHarness.refCursor = 0;
@@ -181,6 +235,44 @@ test("同 Episode、同修订的另一项目不能复用旧候选图快照", asy
   });
 
   expect(controller.snapshot).toBeNull();
+});
+
+test("部分完成且有未开始镜头时，用户明确继续后才调用批量生图边界", async () => {
+  const onProjectStateChanged = vi.fn();
+  const continueEpisodeCandidateImages = vi.fn().mockResolvedValue({
+    ok: true,
+    value: partiallyGeneratedSnapshot,
+  });
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: partiallyGeneratedSnapshot }),
+    continueEpisodeCandidateImages,
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController({
+    projectRevision: partiallyGeneratedSnapshot.projectRevision,
+    episodeId: partiallyGeneratedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: partiallyGeneratedSnapshot.projectRevision,
+    episodeId: partiallyGeneratedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+
+  expect(continueEpisodeCandidateImages).not.toHaveBeenCalled();
+  await controller.continueGeneration();
+
+  expect(continueEpisodeCandidateImages).toHaveBeenCalledWith({
+    episodeId: partiallyGeneratedSnapshot.episodeId,
+    expectedProjectRevision: partiallyGeneratedSnapshot.projectRevision,
+    expectedPromptManifestRevision:
+      partiallyGeneratedSnapshot.promptManifestRevision,
+  });
+  expect(onProjectStateChanged).toHaveBeenCalledOnce();
 });
 
 test("停止的候选图任务已有失败产物时仍可切换即梦模型", async () => {

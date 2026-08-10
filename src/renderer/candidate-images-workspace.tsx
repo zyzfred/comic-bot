@@ -17,6 +17,7 @@ import type {
   EpisodeCandidateImagesSnapshot,
 } from "../shared/candidate-image-api";
 import {
+  canContinueCandidateImageGeneration,
   isCancellableCandidateImageGenerationOperation,
   shouldDisplayCandidateImagesProblem,
   type CandidateImagesFailureNotice,
@@ -1020,6 +1021,13 @@ export function CandidateImagesWorkspace({
     snapshot?.shots.filter(
       (shot) => shot.status === "failed" && shot.problem?.retryable === true,
     ).length ?? 0;
+  const unstartedShotCount =
+    snapshot?.shots.filter((shot) => shot.status === "not_started").length ?? 0;
+  const canContinueUnstartedShots =
+    snapshot !== null &&
+    !waitingForUser &&
+    unstartedShotCount > 0 &&
+    canContinueCandidateImageGeneration(snapshot);
   const gallery = useMemo(
     () => candidateGalleryModel(snapshot?.shots ?? [], galleryFilter),
     [galleryFilter, snapshot],
@@ -1370,6 +1378,20 @@ export function CandidateImagesWorkspace({
                   {operation?.kind === "generate"
                     ? text("images.generating")
                     : text("action.startImages")}
+                </button>
+              ) : null}
+              {canContinueUnstartedShots ? (
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={operation !== null}
+                  onClick={onContinue}
+                >
+                  {operation?.kind === "continue"
+                    ? text("images.continuing")
+                    : formatCopy("action.continueRemainingImages", {
+                        count: String(unstartedShotCount),
+                      })}
                 </button>
               ) : null}
               {canStopGeneration ? (

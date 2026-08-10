@@ -147,6 +147,20 @@ test("缺少已选图片时给出中文恢复路径而不显示原始问题码",
   expect(markup).not.toContain(">渲染成片<");
 });
 
+test("最终快照尚不可用时仍说明缺少已选图片", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: null,
+    problemCode: "render.inputs_missing",
+  });
+
+  expect(markup).toContain('role="alert"');
+  expect(markup).toContain("成片素材还不完整");
+  expect(markup).toContain("请先补齐每个镜头的已选图片");
+  expect(markup).toContain(">重新载入<");
+  expect(markup).not.toContain("成片暂时不可用");
+  expect(markup).not.toContain("render.inputs_missing");
+});
+
 test("不可自动重试的成片失败仍提供显式重试而不是重新载入死循环", () => {
   const markup = renderFinalWorkspace({
     snapshot: {

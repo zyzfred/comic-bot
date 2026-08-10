@@ -111,6 +111,17 @@ export function isCancellableCandidateImageGenerationOperation(
   );
 }
 
+export function canContinueCandidateImageGeneration(
+  snapshot: EpisodeCandidateImagesSnapshot,
+): boolean {
+  return (
+    snapshot.promptManifestRevision !== null &&
+    (snapshot.interaction !== null ||
+      ((snapshot.status === "partial" || snapshot.status === "failed") &&
+        snapshot.shots.some((shot) => shot.status === "not_started")))
+  );
+}
+
 export interface CandidateImagesProblemVisibilityInput {
   snapshot: EpisodeCandidateImagesSnapshot | null;
   operation: CandidateImagesOperation;
@@ -906,8 +917,7 @@ export function useCandidateImagesWorkspace({
     if (
       visibleSnapshot === null ||
       visibleOperation !== null ||
-      visibleSnapshot.interaction === null ||
-      visibleSnapshot.promptManifestRevision === null
+      !canContinueCandidateImageGeneration(visibleSnapshot)
     ) {
       return;
     }

@@ -77,6 +77,45 @@ test("失败镜头的重新生成动作新建 generation 而不是恢复旧任�
   expect(onRetryShot).not.toHaveBeenCalled();
 });
 
+test("部分完成且仍有未开始镜头时，用户可显式继续生成剩余镜头", async () => {
+  const onContinue = vi.fn();
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateImagesWorkspace, {
+        snapshot: partiallyGeneratedSnapshot,
+        episodeOptions: [
+          { id: partiallyGeneratedSnapshot.episodeId, label: "第 01 集" },
+        ],
+        selectedEpisodeId: partiallyGeneratedSnapshot.episodeId,
+        loading: false,
+        operation: null,
+        problemCode: null,
+        problemContext: null,
+        onSelectEpisode: vi.fn(),
+        onChangeProjectImageModel: vi.fn(),
+        onCompilePrompts: vi.fn(),
+        onOpenAgentSettings: vi.fn(),
+        onGenerate: vi.fn(),
+        onStop: vi.fn(),
+        stopping: false,
+        onOpenBrowser: vi.fn(),
+        onContinue,
+        onReload: vi.fn(),
+        onReopenProject: vi.fn(),
+        onRetryFailures: vi.fn(),
+        onRetryShot: vi.fn(),
+        onRegenerateShot: vi.fn(),
+        onSelectCandidate: vi.fn(),
+      }),
+    ),
+  );
+
+  expect(onContinue).not.toHaveBeenCalled();
+  await act(async () => button("继续生成剩余 2 个镜头").click());
+  expect(onContinue).toHaveBeenCalledOnce();
+});
+
 test("生图失败原因跨工作区持续位于应用顶层，直到用户关闭", async () => {
   const trigger = document.createElement("button");
   trigger.textContent = "重新生成本镜";
@@ -401,6 +440,79 @@ const failedSnapshot = {
       selection: null,
       canContinueSubmittedTask: true,
       problem: { code: "images.page_changed", retryable: true },
+    },
+  ],
+  interaction: null,
+} satisfies EpisodeCandidateImagesSnapshot;
+
+const partiallyGeneratedSnapshot = {
+  projectRevision: "d".repeat(64),
+  projectImageModel: "jimeng-5.0-lite",
+  episodeId: "episode_fixture",
+  promptManifestRevision: 1,
+  candidateManifestRevision: 1,
+  selectionManifestRevision: 1,
+  status: "partial",
+  requestedCandidates: 4,
+  totalShotCount: 3,
+  completedShotCount: 1,
+  shots: [
+    {
+      shotId: "shot_001",
+      prompt: "主角站在山门前",
+      negativePrompt: "",
+      model: "jimeng-5.0-lite",
+      sourceRatio: "16:9",
+      generationInputSha256: "e".repeat(64),
+      status: "ready",
+      attempts: 1,
+      candidates: [
+        {
+          id: "candidate_001_01",
+          ordinal: 1,
+          sha256: "f".repeat(64),
+          mediaType: "image/png",
+          bytes: 1,
+          width: 512,
+          height: 288,
+        },
+      ],
+      failedOrdinals: [],
+      selection: {
+        candidateId: "candidate_001_01",
+        ordinal: 1,
+        sha256: "f".repeat(64),
+        mode: "default",
+      },
+      problem: null,
+    },
+    {
+      shotId: "shot_002",
+      prompt: "主角走进山门",
+      negativePrompt: "",
+      model: "jimeng-5.0-lite",
+      sourceRatio: "16:9",
+      generationInputSha256: "1".repeat(64),
+      status: "not_started",
+      attempts: 0,
+      candidates: [],
+      failedOrdinals: [],
+      selection: null,
+      problem: null,
+    },
+    {
+      shotId: "shot_003",
+      prompt: "主角望向远山",
+      negativePrompt: "",
+      model: "jimeng-5.0-lite",
+      sourceRatio: "16:9",
+      generationInputSha256: "2".repeat(64),
+      status: "not_started",
+      attempts: 0,
+      candidates: [],
+      failedOrdinals: [],
+      selection: null,
+      problem: null,
     },
   ],
   interaction: null,

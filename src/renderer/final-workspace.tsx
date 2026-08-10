@@ -135,7 +135,9 @@ export function FinalWorkspace({
         ? "render.failed"
         : null);
   const problem =
-    visibleProblemCode !== null && snapshot === null
+    visibleProblemCode === "render.inputs_missing"
+      ? finalProblemPresentation(visibleProblemCode)
+      : visibleProblemCode !== null && snapshot === null
       ? finalWorkspaceUnavailablePresentation()
       : visibleProblemCode !== null &&
     (phase === "failed" ||
