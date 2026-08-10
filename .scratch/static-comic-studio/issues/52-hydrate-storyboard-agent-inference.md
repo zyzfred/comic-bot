@@ -25,7 +25,7 @@ Codex 只负责每个节拍槽的画面、人物、动作、表情、构图、�
 - [x] 缺失、空白或超限的创意字段仍失败；镜头数量与节拍槽不一致仍只自动重试一次。
 - [x] 通过 Production Engine 公开接口的回归测试证明省略确定性字段的 5 分钟分镜可完整生成。
 - [ ] 项目 6 的副本可完成分镜生成；原项目不被测试修改。
-- [ ] TypeScript、聚焦测试、全量测试、Schema、中文文案与秘密扫描通过。
+- [x] TypeScript、聚焦测试、全量测试、Schema、中文文案与秘密扫描通过。
 
 ## Verification
 
@@ -40,4 +40,10 @@ Codex 只负责每个节拍槽的画面、人物、动作、表情、构图、�
 - `pnpm dlx node@24.18.0 ./node_modules/vitest/vitest.mjs run tests/agents/batch-provider-results.test.ts tests/contracts/storyboard-contract.test.ts tests/engine/storyboard-prompts.test.ts --reporter=dot`
   — Provider、合同与 Production Engine 分镜链 `189 passed`，0 失败。
 - 双轴代码审查复核：Standards 0 findings；Spec 0 findings。
+- `pnpm dlx node@24.18.0 scripts/run-tests.mjs --mode=desktop-safe`
+  — 208 files passed、1 skipped；2309 tests passed、1 skipped，0 失败。
+- Schema 26 tests、中文文案 4 tests、743 files 秘密扫描、TypeScript 与
+  `git diff --check` 全部通过。
+- Node 24.18.0 成功生成包内版本为 0.1.6 的 arm64 App、DMG 与 ZIP；
+  DMG 校验和与 ZIP 归档完整性通过。
 - 待新打包应用在项目 6 副本上完成真实 Agent 验收后，将本票转为 `complete`。
