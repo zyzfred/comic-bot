@@ -212,6 +212,45 @@ test("a 301.5 second Episode is generated through five bounded Storyboard window
   );
 });
 
+test("creative-only Storyboard inference is hydrated into 60 authoritative Shots", async () => {
+  const narrationSentences = Array.from(
+    { length: 192 },
+    (_, index) => `第${index + 1}段旁白。`,
+  );
+  const fixture = await createStoryboardFixture({
+    durationFrames: 9_046,
+    spokenText: narrationSentences.join(""),
+    narrationSentences,
+    useWindowLocalShotIds: true,
+  });
+  fixture.agentRunner.returnCreativeStoryboardInference = true;
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_hydrate_creative_storyboard_inference",
+    input: {
+      target: { kind: "storyboard", episodeId: fixture.episodeId },
+      expectedProjectRevision: fixture.rhythm.projectRevision,
+      expectedTimelineRevision: fixture.rhythm.timelineRevision,
+    },
+  });
+
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(storyboard).toMatchObject({ status: "ready", durationFrames: 9_046 });
+  expect(storyboard.shots).toHaveLength(60);
+  expect(storyboard.shots.map(({ id }) => id)).toEqual(
+    Array.from(
+      { length: 60 },
+      (_, index) => `shot_${String(index + 1).padStart(3, "0")}`,
+    ),
+  );
+  expect(storyboard.shots.every(({ narrationSegmentIds }) => narrationSegmentIds.length > 0)).toBe(true);
+  expect(fixture.agentRunner.storyboardRunCount).toBe(5);
+});
+
 test("one invalid middle Storyboard window is retried without rerunning successful windows", async () => {
   const narrationSentences = Array.from(
     { length: 192 },
@@ -289,6 +328,27 @@ test("two invalid attempts for one Storyboard window stop without an infinite re
     input: { episodeId: fixture.episodeId },
   });
   expect(storyboard).toMatchObject({ status: "failed", shots: [] });
+});
+
+test("oversized creative references fail before canonical filtering and are not retried", async () => {
+  const fixture = await createStoryboardFixture();
+  fixture.agentRunner.oversizedCreativeReferencesRunAt = 1;
+
+  await expect(
+    fixture.engine.execute({
+      type: "production.run",
+      commandId: "command_reject_oversized_storyboard_references",
+      input: {
+        target: { kind: "storyboard", episodeId: fixture.episodeId },
+        expectedProjectRevision: fixture.rhythm.projectRevision,
+        expectedTimelineRevision: fixture.rhythm.timelineRevision,
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "storyboard_director.resource_limit",
+    retryable: false,
+  });
+  expect(fixture.agentRunner.storyboardRunCount).toBe(1);
 });
 
 test("a JiMeng 4.0 Project compiles each approved Storyboard Shot into one simple style-locked visual prompt", async () => {
@@ -6106,6 +6166,39 @@ test("retrying one shot accepts a fresh Agent Shot id for the locked frame range
   });
 });
 
+test("creative-only Storyboard inference can retry one locked Shot", async () => {
+  const fixture = await createStoryboardFixture();
+  await generateStoryboard(fixture);
+  const before = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  fixture.agentRunner.returnCreativeStoryboardInference = true;
+
+  await fixture.engine.execute({
+    type: "episode.storyboard.shot.retry",
+    commandId: "command_retry_storyboard_shot_from_creative_inference",
+    input: {
+      episodeId: fixture.episodeId,
+      shotId: "shot_002",
+      expectedProjectRevision: before.projectRevision,
+      expectedStoryboardRevision: before.storyboardRevision!,
+    },
+  });
+
+  const retried = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(retried).toMatchObject({ status: "ready" });
+  expect(retried.shots[1]).toMatchObject({
+    id: "shot_002",
+    startFrame: before.shots[1]!.startFrame,
+    endFrame: before.shots[1]!.endFrame,
+    narrationSegmentIds: before.shots[1]!.narrationSegmentIds,
+  });
+});
+
 test("retrying a Shot in a narration gap keeps its referenced narration context", async () => {
   const fixture = await createStoryboardFixture({
     narrationCoverageRatio: 0.2,
@@ -7574,6 +7667,8 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
   schemaInvalidStoryboardRuns = new Set<number>();
   semanticInvalidStoryboardRuns = new Set<number>();
   repairableStoryboardDriftRunAt: number | null = null;
+  oversizedCreativeReferencesRunAt: number | null = null;
+  returnCreativeStoryboardInference = false;
   failPromptCompilationRunAt: number | null = null;
   beforeFailedPromptCompilation: (() => Promise<void>) | null = null;
   replaceRetriedShotId = false;
@@ -7752,8 +7847,51 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
           },
         };
       }
-      return {
-        structuredOutput: {
+      if (
+        this.storyboardRunCount === this.oversizedCreativeReferencesRunAt &&
+        shots[0] !== undefined
+      ) {
+        shots[0] = {
+          ...shots[0],
+          characterStateIds: Array.from(
+            { length: 193 },
+            (_, index) => `character_state_unknown_${index + 1}`,
+          ),
+        };
+      }
+      const structuredOutput = this.returnCreativeStoryboardInference
+        ? {
+            shots: shots.map(
+              ({
+                narrativeBeat,
+                visualDescription,
+                scene,
+                characters,
+                action,
+                expression,
+                composition,
+                lighting,
+                props,
+                characterStateIds,
+                textIdentityIds,
+                motion,
+              }) => ({
+                narrativeBeat,
+                visualDescription,
+                scene,
+                characters,
+                action,
+                expression,
+                composition,
+                lighting,
+                props,
+                characterStateIds,
+                textIdentityIds,
+                motion: { type: motion.type, easing: motion.easing },
+              }),
+            ),
+          }
+        : {
           schemaVersion: 1,
           projectId: context.timeline.projectId,
           sourceId: context.timeline.sourceId,
@@ -7767,7 +7905,9 @@ class StoryboardFixtureAgentRunner implements BatchAgentRunner {
           primaryAspectRatio: context.timeline.primaryAspectRatio,
           allowedSourceRatios: context.allowedSourceRatios,
           shots,
-        },
+        };
+      return {
+        structuredOutput,
       };
     }
     if (context?.kind === "prompt_compilation") {

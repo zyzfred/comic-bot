@@ -244,6 +244,46 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   } else {
     emitSuccess();
   }
+} else if (scenario === "strict-storyboard-inference-projection") {
+  const schema = JSON.parse(readCodexOutputSchema());
+  const shotProperties = schema.properties?.shots?.items?.properties;
+  const motionProperties = shotProperties?.motion?.properties;
+  const retainedShotFields = [
+    "narrativeBeat",
+    "visualDescription",
+    "scene",
+    "characters",
+    "action",
+    "expression",
+    "composition",
+    "lighting",
+    "props",
+    "characterStateIds",
+    "textIdentityIds",
+    "motion",
+  ];
+  if (
+    !isCodexCompatibleStrictOutputSchema(schema) ||
+    schema.$id !==
+      "https://staticcomic.local/schemas/storyboard-director-inference.schema.json" ||
+    schema.title !== "Storyboard Director Inference" ||
+    !hasExactFieldSet(Object.keys(schema.properties ?? {}), ["shots"]) ||
+    !hasExactFieldSet(schema.required, ["shots"]) ||
+    !hasExactFieldSet(Object.keys(shotProperties ?? {}), retainedShotFields) ||
+    !hasExactFieldSet(
+      schema.properties?.shots?.items?.required,
+      retainedShotFields,
+    ) ||
+    !hasExactFieldSet(Object.keys(motionProperties ?? {}), ["type", "easing"]) ||
+    !hasExactFieldSet(
+      schema.properties?.shots?.items?.properties?.motion?.required,
+      ["type", "easing"],
+    )
+  ) {
+    process.exitCode = 1;
+  } else {
+    emitSuccess();
+  }
 } else if (scenario === "strict-script-analysis-same-id-not-projected") {
   const schema = JSON.parse(readCodexOutputSchema());
   const canonicalFields = [

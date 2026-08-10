@@ -47,6 +47,7 @@ import {
   assertValidStoryboardDocument,
   assertValidStoryboardDirectorOutput,
   assertValidStoryboardDirectorOutputSchema,
+  assertStoryboardDirectorOutputBudgets,
   createCropSafeStoryboardMotion,
   createPromptManifest,
   createStoryboardDocument,
@@ -62,6 +63,8 @@ import {
   type PromptWriterOutputDocument,
   type StoryboardDocument,
   type StoryboardDirectorOutputDocument,
+  type StoryboardMotionEasing,
+  type StoryboardMotionType,
   type StoryboardShot,
   type StoryboardValidationExpectations,
 } from "../shared/storyboard-contract";
@@ -987,17 +990,18 @@ export class StoryboardCoordinator {
                 retryTarget === undefined,
               ),
             validate: (value, runId) => {
-              const structured =
-                assertValidStoryboardDirectorOutputSchema(value);
+              assertStoryboardDirectorOutputBudgets(value);
               const normalized = normalizeStoryboardWindowOutput(
-                structured,
+                value,
                 prepared,
                 runId,
                 window,
                 retryTarget,
               );
+              const structured =
+                assertValidStoryboardDirectorOutputSchema(normalized);
               return assertValidStoryboardDirectorOutput(
-                normalized,
+                structured,
                 storyboardExpectations(prepared, runId, window),
               );
             },
@@ -1698,7 +1702,7 @@ function mergeStoryboardWindowOutputs(
 }
 
 function normalizeStoryboardWindowOutput(
-  output: StoryboardDirectorOutputDocument,
+  output: unknown,
   prepared: PreparedEpisodeStoryboardGeneration,
   runId: string,
   window: StoryboardGenerationWindow,
@@ -1706,13 +1710,16 @@ function normalizeStoryboardWindowOutput(
     BatchAgentTaskContext,
     { kind: "storyboard" }
   >["retryTarget"],
-): StoryboardDirectorOutputDocument {
+): unknown {
   const sourceRatio = prepared.allowedSourceRatios[0];
   if (sourceRatio === undefined) {
     throw new ProductionProblem(
       "storyboard.failed",
       "The Project does not have a crop-safe Storyboard source ratio.",
     );
+  }
+  if (!isStoryboardRecord(output) || !Array.isArray(output.shots)) {
+    return output;
   }
   const characterStateIds = new Set(
     prepared.characterCatalog.protagonists.flatMap(({ states }) =>
@@ -1727,6 +1734,7 @@ function normalizeStoryboardWindowOutput(
   );
   return {
     ...structuredClone(output),
+    schemaVersion: 1,
     projectId: prepared.projectId,
     sourceId: prepared.source.id,
     episodeId: prepared.episode.id,
@@ -1739,11 +1747,14 @@ function normalizeStoryboardWindowOutput(
     primaryAspectRatio: prepared.primaryAspectRatio,
     allowedSourceRatios: [...prepared.allowedSourceRatios],
     shots: output.shots.map((shot, index) => {
+      if (!isStoryboardRecord(shot)) return shot;
       const slot = window.shotSlots[index];
       if (slot === undefined) return structuredClone(shot);
-      const validNarrationSegmentIds = shot.narrationSegmentIds.filter((id) =>
-        narrationSegmentIds.has(id),
-      );
+      const validNarrationSegmentIds =
+        retainKnownStoryboardIds(
+          shot.narrationSegmentIds,
+          narrationSegmentIds,
+        ) ?? [];
       return {
         ...structuredClone(shot),
         ...(retryTarget === undefined
@@ -1752,27 +1763,85 @@ function normalizeStoryboardWindowOutput(
               startFrame: slot.startFrame,
               endFrame: slot.endFrame,
             }
-          : {}),
+          : {
+              id: shot.id === undefined ? retryTarget.shotId : shot.id,
+              startFrame:
+                shot.startFrame === undefined
+                  ? slot.startFrame
+                  : shot.startFrame,
+              endFrame:
+                shot.endFrame === undefined ? slot.endFrame : shot.endFrame,
+            }),
         narrationSegmentIds:
           validNarrationSegmentIds.length > 0
             ? validNarrationSegmentIds
             : [...slot.narrationSegmentIds],
-        characterStateIds: shot.characterStateIds.filter((id) =>
-          characterStateIds.has(id),
-        ),
-        textIdentityIds: shot.textIdentityIds.filter((id) =>
-          textIdentityIds.has(id),
-        ),
+        characterStateIds:
+          retainKnownStoryboardIds(
+            shot.characterStateIds,
+            characterStateIds,
+          ) ?? shot.characterStateIds,
+        textIdentityIds:
+          retainKnownStoryboardIds(shot.textIdentityIds, textIdentityIds) ??
+          shot.textIdentityIds,
         sourceRatio,
-        motion: createCropSafeStoryboardMotion(
+        motion: normalizeStoryboardMotionIntent(
+          shot.motion,
           prepared.primaryAspectRatio,
           sourceRatio,
-          shot.motion.type,
-          shot.motion.easing,
         ),
       };
     }),
   };
+}
+
+const storyboardMotionTypes = new Set<StoryboardMotionType>([
+  "slow_push_in",
+  "slow_pull_out",
+  "pan_horizontal",
+  "pan_vertical",
+]);
+const storyboardMotionEasings = new Set<StoryboardMotionEasing>([
+  "linear",
+  "ease_in_out",
+]);
+
+function normalizeStoryboardMotionIntent(
+  value: unknown,
+  primaryAspectRatio: PreparedEpisodeStoryboardGeneration["primaryAspectRatio"],
+  sourceRatio: PreparedEpisodeStoryboardGeneration[
+    "allowedSourceRatios"
+  ][number],
+): unknown {
+  if (!isStoryboardRecord(value)) return value;
+  const type = value.type;
+  const easing = value.easing;
+  if (
+    !storyboardMotionTypes.has(type as StoryboardMotionType) ||
+    !storyboardMotionEasings.has(easing as StoryboardMotionEasing)
+  ) {
+    return value;
+  }
+  return createCropSafeStoryboardMotion(
+    primaryAspectRatio,
+    sourceRatio,
+    type as StoryboardMotionType,
+    easing as StoryboardMotionEasing,
+  );
+}
+
+function isStoryboardRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function retainKnownStoryboardIds(
+  value: unknown,
+  knownIds: ReadonlySet<string>,
+): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.filter(
+    (id): id is string => typeof id === "string" && knownIds.has(id),
+  );
 }
 
 function normalizeStoryboardWindowShotIds(

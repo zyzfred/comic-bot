@@ -411,6 +411,27 @@ test("Codex omits deterministic Character Designer fields from its temporary Pro
   ).resolves.toBe(schemaContents);
 });
 
+test("Codex omits deterministic Storyboard fields from its temporary Provider Schema", async () => {
+  const schemaContents = await readFile(
+    productionStoryboardDirectorSchemaPath,
+    "utf8",
+  );
+  const context = await testContext(
+    "codex",
+    "strict-storyboard-inference-projection",
+    {},
+    undefined,
+    schemaContents,
+  );
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  await expect(
+    readFile(context.runtime.outputSchemaPath, "utf8"),
+  ).resolves.toBe(schemaContents);
+});
+
 test("Codex limits Script Analysis canonical projection to the exact shipped contract", async () => {
   const sourceSchema = JSON.parse(
     await readFile(productionScriptAnalysisSchemaPath, "utf8"),
@@ -481,7 +502,8 @@ test.each([
           (projection.path === "/properties/schemaVersion" ||
             projection.path.startsWith("/properties/sections/"))) ||
         (schemaPath === productionCharacterDesignerSchemaPath &&
-          projection.path === "/properties/schemaVersion");
+          projection.path === "/properties/schemaVersion") ||
+        schemaPath === productionStoryboardDirectorSchemaPath;
       if (omittedDeterministicConst) {
         expect(projection.providerConst).toBeUndefined();
         expect(projection.providerEnum).toBeUndefined();

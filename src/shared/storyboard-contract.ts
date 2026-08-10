@@ -255,7 +255,7 @@ export function assertValidStoryboardDirectorOutput(
 export function assertValidStoryboardDirectorOutputSchema(
   value: unknown,
 ): StoryboardDirectorOutputDocument {
-  assertStoryboardCollectionBudgets(value, "storyboard_director");
+  assertStoryboardDirectorOutputBudgets(value);
   if (!validateStoryboardDirectorOutput(value)) {
     throw new StoryboardContractProblem(
       "storyboard_director.schema_invalid",
@@ -263,6 +263,10 @@ export function assertValidStoryboardDirectorOutputSchema(
     );
   }
   return value;
+}
+
+export function assertStoryboardDirectorOutputBudgets(value: unknown): void {
+  assertStoryboardCollectionBudgets(value, "storyboard_director");
 }
 
 export function assertValidStoryboardDocument(

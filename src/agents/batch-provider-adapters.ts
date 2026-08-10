@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import characterDesignerOutputSchema from "../../docs/schemas/character-designer-output.schema.json";
 import scriptAnalysisSchema from "../../docs/schemas/script-analysis.schema.json";
+import storyboardDirectorOutputSchema from "../../docs/schemas/storyboard-director-output.schema.json";
 
 import type { ScriptStructure } from "../shared/script-analysis-contract";
 import type { BatchAgentRunResult } from "./batch-agent-runner";
@@ -577,7 +578,7 @@ function compileCodexOutputSchema(
     compileCodexCharacterDesignerInferenceSchema(
       value,
       context.scriptStructure,
-    ) ??
+    ) ?? compileCodexStoryboardInferenceSchema(value) ??
     value;
   if (!isRecord(providerSchema) || providerSchema.anyOf !== undefined) {
     throw new Error("Codex output Schema root must be an object Schema");
@@ -594,6 +595,86 @@ function compileCodexOutputSchema(
     throw new Error("Codex output Schema root must be an object Schema");
   }
   return compiled;
+}
+
+function compileCodexStoryboardInferenceSchema(
+  value: unknown,
+): Record<string, unknown> | null {
+  if (!isDeepStrictEqual(value, storyboardDirectorOutputSchema)) {
+    return null;
+  }
+  const descriptiveList = {
+    type: "array",
+    items: { type: "string" },
+  };
+  const referenceIds = {
+    type: "array",
+    items: { type: "string" },
+  };
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    $id: "https://staticcomic.local/schemas/storyboard-director-inference.schema.json",
+    title: "Storyboard Director Inference",
+    type: "object",
+    additionalProperties: false,
+    required: ["shots"],
+    properties: {
+      shots: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: [
+            "narrativeBeat",
+            "visualDescription",
+            "scene",
+            "characters",
+            "action",
+            "expression",
+            "composition",
+            "lighting",
+            "props",
+            "characterStateIds",
+            "textIdentityIds",
+            "motion",
+          ],
+          properties: {
+            narrativeBeat: { type: "string" },
+            visualDescription: { type: "string" },
+            scene: { type: "string" },
+            characters: descriptiveList,
+            action: { type: "string" },
+            expression: { type: "string" },
+            composition: { type: "string" },
+            lighting: { type: "string" },
+            props: descriptiveList,
+            characterStateIds: referenceIds,
+            textIdentityIds: referenceIds,
+            motion: {
+              type: "object",
+              additionalProperties: false,
+              required: ["type", "easing"],
+              properties: {
+                type: {
+                  type: "string",
+                  enum: [
+                    "slow_push_in",
+                    "slow_pull_out",
+                    "pan_horizontal",
+                    "pan_vertical",
+                  ],
+                },
+                easing: {
+                  type: "string",
+                  enum: ["linear", "ease_in_out"],
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
 }
 
 function compileCodexScriptAnalysisInferenceSchema(
