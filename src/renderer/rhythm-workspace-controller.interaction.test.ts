@@ -1,14 +1,19 @@
 /** @vitest-environment happy-dom */
 
-import { act, createElement, useCallback } from "react";
+import { act, createElement, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { EpisodeBgmWorkspaceSnapshot } from "../shared/desktop-api";
+import type {
+  EpisodeBgmMixPlan,
+  EpisodeBgmWorkspaceSnapshot,
+  StaticComicDesktopApi,
+} from "../shared/desktop-api";
 import {
   type RhythmDesktopBoundary,
   useRhythmWorkspace,
 } from "./rhythm-workspace-controller";
+import { rhythmWorkspaceSnapshotFixture } from "./rhythm-workspace.test-fixtures";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -108,6 +113,79 @@ test("a new Project and timeline authority loads and adopts the next Beat Map", 
   });
 });
 
+test("two consecutive saves use the latest returned Project revision and plan", async () => {
+  const firstRevision = "a".repeat(64);
+  const secondRevision = "b".repeat(64);
+  const thirdRevision = "c".repeat(64);
+  let authoritative = rhythmWorkspaceSnapshotFixture({
+    projectRevision: firstRevision,
+    firstClipGainDb: -4,
+    trackCount: 1,
+  });
+  const saveEpisodeBgmPlan = vi.fn(
+    async (request: Parameters<StaticComicDesktopApi["saveEpisodeBgmPlan"]>[0]) => {
+      const revision =
+        saveEpisodeBgmPlan.mock.calls.length === 1
+          ? secondRevision
+          : thirdRevision;
+      authoritative = snapshotFromPlan(authoritative, request.plan, revision);
+      return { ok: true as const, value: authoritative };
+    },
+  );
+  const boundary = {
+    ...boundaryFixture(
+      vi.fn(async () => ({ ok: true as const, value: authoritative })),
+    ),
+    saveEpisodeBgmPlan,
+  };
+
+  await act(async () =>
+    root.render(
+      createElement(RepeatSaveHarness, {
+        boundary,
+        currentAuthority: () => authoritative,
+      }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(repeatSaveState().dataset.revision).toBe(firstRevision),
+  );
+
+  await act(async () => repeatSaveButton("first-adjustment").click());
+  await act(async () => repeatSaveButton("save-plan").click());
+  await vi.waitFor(() =>
+    expect(repeatSaveState().dataset.revision).toBe(secondRevision),
+  );
+
+  await act(async () => repeatSaveButton("second-adjustment").click());
+  await act(async () => repeatSaveButton("save-plan").click());
+  await vi.waitFor(() => {
+    expect(saveEpisodeBgmPlan).toHaveBeenCalledTimes(2);
+    expect(repeatSaveState().dataset.revision).toBe(thirdRevision);
+    expect(repeatSaveState().dataset.gainDb).toBe("-11");
+    expect(repeatSaveState().dataset.planDirty).toBe("false");
+  });
+
+  expect(saveEpisodeBgmPlan).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({
+      expectedProjectRevision: firstRevision,
+      plan: expect.objectContaining({
+        clips: [expect.objectContaining({ gainDb: -8 })],
+      }),
+    }),
+  );
+  expect(saveEpisodeBgmPlan).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({
+      expectedProjectRevision: secondRevision,
+      plan: expect.objectContaining({
+        clips: [expect.objectContaining({ gainDb: -11 })],
+      }),
+    }),
+  );
+});
+
 function boundaryFixture(
   getEpisodeBgm: RhythmDesktopBoundary["getEpisodeBgm"],
 ): RhythmDesktopBoundary {
@@ -167,6 +245,65 @@ function controllerState(): HTMLDivElement {
   return container.querySelector("#rhythm-controller-state")!;
 }
 
+function RepeatSaveHarness({
+  boundary,
+  currentAuthority,
+}: {
+  boundary: RhythmDesktopBoundary;
+  currentAuthority(): EpisodeBgmWorkspaceSnapshot;
+}) {
+  const [projectRevision, setProjectRevision] = useState("a".repeat(64));
+  const notifyProjectStateChanged = useCallback(async () => {
+    setProjectRevision(currentAuthority().projectRevision);
+  }, [currentAuthority]);
+  const controller = useRhythmWorkspace({
+    episodeId: "episode_fixture",
+    projectRevision,
+    timelineRevision: 7,
+    timelineDurationFrames: 9_000,
+    boundary,
+    onProjectStateChanged: notifyProjectStateChanged,
+  });
+  return createElement(
+    "div",
+    {
+      id: "repeat-save-state",
+      "data-revision": controller.snapshot?.projectRevision ?? "",
+      "data-gain-db": String(controller.snapshot?.clips[0]?.gainDb ?? ""),
+      "data-plan-dirty": String(controller.planDirty),
+    },
+    createElement(
+      "button",
+      {
+        id: "first-adjustment",
+        onClick: () => controller.changeClip("clip_first", { gainDb: -8 }),
+      },
+      "first adjustment",
+    ),
+    createElement(
+      "button",
+      {
+        id: "second-adjustment",
+        onClick: () => controller.changeClip("clip_first", { gainDb: -11 }),
+      },
+      "second adjustment",
+    ),
+    createElement(
+      "button",
+      { id: "save-plan", onClick: () => void controller.savePlan() },
+      "save",
+    ),
+  );
+}
+
+function repeatSaveState(): HTMLDivElement {
+  return container.querySelector("#repeat-save-state")!;
+}
+
+function repeatSaveButton(id: string): HTMLButtonElement {
+  return container.querySelector(`#${id}`)!;
+}
+
 function emptySnapshotFixture(): EpisodeBgmWorkspaceSnapshot {
   return {
     projectRevision: "a".repeat(64),
@@ -185,5 +322,19 @@ function emptySnapshotFixture(): EpisodeBgmWorkspaceSnapshot {
     clips: [],
     roughMix: null,
     problem: null,
+  };
+}
+
+function snapshotFromPlan(
+  previous: EpisodeBgmWorkspaceSnapshot,
+  plan: EpisodeBgmMixPlan,
+  projectRevision: string,
+): EpisodeBgmWorkspaceSnapshot {
+  return {
+    ...previous,
+    projectRevision,
+    snapToleranceFrames: plan.snapToleranceFrames,
+    ducking: { ...plan.ducking },
+    clips: plan.clips.map((clip) => ({ ...clip })),
   };
 }

@@ -1037,6 +1037,10 @@ button.stage[data-state="complete"][aria-current="step"] .stage-node {
   animation: workspace-reveal 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.project-workspace-surface[data-stage="stage.rhythm"] {
+  animation: none;
+}
+
 .project-workspace-surface > * {
   min-width: 0;
   min-height: 0;

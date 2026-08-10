@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 
-import type { EpisodeBgmWorkspaceSnapshot } from "../shared/desktop-api";
+import { rhythmWorkspaceSnapshotFixture as snapshotFixture } from "./rhythm-workspace.test-fixtures";
 import {
   RhythmAudioGrantLoader,
   addRhythmTrackClip,
@@ -94,79 +94,6 @@ test("无音乐时仅提交旁白节拍分析，不提交音乐计划或粗剪�
     expectedTimelineRevision: 7,
   });
 });
-
-function snapshotFixture(): EpisodeBgmWorkspaceSnapshot {
-  return {
-    projectRevision,
-    timelineRevision: 7,
-    episodeId: "episode_fixture",
-    status: "selected",
-    fps: 30,
-    snapToleranceFrames: 9,
-    ducking: {
-      enabled: true,
-      targetGainDb: -16,
-      attackFrames: 6,
-      releaseFrames: 12,
-    },
-    tracks: [
-      {
-        trackId: "bgm_track_01",
-        originalFilename: "山雨.wav",
-        mediaType: "audio/wav",
-        durationFrames: 9_000,
-        sampleRateHz: 48_000,
-        channels: 2,
-        bpm: 96,
-        integratedLoudnessLufs: -18,
-        waveform: [0.1, 0.4, 0.8, 0.3],
-        beats: [{ frame: 0, strength: 1, kind: "downbeat" }],
-        sections: [
-          { startFrame: 0, endFrame: 9_000, energy: 0.5, label: "full" },
-        ],
-      },
-      {
-        trackId: "bgm_track_02",
-        originalFilename: "远山.wav",
-        mediaType: "audio/wav",
-        durationFrames: 6_000,
-        sampleRateHz: 48_000,
-        channels: 2,
-        bpm: 112,
-        integratedLoudnessLufs: -20,
-        waveform: [0.2, 0.6, 0.9, 0.4],
-        beats: [{ frame: 0, strength: 1, kind: "downbeat" }],
-        sections: [
-          { startFrame: 0, endFrame: 6_000, energy: 0.7, label: "full" },
-        ],
-      },
-    ],
-    clips: [
-      {
-        id: "clip_first",
-        trackId: "bgm_track_01",
-        timelineStartFrame: 0,
-        timelineEndFrame: 4_500,
-        sourceStartFrame: 0,
-        sourceEndFrame: 4_500,
-        gainDb: -4,
-        loop: false,
-      },
-      {
-        id: "clip_second",
-        trackId: "bgm_track_02",
-        timelineStartFrame: 4_500,
-        timelineEndFrame: 9_000,
-        sourceStartFrame: 0,
-        sourceEndFrame: 4_500,
-        gainDb: -6,
-        loop: false,
-      },
-    ],
-    roughMix: null,
-    problem: null,
-  };
-}
 
 test("轨道编辑作为一份有界计划原子保存", async () => {
   const snapshot = snapshotFixture();

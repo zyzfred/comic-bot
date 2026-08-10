@@ -720,6 +720,15 @@ export function RhythmWorkspace({
     snapshot.status === "empty" &&
     snapshot.tracks.length === 0 &&
     snapshot.clips.length === 0;
+  const hasSelectedEpisodeSnapshot =
+    snapshot !== null && snapshot.episodeId === selectedEpisodeId;
+  const hasMismatchedEpisodeSnapshot =
+    snapshot !== null &&
+    selectedEpisodeId !== null &&
+    snapshot.episodeId !== selectedEpisodeId;
+  const shouldShowLoading =
+    hasMismatchedEpisodeSnapshot ||
+    (loading && !hasSelectedEpisodeSnapshot);
   const durationFrames = Math.max(
     1,
     selectedClip?.timelineEndFrame ?? 0,
@@ -845,7 +854,7 @@ export function RhythmWorkspace({
           )}
         </div>
       )}
-      {loading ? (
+      {shouldShowLoading ? (
         <p className="rhythm-loading" role="status">
           {text("rhythm.loading")}
         </p>

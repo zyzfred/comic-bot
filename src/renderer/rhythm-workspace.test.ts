@@ -234,6 +234,61 @@ const snapshot: EpisodeBgmWorkspaceSnapshot = {
   problem: null,
 };
 
+test("同一分集后台刷新保留工作区，切换分集仍显示加载态", () => {
+  const props: RhythmWorkspaceProps = {
+    snapshot,
+    episodeOptions: [
+      { id: "episode_fixture_001", label: "第 01 集" },
+      { id: "episode_fixture_002", label: "第 02 集" },
+    ],
+    selectedEpisodeId: "episode_fixture_001",
+    narrationSegments: [],
+    selectedClipId: "clip_rain",
+    auditioningTrackId: null,
+    auditioningRoughMix: false,
+    auditionUrl: null,
+    loading: true,
+    importing: false,
+    saving: false,
+    generating: false,
+    planDirty: false,
+    problemCode: null,
+    onImport: vi.fn(),
+    onSelectEpisode: vi.fn(),
+    onReload: vi.fn(),
+    onSelectClip: vi.fn(),
+    onMoveClip: vi.fn(),
+    onRemoveClip: vi.fn(),
+    onChangeClip: vi.fn(),
+    onChangeDucking: vi.fn(),
+    onChangeSnapTolerance: vi.fn(),
+    onAudition: vi.fn(),
+    onAuditionRoughMix: vi.fn(),
+    onStopAudition: vi.fn(),
+    onSavePlan: vi.fn(),
+    onGenerate: vi.fn(),
+  };
+
+  const refreshingMarkup = renderToStaticMarkup(
+    createElement(RhythmWorkspace, props),
+  );
+  expect(refreshingMarkup).toContain("rhythm-workspace-grid");
+  expect(refreshingMarkup).not.toContain('class="rhythm-loading"');
+  expect(findButton(RhythmWorkspace(props), "保存调整")?.props.disabled).toBe(
+    true,
+  );
+
+  const switchingMarkup = renderToStaticMarkup(
+    createElement(RhythmWorkspace, {
+      ...props,
+      selectedEpisodeId: "episode_fixture_002",
+      loading: false,
+    }),
+  );
+  expect(switchingMarkup).toContain('class="rhythm-loading"');
+  expect(switchingMarkup).not.toContain("rhythm-workspace-grid");
+});
+
 test("未保存调整时分集选择仍可进入确认流程", () => {
   const workspace = RhythmWorkspace({
     snapshot,
