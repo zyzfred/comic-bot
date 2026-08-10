@@ -185,11 +185,7 @@ interface CandidateShotRowProps {
   onRegenerateShot(shotId: string): void;
   onSelectCandidate(shotId: string, candidateId: string): void;
   onFocusCandidate(shotId: string, candidateId: string): void;
-  onCandidateKeyDown(
-    shotId: string,
-    candidateId: string,
-    key: string,
-  ): void;
+  onCandidateKeyDown(shotId: string, candidateId: string, key: string): void;
   onRetryPreview(key: string): void;
   registerCandidateButton(key: string, button: HTMLButtonElement | null): void;
 }
@@ -252,8 +248,7 @@ const CandidateShotRow = memo(function CandidateShotRow({
               disabled={operation !== null || generationBlocked}
               onClick={() => onRetryShot(shot.shotId)}
             >
-              {operation?.kind === "retry" &&
-              operation.shotId === shot.shotId
+              {operation?.kind === "retry" && operation.shotId === shot.shotId
                 ? text("images.retrying")
                 : text(
                     shot.canContinueSubmittedTask === true ||
@@ -324,16 +319,15 @@ const CandidateShotRow = memo(function CandidateShotRow({
             previewKey === null
               ? null
               : (previewStates.get(previewKey) ?? { status: "loading" });
-          const candidateState =
-            savingSelection
-              ? text("images.selection.saving")
-              : selectedMode === null
-                ? text("images.selection.choose")
-                : text(
-                    selectedMode === "manual"
-                      ? "images.selection.manual"
-                      : "images.selection.default",
-                  );
+          const candidateState = savingSelection
+            ? text("images.selection.saving")
+            : selectedMode === null
+              ? text("images.selection.choose")
+              : text(
+                  selectedMode === "manual"
+                    ? "images.selection.manual"
+                    : "images.selection.default",
+                );
           const previewReady = previewState?.status === "ready";
           const candidateExpanded = expandedCandidateId === candidate?.id;
           return (
@@ -344,7 +338,11 @@ const CandidateShotRow = memo(function CandidateShotRow({
               data-expanded={candidateExpanded ? "true" : "false"}
               data-selection-mode={selectedMode ?? undefined}
               data-candidate-state={
-                candidate === undefined ? (failed ? "failed" : "empty") : "ready"
+                candidate === undefined
+                  ? failed
+                    ? "failed"
+                    : "empty"
+                  : "ready"
               }
             >
               {candidate === undefined ? (
@@ -393,9 +391,7 @@ const CandidateShotRow = memo(function CandidateShotRow({
                         current === candidate.id ? null : candidate.id,
                       );
                     }}
-                    onFocus={() =>
-                      onFocusCandidate(shot.shotId, candidate.id)
-                    }
+                    onFocus={() => onFocusCandidate(shot.shotId, candidate.id)}
                     onKeyDown={(event) => {
                       if (
                         event.key === "Enter" ||
@@ -443,7 +439,10 @@ const CandidateShotRow = memo(function CandidateShotRow({
                         </span>
                       )}
                       <strong>
-                        {candidate.width} × {candidate.height}
+                        {formatCopy("images.candidate.original", {
+                          width: String(candidate.width),
+                          height: String(candidate.height),
+                        })}
                       </strong>
                       <code>{candidate.sha256.slice(0, 10)}</code>
                     </span>
@@ -538,7 +537,10 @@ function problemPresentation(
       action: "settings",
     };
   }
-  if (context === "compile_prompts" || code === "images.prompt_compile_failed") {
+  if (
+    context === "compile_prompts" ||
+    code === "images.prompt_compile_failed"
+  ) {
     return {
       title: "images.problem.promptCompile.title",
       body: "images.problem.promptCompile.body",
@@ -821,8 +823,7 @@ export function CandidateImagesInspector({
     snapshot.shots.find(({ shotId }) => shotId === interactionShotId) ??
     snapshot.shots.find(({ status }) => status === "failed") ??
     snapshot.shots.find(
-      ({ status }) =>
-        status === "waiting_for_user" || status === "running",
+      ({ status }) => status === "waiting_for_user" || status === "running",
     ) ??
     snapshot.shots[0];
   const ordinal =
@@ -917,8 +918,9 @@ function useCandidateImagePreviewGrants(
     ReadonlyMap<string, CandidateImagePreviewState>
   >(() => new Map());
   const descriptorsRef = useRef(descriptors);
-  const controllerRef =
-    useRef<CandidateImagePreviewGrantController | null>(null);
+  const controllerRef = useRef<CandidateImagePreviewGrantController | null>(
+    null,
+  );
   descriptorsRef.current = descriptors;
   const signature = descriptors.map(({ key }) => key).join("\u0001");
 
@@ -974,8 +976,7 @@ export function CandidateImagesWorkspace({
 }: CandidateImagesWorkspaceProps) {
   const contactSheetRef = useRef<HTMLDivElement | null>(null);
   const candidateButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const [galleryView, setGalleryView] =
-    useState<CandidateGalleryView>("list");
+  const [galleryView, setGalleryView] = useState<CandidateGalleryView>("list");
   const [galleryFilter, setGalleryFilter] =
     useState<CandidateGalleryFilter>("all");
   const [galleryScrollTop, setGalleryScrollTop] = useState(0);
@@ -995,8 +996,7 @@ export function CandidateImagesWorkspace({
     snapshot.promptManifestRevision !== null &&
     (snapshot.status === "not_started" || snapshot.status === "stale");
   const canChangeProjectImageModel =
-    snapshot !== null &&
-    snapshot.interaction === null;
+    snapshot !== null && snapshot.interaction === null;
   const canCompilePrompts =
     snapshot !== null &&
     snapshot.promptManifestRevision === null &&
@@ -1018,8 +1018,7 @@ export function CandidateImagesWorkspace({
     snapshot.shots.length > 0;
   const retryableFailureCount =
     snapshot?.shots.filter(
-      (shot) =>
-        shot.status === "failed" && shot.problem?.retryable === true,
+      (shot) => shot.status === "failed" && shot.problem?.retryable === true,
     ).length ?? 0;
   const gallery = useMemo(
     () => candidateGalleryModel(snapshot?.shots ?? [], galleryFilter),
@@ -1054,10 +1053,7 @@ export function CandidateImagesWorkspace({
   const mountedGalleryShots = useMemo(
     () =>
       virtualWindow.rows.flatMap((row) =>
-        gallery.shots.slice(
-          row.startShotIndex,
-          row.endShotIndexExclusive,
-        ),
+        gallery.shots.slice(row.startShotIndex, row.endShotIndexExclusive),
       ),
     [gallery.shots, virtualWindow.rows],
   );
@@ -1072,9 +1068,7 @@ export function CandidateImagesWorkspace({
     gallery.shots.some(
       ({ shot }) =>
         shot.shotId === focusedCandidate.shotId &&
-        shot.candidates.some(
-          ({ id }) => id === focusedCandidate.candidateId,
-        ),
+        shot.candidates.some(({ id }) => id === focusedCandidate.candidateId),
     )
       ? focusedCandidate
       : null;
@@ -1163,12 +1157,9 @@ export function CandidateImagesWorkspace({
     [galleryFilter, resetGalleryScroll],
   );
 
-  const focusCandidate = useCallback(
-    (shotId: string, candidateId: string) => {
-      setFocusedCandidate({ shotId, candidateId });
-    },
-    [],
-  );
+  const focusCandidate = useCallback((shotId: string, candidateId: string) => {
+    setFocusedCandidate({ shotId, candidateId });
+  }, []);
 
   const registerCandidateButton = useCallback(
     (key: string, button: HTMLButtonElement | null) => {

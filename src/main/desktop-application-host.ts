@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, nativeImage } from "electron";
 
 import copy from "../../docs/copy.zh-CN.json";
 import type { BatchAgentRunner } from "../agents/batch-agent-runner";
@@ -27,6 +27,7 @@ import {
   installNarrationMediaProtocol,
   registerNarrationMediaScheme,
 } from "./narration-media-protocol";
+import { createNativeImageCandidateImagePreviewEncoder } from "./candidate-image-preview-encoder";
 import { NarrationMediaGrantStore } from "./narration-media-grant-store";
 import { CharacterLibraryService } from "../characters/character-library";
 import { registerProductionEventIpc } from "./production-event-ipc";
@@ -85,7 +86,10 @@ export function startDesktopApplication(
     null;
   let stopProductionEventIpc: (() => void) | null = null;
   let narrationFileStager: DesktopShutdownService | null = null;
-  const narrationMediaGrants = new NarrationMediaGrantStore();
+  const narrationMediaGrants = new NarrationMediaGrantStore({
+    candidateImagePreviewEncoder:
+      createNativeImageCandidateImagePreviewEncoder(nativeImage),
+  });
   let closingProject = false;
 
   const createWindow = (): BrowserWindow => {
@@ -117,10 +121,7 @@ export function startDesktopApplication(
       void window.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
     } else {
       void window.loadFile(
-        join(
-          __dirname,
-          `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
-        ),
+        join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
       );
     }
 

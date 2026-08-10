@@ -18,9 +18,11 @@ vi.mock("electron", () => ({
   },
   dialog: { showOpenDialog: vi.fn() },
   ipcMain: {
-    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
-      electronBoundary.handlers.set(channel, handler);
-    }),
+    handle: vi.fn(
+      (channel: string, handler: (...args: unknown[]) => unknown) => {
+        electronBoundary.handlers.set(channel, handler);
+      },
+    ),
   },
 }));
 
@@ -107,10 +109,13 @@ test("Candidate Images IPC saves the Project JiMeng model before any image submi
 
   execute.mockClear();
   await expect(
-    handler(desktopChannels.episodeCandidateImageModelUpdate)({}, {
-      ...request,
-      model: "jimeng-9.9",
-    }),
+    handler(desktopChannels.episodeCandidateImageModelUpdate)(
+      {},
+      {
+        ...request,
+        model: "jimeng-9.9",
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },
@@ -131,11 +136,14 @@ test("Candidate Images IPC rejects an unknown Episode before changing its model"
 
   const result = await handler(
     desktopChannels.episodeCandidateImageModelUpdate,
-  )({}, {
-    episodeId: "episode_missing_001",
-    expectedProjectRevision: "a".repeat(64),
-    model: "jimeng-4.0",
-  });
+  )(
+    {},
+    {
+      episodeId: "episode_missing_001",
+      expectedProjectRevision: "a".repeat(64),
+      model: "jimeng-4.0",
+    },
+  );
 
   expect(result).toEqual({
     ok: false,
@@ -189,7 +197,7 @@ test("Candidate preview IPC grants only the current Utility authority as an opaq
   const grantCandidateImage = vi.fn().mockResolvedValue({
     mediaUrl: "static-comic-media://image/0123456789abcdef0123456789abcdef",
     mediaType: "image/png",
-    byteLength: 68,
+    byteLength: 42,
   });
   const release = vi.fn();
   registerProjectIpc(engineWith({ execute: vi.fn(), inspect }), {
@@ -209,10 +217,9 @@ test("Candidate preview IPC grants only the current Utility authority as an opaq
   expect(result).toEqual({
     ok: true,
     value: {
-      mediaUrl:
-        "static-comic-media://image/0123456789abcdef0123456789abcdef",
+      mediaUrl: "static-comic-media://image/0123456789abcdef0123456789abcdef",
       mediaType: "image/png",
-      byteLength: 68,
+      byteLength: 42,
     },
   });
   expect(JSON.stringify(result)).not.toMatch(/Users|relativePath|episodes\//u);
@@ -277,11 +284,14 @@ test("Candidate selection IPC rejects unknown fields and exposes only stable sta
   const request = candidateSelectionRequest();
 
   await expect(
-    handler(desktopChannels.episodeCandidateImageSelect)({}, {
-      ...request,
-      relativePath:
-        "/Users/private/fixture.staticcomic/episodes/episode_fixture_001/candidate.png",
-    }),
+    handler(desktopChannels.episodeCandidateImageSelect)(
+      {},
+      {
+        ...request,
+        relativePath:
+          "/Users/private/fixture.staticcomic/episodes/episode_fixture_001/candidate.png",
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },
@@ -445,10 +455,13 @@ test("Candidate preview IPC rejects extra request or Utility fields without expo
   });
 
   await expect(
-    handler(desktopChannels.episodeCandidateImagePreview)({}, {
-      ...request,
-      ordinal: 1,
-    }),
+    handler(desktopChannels.episodeCandidateImagePreview)(
+      {},
+      {
+        ...request,
+        ordinal: 1,
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },
@@ -470,9 +483,10 @@ test("Candidate preview IPC rejects extra request or Utility fields without expo
           packagePath: "/Users/private/fixture.staticcomic",
         },
   );
-  const malformed = await handler(
-    desktopChannels.episodeCandidateImagePreview,
-  )({}, request);
+  const malformed = await handler(desktopChannels.episodeCandidateImagePreview)(
+    {},
+    request,
+  );
   expect(malformed).toEqual({
     ok: false,
     problem: { code: "images.preview_unavailable" },
@@ -504,9 +518,12 @@ test("Candidate preview release accepts only an opaque image token", async () =>
 
   release.mockClear();
   await expect(
-    handler(desktopChannels.episodeCandidateImagePreviewRelease)({}, {
-      mediaUrl: "static-comic-media://audio/0123456789abcdef0123456789abcdef",
-    }),
+    handler(desktopChannels.episodeCandidateImagePreviewRelease)(
+      {},
+      {
+        mediaUrl: "static-comic-media://audio/0123456789abcdef0123456789abcdef",
+      },
+    ),
   ).resolves.toEqual({
     ok: false,
     problem: { code: "desktop.request_rejected" },

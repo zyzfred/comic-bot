@@ -377,9 +377,9 @@ test("候选画廊工具栏只在存在可重试的失败镜头时启用批量�
     problemCode: null,
     problemContext: null,
     onSelectEpisode: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
-      onCompilePrompts: vi.fn(),
-      onOpenAgentSettings: vi.fn(),
+    onChangeProjectImageModel: vi.fn(),
+    onCompilePrompts: vi.fn(),
+    onOpenAgentSettings: vi.fn(),
     onGenerate: vi.fn(),
     onOpenBrowser: vi.fn(),
     onContinue: vi.fn(),
@@ -444,9 +444,7 @@ test("候选画廊工具栏只在存在可重试的失败镜头时启用批量�
   expect(enabled).not.toContain('disabled="">重试失败项<');
   expect(disabled).toContain('disabled="">重试失败项<');
   expect(retrying).toContain('disabled="">正在重试失败镜头…<');
-  expect(waitingForVerification).toContain(
-    'disabled="">重试失败项<',
-  );
+  expect(waitingForVerification).toContain('disabled="">重试失败项<');
   expect(waitingForVerification).toContain(
     '<button type="button" disabled="">重试本镜头</button>',
   );
@@ -565,7 +563,8 @@ test("胶片接触表在无图片 URL 时密集呈现候选序号、尺寸、短
   expect(markup).toContain("镜头 01");
   expect(markup).toContain("1 张候选图");
   expect(markup).toContain(">01<");
-  expect(markup).toContain("1024 × 1536");
+  expect(markup).toContain("原图 1024 × 1536");
+  expect(markup).toContain("预览按比例缩小，成片使用原始素材。");
   expect(markup).toContain("cccccccccc");
   expect(markup).toContain("即梦服务繁忙");
   expect(markup).toContain("已保存成功候选图，请稍后重新生成本镜头");
@@ -732,9 +731,9 @@ test("加载、空状态与读取失败只暴露可行动的中文文案", () =>
         selectedEpisodeId: "episode_fixture",
         operation: null,
         onSelectEpisode: vi.fn(),
-      onChangeProjectImageModel: vi.fn(),
-      onCompilePrompts: vi.fn(),
-      onOpenAgentSettings: vi.fn(),
+        onChangeProjectImageModel: vi.fn(),
+        onCompilePrompts: vi.fn(),
+        onOpenAgentSettings: vi.fn(),
         onGenerate: vi.fn(),
         onOpenBrowser: vi.fn(),
         onContinue: vi.fn(),

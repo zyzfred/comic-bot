@@ -8,6 +8,10 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import { inspectCandidateImage } from "../images/candidate-image-file";
+import {
+  createCandidateImagePreview,
+  type CandidateImagePreviewEncoder,
+} from "./candidate-image-preview-encoder";
 import { maximumNarrationTransportAudioBytes } from "../narration/narration-adapter";
 import { readBoundedRegularFileBytesWithIdentity } from "../node/bounded-regular-file";
 import {
@@ -31,6 +35,7 @@ const defaultMaximumVideoGrantCount = 2;
 const defaultMaximumVideoGrantBytes = 2 * maximumVideoArtifactBytes;
 
 export interface NarrationMediaGrantStoreOptions {
+  candidateImagePreviewEncoder?: CandidateImagePreviewEncoder;
   maximumAudioGrantCount?: number;
   maximumAudioGrantBytes?: number;
   maximumImageGrantCount?: number;
@@ -116,7 +121,10 @@ interface NarrationMediaGrant {
     | CandidateImageMediaHandle["mediaType"]
     | RenderVideoMediaHandle["mediaType"];
   snapshot: FileSnapshot;
-  content: { kind: "anonymous_file"; handle: FileHandle };
+  content:
+    | { kind: "anonymous_file"; handle: FileHandle }
+    | { kind: "buffer"; bytes: Buffer };
+  contentByteLength: number;
   reservedAudioBytes: number;
   reservedImageBytes: number;
   reservedVideoBytes: number;
@@ -133,6 +141,8 @@ export class NarrationMediaGrantStore {
   readonly #maximumAudioGrantBytes: number;
   readonly #maximumVideoGrantCount: number;
   readonly #maximumVideoGrantBytes: number;
+  readonly #candidateImagePreviewEncoder:
+    CandidateImagePreviewEncoder | undefined;
   #activeImageGrantCount = 0;
   #activeImageGrantBytes = 0;
   #activeAudioGrantCount = 0;
@@ -140,9 +150,8 @@ export class NarrationMediaGrantStore {
   #activeVideoGrantCount = 0;
   #activeVideoGrantBytes = 0;
 
-  constructor(
-    options: Readonly<NarrationMediaGrantStoreOptions> = {},
-  ) {
+  constructor(options: Readonly<NarrationMediaGrantStoreOptions> = {}) {
+    this.#candidateImagePreviewEncoder = options.candidateImagePreviewEncoder;
     this.#maximumAudioGrantCount = positiveSafeIntegerOrDefault(
       options.maximumAudioGrantCount,
       defaultMaximumAudioGrantCount,
@@ -169,7 +178,9 @@ export class NarrationMediaGrantStore {
     );
   }
 
-  async grant(input: NarrationMediaGrantInput): Promise<NarrationPlaybackHandle> {
+  async grant(
+    input: NarrationMediaGrantInput,
+  ): Promise<NarrationPlaybackHandle> {
     if (!/^[a-f0-9]{64}$/u.test(input.sha256)) {
       throw new Error("Invalid audio checksum.");
     }
@@ -216,6 +227,7 @@ export class NarrationMediaGrantStore {
         mediaType: input.mediaType,
         snapshot: verified.snapshot,
         content: verified.content,
+        contentByteLength: Number(verified.snapshot.size),
         reservedAudioBytes: reservedBytes,
         reservedImageBytes: 0,
         reservedVideoBytes: 0,
@@ -244,9 +256,7 @@ export class NarrationMediaGrantStore {
   ): Promise<CandidateImageMediaHandle> {
     assertCandidateImageReference(input);
     this.#reserveImageGrant(input.bytes);
-    let verified:
-      | Awaited<ReturnType<typeof openAndVerifyCandidateImage>>
-      | undefined;
+    let reservedImageBytes = input.bytes;
     let committed = false;
     try {
       await assertProjectIdentity(input.projectIdentity);
@@ -258,13 +268,27 @@ export class NarrationMediaGrantStore {
         input.projectIdentity.packagePath,
         ...input.relativePath.split("/"),
       );
-      verified = await openAndVerifyCandidateImage(path, input);
+      const verified = await openAndVerifyCandidateImage(path, input);
+      const preview = await createCandidateImagePreview({
+        source: {
+          bytes: verified.bytes,
+          mediaType: verified.mediaType,
+          width: verified.width,
+          height: verified.height,
+        },
+        encoder: this.#candidateImagePreviewEncoder,
+      });
       await assertProjectIdentity(input.projectIdentity);
       await assertRealMediaParentsMatch(
         input.projectIdentity.packagePath,
         input.relativePath,
         parentIdentities,
       );
+      this.#replaceImageGrantReservation(
+        reservedImageBytes,
+        preview.bytes.byteLength,
+      );
+      reservedImageBytes = preview.bytes.byteLength;
       const token = randomUUID().replaceAll("-", "");
       const mediaUrl = `${narrationMediaScheme}://image/${token}`;
       const timeout = setTimeout(
@@ -278,11 +302,12 @@ export class NarrationMediaGrantStore {
         projectIdentity: { ...input.projectIdentity },
         relativePath: input.relativePath,
         parentIdentities,
-        mediaType: input.mediaType,
+        mediaType: preview.mediaType,
         snapshot: verified.snapshot,
-        content: verified.content,
+        content: { kind: "buffer", bytes: preview.bytes },
+        contentByteLength: preview.bytes.byteLength,
         reservedAudioBytes: 0,
-        reservedImageBytes: input.bytes,
+        reservedImageBytes,
         reservedVideoBytes: 0,
         activeStreams: new Set(),
         timeout,
@@ -290,14 +315,13 @@ export class NarrationMediaGrantStore {
       committed = true;
       return {
         mediaUrl,
-        mediaType: input.mediaType,
-        byteLength: Number(verified.snapshot.size),
+        mediaType: preview.mediaType,
+        byteLength: preview.bytes.byteLength,
       };
     } catch (error) {
-      await verified?.content.handle.close().catch(() => undefined);
       throw error;
     } finally {
-      if (!committed) this.#releaseImageReservation(input.bytes);
+      if (!committed) this.#releaseImageReservation(reservedImageBytes);
     }
   }
 
@@ -345,6 +369,7 @@ export class NarrationMediaGrantStore {
         mediaType: "video/mp4",
         snapshot: verified.snapshot,
         content: verified.content,
+        contentByteLength: Number(verified.snapshot.size),
         reservedAudioBytes: 0,
         reservedImageBytes: 0,
         reservedVideoBytes: input.bytes,
@@ -420,9 +445,7 @@ export class NarrationMediaGrantStore {
       );
       handle = await open(
         grant.path,
-        fsConstants.O_RDONLY |
-          fsConstants.O_NOFOLLOW |
-          fsConstants.O_NONBLOCK,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
       );
       const metadata = await handle.stat({ bigint: true });
       if (!metadata.isFile() || !matchesSnapshot(metadata, grant.snapshot)) {
@@ -439,10 +462,7 @@ export class NarrationMediaGrantStore {
         grant.relativePath,
         grant.parentIdentities,
       );
-      if (
-        address === null ||
-        this.#grants.get(address.token) !== grant
-      ) {
+      if (address === null || this.#grants.get(address.token) !== grant) {
         await handle.close();
         return new Response(null, {
           status: 410,
@@ -469,14 +489,14 @@ export class NarrationMediaGrantStore {
 
     const range = parseRange(
       request.headers.get("range"),
-      Number(grant.snapshot.size),
+      grant.contentByteLength,
     );
     if (range === null) {
       return new Response(null, {
         status: 416,
         headers: narrationMediaCorsHeaders({
           "accept-ranges": "bytes",
-          "content-range": `bytes */${grant.snapshot.size.toString()}`,
+          "content-range": `bytes */${grant.contentByteLength}`,
         }),
       });
     }
@@ -490,11 +510,22 @@ export class NarrationMediaGrantStore {
     if (range.partial) {
       headers.set(
         "content-range",
-        `bytes ${range.start}-${range.end}/${grant.snapshot.size.toString()}`,
+        `bytes ${range.start}-${range.end}/${grant.contentByteLength}`,
       );
     }
     if (request.method === "HEAD") {
       return new Response(null, { status: range.partial ? 206 : 200, headers });
+    }
+    if (grant.content.kind === "buffer") {
+      return new Response(
+        Uint8Array.from(
+          grant.content.bytes.subarray(range.start, range.end + 1),
+        ),
+        {
+          status: range.partial ? 206 : 200,
+          headers,
+        },
+      );
     }
     const stream = createImmutableFileRangeStream(
       grant.content.handle,
@@ -515,7 +546,9 @@ export class NarrationMediaGrantStore {
       stream.destroy();
     }
     grant.activeStreams.clear();
-    void grant.content.handle.close().catch(() => undefined);
+    if (grant.content.kind === "anonymous_file") {
+      void grant.content.handle.close().catch(() => undefined);
+    }
     if (grant.kind === "image") {
       this.#releaseImageReservation(grant.reservedImageBytes);
     } else if (grant.kind === "video") {
@@ -537,10 +570,7 @@ export class NarrationMediaGrantStore {
   }
 
   #releaseAudioReservation(byteLength: number): void {
-    this.#activeAudioGrantCount = Math.max(
-      0,
-      this.#activeAudioGrantCount - 1,
-    );
+    this.#activeAudioGrantCount = Math.max(0, this.#activeAudioGrantCount - 1);
     this.#activeAudioGrantBytes = Math.max(
       0,
       this.#activeAudioGrantBytes - byteLength,
@@ -559,14 +589,25 @@ export class NarrationMediaGrantStore {
   }
 
   #releaseImageReservation(byteLength: number): void {
-    this.#activeImageGrantCount = Math.max(
-      0,
-      this.#activeImageGrantCount - 1,
-    );
+    this.#activeImageGrantCount = Math.max(0, this.#activeImageGrantCount - 1);
     this.#activeImageGrantBytes = Math.max(
       0,
       this.#activeImageGrantBytes - byteLength,
     );
+  }
+
+  #replaceImageGrantReservation(
+    currentByteLength: number,
+    nextByteLength: number,
+  ): void {
+    if (currentByteLength === nextByteLength) return;
+    this.#releaseImageReservation(currentByteLength);
+    try {
+      this.#reserveImageGrant(nextByteLength);
+    } catch (error) {
+      this.#reserveImageGrant(currentByteLength);
+      throw error;
+    }
   }
 
   #reserveVideoGrant(byteLength: number): void {
@@ -581,10 +622,7 @@ export class NarrationMediaGrantStore {
   }
 
   #releaseVideoReservation(byteLength: number): void {
-    this.#activeVideoGrantCount = Math.max(
-      0,
-      this.#activeVideoGrantCount - 1,
-    );
+    this.#activeVideoGrantCount = Math.max(0, this.#activeVideoGrantCount - 1);
     this.#activeVideoGrantBytes = Math.max(
       0,
       this.#activeVideoGrantBytes - byteLength,
@@ -592,9 +630,7 @@ export class NarrationMediaGrantStore {
   }
 }
 
-function narrationMediaCorsHeaders(
-  additions: HeadersInit = {},
-): Headers {
+function narrationMediaCorsHeaders(additions: HeadersInit = {}): Headers {
   return new Headers({
     "access-control-allow-headers": "Range",
     "access-control-allow-methods": "GET, HEAD, OPTIONS",
@@ -684,10 +720,7 @@ async function openAndVerify(
       const read = await source.handle.read(
         chunk,
         0,
-        Math.min(
-          chunk.byteLength,
-          Number(source.snapshot.size) - offset,
-        ),
+        Math.min(chunk.byteLength, Number(source.snapshot.size) - offset),
         offset,
       );
       if (read.bytesRead <= 0) {
@@ -775,7 +808,9 @@ async function openAndVerifyVideo(
     ) {
       throw new Error("Video artifact checksum does not match.");
     }
-    if (!hasVideoMp4Signature(signature, signatureBytes, source.snapshot.size)) {
+    if (
+      !hasVideoMp4Signature(signature, signatureBytes, source.snapshot.size)
+    ) {
       throw new Error("Video artifact is not an MP4 file.");
     }
     const currentPath = await lstat(path, { bigint: true });
@@ -815,7 +850,10 @@ async function openAndVerifyCandidateImage(
   input: Readonly<CandidateImageMediaGrantInput>,
 ): Promise<{
   snapshot: FileSnapshot;
-  content: { kind: "anonymous_file"; handle: FileHandle };
+  bytes: Buffer;
+  mediaType: CandidateImageMediaType;
+  width: number;
+  height: number;
 }> {
   const read = await readBoundedRegularFileBytesWithIdentity(
     path,
@@ -831,25 +869,20 @@ async function openAndVerifyCandidateImage(
   ) {
     throw new Error("Candidate Image artifact does not match its authority.");
   }
-  const immutableHandle = await createAnonymousMediaSnapshot();
-  try {
-    await writeAllAt(immutableHandle, read.bytes, 0);
-    await immutableHandle.sync();
-    return {
-      snapshot: {
-        device: read.identity.device,
-        inode: read.identity.inode,
-        size: read.identity.size,
-        links: read.identity.hardLinkCount,
-        changedAtNanoseconds: read.identity.changedAtNanoseconds,
-        modifiedAtNanoseconds: read.identity.modifiedAtNanoseconds,
-      },
-      content: { kind: "anonymous_file", handle: immutableHandle },
-    };
-  } catch (error) {
-    await immutableHandle.close().catch(() => undefined);
-    throw error;
-  }
+  return {
+    snapshot: {
+      device: read.identity.device,
+      inode: read.identity.inode,
+      size: read.identity.size,
+      links: read.identity.hardLinkCount,
+      changedAtNanoseconds: read.identity.changedAtNanoseconds,
+      modifiedAtNanoseconds: read.identity.modifiedAtNanoseconds,
+    },
+    bytes: read.bytes,
+    mediaType: inspected.mediaType,
+    width: inspected.width,
+    height: inspected.height,
+  };
 }
 
 function positiveSafeIntegerOrDefault(
@@ -917,12 +950,7 @@ function createImmutableFileRangeStream(
       const buffer = Buffer.allocUnsafe(
         Math.min(readChunkBytes, end - position + 1),
       );
-      const read = await handle.read(
-        buffer,
-        0,
-        buffer.byteLength,
-        position,
-      );
+      const read = await handle.read(buffer, 0, buffer.byteLength, position);
       if (read.bytesRead <= 0) {
         throw new Error("Verified media snapshot ended unexpectedly.");
       }
@@ -980,10 +1008,9 @@ async function assertRealMediaParentsMatch(
     const segments = parentSegments.slice(0, length);
     const relativeParentPath = segments.join("/");
     const identity = expected[length - 1];
-    const metadata = await lstat(
-      join(packagePath, ...segments),
-      { bigint: true },
-    );
+    const metadata = await lstat(join(packagePath, ...segments), {
+      bigint: true,
+    });
     if (
       identity === undefined ||
       identity.relativePath !== relativeParentPath ||
@@ -1137,7 +1164,10 @@ function snapshot(metadata: BigIntStats): FileSnapshot {
   };
 }
 
-function matchesSnapshot(metadata: BigIntStats, expected: FileSnapshot): boolean {
+function matchesSnapshot(
+  metadata: BigIntStats,
+  expected: FileSnapshot,
+): boolean {
   return (
     metadata.dev === expected.device &&
     metadata.ino === expected.inode &&

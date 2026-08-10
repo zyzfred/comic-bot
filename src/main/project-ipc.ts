@@ -1281,10 +1281,7 @@ export function registerProjectIpc(
           );
           return {
             ok: true,
-            value: candidateImagePreviewHandleProjection(
-              granted,
-              authorityAfterGrant,
-            ),
+            value: candidateImagePreviewHandleProjection(granted),
           };
         } catch (error) {
           options.narrationMediaGrants.release(granted.mediaUrl);
@@ -1875,7 +1872,10 @@ export function registerProjectIpc(
       event,
       request: RetimeNarrationDraftRequest,
     ): Promise<DesktopResult<Awaited<ReturnType<typeof inspectNarration>>>> => {
-      if (!isTrustedMainFrame(event) || !isRetimeNarrationDraftRequest(request)) {
+      if (
+        !isTrustedMainFrame(event) ||
+        !isRetimeNarrationDraftRequest(request)
+      ) {
         return rejectedRequest();
       }
       try {
@@ -2024,7 +2024,9 @@ export function registerProjectIpc(
           !sameNarrationVoicePreviewReference(referenceBefore, referenceFinal)
         ) {
           options.narrationMediaGrants.release(playback.playbackUrl);
-          throw new Error("Project voice preview changed after granting audio.");
+          throw new Error(
+            "Project voice preview changed after granting audio.",
+          );
         }
         return {
           ok: true,
@@ -4579,7 +4581,6 @@ function sameCandidateImageMediaAuthority(
 
 function candidateImagePreviewHandleProjection(
   value: unknown,
-  authority: EpisodeCandidateImageMediaReference,
 ): EpisodeCandidateImagePreviewHandle {
   if (
     !hasExactObjectKeys(value, ["byteLength", "mediaType", "mediaUrl"]) ||
@@ -4588,9 +4589,10 @@ function candidateImagePreviewHandleProjection(
     (value.mediaType !== "image/png" &&
       value.mediaType !== "image/jpeg" &&
       value.mediaType !== "image/webp") ||
-    value.mediaType !== authority.mediaType ||
     typeof value.byteLength !== "number" ||
-    value.byteLength !== authority.bytes
+    !Number.isSafeInteger(value.byteLength) ||
+    value.byteLength <= 0 ||
+    value.byteLength > CANDIDATE_IMAGE_CONTRACT_LIMITS.artifactBytes
   ) {
     throw new TypeError("Invalid Candidate Image preview handle.");
   }
