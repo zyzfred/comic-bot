@@ -220,6 +220,7 @@ export function useStoryboardWorkspace({
     useState<StoryboardProblemContext | null>(null);
   const loadRequestRef = useRef(0);
   const operationRequestRef = useRef(0);
+  const operationRef = useRef(operation);
   const identityRef = useRef<StoryboardOperationIdentity>({
     requestId: 0,
     episodeId: selectedEpisodeId,
@@ -233,6 +234,7 @@ export function useStoryboardWorkspace({
   selectedShotIdRef.current = selectedShotId;
   draftRef.current = draft;
   draftDirtyRef.current = draftDirty;
+  operationRef.current = operation;
   projectStateChangedRef.current = onProjectStateChanged;
   identityRef.current = {
     requestId: operationRequestRef.current,
@@ -318,6 +320,7 @@ export function useStoryboardWorkspace({
 
   useEffect(() => {
     operationRequestRef.current += 1;
+    operationRef.current = null;
     setOperation(null);
     void reload();
     return () => {
@@ -333,6 +336,7 @@ export function useStoryboardWorkspace({
         episodeId: selectedEpisodeId,
       };
       identityRef.current = started;
+      operationRef.current = next;
       setOperation(next);
       setProblemCode(null);
       setProblemContext(null);
@@ -348,6 +352,58 @@ export function useStoryboardWorkspace({
       // The operation result already carries the authoritative projection.
     }
   }, []);
+
+  const reconcileCompletedStoryboard = useCallback(async () => {
+    if (selectedEpisodeId === null) {
+      return;
+    }
+    const episodeId = selectedEpisodeId;
+    const requestId = ++loadRequestRef.current;
+    try {
+      const result = await window.staticComic.getEpisodeStoryboard({
+        episodeId,
+      });
+      if (
+        requestId !== loadRequestRef.current ||
+        identityRef.current.episodeId !== episodeId ||
+        !result.ok
+      ) {
+        return;
+      }
+      adopt(result.value, true);
+      const currentOperation = operationRef.current;
+      if (
+        currentOperation?.kind === "generate" ||
+        currentOperation?.kind === "retry"
+      ) {
+        const nextRequestId = ++operationRequestRef.current;
+        identityRef.current = {
+          requestId: nextRequestId,
+          episodeId,
+        };
+        operationRef.current = null;
+        setOperation(null);
+      }
+      void notifyProjectStateChanged();
+    } catch {
+      // The original command can still return; keep its current UI state.
+    }
+  }, [adopt, notifyProjectStateChanged, selectedEpisodeId]);
+
+  useEffect(
+    () =>
+      window.staticComic.onProductionEvent((event) => {
+        if (
+          event.episodeId !== selectedEpisodeId ||
+          (event.type !== "storyboard.completed" &&
+            event.type !== "storyboard.cache_reused")
+        ) {
+          return;
+        }
+        void reconcileCompletedStoryboard();
+      }),
+    [reconcileCompletedStoryboard, selectedEpisodeId],
+  );
 
   const generate = useCallback(async (approvalMode: StoryboardApprovalMode) => {
     if (
