@@ -710,11 +710,11 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   });
   expect(retried).toMatchObject({
     status: "partial",
-    completedShotCount: 3,
+    completedShotCount: 2,
     shots: [
       { shotId: "shot_001", status: "partial", attempts: 1 },
       { shotId: "shot_002", status: "partial", attempts: 2 },
-      { shotId: "shot_003", status: "partial", attempts: 1 },
+      { shotId: "shot_003", status: "not_started", attempts: 0 },
     ],
   });
   expect(browser.generateCalls.slice(callsBeforeRetry)).toEqual([
@@ -723,12 +723,6 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     {
       shotId: "shot_002",
       submissionId: "submission_fixture_shot_002",
-    },
-    { shotId: "shot_003", submissionId: null },
-    { shotId: "shot_003", submissionId: null },
-    {
-      shotId: "shot_003",
-      submissionId: "submission_fixture_shot_003",
     },
   ]);
   expect(
@@ -787,24 +781,6 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
       quality: "2k",
       sourceRatio: "9:16",
     },
-    {
-      shotId: "shot_003",
-      model: "jimeng-5.0-lite",
-      quality: "2k",
-      sourceRatio: "9:16",
-    },
-    {
-      shotId: "shot_003",
-      model: "jimeng-5.0-lite",
-      quality: "2k",
-      sourceRatio: "9:16",
-    },
-    {
-      shotId: "shot_003",
-      model: "jimeng-5.0-lite",
-      quality: "2k",
-      sourceRatio: "9:16",
-    },
   ]);
   expect(JSON.stringify(browser.requests)).not.toContain(fixture.packagePath);
   await expect(
@@ -812,7 +788,7 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).resolves.toMatchObject({
     stageStates: {
       "stage.storyboard": "complete",
-      "stage.images": "complete",
+      "stage.images": "ready",
     },
   });
 
@@ -834,17 +810,24 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
-  const callsBeforeNoopRun = browser.generateCalls.length;
+  const callsBeforeQueueContinuation = browser.generateCalls.length;
   await reopened.execute({
     type: "production.run",
-    commandId: "command_reuse_completed_candidate_images",
+    commandId: "command_continue_ready_candidate_images_after_reopen",
     input: {
       target: { kind: "candidate_images", episodeId: fixture.episodeId },
       expectedProjectRevision: restored.projectRevision,
       expectedPromptManifestRevision: restored.promptManifestRevision!,
     },
   });
-  expect(browser.generateCalls).toHaveLength(callsBeforeNoopRun);
+  expect(browser.generateCalls.slice(callsBeforeQueueContinuation)).toEqual([
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
+  ]);
 
   const restoredShot = restored.shots.find(
     ({ candidates }) => candidates.length > 0,
@@ -1204,12 +1187,15 @@ test("stopping Candidate Image generation preserves published candidates and res
       shotId: "shot_002",
       submissionId: "submission_fixture_shot_002",
     },
-    { shotId: "shot_003", submissionId: null },
-    { shotId: "shot_003", submissionId: null },
-    {
-      shotId: "shot_003",
-      submissionId: "submission_fixture_shot_003",
-    },
+  ]);
+  const resumed = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(resumed.shots).toMatchObject([
+    { shotId: "shot_001", status: "ready" },
+    { shotId: "shot_002", status: "partial" },
+    { shotId: "shot_003", status: "not_started", attempts: 0 },
   ]);
 });
 
@@ -3889,20 +3875,22 @@ test("explicit Candidate Image regeneration discards a failed submitting checkpo
   ]);
   expect([...new Set(browser.requests.map(({ shotId }) => shotId))]).toEqual([
     "shot_001",
-    "shot_002",
-    "shot_003",
   ]);
   const regenerated = await fixture.engine.inspect({
     type: "episode.candidate_images",
     input: { episodeId: fixture.episodeId },
   });
-  expect(regenerated.completedShotCount).toBe(3);
+  expect(regenerated.completedShotCount).toBe(1);
   expect(regenerated.shots[0]).toMatchObject({
     shotId: "shot_001",
     status: "partial",
     attempts: 1,
     selection: { ordinal: 1, mode: "default" },
   });
+  expect(regenerated.shots.slice(1)).toMatchObject([
+    { shotId: "shot_002", status: "not_started", attempts: 0 },
+    { shotId: "shot_003", status: "not_started", attempts: 0 },
+  ]);
 });
 
 test("a failed single-Shot recovery returns without starting untouched ready Shots", async () => {
