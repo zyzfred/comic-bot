@@ -1,7 +1,7 @@
 # 56 — 人工确认立即返回并进入生图阶段
 
 **Category:** bug
-**Status:** complete
+**Status:** ready-for-human
 **Blocked by:** None
 
 ## What happened
@@ -56,3 +56,11 @@
   — 1 failed：全局 revision 前进到 C 后，生图仍看到 B。
 - GREEN — Node 24.18.0 直接运行 `node_modules/vitest/vitest.mjs run src/renderer/app-storyboard-approval-transition.test.ts`
   — 2 tests passed；交接只在全局仍为审批前 revision A 时生效，离开 A 后立即跟随 B 或 C。
+- 最终双轴代码审查：Standards 0 findings；Spec 0 findings。
+- Node 24.18.0 直接运行 `scripts/run-tests.mjs --mode=desktop-safe`
+  — 210 files passed、1 skipped；2313 tests passed、1 skipped，0 失败。
+- Node 24.18.0 直接运行 Schema 合同 — 26 tests passed，0 失败。
+- Node 24.18.0 直接运行中文文案合同 — 4 tests passed，0 失败。
+- Node 24.18.0 直接运行 `scripts/secret-scan.mjs` — 748 files 通过。
+- Node 24.18.0 生成 0.1.7 arm64 App、DMG 与 ZIP；DMG 校验和、ZIP 压缩数据、包内 `CFBundleShortVersionString/CFBundleVersion` 均通过。
+- 0.1.7 App 与解包 ASAR 联合秘密扫描 — 1209 files 通过；待用户安装后验证确认按钮近乎即时进入生图页。
