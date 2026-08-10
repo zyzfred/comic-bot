@@ -113,6 +113,28 @@ const partiallyGeneratedSnapshot = {
   ],
 } satisfies EpisodeCandidateImagesSnapshot;
 
+const lockInterruptedSnapshot = {
+  ...initialSnapshot,
+  status: "failed" as const,
+  totalShotCount: 1,
+  shots: [
+    {
+      shotId: "shot_interrupted",
+      prompt: "云海山门",
+      negativePrompt: "",
+      model: "jimeng-4.6" as const,
+      sourceRatio: "16:9" as const,
+      generationInputSha256: "e".repeat(64),
+      status: "failed" as const,
+      attempts: 1,
+      candidates: [],
+      failedOrdinals: [],
+      selection: null,
+      problem: { code: "images.page_changed", retryable: true },
+    },
+  ],
+} satisfies EpisodeCandidateImagesSnapshot;
+
 beforeEach(() => {
   hookHarness.stateCursor = 0;
   hookHarness.refCursor = 0;
@@ -271,6 +293,43 @@ test("部分完成且有未开始镜头时，用户明确继续后才调用批�
     expectedProjectRevision: partiallyGeneratedSnapshot.projectRevision,
     expectedPromptManifestRevision:
       partiallyGeneratedSnapshot.promptManifestRevision,
+  });
+  expect(onProjectStateChanged).toHaveBeenCalledOnce();
+});
+
+test("锁屏中断后仅剩可重试失败镜头时，继续生成仍调用批量生图边界", async () => {
+  const onProjectStateChanged = vi.fn();
+  const continueEpisodeCandidateImages = vi.fn().mockResolvedValue({
+    ok: true,
+    value: lockInterruptedSnapshot,
+  });
+  const boundary = {
+    getEpisodeCandidateImages: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: lockInterruptedSnapshot }),
+    continueEpisodeCandidateImages,
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController({
+    projectRevision: lockInterruptedSnapshot.projectRevision,
+    episodeId: lockInterruptedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+  await controller.reload();
+  controller = renderController({
+    projectRevision: lockInterruptedSnapshot.projectRevision,
+    episodeId: lockInterruptedSnapshot.episodeId,
+    onProjectStateChanged,
+  });
+
+  await controller.continueGeneration();
+
+  expect(continueEpisodeCandidateImages).toHaveBeenCalledWith({
+    episodeId: lockInterruptedSnapshot.episodeId,
+    expectedProjectRevision: lockInterruptedSnapshot.projectRevision,
+    expectedPromptManifestRevision:
+      lockInterruptedSnapshot.promptManifestRevision,
   });
   expect(onProjectStateChanged).toHaveBeenCalledOnce();
 });

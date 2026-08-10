@@ -116,6 +116,43 @@ test("部分完成且仍有未开始镜头时，用户可显式继续生成剩�
   expect(onContinue).toHaveBeenCalledOnce();
 });
 
+test("仅剩可重试失败镜头时，用户仍可显式继续生成", async () => {
+  const onContinue = vi.fn();
+
+  await act(async () =>
+    root.render(
+      createElement(CandidateImagesWorkspace, {
+        snapshot: failedSnapshot,
+        episodeOptions: [{ id: failedSnapshot.episodeId, label: "第 01 集" }],
+        selectedEpisodeId: failedSnapshot.episodeId,
+        loading: false,
+        operation: null,
+        problemCode: null,
+        problemContext: null,
+        onSelectEpisode: vi.fn(),
+        onChangeProjectImageModel: vi.fn(),
+        onCompilePrompts: vi.fn(),
+        onOpenAgentSettings: vi.fn(),
+        onGenerate: vi.fn(),
+        onStop: vi.fn(),
+        stopping: false,
+        onOpenBrowser: vi.fn(),
+        onContinue,
+        onReload: vi.fn(),
+        onReopenProject: vi.fn(),
+        onRetryFailures: vi.fn(),
+        onRetryShot: vi.fn(),
+        onRegenerateShot: vi.fn(),
+        onSelectCandidate: vi.fn(),
+      }),
+    ),
+  );
+
+  expect(onContinue).not.toHaveBeenCalled();
+  await act(async () => button("继续生成剩余 1 个镜头").click());
+  expect(onContinue).toHaveBeenCalledOnce();
+});
+
 test("生图失败原因跨工作区持续位于应用顶层，直到用户关闭", async () => {
   const trigger = document.createElement("button");
   trigger.textContent = "重新生成本镜";

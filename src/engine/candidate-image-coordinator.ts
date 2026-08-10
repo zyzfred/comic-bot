@@ -156,16 +156,15 @@ export class CandidateImageCoordinator {
       await this.projectStore.inspectEpisodeImageGenerationDagState(
         input.episodeId,
       );
-    const existingWaiting = existingDag.shots.find(
-      ({ node }) => node.status === "waiting_for_user",
+    const existingResumableProviderWork = existingDag.shots.find(
+      ({ node }) =>
+        (node.status === "waiting_for_user" || node.status === "failed") &&
+        hasPersistedProviderWork(node),
     );
     const promptAuthorityReady = await this.promptAuthorityReady(
       input.episodeId,
     );
-    if (
-      existingWaiting === undefined ||
-      !hasPersistedProviderWork(existingWaiting.node)
-    ) {
+    if (existingResumableProviderWork === undefined) {
       if (!promptAuthorityReady) {
         await this.assertPromptAuthorityReady(input.episodeId);
       }
@@ -184,8 +183,13 @@ export class CandidateImageCoordinator {
       ({ node }) => node.status === "waiting_for_user",
     );
     if (waiting === undefined) {
-      if (dag.shots.some(({ node }) => node.status === "ready")) {
-        await this.driveReadyShots(input.episodeId, false, signal);
+      if (
+        dag.shots.some(
+          ({ node }) =>
+            node.status === "ready" || isContinuableFailedImageNode(node),
+        )
+      ) {
+        await this.driveReadyShots(input.episodeId, false, signal, true);
         return;
       }
       throw new ProductionProblem(
@@ -575,7 +579,9 @@ export class CandidateImageCoordinator {
     episodeId: string,
     sessionReady = false,
     signal?: AbortSignal,
+    retryFailedShots = false,
   ): Promise<void> {
+    const retriedShotIds = new Set<string>();
     while (true) {
       if (signal?.aborted === true) return;
       const open = this.projectStore.inspect();
@@ -590,19 +596,31 @@ export class CandidateImageCoordinator {
         await this.projectStore.inspectEpisodeImageGenerationDagState(
           episodeId,
         );
-      const ready = dag.shots.find(({ shotId, node }) => {
-        if (node.status !== "ready") return false;
+      const isDriveable = (shotId: string) => {
         const prompt = promptFor(prepared, shotId);
         return (
           prompt.continuityReferenceShotId === undefined ||
           prepared.continuityReferenceArtifactsByShotId[shotId] !== undefined
         );
-      });
-      if (ready === undefined) return;
+      };
+      const failed = retryFailedShots
+        ? dag.shots.find(
+            ({ shotId, node }) =>
+              isContinuableFailedImageNode(node) &&
+              !retriedShotIds.has(shotId) &&
+              isDriveable(shotId),
+          )
+        : undefined;
+      const ready = dag.shots.find(
+        ({ shotId, node }) => node.status === "ready" && isDriveable(shotId),
+      );
+      const next = failed ?? ready;
+      if (next === undefined) return;
+      if (failed !== undefined) retriedShotIds.add(failed.shotId);
       const result = await this.driveReadyShot(
         prepared,
-        ready.shotId,
-        ready.node,
+        next.shotId,
+        next.node,
         sessionReady,
         signal,
       );
@@ -1039,6 +1057,14 @@ function imageCheckpoint(node: DagStateNode): DagImageGenerationCheckpoint {
 function hasPersistedProviderWork(node: DagStateNode): boolean {
   const checkpoint = node.checkpoint as DagImageGenerationCheckpoint | undefined;
   return checkpoint?.browser !== undefined;
+}
+
+function isContinuableFailedImageNode(node: DagStateNode): boolean {
+  return (
+    node.status === "failed" &&
+    node.problem?.retryable === true &&
+    (hasPersistedProviderWork(node) || node.attempts < node.maxAttempts)
+  );
 }
 
 function projectedImageProblem(

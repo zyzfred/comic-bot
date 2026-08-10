@@ -1023,10 +1023,15 @@ export function CandidateImagesWorkspace({
     ).length ?? 0;
   const unstartedShotCount =
     snapshot?.shots.filter((shot) => shot.status === "not_started").length ?? 0;
-  const canContinueUnstartedShots =
+  const retryableFailedShotCount =
+    snapshot?.shots.filter(
+      (shot) => shot.status === "failed" && shot.problem?.retryable === true,
+    ).length ?? 0;
+  const continuableShotCount = unstartedShotCount + retryableFailedShotCount;
+  const canContinuePendingShots =
     snapshot !== null &&
     !waitingForUser &&
-    unstartedShotCount > 0 &&
+    continuableShotCount > 0 &&
     canContinueCandidateImageGeneration(snapshot);
   const gallery = useMemo(
     () => candidateGalleryModel(snapshot?.shots ?? [], galleryFilter),
@@ -1380,7 +1385,7 @@ export function CandidateImagesWorkspace({
                     : text("action.startImages")}
                 </button>
               ) : null}
-              {canContinueUnstartedShots ? (
+              {canContinuePendingShots ? (
                 <button
                   type="button"
                   className="button button-primary"
@@ -1390,7 +1395,7 @@ export function CandidateImagesWorkspace({
                   {operation?.kind === "continue"
                     ? text("images.continuing")
                     : formatCopy("action.continueRemainingImages", {
-                        count: String(unstartedShotCount),
+                        count: String(continuableShotCount),
                       })}
                 </button>
               ) : null}

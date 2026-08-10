@@ -114,11 +114,16 @@ export function isCancellableCandidateImageGenerationOperation(
 export function canContinueCandidateImageGeneration(
   snapshot: EpisodeCandidateImagesSnapshot,
 ): boolean {
+  const hasRecoverableShot = snapshot.shots.some(
+    (shot) =>
+      shot.status === "not_started" ||
+      (shot.status === "failed" && shot.problem?.retryable === true),
+  );
   return (
     snapshot.promptManifestRevision !== null &&
     (snapshot.interaction !== null ||
       ((snapshot.status === "partial" || snapshot.status === "failed") &&
-        snapshot.shots.some((shot) => shot.status === "not_started")))
+        hasRecoverableShot))
   );
 }
 

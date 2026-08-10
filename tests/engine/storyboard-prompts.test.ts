@@ -915,6 +915,104 @@ test("Candidate Image generation resumes human takeover, preserves partial resul
   ).rejects.toMatchObject({ code: "candidate_manifest.invalid" });
 });
 
+test("explicit Candidate Image continuation retries a lock-interrupted failed Shot and resumes remaining ready Shots", async () => {
+  const browser = new CandidateFixtureBrowserGenerator();
+  browser.humanReady = true;
+  browser.requiresShotOneVerification = false;
+  browser.failsFirstShotTwoAttempt = false;
+  for (const shotId of ["shot_001", "shot_002", "shot_003"]) {
+    browser.candidateOrdinalsByShot.set(shotId, [1, 2, 3, 4]);
+  }
+  browser.failureBeforeSubmissionByShot.set(
+    "shot_001",
+    new BrowserImageGeneratorProblem("browser.page_unavailable", true),
+  );
+  const fixture = await createStoryboardFixture({
+    browserImageGenerator: browser,
+  });
+  await generateStoryboard(fixture);
+  const storyboard = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+
+  await fixture.engine.execute({
+    type: "production.run",
+    commandId: "command_generate_candidates_until_lock_interruption",
+    input: {
+      target: { kind: "candidate_images", episodeId: fixture.episodeId },
+      expectedProjectRevision: storyboard.projectRevision,
+      expectedPromptManifestRevision: storyboard.promptManifestRevision!,
+    },
+  });
+  const interrupted = await fixture.engine.inspect({
+    type: "episode.candidate_images",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(interrupted).toMatchObject({
+    status: "failed",
+    completedShotCount: 0,
+    interaction: null,
+    shots: [
+      {
+        shotId: "shot_001",
+        status: "failed",
+        attempts: 1,
+        problem: { code: "images.page_changed", retryable: true },
+      },
+      { shotId: "shot_002", status: "not_started", attempts: 0 },
+      { shotId: "shot_003", status: "not_started", attempts: 0 },
+    ],
+  });
+
+  const callsBeforeContinue = browser.generateCalls.length;
+  await fixture.engine.execute({
+    type: "episode.images.continue",
+    commandId: "command_continue_lock_interrupted_candidate_images",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: interrupted.projectRevision,
+      expectedPromptManifestRevision: interrupted.promptManifestRevision!,
+    },
+  });
+
+  await expect(
+    fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    }),
+  ).resolves.toMatchObject({
+    status: "ready",
+    completedShotCount: 3,
+    interaction: null,
+    shots: [
+      { shotId: "shot_001", status: "ready", attempts: 2 },
+      { shotId: "shot_002", status: "ready", attempts: 1 },
+      { shotId: "shot_003", status: "ready", attempts: 1 },
+    ],
+  });
+  expect(browser.generateCalls.slice(callsBeforeContinue)).toEqual([
+    { shotId: "shot_001", submissionId: null },
+    { shotId: "shot_001", submissionId: null },
+    {
+      shotId: "shot_001",
+      submissionId: "submission_fixture_shot_001",
+    },
+    { shotId: "shot_002", submissionId: null },
+    { shotId: "shot_002", submissionId: null },
+    {
+      shotId: "shot_002",
+      submissionId: "submission_fixture_shot_002",
+    },
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
+  ]);
+});
+
 test("a provider-busy partial result keeps successful candidates and its actionable reason after reopen", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   browser.humanReady = true;
@@ -1131,7 +1229,7 @@ test("completed WebP candidates are published byte-for-byte and default-selected
   ).toHaveLength(1);
 });
 
-test("stopping Candidate Image generation preserves published candidates and resumes the submitted Shot", async () => {
+test("stopping Candidate Image generation preserves published candidates and continues the submitted Shot without resubmission", async () => {
   const browser = new CandidateFixtureBrowserGenerator();
   browser.humanReady = true;
   browser.requiresShotOneVerification = false;
@@ -1222,11 +1320,10 @@ test("stopping Candidate Image generation preserves published candidates and res
 
   const callsBeforeResume = browser.generateCalls.length;
   await fixture.engine.execute({
-    type: "episode.images.shot.retry",
-    commandId: "command_resume_stopped_candidate_image",
+    type: "episode.images.continue",
+    commandId: "command_continue_stopped_candidate_image",
     input: {
       episodeId: fixture.episodeId,
-      shotId: "shot_002",
       expectedProjectRevision: stopped.projectRevision,
       expectedPromptManifestRevision: stopped.promptManifestRevision!,
     },
@@ -1236,6 +1333,12 @@ test("stopping Candidate Image generation preserves published candidates and res
       shotId: "shot_002",
       submissionId: "submission_fixture_shot_002",
     },
+    { shotId: "shot_003", submissionId: null },
+    { shotId: "shot_003", submissionId: null },
+    {
+      shotId: "shot_003",
+      submissionId: "submission_fixture_shot_003",
+    },
   ]);
   const resumed = await fixture.engine.inspect({
     type: "episode.candidate_images",
@@ -1244,7 +1347,7 @@ test("stopping Candidate Image generation preserves published candidates and res
   expect(resumed.shots).toMatchObject([
     { shotId: "shot_001", status: "ready" },
     { shotId: "shot_002", status: "partial" },
-    { shotId: "shot_003", status: "not_started", attempts: 0 },
+    { shotId: "shot_003", status: "partial", attempts: 1 },
   ]);
 });
 
