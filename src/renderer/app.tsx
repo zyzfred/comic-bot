@@ -44,6 +44,7 @@ import type {
   SourceAnalysisSnapshot,
   SourceScriptProjection,
 } from "../shared/script-analysis-contract";
+import type { EpisodeStoryboardSnapshot } from "../shared/storyboard-api";
 import type {
   DesktopResult,
   DesktopProductionEvent,
@@ -3791,6 +3792,51 @@ function stageNavigationBlocked(input: {
     : input.rhythmOperationBusy;
 }
 
+export function useStoryboardApprovalTransition(
+  projectRevision: string,
+  selectImagesStage: (stage: "stage.images") => void,
+): {
+  candidateProjectRevision: string;
+  approveAndOpenImages(
+    approve: () => Promise<EpisodeStoryboardSnapshot | null>,
+  ): Promise<boolean>;
+} {
+  const [approvalHandoff, setApprovalHandoff] = useState<{
+    fromProjectRevision: string;
+    approvedProjectRevision: string;
+  } | null>(null);
+  const handoffIsCurrent =
+    approvalHandoff?.fromProjectRevision === projectRevision;
+  useEffect(() => {
+    if (approvalHandoff !== null && !handoffIsCurrent) {
+      setApprovalHandoff(null);
+    }
+  }, [approvalHandoff, handoffIsCurrent]);
+  const approveAndOpenImages = useCallback(
+    async (
+      approve: () => Promise<EpisodeStoryboardSnapshot | null>,
+    ): Promise<boolean> => {
+      const approved = await approve();
+      if (approved === null) {
+        return false;
+      }
+      setApprovalHandoff({
+        fromProjectRevision: projectRevision,
+        approvedProjectRevision: approved.projectRevision,
+      });
+      selectImagesStage("stage.images");
+      return true;
+    },
+    [projectRevision, selectImagesStage],
+  );
+  return {
+    candidateProjectRevision: handoffIsCurrent
+      ? approvalHandoff.approvedProjectRevision
+      : projectRevision,
+    approveAndOpenImages,
+  };
+}
+
 export type ProjectWorkspaceView =
   | "stage"
   | "library"
@@ -4056,6 +4102,10 @@ function ProjectWorkspace({
     narrationInvalidation.confirm,
     narrationInvalidation.consume,
   );
+  const storyboardApprovalTransition = useStoryboardApprovalTransition(
+    scriptWorkspace.projectRevision,
+    setSelectedStage,
+  );
   const narrationWorkspace = useNarrationWorkspace({
     projectId: snapshot.project.id,
     projectRevision: scriptWorkspace.projectRevision,
@@ -4116,7 +4166,7 @@ function ProjectWorkspace({
     },
   });
   const candidateImagesWorkspace = useCandidateImagesWorkspace({
-    projectRevision: scriptWorkspace.projectRevision,
+    projectRevision: storyboardApprovalTransition.candidateProjectRevision,
     selectedEpisodeId: episodeWorkspace.selectedEpisodeId,
     onProjectStateChanged: async () => {
       await scriptWorkspace.refreshProjectSources();
@@ -4692,7 +4742,11 @@ function ProjectWorkspace({
               onRetryShot={(shotId) =>
                 void storyboardWorkspace.retryShot(shotId)
               }
-              onApprove={() => void storyboardWorkspace.approve()}
+              onApprove={() =>
+                void storyboardApprovalTransition.approveAndOpenImages(
+                  storyboardWorkspace.approve,
+                )
+              }
             />
           ) : selectedStage === "stage.images" ? (
             <CandidateImagesWorkspace

@@ -330,37 +330,19 @@ export class StoryboardCoordinator {
         "The Storyboard changed before it could be approved.",
       );
     }
-    let storyboard = prepared.storyboard;
-    if (storyboard.document.approvalStatus === "unapproved") {
+    if (prepared.storyboard.document.approvalStatus === "unapproved") {
       const approved: StoryboardDocument = {
-        ...structuredClone(storyboard.document),
-        revision: incrementRevision(storyboard.document.revision),
+        ...structuredClone(prepared.storyboard.document),
+        revision: incrementRevision(prepared.storyboard.document.revision),
         approvalStatus: "approved",
       };
-      storyboard = await this.projectStore.persistEpisodeStoryboard(
+      await this.projectStore.persistEpisodeStoryboard(
         approved,
         prepared.projectRevision,
         prepared.timeline.revision,
         storyboardInputHashesFrom(prepared.dag.storyboard),
       );
     }
-    const current = this.projectStore.inspect();
-    const currentEpisode = current.manifest.episodes.find(
-      ({ id }) => id === input.episodeId,
-    );
-    if (currentEpisode === undefined) {
-      throw new ProductionProblem(
-        "episode.not_found",
-        "The Episode could not be found.",
-      );
-    }
-    const promptPrepared =
-      await this.projectStore.prepareEpisodeStoryboardGeneration(
-        input.episodeId,
-        current.revision,
-        currentEpisode.timelineRevision,
-      );
-    await this.compilePrompts(promptPrepared, storyboard, false);
   }
 
   async compileApprovedPrompts(

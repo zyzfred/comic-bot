@@ -202,13 +202,56 @@ test("未保存镜头草稿在控制器边界阻止整集生成", async () => {
   expect(generateEpisodeStoryboard).not.toHaveBeenCalled();
 });
 
-function renderController() {
+test("人工确认不等待后台项目刷新即可返回成功", async () => {
+  const waiting = {
+    ...snapshot,
+    storyboardRevision: 2,
+    promptManifestRevision: null,
+    status: "waiting_approval" as const,
+    approvalStatus: "unapproved" as const,
+  } satisfies EpisodeStoryboardSnapshot;
+  const approved = {
+    ...waiting,
+    projectRevision: "b".repeat(64),
+    storyboardRevision: 3,
+    status: "compiling_prompts" as const,
+    approvalStatus: "approved" as const,
+  } satisfies EpisodeStoryboardSnapshot;
+  const boundary = {
+    getEpisodeStoryboard: vi.fn().mockResolvedValue({ ok: true, value: waiting }),
+    approveEpisodeStoryboard: vi.fn().mockResolvedValue({
+      ok: true,
+      value: approved,
+    }),
+  } as unknown as StaticComicDesktopApi;
+  vi.stubGlobal("window", { staticComic: boundary });
+
+  let controller = renderController(() => new Promise<never>(() => {}));
+  await controller.reload();
+  controller = renderController(() => new Promise<never>(() => {}));
+
+  const outcome = await Promise.race([
+    controller.approve().then((approvedResult) => ({
+      kind: "approved" as const,
+      approved: approvedResult,
+    })),
+    new Promise<{ kind: "timeout" }>((resolve) =>
+      setTimeout(() => resolve({ kind: "timeout" }), 20),
+    ),
+  ]);
+
+  expect(outcome).toEqual({ kind: "approved", approved });
+});
+
+function renderController(
+  onProjectStateChanged: () => void | Promise<void> = vi.fn(),
+) {
   hookHarness.stateCursor = 0;
   hookHarness.refCursor = 0;
   return useStoryboardWorkspace({
     projectRevision: snapshot.projectRevision,
     selectedEpisodeId: snapshot.episodeId,
     timelineRevision: snapshot.timelineRevision,
-    onProjectStateChanged: vi.fn(),
+    onProjectStateChanged,
   });
 }

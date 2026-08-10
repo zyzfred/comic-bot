@@ -4574,7 +4574,7 @@ test("Storyboard inspection rejects a snapshot assembled across a Project revisi
   });
 });
 
-test("manual Storyboard approval pauses before Prompt Writer and resumes from the approved revision", async () => {
+test("manual Storyboard approval returns before Prompt Writer and compilation resumes from the approved revision", async () => {
   const fixture = await createStoryboardFixture();
   await fixture.engine.execute({
     type: "production.run",
@@ -4639,16 +4639,36 @@ test("manual Storyboard approval pauses before Prompt Writer and resumes from th
     input: { episodeId: fixture.episodeId },
   });
   expect(approved).toMatchObject({
-    status: "ready",
+    status: "compiling_prompts",
     approvalStatus: "approved",
     storyboardRevision: 3,
-    promptManifestRevision: 1,
+    promptManifestRevision: null,
   });
   expect(approved.shots[0]).toMatchObject({
     visualDescription: "审批前确认的首镜画面",
     userEdited: true,
   });
   expect(fixture.agentRunner.storyboardRunCount).toBe(1);
+  expect(fixture.agentRunner.promptCompilationRunCount).toBe(0);
+
+  await fixture.engine.execute({
+    type: "episode.prompts.compile",
+    commandId: "command_compile_prompts_after_storyboard_review",
+    input: {
+      episodeId: fixture.episodeId,
+      expectedProjectRevision: approved.projectRevision,
+    },
+  });
+  const compiled = await fixture.engine.inspect({
+    type: "episode.storyboard",
+    input: { episodeId: fixture.episodeId },
+  });
+  expect(compiled).toMatchObject({
+    status: "ready",
+    approvalStatus: "approved",
+    storyboardRevision: 3,
+    promptManifestRevision: 1,
+  });
   expect(fixture.agentRunner.promptCompilationRunCount).toBe(1);
 });
 

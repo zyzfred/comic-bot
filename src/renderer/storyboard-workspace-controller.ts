@@ -187,7 +187,7 @@ export interface StoryboardWorkspaceController {
   generate(approvalMode: StoryboardApprovalMode): Promise<void>;
   saveShot(): Promise<void>;
   retryShot(shotId: string): Promise<void>;
-  approve(): Promise<void>;
+  approve(): Promise<EpisodeStoryboardSnapshot | null>;
 }
 
 export interface UseStoryboardWorkspaceOptions {
@@ -561,28 +561,31 @@ export function useStoryboardWorkspace({
       draftDirty ||
       operation !== null
     ) {
-      return;
+      return null;
     }
     const started = startOperation({ kind: "approve" });
     try {
       const result = await approveStoryboard(window.staticComic, snapshot);
       if (!operationIsCurrent(started)) {
-        return;
+        return null;
       }
       if (!result.ok) {
         setProblemCode(result.problem.code);
         setProblemContext("approve");
-        return;
+        return null;
       }
       adopt(result.value, false);
-      await notifyProjectStateChanged();
+      void notifyProjectStateChanged();
+      return result.value;
     } catch {
       if (operationIsCurrent(started)) {
         setProblemCode("storyboard.approve_failed");
         setProblemContext("approve");
       }
+      return null;
     } finally {
       if (operationIsCurrent(started)) {
+        operationRef.current = null;
         setOperation(null);
       }
     }
