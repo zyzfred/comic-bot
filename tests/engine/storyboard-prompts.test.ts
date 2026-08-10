@@ -3694,6 +3694,97 @@ test("a user can explicitly regenerate a completed Candidate Image Shot after it
   ]);
 });
 
+test.each([
+  "episode.images.shot.retry",
+  "episode.images.shot.regenerate",
+] as const)(
+  "%s completes only the user-selected failed Candidate Image Shot",
+  async (commandType) => {
+    const projectStore = new ProjectStore();
+    const browser = new CandidateFixtureBrowserGenerator();
+    browser.humanReady = true;
+    browser.requiresShotOneVerification = false;
+    browser.failsFirstShotTwoAttempt = false;
+    const fixture = await createStoryboardFixture({
+      browserImageGenerator: browser,
+      projectStore,
+    });
+    await generateStoryboard(fixture);
+    const before = await fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    });
+    const prepared = await projectStore.prepareEpisodeCandidateGeneration(
+      fixture.episodeId,
+      before.projectRevision,
+      before.promptManifestRevision!,
+    );
+    await projectStore.reconcileEpisodeImageGenerationNodes(
+      fixture.episodeId,
+      prepared.shotGenerationInputs.map(({ shotId, inputHashes }) => ({
+        shotId,
+        inputHashes,
+        outputs: [],
+      })),
+    );
+    const input = prepared.shotGenerationInputs.find(
+      ({ shotId }) => shotId === "shot_001",
+    )!;
+    const checkpoint = {
+      schemaVersion: 1 as const,
+      baselineProjectRevision: prepared.projectRevision,
+      promptManifestRevision: prepared.promptManifest.document.revision,
+      promptManifestSha256: prepared.promptManifest.sha256,
+      shotId: "shot_001",
+      generationInputSha256: input.inputHashes.generation_input_sha256,
+    };
+    await projectStore.markEpisodeImageGenerationRunning(
+      fixture.episodeId,
+      "shot_001",
+      input.inputHashes,
+      checkpoint,
+    );
+    await projectStore.markEpisodeImageGenerationFailed(
+      fixture.episodeId,
+      "shot_001",
+      input.inputHashes,
+      {
+        code: "images.generation_failed",
+        messageKey: "images.problem.generationFailed.body",
+        severity: "error",
+        retryable: true,
+      },
+    );
+    const failed = await fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    });
+
+    await fixture.engine.execute({
+      type: commandType,
+      commandId: `command_${commandType.replaceAll(".", "_")}`,
+      input: {
+        episodeId: fixture.episodeId,
+        shotId: "shot_001",
+        expectedProjectRevision: failed.projectRevision,
+        expectedPromptManifestRevision: failed.promptManifestRevision!,
+      },
+    });
+
+    expect(new Set(browser.generateCalls.map(({ shotId }) => shotId))).toEqual(
+      new Set(["shot_001"]),
+    );
+    const after = await fixture.engine.inspect({
+      type: "episode.candidate_images",
+      input: { episodeId: fixture.episodeId },
+    });
+    expect(after.shots.find(({ shotId }) => shotId === "shot_002")).toMatchObject({
+      shotId: "shot_002",
+      status: "not_started",
+    });
+  },
+);
+
 test("explicit Candidate Image regeneration discards a failed submitting checkpoint before browser re-entry", async () => {
   const projectStore = new ProjectStore();
   const browser = new CandidateFixtureBrowserGenerator();

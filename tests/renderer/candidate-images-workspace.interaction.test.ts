@@ -92,9 +92,9 @@ test("生图失败原因跨工作区持续位于应用顶层，直到用户关�
   expect(dialog?.getAttribute("aria-modal")).toBe("true");
   expect(dialog?.getAttribute("role")).toBe("alertdialog");
   expect(dialog?.textContent).toContain("镜头 44");
-  expect(dialog?.textContent).toContain("即梦页面需要检查");
+  expect(dialog?.textContent).toContain("无法确认即梦中的当前任务状态");
   expect(dialog?.textContent).toContain(
-    "页面结构可能已变化。请打开 Chrome 检查当前任务。",
+    "页面可能跳转或结构变化。请打开 Chrome 核对当前任务；若任务已不存在，请重新生成本镜。",
   );
   expect(document.activeElement?.textContent).toBe("关闭");
 
@@ -261,7 +261,7 @@ test("无 running 快照时，恢复后同尝试同错误仍作为新失败再�
   );
   expect(
     document.querySelector(".candidate-images-failure-dialog")?.textContent,
-  ).toContain("即梦页面需要检查");
+  ).toContain("无法确认即梦中的当前任务状态");
   await act(async () => button("关闭").click());
 
   await act(async () =>
@@ -278,7 +278,7 @@ test("无 running 快照时，恢复后同尝试同错误仍作为新失败再�
   await act(async () => button("模拟失败事件").click());
   expect(
     document.querySelector(".candidate-images-failure-dialog")?.textContent,
-  ).toContain("即梦页面需要检查");
+  ).toContain("无法确认即梦中的当前任务状态");
 });
 
 test("历史生图失败显示生成原因，不误报为读取进度失败", async () => {

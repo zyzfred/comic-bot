@@ -612,12 +612,58 @@ test("不可重试的失败镜头显示具体中文恢复指引且不消耗重�
     }),
   );
 
-  expect(markup).toContain("即梦页面需要检查");
+  expect(markup).toContain("无法确认即梦中的当前任务状态");
   expect(markup).toContain(
-    "页面结构可能已变化。请打开 Chrome 检查当前任务。",
+    "页面可能跳转或结构变化。请打开 Chrome 核对当前任务；若任务已不存在，请重新生成本镜。",
   );
   expect(markup).not.toContain("重试本镜头");
   expect(markup).not.toContain("images.page_changed");
+});
+
+test("即梦页面状态异常说明无法确认任务状态并保留重新生成入口", () => {
+  const snapshot = {
+    ...waitingSnapshot,
+    status: "failed" as const,
+    shots: [
+      {
+        ...waitingSnapshot.shots[0]!,
+        status: "failed" as const,
+        candidates: [],
+        failedOrdinals: [],
+        problem: { code: "images.page_changed", retryable: false },
+      },
+    ],
+    interaction: null,
+  } satisfies EpisodeCandidateImagesSnapshot;
+  const markup = renderToStaticMarkup(
+    createElement(CandidateImagesWorkspace, {
+      snapshot,
+      episodeOptions: [{ id: "episode_fixture", label: "第 01 集" }],
+      selectedEpisodeId: "episode_fixture",
+      loading: false,
+      operation: null,
+      problemCode: null,
+      problemContext: null,
+      onSelectEpisode: vi.fn(),
+      onChangeProjectImageModel: vi.fn(),
+      onCompilePrompts: vi.fn(),
+      onOpenAgentSettings: vi.fn(),
+      onGenerate: vi.fn(),
+      onOpenBrowser: vi.fn(),
+      onContinue: vi.fn(),
+      onReload: vi.fn(),
+      onReopenProject: vi.fn(),
+      onRetryFailures: vi.fn(),
+      onRetryShot: vi.fn(),
+      onRegenerateShot: vi.fn(),
+      onSelectCandidate: vi.fn(),
+    }),
+  );
+
+  expect(markup).toContain("无法确认即梦中的当前任务状态");
+  expect(markup).toContain("页面可能跳转或结构变化");
+  expect(markup).toContain(">打开 Chrome<");
+  expect(markup).toContain(">重新生成本镜<");
 });
 
 test("历史任务恢复与用户主动重新生成是两个始终可执行的镜头动作", () => {

@@ -279,16 +279,13 @@ export class CandidateImageCoordinator {
         "The Candidate Image Shot reached its retry limit.",
       );
     }
-    const result = await this.driveReadyShot(
+    await this.driveReadyShot(
       prepared,
       input.shotId,
       shot.node,
       false,
       signal,
     );
-    if (result === "completed" && promptAuthorityReady) {
-      await this.driveReadyShots(input.episodeId, true, signal);
-    }
   }
 
   async regenerate(input: RegenerateCandidateImageShotInput): Promise<void> {
@@ -339,16 +336,13 @@ export class CandidateImageCoordinator {
         "The Candidate Image Shot could not be reset for regeneration.",
       );
     }
-    const result = await this.driveReadyShot(
+    await this.driveReadyShot(
       regeneratedPrepared,
       input.shotId,
       resetNode,
       false,
       signal,
     );
-    if (result === "completed") {
-      await this.driveReadyShots(input.episodeId, true, signal);
-    }
   }
 
   async inspect(episodeId: string): Promise<EpisodeCandidateImagesSnapshot> {
