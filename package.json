@@ -1,7 +1,7 @@
 {
   "name": "static-comic-studio",
   "productName": "静态漫工作台",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "本地优先的 macOS 静态漫生产工作台",
   "private": true,
   "main": ".vite/build/main.js",
@@ -25,6 +25,9 @@
     "schema:check": "vitest run tests/contracts/schema.test.ts",
     "copy:check": "vitest run tests/contracts/copy.test.ts tests/contracts/renderer-copy-literals.test.ts",
     "secret:scan": "node scripts/secret-scan.mjs",
+    "release:check-base": "node scripts/verify-release-git.mjs base",
+    "release:check-tag": "node scripts/verify-release-git.mjs tag",
+    "release:check": "pnpm release:check-base && pnpm release:check-tag",
     "package:mac": "electron-forge package --platform=darwin --arch=arm64",
     "package:e2e-fixture": "node scripts/package-electron-e2e-fixture.mjs",
     "make:mac": "electron-forge make --platform=darwin --arch=arm64"

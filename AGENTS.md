@@ -20,6 +20,12 @@
 - Never render a raw exception as product copy. Map problems to concise Chinese: what happened, what the user can do next, and a short action label.
 - Run type checking and the focused test after every red-green cycle. Run the full suite before handing off.
 - Commit completed tickets separately so code review has a fixed comparison point.
+- Before starting version development, run `pnpm release:check-base`; HEAD must contain the
+  repository's highest SemVer release Tag. The one-time first-Tag bootstrap is documented in
+  `docs/RELEASE_PROCESS.md`.
+- Every released package version must have an immutable annotated `v<package version>` Tag on
+  its exact release commit. Verify it with `pnpm release:check-tag`; never move or reuse a
+  release Tag.
 
 ## Agent skills
 
