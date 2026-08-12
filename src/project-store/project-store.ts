@@ -1128,6 +1128,7 @@ export class ProjectStore {
     expectedRuntimeIdentity?: ProjectRuntimeIdentity,
     resolveCharacterDesignerRuntime?: CharacterDesignerRuntimeResolver,
     deferRuntimeAuthorityReconciliation = false,
+    expectedProjectId?: string,
   ): Promise<ProjectSession> {
     this.assertNoProjectOpen();
     assertPackagePath(packagePath);
@@ -1143,6 +1144,19 @@ export class ProjectStore {
       join(canonicalPackagePath, "project.json"),
     );
     assertExpectedProjectSchemaVersion(classified, expectedRuntimeIdentity);
+    const actualProjectId =
+      classified.kind === "future"
+        ? classified.header.id
+        : classified.manifest.id;
+    if (
+      expectedProjectId !== undefined &&
+      actualProjectId !== expectedProjectId
+    ) {
+      throw new ProductionProblem(
+        "project.catalog_entry_mismatch",
+        "The Project at the recorded path no longer matches the catalog entry.",
+      );
+    }
     await assertProjectRootIdentity(canonicalPackagePath, rootIdentity);
     if (classified.kind !== "future") {
       const opened = await this.open(

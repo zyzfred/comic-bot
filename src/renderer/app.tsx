@@ -39,6 +39,7 @@ import type {
   ReadOnlyCompatibilityProjectSnapshot,
   WritableProjectSnapshot,
 } from "../shared/production-contract";
+import type { ProjectCatalogEntry } from "../shared/project-catalog-contract";
 import type {
   ProjectSourcesSnapshot,
   SourceAnalysisSnapshot,
@@ -60,6 +61,7 @@ import type {
 } from "../shared/settings-contract";
 import { evaluateProductionAgentAdmission } from "../shared/production-agent-admission";
 import {
+  isProjectCatalogProblemCode,
   problemCopyFor,
   type ProblemContext,
   type ProblemCopy,
@@ -101,6 +103,7 @@ import {
   useCandidateImagesFailureProjection,
 } from "./candidate-images-failure-notice-queue";
 import { FinalWorkspace } from "./final-workspace";
+import { ProjectLibrary } from "./project-library";
 import {
   useFinalWorkspace,
   type FinalRenderSelectionAuthority,
@@ -404,6 +407,7 @@ export interface FinalWorkspaceStageBoundaryProps {
   selectionManifestRevision: number | null;
   candidateImagesLoading: boolean;
   onProjectStateChanged?(): void | Promise<void>;
+  onOpenProjectLibrary(): void;
 }
 
 type ActiveFinalWorkspaceStageProps = Omit<
@@ -418,6 +422,7 @@ function ActiveFinalWorkspaceStage({
   selectionManifestRevision,
   candidateImagesLoading,
   onProjectStateChanged,
+  onOpenProjectLibrary,
 }: ActiveFinalWorkspaceStageProps) {
   const finalWorkspace = useFinalWorkspace({
     episodeId,
@@ -451,6 +456,7 @@ function ActiveFinalWorkspaceStage({
       onExportDelivery={() => void finalWorkspace.exportDelivery()}
       onReloadDelivery={() => void finalWorkspace.reloadDelivery()}
       onToggleSafeArea={finalWorkspace.toggleSafeArea}
+      onOpenProjectLibrary={onOpenProjectLibrary}
     />
   );
 }
@@ -991,15 +997,14 @@ export function requestScriptDraftDiscard({
   draftDirty,
   confirmDiscard,
   continueAction,
+  confirmationMessage = text("script.draft.discardConfirmation"),
 }: {
   draftDirty: boolean;
   confirmDiscard(message: string): boolean;
   continueAction(): void;
+  confirmationMessage?: string;
 }): boolean {
-  if (
-    draftDirty &&
-    !confirmDiscard(text("script.draft.discardConfirmation"))
-  ) {
+  if (draftDirty && !confirmDiscard(confirmationMessage)) {
     return false;
   }
   continueAction();
@@ -1121,8 +1126,17 @@ export function App() {
   );
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [project, setProject] = useState<ProjectSnapshot | null>(null);
+  const [catalogProjects, setCatalogProjects] = useState<
+    readonly ProjectCatalogEntry[]
+  >([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogProblemCode, setCatalogProblemCode] = useState<string | null>(
+    null,
+  );
   const [projectSession, setProjectSession] = useState(0);
-  const [operation, setOperation] = useState<"idle" | "opening">("idle");
+  const [operation, setOperation] = useState<"idle" | "opening" | "closing">(
+    "idle",
+  );
   const [problemCode, setProblemCode] = useState<string | null>(null);
   const [engineProblemCode, setEngineProblemCode] = useState<string | null>(
     null,
@@ -1147,11 +1161,36 @@ export function App() {
     toggleTheme,
   };
 
-  const openProject = async () => {
+  const loadProjectCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    setCatalogProblemCode(null);
+    try {
+      const result = await window.staticComic.getProjectCatalog();
+      if (!result.ok) {
+        setCatalogProblemCode(result.problem.code);
+        return;
+      }
+      setCatalogProjects(result.value.projects);
+    } catch {
+      setCatalogProblemCode("project.catalog_unavailable");
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (project === null) {
+      void loadProjectCatalog();
+    }
+  }, [loadProjectCatalog, project]);
+
+  const openProjectWith = async (
+    request: () => Promise<DesktopResult<ProjectSnapshot | null>>,
+  ) => {
     setOperation("opening");
     setProblemCode(null);
     try {
-      const result = await chooseProjectToOpen(window.staticComic, project);
+      const result = await request();
       const transition = projectOpenTransition(project, result);
       setProblemCode(transition.problemCode);
       setProject(transition.project);
@@ -1160,6 +1199,35 @@ export function App() {
       }
     } catch {
       setProblemCode("project.open_failed");
+    } finally {
+      setOperation("idle");
+    }
+  };
+
+  const openProject = () =>
+    openProjectWith(() => chooseProjectToOpen(window.staticComic, project));
+
+  const openProjectFromCatalog = (projectId: string) =>
+    openProjectWith(() => window.staticComic.openCatalogProject({ projectId }));
+
+  const returnToProjectLibrary = async () => {
+    if (operation !== "idle") {
+      return;
+    }
+    setOperation("closing");
+    setProblemCode(null);
+    try {
+      const result = await window.staticComic.closeProject();
+      if (!result.ok) {
+        setProblemCode(result.problem.code);
+        if (result.problem.code === "project.session_lost") {
+          setProject(null);
+        }
+        return;
+      }
+      setProject(null);
+    } catch {
+      setProblemCode("project.close_failed");
     } finally {
       setOperation("idle");
     }
@@ -1199,7 +1267,7 @@ export function App() {
         !event.metaKey ||
         project !== null ||
         createDialogOpen ||
-        operation === "opening"
+        operation !== "idle"
       ) {
         return;
       }
@@ -1235,6 +1303,7 @@ export function App() {
               recoveringEngine={recoveringEngine}
               onRetryEngine={() => void retryEngineRecovery()}
               onReopenProject={() => void openProject()}
+              onOpenProjectLibrary={() => void returnToProjectLibrary()}
             />
           )}
         />
@@ -1302,26 +1371,27 @@ export function App() {
             <p className="workspace-hint">{text("project.workspaceHint")}</p>
           </section>
 
-          <section className="recent-panel" aria-labelledby="recent-title">
-            <div className="section-heading">
-              <h2 id="recent-title">{text("project.recent")}</h2>
-              <span className="section-rule" aria-hidden="true" />
-            </div>
-            <div className="empty-projects">
-              <span className="empty-glyph" aria-hidden="true">
-                ＋
-              </span>
-              <p>{text("project.empty")}</p>
-            </div>
-          </section>
+          <ProjectLibrary
+            projects={catalogProjects}
+            loading={catalogLoading}
+            busy={operation !== "idle" || createDialogOpen}
+            problemCode={catalogProblemCode}
+            onOpenProject={(projectId) =>
+              void openProjectFromCatalog(projectId)
+            }
+            onCreateProject={() => setCreateDialogOpen(true)}
+            onBrowseProject={() => void openProject()}
+            onRetry={() => void loadProjectCatalog()}
+          />
         </main>
 
         {createDialogOpen ? (
           <CreateProjectDialog
             onClose={() => setCreateDialogOpen(false)}
-            onCreated={(snapshot) => {
+            onCreated={(snapshot, noticeCode) => {
               setCreateDialogOpen(false);
               setProject(snapshot);
+              setProblemCode(noticeCode);
             }}
           />
         ) : null}
@@ -2433,7 +2503,7 @@ function ThemeIcon({ theme }: { theme: AppearanceTheme }) {
 
 interface CreateProjectDialogProps {
   onClose: () => void;
-  onCreated: (snapshot: ProjectSnapshot) => void;
+  onCreated: (snapshot: ProjectSnapshot, noticeCode: string | null) => void;
 }
 
 function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
@@ -2498,7 +2568,7 @@ function CreateProjectDialog({ onClose, onCreated }: CreateProjectDialogProps) {
         );
         return;
       }
-      onCreated(result.value);
+      onCreated(result.value, result.notice?.code ?? null);
     } catch {
       setProblemCode("project.create_failed");
     } finally {
@@ -2938,6 +3008,7 @@ interface ProjectWorkspaceProps {
   recoveringEngine: boolean;
   onRetryEngine: () => void;
   onReopenProject: () => void;
+  onOpenProjectLibrary: () => void;
 }
 
 interface ScriptWorkspaceController {
@@ -3850,6 +3921,7 @@ interface ProjectNavigationProps {
   collapsed?: boolean;
   width?: number;
   onNavigate(view: ProjectWorkspaceView): void;
+  onOpenProjectLibrary(): void;
   onToggleAgentConsole(): void;
   onToggleCollapsed?(): void;
   onResizeStart?(event: ReactPointerEvent<HTMLDivElement>): void;
@@ -3864,6 +3936,7 @@ export function ProjectNavigation({
   collapsed = false,
   width,
   onNavigate,
+  onOpenProjectLibrary,
   onToggleAgentConsole,
   onToggleCollapsed = () => undefined,
   onResizeStart,
@@ -3906,6 +3979,11 @@ export function ProjectNavigation({
             </button>
           </header>
           <ul className="project-navigation-list">
+            <li className="project-navigation-action project-navigation-library">
+              <button type="button" onClick={onOpenProjectLibrary}>
+                {text("project.library")}
+              </button>
+            </li>
             <li
               className={`project-navigation-action${
                 workspaceView === "stage" ? " is-current" : ""
@@ -3987,6 +4065,7 @@ function ProjectWorkspace({
   recoveringEngine,
   onRetryEngine,
   onReopenProject,
+  onOpenProjectLibrary,
 }: ProjectWorkspaceProps) {
   const [selectedStage, setSelectedStage] = useState<StageKey>("stage.script");
   const [workspaceView, setWorkspaceView] =
@@ -4252,6 +4331,15 @@ function ProjectWorkspace({
         continueAfterWorkspaceDraftDiscard(onReopenProject),
     });
   };
+  const openProjectLibraryWithDraftProtection = () => {
+    requestScriptDraftDiscard({
+      draftDirty: scriptWorkspace.hasUnsavedDrafts,
+      confirmDiscard: (message) => window.confirm(message),
+      confirmationMessage: text("project.library.discardConfirmation"),
+      continueAction: () =>
+        continueAfterWorkspaceDraftDiscard(onOpenProjectLibrary),
+    });
+  };
   const selectSourceWithDraftProtection = (sourceId: string) => {
     if (
       !scriptSourceSelectionAllowed(
@@ -4371,6 +4459,7 @@ function ProjectWorkspace({
           collapsed={sidebarCollapsed}
           width={sidebarCollapsed ? collapsedPanelWidth : sidebarWidth}
           onNavigate={navigateWorkspaceWithDraftProtection}
+          onOpenProjectLibrary={openProjectLibraryWithDraftProtection}
           onToggleAgentConsole={() => setConsoleOpen((open) => !open)}
           onToggleCollapsed={() =>
             setSidebarCollapsed((collapsed) => !collapsed)
@@ -4396,8 +4485,14 @@ function ProjectWorkspace({
                 code={projectProblemCode}
                 context="open"
                 action={{
-                  label: text("action.reopenProject"),
-                  onClick: reopenProjectWithDraftProtection,
+                  label: text(
+                    isProjectCatalogProblemCode(projectProblemCode)
+                      ? "project.library"
+                      : "action.reopenProject",
+                  ),
+                  onClick: isProjectCatalogProblemCode(projectProblemCode)
+                    ? openProjectLibraryWithDraftProtection
+                    : reopenProjectWithDraftProtection,
                 }}
               />
             ) : null}
@@ -4816,6 +4911,7 @@ function ProjectWorkspace({
               onProjectStateChanged={async () => {
                 await scriptWorkspace.refreshProjectSources();
               }}
+              onOpenProjectLibrary={openProjectLibraryWithDraftProtection}
             />
           ) : (
             <section

@@ -1,0 +1,97 @@
+.project-library {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.project-library-heading {
+  display: grid;
+  gap: 18px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-library-heading h2,
+.project-library-heading p,
+.project-library-problem h3,
+.project-library-problem p {
+  margin: 0;
+}
+
+.project-library-heading h2 {
+  font-size: 25px;
+  font-weight: 640;
+  letter-spacing: -0.035em;
+}
+
+.project-library-heading > div:first-child > p:last-child {
+  max-width: 320px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.project-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-library-list {
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  margin: 18px -8px 0;
+  padding: 0 8px 8px;
+  overflow: auto;
+  list-style: none;
+}
+
+.project-library-list li > button {
+  width: 100%;
+  min-height: 88px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  padding: 15px 16px;
+  color: var(--text);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-library-list li > button > span:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.project-library-list strong,
+.project-library-list small,
+.project-library-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-library-list small,
+.project-library-path,
+.project-library-list li > button > span:last-child {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.project-library-path {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+.project-library-status,
+.project-library-problem {
+  margin-top: 18px;
+}

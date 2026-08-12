@@ -22,8 +22,16 @@ const problemCopyByContext = {
 
 const invalidProjectCodes = new Set([
   "project.path_invalid",
-  "project.document_invalid"
+  "project.document_invalid",
+  "project.catalog_entry_mismatch"
 ]);
+
+export function isProjectCatalogProblemCode(code: string): boolean {
+  return (
+    code === "project.catalog_invalid" ||
+    code === "project.catalog_unavailable"
+  );
+}
 
 export function problemCopyFor(
   code: string,
@@ -63,6 +71,18 @@ export function problemCopyFor(
     return {
       title: "project.sessionLost.title",
       body: "project.sessionLost.body"
+    };
+  }
+
+  if (isProjectCatalogProblemCode(code)) {
+    const invalid = code === "project.catalog_invalid";
+    return {
+      title: invalid
+        ? "project.library.invalid.title"
+        : "project.library.unavailable.title",
+      body: invalid
+        ? "project.library.invalid.body"
+        : "project.library.unavailable.body",
     };
   }
 

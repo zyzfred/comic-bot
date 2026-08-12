@@ -3,6 +3,10 @@ import type {
   ProjectSnapshot
 } from "./production-contract";
 import type {
+  OpenCatalogProjectRequest,
+  ProjectCatalogSnapshot,
+} from "./project-catalog-contract";
+import type {
   ProjectSourcesSnapshot,
   SourceAnalysisSnapshot
 } from "./script-analysis-contract";
@@ -82,11 +86,18 @@ export type {
 export type { EpisodeCandidateImagesSnapshot } from "./candidate-image-api";
 export type { EpisodeRenderSnapshot } from "./render-api";
 export type { EpisodeDeliverySnapshot } from "./delivery-api";
+export type {
+  OpenCatalogProjectRequest,
+  ProjectCatalogSnapshot,
+} from "./project-catalog-contract";
 
 export const desktopChannels = {
   chooseCreateDirectory: "project.choose-create-directory",
   createProject: "project.create",
   chooseAndOpenProject: "project.choose-and-open",
+  projectCatalog: "project.catalog",
+  projectCatalogOpen: "project.catalog-open",
+  closeProject: "project.close",
   chooseAndImportSourceScript: "source.choose-and-import",
   chooseAndReplaceSourceScript: "source.choose-and-replace",
   sourceNarrationSave: "source.narration-save",
@@ -630,6 +641,11 @@ export interface StaticComicDesktopApi {
     request: CreateProjectRequest
   ): Promise<DesktopResult<ProjectSnapshot>>;
   chooseAndOpenProject(): Promise<DesktopResult<ProjectSnapshot | null>>;
+  getProjectCatalog(): Promise<DesktopResult<ProjectCatalogSnapshot>>;
+  openCatalogProject(
+    request: OpenCatalogProjectRequest
+  ): Promise<DesktopResult<ProjectSnapshot>>;
+  closeProject(): Promise<DesktopResult<null>>;
   chooseAndImportSourceScript(
     request: ImportSourceScriptRequest
   ): Promise<DesktopResult<ProjectSourcesSnapshot | null>>;

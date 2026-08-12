@@ -125,6 +125,7 @@ function NavigationHarness() {
       consoleOpen,
       collapsed: navigationCollapsed,
       onNavigate: setWorkspaceView,
+      onOpenProjectLibrary: () => undefined,
       onToggleAgentConsole: () => setConsoleOpen((open) => !open),
       onToggleCollapsed: () =>
         setNavigationCollapsed((collapsed) => !collapsed),

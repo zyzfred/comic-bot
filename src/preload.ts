@@ -14,6 +14,11 @@ const desktopApi: StaticComicDesktopApi = {
     ipcRenderer.invoke(desktopChannels.createProject, request),
   chooseAndOpenProject: () =>
     ipcRenderer.invoke(desktopChannels.chooseAndOpenProject),
+  getProjectCatalog: () =>
+    ipcRenderer.invoke(desktopChannels.projectCatalog),
+  openCatalogProject: (request) =>
+    ipcRenderer.invoke(desktopChannels.projectCatalogOpen, request),
+  closeProject: () => ipcRenderer.invoke(desktopChannels.closeProject),
   chooseAndImportSourceScript: (request) =>
     ipcRenderer.invoke(desktopChannels.chooseAndImportSourceScript, request),
   chooseAndReplaceSourceScript: (request) =>

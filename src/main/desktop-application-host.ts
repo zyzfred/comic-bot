@@ -31,6 +31,7 @@ import { createNativeImageCandidateImagePreviewEncoder } from "./candidate-image
 import { NarrationMediaGrantStore } from "./narration-media-grant-store";
 import { CharacterLibraryService } from "../characters/character-library";
 import { registerProductionEventIpc } from "./production-event-ipc";
+import { ProjectCatalog } from "./project-catalog";
 import { registerProjectIpc } from "./project-ipc";
 import { registerSettingsIpc } from "./settings-ipc";
 import { shutdownApplicationServices } from "./shutdown-application-services";
@@ -156,6 +157,13 @@ export function startDesktopApplication(
         "character-library.v1.json",
       ),
     });
+    const projectCatalog = new ProjectCatalog({
+      filePath: join(
+        applicationSupportDirectory,
+        "settings",
+        "projects.v1.json",
+      ),
+    });
     const synchronizeCliInstallations = async () => {
       const capabilities = await discoverCliCapabilities({
         homePath: homeDirectory,
@@ -201,6 +209,7 @@ export function startDesktopApplication(
     registerProjectIpc(utilityEngine, {
       narrationMediaGrants,
       characterLibrary,
+      projectCatalog,
     });
     stopProductionEventIpc = registerProductionEventIpc(utilityEngine);
     registerSettingsIpc({

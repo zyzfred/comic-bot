@@ -22,6 +22,10 @@ import {
   CharacterLibraryProblem,
   CharacterLibraryService,
 } from "../characters/character-library";
+import {
+  ProjectCatalog,
+  ProjectCatalogProblem,
+} from "./project-catalog";
 import type {
   CreateProjectRequest,
   CancelSourceAnalysisRequest,
@@ -149,10 +153,41 @@ interface RecoverableProductionEngine extends ProductionEngine {
   retryRecovery(): Promise<Awaited<ReturnType<typeof inspectProject>> | null>;
 }
 
+async function closeProjectSession(
+  engine: ProductionEngine,
+  onClosed: () => void,
+  failureMessage: string,
+): Promise<void> {
+  let closeFailure: unknown;
+  try {
+    await engine.execute({
+      type: "project.close",
+      commandId: `command_${randomUUID()}`,
+    });
+  } catch (error) {
+    closeFailure = error;
+  }
+  let revokeFailure: unknown;
+  try {
+    onClosed();
+  } catch (error) {
+    revokeFailure = error;
+  }
+  if (closeFailure !== undefined || revokeFailure !== undefined) {
+    throw new ProductionProblem("project.session_lost", failureMessage, {
+      cause:
+        closeFailure !== undefined && revokeFailure !== undefined
+          ? new AggregateError([closeFailure, revokeFailure])
+          : (closeFailure ?? revokeFailure),
+    });
+  }
+}
+
 async function replaceOpenProject(
   engine: ProductionEngine,
   packagePath: string,
   onClosed: () => void,
+  expectedProjectId?: string,
 ): Promise<{
   project: Awaited<ReturnType<typeof inspectProject>>;
   notice?: DesktopProblem;
@@ -178,43 +213,34 @@ async function replaceOpenProject(
     }
   }
   if (currentProjectIdentity !== null || currentProjectSessionMustClose) {
-    let closeFailure: unknown;
-    try {
-      await engine.execute({
-        type: "project.close",
-        commandId: `command_${randomUUID()}`,
-      });
-    } catch (error) {
-      closeFailure = error;
-    }
-    let revokeFailure: unknown;
-    try {
-      onClosed();
-    } catch (error) {
-      revokeFailure = error;
-    }
-    if (closeFailure !== undefined || revokeFailure !== undefined) {
-      throw new ProductionProblem(
-        "project.session_lost",
-        "The current Project session and its media grants could not be closed reliably.",
-        {
-          cause:
-            closeFailure !== undefined && revokeFailure !== undefined
-              ? new AggregateError([closeFailure, revokeFailure])
-              : (closeFailure ?? revokeFailure),
-        },
-      );
-    }
+    await closeProjectSession(
+      engine,
+      onClosed,
+      "The current Project session and its media grants could not be closed reliably.",
+    );
   }
   let selectedProjectOpened = false;
   try {
     await engine.execute({
       type: "project.open",
       commandId: `command_${randomUUID()}`,
-      input: { packagePath },
+      input: {
+        packagePath,
+        ...(expectedProjectId === undefined ? {} : { expectedProjectId }),
+      },
     });
     selectedProjectOpened = true;
-    return { project: await inspectProject(engine) };
+    const project = await inspectProject(engine);
+    if (
+      expectedProjectId !== undefined &&
+      project.project.id !== expectedProjectId
+    ) {
+      throw new ProductionProblem(
+        "project.catalog_entry_mismatch",
+        "The Project at the recorded path no longer matches the catalog entry.",
+      );
+    }
+    return { project };
   } catch (openError) {
     if (selectedProjectOpened) {
       try {
@@ -276,11 +302,14 @@ export function registerProjectIpc(
       >;
     /** App-local file library; never persisted in Project packages. */
     characterLibrary?: CharacterLibraryService;
+    /** App-local Project navigation index; never persisted in Project packages. */
+    projectCatalog?: ProjectCatalog;
   } = {},
 ): void {
   let selectedCreateDirectory: string | null = null;
   const characterLibrary =
     options.characterLibrary ?? new CharacterLibraryService();
+  const projectCatalog = options.projectCatalog ?? new ProjectCatalog();
 
   ipcMain.handle(
     desktopChannels.chooseCreateDirectory,
@@ -333,9 +362,91 @@ export function registerProjectIpc(
         });
         options.narrationMediaGrants?.revokeAll();
         selectedCreateDirectory = null;
-        return { ok: true, value: await inspectProject(engine) };
+        const project = await inspectProject(engine);
+        const notice = await rememberProjectForNavigation(
+          projectCatalog,
+          project,
+        );
+        return {
+          ok: true,
+          value: project,
+          ...(notice === undefined ? {} : { notice }),
+        };
       } catch (error) {
         return problemResult(error, "project.create_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectCatalog,
+    async (event, request) => {
+      if (!isTrustedMainFrame(event) || request !== undefined) {
+        return rejectedRequest();
+      }
+      try {
+        return { ok: true, value: await projectCatalog.snapshot() };
+      } catch (error) {
+        return projectCatalogProblemResult(error);
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.projectCatalogOpen,
+    async (event, request) => {
+      if (
+        !isTrustedMainFrame(event) ||
+        !hasExactObjectKeys(request, ["projectId"]) ||
+        !isProjectId(request.projectId)
+      ) {
+        return rejectedRequest();
+      }
+      try {
+        const entry = await projectCatalog.find(request.projectId);
+        if (entry === null) {
+          return {
+            ok: false,
+            problem: { code: "project.catalog_entry_missing" },
+          };
+        }
+        const replacement = await replaceOpenProject(
+          engine,
+          entry.packagePath,
+          () => options.narrationMediaGrants?.revokeAll(),
+          request.projectId,
+        );
+        const catalogNotice = await rememberProjectForNavigation(
+          projectCatalog,
+          replacement.project,
+        );
+        const notice = replacement.notice ?? catalogNotice;
+        return {
+          ok: true,
+          value: replacement.project,
+          ...(notice === undefined ? {} : { notice }),
+        };
+      } catch (error) {
+        return problemResult(error, "project.open_failed");
+      }
+    },
+  );
+
+  ipcMain.handle(
+    desktopChannels.closeProject,
+    async (event, request): Promise<DesktopResult<null>> => {
+      if (!isTrustedMainFrame(event) || request !== undefined) {
+        return rejectedRequest();
+      }
+      try {
+        await closeProjectSession(
+          engine,
+          () => options.narrationMediaGrants?.revokeAll(),
+          "The Project session could not be closed reliably.",
+        );
+        return { ok: true, value: null };
+      } catch (error) {
+        return problemResult(error, "project.close_failed");
       }
     },
   );
@@ -358,12 +469,15 @@ export function registerProjectIpc(
         const replacement = await replaceOpenProject(engine, packagePath, () =>
           options.narrationMediaGrants?.revokeAll(),
         );
+        const catalogNotice = await rememberProjectForNavigation(
+          projectCatalog,
+          replacement.project,
+        );
+        const notice = replacement.notice ?? catalogNotice;
         return {
           ok: true,
           value: replacement.project,
-          ...(replacement.notice === undefined
-            ? {}
-            : { notice: replacement.notice }),
+          ...(notice === undefined ? {} : { notice }),
         };
       } catch (error) {
         return problemResult(error, "project.open_failed");
@@ -4354,6 +4468,25 @@ async function inspectProject(engine: ProductionEngine) {
   return engine.inspect({ type: "project.snapshot" });
 }
 
+async function rememberProjectForNavigation(
+  projectCatalog: ProjectCatalog,
+  project: Awaited<ReturnType<typeof inspectProject>>,
+): Promise<DesktopProblem | undefined> {
+  try {
+    await projectCatalog.remember(project);
+    return undefined;
+  } catch (error) {
+    // The app-local navigation index is a convenience. A valid Project
+    // session remains authoritative and usable when persistence is unavailable.
+    return {
+      code:
+        error instanceof ProjectCatalogProblem
+          ? error.code
+          : "project.catalog_unavailable",
+    };
+  }
+}
+
 async function inspectSources(engine: ProductionEngine) {
   return engine.inspect({ type: "project.sources" });
 }
@@ -5170,6 +5303,13 @@ function characterLibraryProblemResult<T>(
     return { ok: false, problem: { code: error.code } };
   }
   return problemResult(error, fallbackCode);
+}
+
+function projectCatalogProblemResult<T>(error: unknown): DesktopResult<T> {
+  if (error instanceof ProjectCatalogProblem) {
+    return { ok: false, problem: { code: error.code } };
+  }
+  return problemResult(error, "project.catalog_unavailable");
 }
 
 const sourceImportRetryProblemCodes = new Set([

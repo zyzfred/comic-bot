@@ -307,6 +307,7 @@ class LocalProductionEngine implements ProductionEngine {
                 ? undefined
                 : (request) => this.agentRunner!.resolve(request),
               this.deferPostOpenRecovery,
+              command.input.expectedProjectId,
             );
             openedByThisCommand = true;
             this.readOnlyCompatibilitySessionOpen = "header" in opened;

@@ -74,6 +74,7 @@ export interface FinalWorkspaceProps {
   onExportDelivery(): void;
   onReloadDelivery(): void;
   onToggleSafeArea(): void;
+  onOpenProjectLibrary(): void;
 }
 
 export interface FinalProblemPresentation {
@@ -113,6 +114,7 @@ export function FinalWorkspace({
   onExportDelivery,
   onReloadDelivery,
   onToggleSafeArea,
+  onOpenProjectLibrary,
 }: FinalWorkspaceProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingPlaybackRef = useRef(false);
@@ -258,6 +260,13 @@ export function FinalWorkspace({
             </button>
           ) : phase === "final" ? (
             <>
+              <button
+                type="button"
+                disabled={busy || deliveryBusy}
+                onClick={onOpenProjectLibrary}
+              >
+                {copy["project.library"]}
+              </button>
               <button
                 type="button"
                 disabled={busy}

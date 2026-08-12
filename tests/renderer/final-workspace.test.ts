@@ -48,6 +48,7 @@ function renderFinalWorkspace(
       onExportDelivery: vi.fn(),
       onReloadDelivery: vi.fn(),
       onToggleSafeArea: vi.fn(),
+      onOpenProjectLibrary: vi.fn(),
       ...overrides,
     }),
   );
@@ -62,6 +63,59 @@ test("成片未开始时可直接生成预览或渲染成片，不要求浏览�
   expect(markup).toContain(">渲染成片<");
   expect(markup).not.toContain("Chrome");
   expect(markup).not.toContain("登录");
+});
+
+test("成片完成后提供返回项目库的明确出口", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 8,
+      totalShotCount: 8,
+      timeline: null,
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 9_000,
+        width: 1_440,
+        height: 2_560,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+  });
+
+  expect(markup).toContain(">项目库<");
+});
+
+test("素材包导出期间暂时禁止离开当前 Project", () => {
+  const markup = renderFinalWorkspace({
+    snapshot: {
+      episodeId: "episode_fixture",
+      status: "final",
+      activeTarget: null,
+      retryTarget: null,
+      runId: null,
+      completedShotCount: 8,
+      totalShotCount: 8,
+      timeline: null,
+      preview: null,
+      final: {
+        kind: "final",
+        frameCount: 9_000,
+        width: 1_440,
+        height: 2_560,
+      },
+      manualPaddingSeconds: null,
+      problem: null,
+    },
+    operation: "delivery",
+  });
+
+  expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>项目库<\/button>/u);
 });
 
 test("渲染中同时显示视频、Timeline 摘要、Shot 进度与非阻塞人工补时", () => {

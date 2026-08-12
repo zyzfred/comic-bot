@@ -162,6 +162,7 @@ function finalWorkspaceProps(): FinalWorkspaceProps {
     onExportDelivery: vi.fn(),
     onReloadDelivery: vi.fn(),
     onToggleSafeArea: vi.fn(),
+    onOpenProjectLibrary: vi.fn(),
   };
 }
 

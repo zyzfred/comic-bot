@@ -48,6 +48,27 @@ describe("Project problem copy", () => {
     );
   });
 
+  test("a catalog path that now points at another Project asks for a valid package", () => {
+    const resolved = problemCopyFor(
+      "project.catalog_entry_mismatch",
+      "open",
+    );
+
+    expect(copy[resolved.title]).toBe("无法打开项目");
+    expect(copy[resolved.body]).toBe(
+      "请选择有效的静态漫项目，然后再试一次。",
+    );
+  });
+
+  test("a catalog persistence failure explains that manual open remains available", () => {
+    const resolved = problemCopyFor("project.catalog_unavailable", "open");
+
+    expect(copy[resolved.title]).toBe("项目库暂时不可用");
+    expect(copy[resolved.body]).toBe(
+      "仍可手动打开本地项目。请稍后再试一次。",
+    );
+  });
+
   test.each(["open", "engine"] as const)(
     "a read-only rejection in %s context uses the newer-version upgrade guidance",
     (context) => {

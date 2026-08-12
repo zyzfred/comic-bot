@@ -131,6 +131,7 @@ export type ProductionCommand =
       input: {
         packagePath: string;
         expectedRuntimeIdentity?: ProjectRuntimeIdentity;
+        expectedProjectId?: string;
       };
     }
   | {

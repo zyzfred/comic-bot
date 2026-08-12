@@ -113,6 +113,41 @@ describe("portable Project lifecycle", () => {
     });
   });
 
+  test("an expected Project ID mismatch is rejected before the recorded package opens", async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), "static-comic-catalog-id-"));
+    temporaryRoots.push(rootPath);
+    const packagePath = join(rootPath, "已替换.staticcomic");
+    const creatingEngine = createProductionEngine();
+    await creatingEngine.execute({
+      type: "project.create",
+      commandId: "command_create_catalog_project",
+      input: {
+        packagePath,
+        title: "实际项目",
+        primaryAspectRatio: "9:16",
+      },
+    });
+    await creatingEngine.execute({
+      type: "project.close",
+      commandId: "command_close_catalog_project",
+    });
+
+    const openingEngine = createProductionEngine();
+    await expect(
+      openingEngine.execute({
+        type: "project.open",
+        commandId: "command_open_catalog_project",
+        input: {
+          packagePath,
+          expectedProjectId: "project_expected_catalog_entry",
+        },
+      }),
+    ).rejects.toMatchObject({ code: "project.catalog_entry_mismatch" });
+    await expect(
+      openingEngine.inspect({ type: "project.snapshot" }),
+    ).rejects.toMatchObject({ code: "project.not_open" });
+  });
+
   test("a new Project defaults to JiMeng 5.0 Lite at the fixed 2K quality", async () => {
     const rootPath = await mkdtemp(
       join(tmpdir(), "static-comic-jimeng-5-lite-"),
