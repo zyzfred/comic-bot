@@ -110,6 +110,8 @@ interface PcmWave {
 
 interface AudioSourceMetadata {
   durationFrames: number;
+  durationSeconds: number;
+  startTimeSeconds: number;
   sampleRateHz: number;
   channels: number;
 }
@@ -396,7 +398,7 @@ export class LocalBgmAdapter implements BgmAdapter {
       args: [
         "-v", "error",
         "-select_streams", "a:0",
-        "-show_entries", "stream=codec_type,sample_rate,channels,duration:format=duration",
+        "-show_entries", "stream=codec_type,sample_rate,channels,duration,start_time:format=duration,start_time",
         "-of", "json",
         inputPath,
       ],
@@ -471,6 +473,7 @@ export class LocalBgmAdapter implements BgmAdapter {
       const mixedOutput = await mixPcmToFile(
         request,
         narration,
+        narrationAudio.sourceMetadata,
         tracks,
         this.#operationSignal(),
         workMetrics,
@@ -748,6 +751,7 @@ function isFiniteInRange(value: number, minimum: number, maximum: number): boole
 async function mixPcmToFile(
   request: BgmRoughMixRequest,
   narration: PcmWave,
+  narrationSourceMetadata: AudioSourceMetadata,
   tracks: ReadonlyMap<string, PcmWave>,
   signal: AbortSignal,
   workMetrics?: MutableLocalBgmWorkMetrics,
@@ -758,11 +762,22 @@ async function mixPcmToFile(
 }> {
   const sampleFramesPerProductionFrame = outputSampleRateHz / request.fps;
   const outputSampleFrames = request.durationFrames * sampleFramesPerProductionFrame;
-  const narrationDurationFrames = Math.round(
-    ((narration.samples.length / narration.channels) * request.fps) /
-      narration.sampleRateHz,
-  );
-  if (request.narration.sourceEndFrame - narrationDurationFrames > 1) {
+  const narrationSampleFrames = narration.samples.length / narration.channels;
+  const maximumNarrationShortfallSampleFrames =
+    narration.sampleRateHz / request.fps;
+  const requestedNarrationEndSampleFrame =
+    request.narration.sourceEndFrame *
+    (narration.sampleRateHz / request.fps);
+  if (
+    requestedNarrationEndSampleFrame - narrationSampleFrames >
+      maximumNarrationShortfallSampleFrames &&
+    !compressedPresentationTailIsWithinOneFrame(
+      request.narration.sourceEndFrame,
+      request.fps,
+      narration,
+      narrationSourceMetadata,
+    )
+  ) {
     throw new BgmAdapterProblem("bgm.input_invalid", false);
   }
   const preparedClips = request.mixPlan.clips.flatMap((clip, originalIndex) => {
@@ -1084,6 +1099,30 @@ async function mixPcmToFile(
   }
 }
 
+function compressedPresentationTailIsWithinOneFrame(
+  requestedSourceEndFrame: number,
+  fps: 30,
+  wave: PcmWave,
+  sourceMetadata: AudioSourceMetadata,
+): boolean {
+  const maximumShortfallSeconds = 1 / fps;
+  const requestedEndSeconds = requestedSourceEndFrame / fps;
+  const decodedDurationSeconds =
+    wave.samples.length / wave.channels / wave.sampleRateHz;
+  const decodedPresentationEndSeconds =
+    decodedDurationSeconds + sourceMetadata.startTimeSeconds;
+  const maximumTimestampRoundingSeconds = 1 / wave.sampleRateHz;
+  return (
+    sourceMetadata.startTimeSeconds > 0 &&
+    sourceMetadata.startTimeSeconds <= maximumShortfallSeconds &&
+    requestedEndSeconds - sourceMetadata.durationSeconds <=
+      maximumShortfallSeconds &&
+    Math.abs(
+      sourceMetadata.durationSeconds - decodedPresentationEndSeconds,
+    ) <= maximumTimestampRoundingSeconds
+  );
+}
+
 async function pathMatchesCreatedOutput(
   path: string,
   identity: { device: bigint; inode: bigint },
@@ -1337,10 +1376,12 @@ function metadataFromPcmWave(
   wave: PcmWave,
   fps: 30,
 ): AudioSourceMetadata {
+  const durationSeconds =
+    wave.samples.length / wave.channels / wave.sampleRateHz;
   return {
-    durationFrames: Math.round(
-      ((wave.samples.length / wave.channels) * fps) / wave.sampleRateHz,
-    ),
+    durationFrames: Math.round(durationSeconds * fps),
+    durationSeconds,
+    startTimeSeconds: 0,
     sampleRateHz: wave.sampleRateHz,
     channels: wave.channels,
   };
@@ -1744,6 +1785,15 @@ function parseProbeAudioMetadata(
   const sampleRateHz = Number(stream.sample_rate);
   const channels = Number(stream.channels);
   const durationSeconds = Number(stream.duration ?? format.duration);
+  const probedStartTimeSeconds = Number(
+    stream.start_time ?? format.start_time ?? 0,
+  );
+  const startTimeSeconds =
+    Number.isFinite(probedStartTimeSeconds) &&
+    probedStartTimeSeconds > 0 &&
+    probedStartTimeSeconds < durationSeconds
+      ? probedStartTimeSeconds
+      : 0;
   const durationFrames = Math.round(durationSeconds * fps);
   const maximumDecodedSeconds =
     (maximumAnalysisInputBytes - 44) / (outputSampleRateHz * outputChannels * 2);
@@ -1762,7 +1812,13 @@ function parseProbeAudioMetadata(
   ) {
     throw new BgmAdapterProblem("bgm.input_invalid", false);
   }
-  return { durationFrames, sampleRateHz, channels };
+  return {
+    durationFrames,
+    durationSeconds,
+    startTimeSeconds,
+    sampleRateHz,
+    channels,
+  };
 }
 
 async function writeExclusive(path: string, bytes: Uint8Array): Promise<void> {

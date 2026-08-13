@@ -5424,6 +5424,46 @@ test("reconciling a completed rough mix atomically unlocks the Storyboard lifecy
   );
 });
 
+test("reconciling an existing rough mix upgrades its implementation-bound cache identity", async () => {
+  const packagePath = await createProjectPackage();
+  const projectId = "project_rough_mix_cache_upgrade";
+  const sourceId = "source_rough_mix_cache_upgrade";
+  const episodeId = "episode_rough_mix_cache_upgrade";
+  const store = new DagStateStore({
+    now: () => "2026-07-29T02:35:00.000Z",
+  });
+  const legacy = storyboardReadyDag(projectId, sourceId, episodeId);
+  const legacyRoughMix = legacy.nodes.find(
+    ({ type }) => type === "bgm.rough_mix",
+  )!;
+  legacyRoughMix.cacheKey = "legacy-rough-mix-cache";
+  await writeFile(
+    join(packagePath, "dag/state.json"),
+    canonicalJson(legacy),
+    "utf8",
+  );
+
+  const reconciled = await store.reconcileEpisodeBgmAuthority(
+    packagePath,
+    projectId,
+    sourceId,
+    episodeId,
+    episodeBgmAuthorityFixture(episodeId, true),
+  );
+  const upgraded = reconciled.nodes.find(
+    ({ type }) => type === "bgm.rough_mix",
+  )!;
+
+  expect(upgraded).toMatchObject({
+    version: 3,
+    status: "succeeded",
+    attempts: 1,
+    outputs: [{ name: "rough_mix", sha256: "9".repeat(64) }],
+  });
+  expect(upgraded.cacheKey).toMatch(/^[a-f0-9]{64}$/u);
+  expect(upgraded.cacheKey).not.toBe("legacy-rough-mix-cache");
+});
+
 test("completing the rough mix promotes a pre-materialized pending Storyboard lifecycle", async () => {
   const packagePath = await createProjectPackage();
   const projectId = "project_storyboard_pending_mix";

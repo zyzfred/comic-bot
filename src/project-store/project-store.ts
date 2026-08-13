@@ -11103,11 +11103,7 @@ export class ProjectStore {
         (problemNode?.problem === undefined
           ? null
           : {
-              code:
-                problemNode.type === "bgm.rough_mix" &&
-                problemNode.problem.code === "bgm.input_invalid"
-                  ? "bgm.rough_mix_failed"
-                  : problemNode.problem.code,
+              code: problemNode.problem.code,
               retryable: problemNode.problem.retryable,
             }),
     };

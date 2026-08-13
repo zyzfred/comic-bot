@@ -43,7 +43,6 @@ const rhythmReimportProblemCodes = new Set([
   "bgm.beat_map_invalid",
   "bgm.import_failed",
   "bgm.input_changed",
-  "bgm.input_invalid",
   "bgm.input_unavailable",
   "bgm.selection_required",
   "bgm.storage_invalid",
@@ -86,6 +85,19 @@ export function rhythmProblemPresentation(
       detail: "rhythm.problem.toolsMissing.install",
       action: { kind: "reimport", label: "action.reimportBgm" },
     };
+  }
+  if (code === "bgm.input_invalid") {
+    return canGenerate
+      ? {
+          title: "rhythm.problem.roughMixFailed.title",
+          body: "rhythm.problem.roughMixFailed.body",
+          action: { kind: "generate", label: "action.regenerateRoughCut" },
+        }
+      : {
+          title: "rhythm.problem.analysisFailed.title",
+          body: "rhythm.problem.analysisFailed.body",
+          action: { kind: "reimport", label: "action.reimportBgm" },
+        };
   }
   if (rhythmReimportProblemCodes.has(code)) {
     return {

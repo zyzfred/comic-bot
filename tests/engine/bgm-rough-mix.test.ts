@@ -4490,8 +4490,10 @@ test("a retryable P90 failure keeps the plan and succeeds on its second attempt"
         node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
     ),
   ).toMatchObject({
+    version: 3,
     status: "succeeded",
     attempts: 2,
+    cacheKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
     outputs: [{ name: "rough_mix" }],
   });
 });
@@ -4568,15 +4570,25 @@ test("a new rough-mix implementation resets a legacy exhausted failure and repor
   )!.version = 1;
   await writeFile(statePath, canonicalJson(legacy));
 
+  await engine.execute({
+    type: "project.close",
+    commandId: "command_close_legacy_mix_before_reopen",
+  });
+  const reopened = trackEngine(createProductionEngine({ bgmAdapter }));
+  await reopened.execute({
+    type: "project.open",
+    commandId: "command_reopen_legacy_mix_with_new_implementation",
+    input: { packagePath },
+  });
   await expect(
-    engine.inspect({ type: "episode.bgm", input: { episodeId } }),
+    reopened.inspect({ type: "episode.bgm", input: { episodeId } }),
   ).resolves.toMatchObject({
     status: "selected",
-    problem: { code: "bgm.rough_mix_failed" },
+    problem: null,
   });
 
   failMix = false;
-  await engine.execute({
+  await reopened.execute({
     type: "episode.bgm.rough_mix.generate",
     commandId: "command_recover_legacy_mix_with_new_implementation",
     input: generateInput,
@@ -4591,9 +4603,10 @@ test("a new rough-mix implementation resets a legacy exhausted failure and repor
         node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
     ),
   ).toMatchObject({
-    version: 2,
+    version: 3,
     status: "succeeded",
     attempts: 1,
+    cacheKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
     outputs: [{ name: "rough_mix" }],
   });
 });

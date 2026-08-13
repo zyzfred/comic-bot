@@ -387,6 +387,69 @@ test("rough mixing still rejects a two-frame decoded narration shortfall", async
   ).rejects.toMatchObject({ code: "bgm.input_invalid", retryable: false });
 });
 
+test("rough mixing rejects a decoded narration shortfall just over one frame", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-bgm-narration-tail-fractional-invalid-"),
+  );
+  const narrationPath = join(rootPath, "narration.wav");
+  const bgmPath = join(rootPath, "bgm.wav");
+  const outputPath = join(rootPath, "rough.wav");
+  const narrationBytes = createConstantWaveForProductionFrames({
+    durationFrames: 28.75,
+    sample: 8_000,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  await writeFile(narrationPath, narrationBytes);
+  await writeFile(
+    bgmPath,
+    createConstantWaveForProductionFrames({
+      durationFrames: 30,
+      sample: 0,
+      sampleRateHz: 48_000,
+      channels: 2,
+    }),
+  );
+
+  await expect(
+    new LocalBgmAdapter().renderRoughMix({
+      narration: {
+        path: narrationPath,
+        sha256: createHash("sha256").update(narrationBytes).digest("hex"),
+        sourceStartFrame: 0,
+        sourceEndFrame: 30,
+      },
+      speechRanges: [],
+      durationFrames: 30,
+      fps: 30,
+      tracks: [await verifiedTrack("artifact_fractional_silent_bgm", bgmPath)],
+      mixPlan: {
+        snapToleranceFrames: 9,
+        ducking: {
+          enabled: true,
+          targetGainDb: -18,
+          attackFrames: 3,
+          releaseFrames: 9,
+        },
+        clips: [
+          {
+            id: "bgm_clip_fractional_silent",
+            artifactId: "artifact_fractional_silent_bgm",
+            timelineStartFrame: 0,
+            timelineEndFrame: 30,
+            sourceStartFrame: 0,
+            sourceEndFrame: 30,
+            gainDb: -12,
+            loop: false,
+          },
+        ],
+      },
+      outputPath,
+    }),
+  ).rejects.toMatchObject({ code: "bgm.input_invalid", retryable: false });
+  await expect(readFile(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 test("rough mixing renders each loop boundary as an overlapping two-second crossfade", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-crossfade-"));
   const narrationPath = join(rootPath, "narration.wav");
@@ -1634,6 +1697,123 @@ test("rough mixing decodes compressed narration and BGM through the preflighted 
   const outputBytes = await readFile(outputPath);
   expect(readPcm16Sample(outputBytes, 24_000, 0)).toBe(2_252);
   expect(readPcm16Sample(outputBytes, 72_000, 0)).toBe(4_002);
+});
+
+test("rough mixing uses the precise compressed presentation duration before padding codec delay", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-bgm-compressed-presentation-tail-"),
+  );
+  const toolDirectory = join(rootPath, "bin");
+  await mkdir(toolDirectory);
+  const narrationWave = createConstantWaveForProductionFrames({
+    durationFrames: 28.75,
+    sample: 8_000,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  const bgmWave = createConstantWaveForProductionFrames({
+    durationFrames: 30,
+    sample: 0,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  await createFixtureAudioTool(
+    join(toolDirectory, "ffmpeg"),
+    `
+      if (process.argv[2] === "-version") {
+        process.stdout.write("ffmpeg version fixture-8.0\\n");
+      } else {
+        const fs = require("node:fs");
+        const input = process.argv[process.argv.indexOf("-i") + 1];
+        const kind = fs.readFileSync(input, "utf8");
+        fs.writeFileSync(
+          process.argv.at(-1),
+          Buffer.from(
+            kind === "narration"
+              ? ${JSON.stringify(narrationWave.toString("base64"))}
+              : ${JSON.stringify(bgmWave.toString("base64"))},
+            "base64",
+          ),
+        );
+      }
+    `,
+  );
+  await createFixtureAudioTool(
+    join(toolDirectory, "ffprobe"),
+    `
+      if (process.argv[2] === "-version") {
+        process.stdout.write("ffprobe version fixture-8.0\\n");
+      } else {
+        const fs = require("node:fs");
+        const kind = fs.readFileSync(process.argv.at(-1), "utf8");
+        const duration = kind === "narration" ? "0.975" : "1";
+        process.stdout.write(JSON.stringify({
+          streams: [{
+            codec_type: "audio",
+            sample_rate: "48000",
+            channels: 2,
+            duration,
+            start_time: kind === "narration" ? "0.016667" : "0",
+          }],
+          format: { duration, start_time: "0" },
+        }));
+      }
+    `,
+  );
+  const narrationPath = join(rootPath, "narration.mp3");
+  const bgmPath = join(rootPath, "bgm.flac");
+  const outputPath = join(rootPath, "rough.wav");
+  const narrationBytes = Buffer.from("narration", "utf8");
+  await writeFile(narrationPath, narrationBytes);
+  await writeFile(bgmPath, Buffer.from("fLaCbgm", "ascii"));
+  const adapter = await LocalBgmAdapter.discover({
+    environment: { ...process.env, PATH: toolDirectory },
+    workingDirectory: rootPath,
+    timeoutMs: 2_000,
+  });
+
+  await expect(adapter.renderRoughMix({
+    narration: {
+      path: narrationPath,
+      sha256: createHash("sha256").update(narrationBytes).digest("hex"),
+      sourceStartFrame: 0,
+      sourceEndFrame: 30,
+      storageAuthority: await testStorageAuthority(narrationPath),
+    },
+    speechRanges: [],
+    durationFrames: 30,
+    fps: 30,
+    tracks: [await verifiedTrack("artifact_compressed_tail", bgmPath, {
+      mediaType: "audio/flac",
+      durationFrames: 30,
+      sampleRateHz: 48_000,
+      channels: 2,
+    })],
+    mixPlan: {
+      snapToleranceFrames: 9,
+      ducking: {
+        enabled: true,
+        targetGainDb: -18,
+        attackFrames: 3,
+        releaseFrames: 9,
+      },
+      clips: [{
+        id: "bgm_clip_compressed_tail",
+        artifactId: "artifact_compressed_tail",
+        timelineStartFrame: 0,
+        timelineEndFrame: 30,
+        sourceStartFrame: 0,
+        sourceEndFrame: 30,
+        gainDb: -12,
+        loop: false,
+      }],
+    },
+    outputPath,
+  })).resolves.toMatchObject({ durationFrames: 30 });
+
+  const outputBytes = await readFile(outputPath);
+  expect(readPcm16Sample(outputBytes, 28 * 1_600, 0)).not.toBe(0);
+  expect(readPcm16Sample(outputBytes, 29 * 1_600, 0)).toBe(0);
 });
 
 test("overlapping BGM clips preserve symmetric endpoints under the mix ceiling", async () => {

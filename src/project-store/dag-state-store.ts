@@ -486,7 +486,7 @@ export class DagStateStoreProblem extends Error {
 }
 
 export const maximumDagStateBytes = 64 * 1024 * 1024;
-export const BGM_ROUGH_MIX_NODE_VERSION = 2;
+export const BGM_ROUGH_MIX_NODE_VERSION = 3;
 const scriptAnalysisCacheInputKeys = [
   "agent_profile_sha256",
   "contract_version",
@@ -3136,6 +3136,7 @@ export class DagStateStore {
                 [authority.roughMix.output],
                 finishedAt,
                 true,
+                BGM_ROUGH_MIX_NODE_VERSION,
               )
             : pendingRoughMixInputHashes === null
               ? resetReconciledNode(roughMixBase, "pending")
@@ -9159,21 +9160,30 @@ function reconcileSucceededNode(
   outputs: readonly DagArtifactOutput[],
   finishedAt: string,
   bindOutputsToCacheKey: boolean,
+  cacheVersion?: number,
 ): DagStateNode {
   if (
     node.status === "succeeded" &&
     equalJson(node.inputHashes, inputHashes) &&
-    equalJson(node.outputs, outputs)
+    equalJson(node.outputs, outputs) &&
+    (cacheVersion === undefined || node.version === cacheVersion)
   ) {
     return node;
   }
   const base = withoutDerivedExecutionState(node);
   return {
     ...base,
+    ...(cacheVersion === undefined ? {} : { version: cacheVersion }),
     status: "succeeded",
     inputHashes: { ...inputHashes },
     cacheKey: hashCanonical(
-      bindOutputsToCacheKey ? { inputHashes, outputs } : inputHashes,
+      bindOutputsToCacheKey
+        ? {
+            ...(cacheVersion === undefined ? {} : { version: cacheVersion }),
+            inputHashes,
+            outputs,
+          }
+        : inputHashes,
     ),
     outputs: outputs.map((output) => ({ ...output })),
     attempts: Math.max(1, node.attempts),

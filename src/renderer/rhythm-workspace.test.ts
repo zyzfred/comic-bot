@@ -649,7 +649,6 @@ test.each([
   "bgm.beat_map_invalid",
   "bgm.import_failed",
   "bgm.input_changed",
-  "bgm.input_invalid",
   "bgm.input_unavailable",
   "bgm.storage_invalid",
   "bgm.track_unavailable",
@@ -699,6 +698,19 @@ test.each([
   expect(onReload).not.toHaveBeenCalled();
   expect(onGenerate).not.toHaveBeenCalled();
   expect(onReopenProject).not.toHaveBeenCalled();
+});
+
+test("粗剪阶段输入无效时保留音乐并重新生成，不误报分析失败", () => {
+  expect(rhythmProblemPresentation("bgm.input_invalid", true)).toEqual({
+    title: "rhythm.problem.roughMixFailed.title",
+    body: "rhythm.problem.roughMixFailed.body",
+    action: { kind: "generate", label: "action.regenerateRoughCut" },
+  });
+  expect(rhythmProblemPresentation("bgm.input_invalid", false)).toEqual({
+    title: "rhythm.problem.analysisFailed.title",
+    body: "rhythm.problem.analysisFailed.body",
+    action: { kind: "reimport", label: "action.reimportBgm" },
+  });
 });
 
 test.each([
