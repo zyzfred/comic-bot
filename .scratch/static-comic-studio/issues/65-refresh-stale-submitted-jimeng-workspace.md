@@ -32,5 +32,7 @@
   稳定失败为 `browser.generation_failed` / `completion_detection`；1 项失败、65 项跳过。
 - Green：同一命令通过；1 项通过、65 项跳过。即梦适配器完整离线回归 66/66 通过，
   `pnpm typecheck` 通过。
-- Full suite：待记录。
+- Full suite：Node 24.18.0 下 `pnpm test` 为 216 个文件通过、1 个跳过；
+  2,358 项通过、1 项跳过、0 失败。Schema 26/26、中文文案 4/4、秘密扫描
+  768 个文件、差异格式检查均通过。
 - Project 5：待记录。
