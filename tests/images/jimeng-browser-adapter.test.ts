@@ -599,6 +599,102 @@ test("submitted recovery refuses two recent completed tasks with the same exact 
   }
 }, 30_000);
 
+test("submitted recovery refuses more recent tasks than it can inspect completely", async () => {
+  const request = generationRequest();
+  const recentWorkspaceEntries = Array.from({ length: 33 }, (_, index) => ({
+    label: `最近任务 ${index + 1}`,
+    workspace: `workspace-current-${index + 2}`,
+  }));
+  const resultPromptsByWorkspace = Object.fromEntries(
+    recentWorkspaceEntries.map(({ workspace }, index) => [
+      workspace,
+      index === 0 || index === 32 ? request.prompt : `其他镜头 ${index}`,
+    ]),
+  );
+  const fixture = await startCurrentWorkspaceFixture({
+    draftPrompt: request.prompt,
+    recentWorkspaceEntries,
+    resultPromptsByWorkspace,
+    staleSubmittedWorkspaceWithMatchingRecentResult: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-deep-ambiguous-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    12_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    await expect(
+      adapter.generate(request, submittedWorkspaceCheckpoint(request)),
+    ).rejects.toMatchObject({
+      code: "browser.generation_failed",
+      recoveryStage: "workspace_lookup",
+    });
+    expect(fixture.submitRequests).toBe(0);
+    expect(fixture.recentWorkspaceActivations).toBe(0);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test.each([
+  ["login_required", { status: "login_required" }],
+  [
+    "verification_required",
+    {
+      status: "verification_required",
+      checkpoint: submittedWorkspaceCheckpoint(generationRequest()),
+    },
+  ],
+] as const)(
+  "submitted recovery preserves %s reached from a recent task",
+  async (sessionState, expected) => {
+    const request = generationRequest();
+    const fixture = await startCurrentWorkspaceFixture({
+      draftPrompt: request.prompt,
+      recentWorkspaceEntries: [
+        { label: "最近任务", workspace: "workspace-current-2" },
+      ],
+      recentWorkspaceSessionByWorkspace: {
+        "workspace-current-2": sessionState,
+      },
+      staleSubmittedWorkspaceWithMatchingRecentResult: true,
+    });
+    const rootPath = await mkdtemp(
+      join(tmpdir(), `static-comic-jimeng-recovery-${sessionState}-`),
+    );
+    temporaryRoots.push(rootPath);
+    const adapter = testAdapter(
+      rootPath,
+      fixture.url,
+      [],
+      undefined,
+      2_000,
+      typedProductionSelectors,
+    );
+    try {
+      await adapter.open();
+      await expect(
+        adapter.generate(request, submittedWorkspaceCheckpoint(request)),
+      ).resolves.toEqual(expected);
+      expect(fixture.submitRequests).toBe(0);
+      expect(fixture.recentWorkspaceActivations).toBe(1);
+    } finally {
+      await adapter.close();
+      await fixture.close();
+    }
+  },
+  30_000,
+);
+
 test("production selectors download each 2K original instead of persisting its workspace thumbnail", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     candidateBody: webp360x203,
@@ -2826,6 +2922,9 @@ async function startCurrentWorkspaceFixture(
     }>;
     resultPrompt?: string;
     resultPromptsByWorkspace?: Readonly<Record<string, string>>;
+    recentWorkspaceSessionByWorkspace?: Readonly<
+      Record<string, "login_required" | "verification_required">
+    >;
     staleWorkspaceOnFirstLoad?: boolean;
     staleSubmittedWorkspaceWithMatchingRecentResult?: boolean;
     startAtWorkspace?: string;
@@ -2869,6 +2968,18 @@ async function startCurrentWorkspaceFixture(
       const resultPrompt =
         options.resultPromptsByWorkspace?.[recentWorkspace] ??
         options.resultPrompt;
+      const sessionState =
+        options.recentWorkspaceSessionByWorkspace?.[recentWorkspace];
+      if (sessionState === "login_required") {
+        response.end("<!doctype html><html><body><div>登录</div></body></html>");
+        return;
+      }
+      if (sessionState === "verification_required") {
+        response.end(
+          '<!doctype html><html><body><div class="captcha-production-fixture">安全验证</div></body></html>',
+        );
+        return;
+      }
       response.end(
         currentWorkspaceResultHtml({
           ...options,
@@ -2881,7 +2992,7 @@ async function startCurrentWorkspaceFixture(
       request.method === "GET" &&
       requestUrl.pathname === "/ai-tool/generate" &&
       recentWorkspace !== null &&
-      /^workspace-current-[123]$/u.test(recentWorkspace)
+      /^workspace-current-[0-9]+$/u.test(recentWorkspace)
     ) {
       workspaceLoads += 1;
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });

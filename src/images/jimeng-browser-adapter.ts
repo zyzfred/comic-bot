@@ -542,7 +542,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         workspaceOrigin,
       );
     const collectPromptBoundResynchronization = async () => {
-      const actualSubmissionId =
+      const recovered =
         await navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
           page,
           request.prompt,
@@ -551,9 +551,19 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           this.timeoutMs,
           signal,
         );
-      if (actualSubmissionId === null || checkpoint?.phase !== "submitted") {
+      if (checkpoint?.phase !== "submitted") {
         return null;
       }
+      if (recovered === "login_required") {
+        return {
+          status: "login_required",
+        } satisfies BrowserImageGenerationOutcome;
+      }
+      if (recovered === "verification_required") {
+        return verificationOutcome(checkpoint);
+      }
+      const actualSubmissionId = recovered.submissionId;
+      if (actualSubmissionId === null) return null;
       if (actualSubmissionId === checkpoint.submissionId) return null;
       return {
         status: "resynchronized",
@@ -2754,16 +2764,20 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
   workspaceOrigin: string,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<
+  | { submissionId: string | null }
+  | "login_required"
+  | "verification_required"
+> {
   const workspace = selectors.workspaceResult;
-  if (workspace === undefined) return null;
+  if (workspace === undefined) return { submissionId: null };
   let pageOrigin: string;
   try {
     pageOrigin = normalizedHttpOrigin(page.url());
   } catch {
-    return null;
+    return { submissionId: null };
   }
-  if (pageOrigin !== workspaceOrigin) return null;
+  if (pageOrigin !== workspaceOrigin) return { submissionId: null };
 
   const currentMatch = await currentCompletedWorkspaceMatchingPrompt(
     page,
@@ -2775,20 +2789,23 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
   const matches = new Set<string>();
   if (currentMatch !== null) matches.add(currentMatch);
   const deadline = Date.now() + Math.min(timeoutMs, 30_000);
-  if (workspace.recoveryEntry === undefined) return null;
+  if (workspace.recoveryEntry === undefined) return { submissionId: null };
   const initialEntries = page.locator(workspace.recoveryEntry);
   const entryCount = await initialEntries.count();
-  if (entryCount > maximumWorkspaceRecoveryLinks) return null;
-  const entriesToInspect = Math.min(
-    entryCount,
-    maximumWorkspacePromptRecoveryLinks,
-  );
+  if (
+    entryCount > maximumWorkspaceRecoveryLinks ||
+    entryCount > maximumWorkspacePromptRecoveryLinks
+  ) {
+    return { submissionId: null };
+  }
   const matchingEntryIndexes = new Map<string, number>();
-  for (let index = 0; index < entriesToInspect; index += 1) {
+  for (let index = 0; index < entryCount; index += 1) {
     throwIfBrowserAborted(signal);
-    if (Date.now() >= deadline) return null;
+    if (Date.now() >= deadline) return { submissionId: null };
     const entries = page.locator(workspace.recoveryEntry);
-    if ((await entries.count()) <= index) return null;
+    if ((await entries.count()) !== entryCount) {
+      return { submissionId: null };
+    }
     const entry = entries.nth(index);
     if (!(await entry.isVisible().catch(() => false))) continue;
     try {
@@ -2800,6 +2817,13 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
       );
     } catch {
       continue;
+    }
+    const session = await inspectSessionPageState(page, selectors).catch(
+      () => null,
+    );
+    if (session?.status === "login_required") return "login_required";
+    if (session?.status === "verification_required") {
+      return "verification_required";
     }
     const settleDeadline = Math.min(deadline, Date.now() + 500);
     while (Date.now() <= settleDeadline) {
@@ -2822,19 +2846,21 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
       );
     }
   }
-  if (matches.size !== 1) return null;
+  if (matches.size !== 1) return { submissionId: null };
   const [uniqueMatch] = matches;
-  if (uniqueMatch === undefined) return null;
+  if (uniqueMatch === undefined) return { submissionId: null };
   if (
     currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
     uniqueMatch
   ) {
-    return uniqueMatch;
+    return { submissionId: uniqueMatch };
   }
   const matchingIndex = matchingEntryIndexes.get(uniqueMatch);
   try {
     if (matchingIndex === undefined) {
-      if (currentMatch !== uniqueMatch || currentMatchUrl === null) return null;
+      if (currentMatch !== uniqueMatch || currentMatchUrl === null) {
+        return { submissionId: null };
+      }
       await abortable(
         page.goto(currentMatchUrl, {
           timeout: Math.max(1, Math.min(2_000, deadline - Date.now())),
@@ -2844,7 +2870,9 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
       );
     } else {
       const entries = page.locator(workspace.recoveryEntry);
-      if ((await entries.count()) <= matchingIndex) return null;
+      if ((await entries.count()) !== entryCount) {
+        return { submissionId: null };
+      }
       await abortable(
         entries.nth(matchingIndex).click({
           timeout: Math.max(1, Math.min(2_000, deadline - Date.now())),
@@ -2853,7 +2881,7 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
       );
     }
   } catch {
-    return null;
+    return { submissionId: null };
   }
   const navigationDeadline = Math.min(deadline, Date.now() + 500);
   while (Date.now() <= navigationDeadline) {
@@ -2861,7 +2889,7 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
       currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
       uniqueMatch
     ) {
-      return uniqueMatch;
+      return { submissionId: uniqueMatch };
     }
     await abortable(
       page.waitForTimeout(
@@ -2870,7 +2898,7 @@ async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
       signal,
     );
   }
-  return null;
+  return { submissionId: null };
 }
 
 async function currentCompletedWorkspaceMatchingPrompt(
