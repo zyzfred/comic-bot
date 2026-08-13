@@ -16,7 +16,7 @@
     "references": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) input[type=\"file\"][accept*=\"image\"]"
   },
   "actions": {
-    "submit": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-actions-\"] button[class*=\"submit-button-\"]"
+    "submit": "[class*=\"default-layout-\"]:not([class*=\"hidden-\"]) [class*=\"toolbar-actions-\"] button[class*=\"submit-button-\"]:visible"
   },
   "candidates": {
     "item": "[data-testid=\"generated-image\"][data-index], [class*=\"result-image\"][data-index]",
@@ -33,7 +33,9 @@
     "candidateItem": "img[src]",
     "emptyCreationMarker": ":text-is(\"开启你的新创作\"):visible",
     "providerBusyMarker": ":text-is(\"SystemBusy\"):visible",
+    "promptEvidence": "[class*=\"prompt-value-container-\"]",
     "recoveryLink": "[href*='/ai-tool/generate'][href*='workspace=']",
+    "recoveryEntry": "[class*=\"conversation-item-\"]:visible",
     "candidatePreview": {
       "activationTarget": "xpath=ancestor::*[@role='button'][1]",
       "dialog": "[role='dialog']:visible",

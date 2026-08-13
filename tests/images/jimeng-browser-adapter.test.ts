@@ -389,6 +389,7 @@ test("production selectors retain all four current JiMeng workspace results with
 
 test("submitted recovery resynchronizes a matching JiMeng workspace that still shows the blank creation editor", async () => {
   const fixture = await startCurrentWorkspaceFixture({
+    startAtWorkspace: "workspace-current-1",
     staleWorkspaceOnFirstLoad: true,
   });
   const rootPath = await mkdtemp(
@@ -406,23 +407,114 @@ test("submitted recovery resynchronizes a matching JiMeng workspace that still s
   try {
     await expect(adapter.open()).resolves.toEqual({ status: "ready" });
     const request = generationRequest();
+    const checkpoint = submittedWorkspaceCheckpoint(request);
+    const completed = await adapter.generate(request, checkpoint);
+
+    expect(completed).toMatchObject({
+      status: "completed",
+      submissionId: checkpoint.submissionId,
+    });
+    expect(fixture.submitRequests).toBe(0);
+    expect(fixture.workspaceLoads).toBe(2);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("paid submission skips a transient empty workspace before checkpointing the actual JiMeng task", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    transientBlankWorkspaceAfterSubmit: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-transient-empty-workspace-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    1_000,
+    typedProductionSelectors,
+  );
+  try {
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = generationRequest();
     const submitting = await adapter.generate(request);
     if (submitting.status !== "submitting") {
       throw new Error("expected pre-click checkpoint");
     }
-    const submitted = await adapter.generate(request, submitting.checkpoint);
-    if (submitted.status !== "submitted") {
-      throw new Error("expected post-click checkpoint");
-    }
 
-    const completed = await adapter.generate(request, submitted.checkpoint);
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+
+    expect(submitted).toMatchObject({
+      status: "submitted",
+      checkpoint: {
+        submissionId: `submission_raw_${createHash("sha256")
+          .update("workspace-current-2")
+          .digest("hex")}`,
+      },
+    });
+    expect(fixture.submitRequests).toBe(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("submitted recovery binds a stale blank workspace to the recent completed task with its exact prompt", async () => {
+  const request = generationRequest();
+  const fixture = await startCurrentWorkspaceFixture({
+    draftPrompt: request.prompt,
+    recentWorkspaceEntries: [
+      {
+        label: "错误的最近任务",
+        workspace: "workspace-current-2",
+      },
+      {
+        label: "正确的最近任务",
+        workspace: "workspace-current-3",
+      },
+    ],
+    resultPromptsByWorkspace: {
+      "workspace-current-2": "另一个镜头的提示词",
+      "workspace-current-3": request.prompt,
+    },
+    staleSubmittedWorkspaceWithMatchingRecentResult: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-stale-submission-prompt-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  const staleSubmissionId = `submission_raw_${createHash("sha256")
+    .update("workspace-current-1")
+    .digest("hex")}`;
+  try {
+    await adapter.open();
+
+    const completed = await adapter.generate(request, {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitted",
+      shotId: request.shotId,
+      generationInputSha256: request.generationInputSha256,
+      submissionId: staleSubmissionId,
+    });
 
     expect(completed).toMatchObject({
       status: "completed",
-      submissionId: submitted.checkpoint.submissionId,
+      submissionId: staleSubmissionId,
     });
-    expect(fixture.submitRequests).toBe(1);
-    expect(fixture.workspaceLoads).toBe(2);
+    expect(fixture.submitRequests).toBe(0);
+    expect(fixture.recentWorkspaceActivations).toBe(2);
   } finally {
     await adapter.close();
     await fixture.close();
@@ -1187,6 +1279,60 @@ test("production selectors recover clickable workspace results from matching ded
     ]);
     expect(fixture.startPageLoads).toBe(startPageLoadsBeforeRecovery);
     expect(fixture.workspaceLoads).toBe(1);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("submitted recovery accepts query variants for one matching dedicated-browser workspace", async () => {
+  const fixture = await startCurrentWorkspaceFixture();
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-workspace-history-query-variants-"),
+  );
+  temporaryRoots.push(rootPath);
+  const bootstrap = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  await bootstrap.open();
+  await bootstrap.close();
+  const workspaceOrigin = new URL(fixture.url).origin;
+  await writeBrowserHistory(
+    join(rootPath, "dedicated-profile"),
+    `${workspaceOrigin}/ai-tool/generate?workspace=workspace-current-1`,
+  );
+  await writeBrowserHistory(
+    join(rootPath, "dedicated-profile"),
+    `${workspaceOrigin}/ai-tool/generate?workspace=workspace-current-1&type=image`,
+  );
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+    const completed = await adapter.generate(generationRequest(), {
+      adapterVersion: "jimeng-browser/v1",
+      phase: "submitted",
+      shotId: "shot_fixture_001",
+      generationInputSha256: "a".repeat(64),
+      submissionId: `submission_raw_${createHash("sha256")
+        .update("workspace-current-1")
+        .digest("hex")}`,
+    });
+
+    expect(completed.status).toBe("completed");
+    expect(fixture.workspaceLoads).toBe(1);
+    expect(fixture.submitRequests).toBe(0);
   } finally {
     await adapter.close();
     await fixture.close();
@@ -2571,6 +2717,7 @@ interface CurrentWorkspaceFixture {
   readonly startPageLoads: number;
   readonly workspaceLoads: number;
   readonly submitRequests: number;
+  readonly recentWorkspaceActivations: number;
   readonly originalDownloadRequests: number;
   readonly originalDownloadCancellations: number;
   close(): Promise<void>;
@@ -2590,18 +2737,29 @@ async function startCurrentWorkspaceFixture(
     clickableCandidates?: boolean;
     completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
+    draftPrompt?: string;
     duplicateTaskCards?: boolean;
     omitCompletedMarker?: boolean;
     verificationDelayMs?: number;
     recentWorkspaceLinks?: readonly string[];
+    recentWorkspaceEntries?: ReadonlyArray<{
+      label: string;
+      workspace: string;
+    }>;
+    resultPrompt?: string;
+    resultPromptsByWorkspace?: Readonly<Record<string, string>>;
     staleWorkspaceOnFirstLoad?: boolean;
+    staleSubmittedWorkspaceWithMatchingRecentResult?: boolean;
+    startAtWorkspace?: string;
     terminalFailure?: "SystemBusy";
     trailingSingleResult?: boolean;
+    transientBlankWorkspaceAfterSubmit?: boolean;
   } = {},
 ): Promise<CurrentWorkspaceFixture> {
   let startPageLoads = 0;
   let workspaceLoads = 0;
   let submitRequests = 0;
+  let recentWorkspaceActivations = 0;
   let originalDownloadRequests = 0;
   let originalDownloadCancellations = 0;
   const server = createServer((request, response) => {
@@ -2619,17 +2777,68 @@ async function startCurrentWorkspaceFixture(
       response.end(currentWorkspaceStartHtml(options));
       return;
     }
+    const requestUrl = new URL(request.url ?? "/", "http://fixture.local");
+    const recentWorkspace = requestUrl.searchParams.get("workspace");
     if (
       request.method === "GET" &&
-      (request.url === "/ai-tool/generate?workspace=workspace-current-1" ||
-        request.url === "/ai-tool/generate?workspace=workspace-current-2")
+      requestUrl.pathname === "/ai-tool/generate" &&
+      requestUrl.searchParams.get("from") === "recent" &&
+      recentWorkspace !== null
+    ) {
+      workspaceLoads += 1;
+      recentWorkspaceActivations += 1;
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      const resultPrompt =
+        options.resultPromptsByWorkspace?.[recentWorkspace] ??
+        options.resultPrompt;
+      response.end(
+        currentWorkspaceResultHtml({
+          ...options,
+          ...(resultPrompt === undefined ? {} : { resultPrompt }),
+        }),
+      );
+      return;
+    }
+    if (
+      request.method === "GET" &&
+      requestUrl.pathname === "/ai-tool/generate" &&
+      recentWorkspace !== null &&
+      /^workspace-current-[123]$/u.test(recentWorkspace)
     ) {
       workspaceLoads += 1;
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      const staleSubmittedWorkspace =
+        options.staleSubmittedWorkspaceWithMatchingRecentResult === true &&
+        request.url?.startsWith(
+          "/ai-tool/generate?workspace=workspace-current-1",
+        ) === true;
+      const transientEmptyWorkspace =
+        options.transientBlankWorkspaceAfterSubmit === true &&
+        request.url?.startsWith(
+          "/ai-tool/generate?workspace=workspace-current-1",
+        ) === true;
+      const resultPrompt =
+        options.resultPromptsByWorkspace?.[recentWorkspace] ??
+        options.resultPrompt;
       response.end(
-        options.staleWorkspaceOnFirstLoad === true && workspaceLoads === 1
-          ? currentWorkspaceStartHtml()
-          : currentWorkspaceResultHtml(options),
+        staleSubmittedWorkspace ||
+          transientEmptyWorkspace ||
+          (options.staleWorkspaceOnFirstLoad === true && workspaceLoads === 1)
+          ? currentWorkspaceStartHtml({
+              ...(options.recentWorkspaceLinks === undefined
+                ? {}
+                : { recentWorkspaceLinks: options.recentWorkspaceLinks }),
+              ...(options.recentWorkspaceEntries === undefined
+                ? {}
+                : { recentWorkspaceEntries: options.recentWorkspaceEntries }),
+              ...(transientEmptyWorkspace
+                ? { redirectWorkspace: "workspace-current-2" }
+                : {}),
+            })
+          : currentWorkspaceResultHtml({
+              ...options,
+              ...(resultPrompt === undefined ? {} : { resultPrompt }),
+            }),
       );
       return;
     }
@@ -2696,7 +2905,10 @@ async function startCurrentWorkspaceFixture(
   }
   const origin = `http://127.0.0.1:${address.port}`;
   return {
-    url: `${origin}/current-workspace`,
+    url:
+      options.startAtWorkspace === undefined
+        ? `${origin}/current-workspace`
+        : `${origin}/ai-tool/generate?workspace=${options.startAtWorkspace}`,
     get startPageLoads() {
       return startPageLoads;
     },
@@ -2705,6 +2917,9 @@ async function startCurrentWorkspaceFixture(
     },
     get submitRequests() {
       return submitRequests;
+    },
+    get recentWorkspaceActivations() {
+      return recentWorkspaceActivations;
     },
     get originalDownloadRequests() {
       return originalDownloadRequests;
@@ -3260,7 +3475,14 @@ function currentToolbarFixtureHtml(state: {
 }
 
 function currentWorkspaceStartHtml(
-  options: { recentWorkspaceLinks?: readonly string[] } = {},
+  options: {
+    recentWorkspaceLinks?: readonly string[];
+    recentWorkspaceEntries?: ReadonlyArray<{
+      label: string;
+      workspace: string;
+    }>;
+    redirectWorkspace?: string;
+  } = {},
 ): string {
   return `<!doctype html><html><body>
     <div>开启你的新创作</div>
@@ -3298,8 +3520,31 @@ function currentWorkspaceStartHtml(
             `<a href="/ai-tool/generate?workspace=${workspace}">最近任务</a>`,
         )
         .join("")}
+      ${(options.recentWorkspaceEntries ?? [])
+        .map(
+          ({ label, workspace }) =>
+            `<div class="conversation-item-production-fixture" data-workspace="${workspace}"><img src="/recent-thumbnail.png" alt=""><span>${label}</span></div>`,
+        )
+        .join("")}
     </div>
     <script>
+      document.querySelectorAll('.conversation-item-production-fixture').forEach((entry) => {
+        entry.addEventListener('click', () => {
+          const target = new URL('/ai-tool/generate', location.href);
+          target.searchParams.set('workspace', entry.dataset.workspace);
+          target.searchParams.set('from', 'recent');
+          location.href = target.href;
+        });
+      });
+      ${
+        options.redirectWorkspace === undefined
+          ? ""
+          : `setTimeout(() => {
+        const target = new URL('/ai-tool/generate', location.href);
+        target.searchParams.set('workspace', '${options.redirectWorkspace}');
+        location.href = target.href;
+      }, 75);`
+      }
       document.querySelector('.submit-button-production-fixture').addEventListener('click', async () => {
         await fetch('/current-workspace-submit', { method: 'POST' });
         location.href = '/ai-tool/generate?workspace=workspace-current-1';
@@ -3315,6 +3560,7 @@ function currentWorkspaceResultHtml(
     clickableCandidates?: boolean;
     completedMarkerTag?: "button" | "span";
     delayedCandidates?: boolean;
+    draftPrompt?: string;
     duplicateTaskCards?: boolean;
     omitCompletedMarker?: boolean;
     verificationDelayMs?: number;
@@ -3322,6 +3568,12 @@ function currentWorkspaceResultHtml(
     trailingSingleResult?: boolean;
     originalCandidateBody?: Buffer;
     directOriginalDownload?: boolean;
+    recentWorkspaceLinks?: readonly string[];
+    recentWorkspaceEntries?: ReadonlyArray<{
+      label: string;
+      workspace: string;
+    }>;
+    resultPrompt?: string;
   } = {},
 ): string {
   const initiallyVisibleCandidates =
@@ -3356,9 +3608,10 @@ function currentWorkspaceResultHtml(
       }
     </style>
     <div class="prompt-editor-container-production-fixture">
-      <div class="tiptap ProseMirror" contenteditable="true">继续创作</div>
+      <div class="tiptap ProseMirror" contenteditable="true">${options.draftPrompt ?? "继续创作"}</div>
     </div>
     <article class="current-workspace-result-production-fixture">
+      ${options.resultPrompt === undefined ? "" : `<p class="prompt-value-container-production-fixture">${options.resultPrompt}</p>`}
       <div class="current-workspace-candidates-production-fixture">
         ${
           options.terminalFailure === undefined
@@ -3433,6 +3686,28 @@ function currentWorkspaceResultHtml(
              });
            </script>`}
     ${verification}
+    ${(options.recentWorkspaceLinks ?? [])
+      .map(
+        (workspace) =>
+          `<a href="/ai-tool/generate?workspace=${workspace}">最近任务</a>`,
+      )
+      .join("")}
+    ${(options.recentWorkspaceEntries ?? [])
+      .map(
+        ({ label, workspace }) =>
+          `<div class="conversation-item-production-fixture" data-workspace="${workspace}"><img src="/recent-thumbnail.png" alt=""><span>${label}</span></div>`,
+      )
+      .join("")}
+    <script>
+      document.querySelectorAll('.conversation-item-production-fixture').forEach((entry) => {
+        entry.addEventListener('click', () => {
+          const target = new URL('/ai-tool/generate', location.href);
+          target.searchParams.set('workspace', entry.dataset.workspace);
+          target.searchParams.set('from', 'recent');
+          location.href = target.href;
+        });
+      });
+    </script>
     ${
       delayedCandidates.length === 0
         ? ""
@@ -3476,6 +3751,20 @@ function generationRequest() {
     negativePrompt: "",
     referenceUploads: [],
     requestedCandidates: 4 as const,
+  };
+}
+
+function submittedWorkspaceCheckpoint(
+  request: ReturnType<typeof generationRequest>,
+) {
+  return {
+    adapterVersion: "jimeng-browser/v1" as const,
+    phase: "submitted" as const,
+    shotId: request.shotId,
+    generationInputSha256: request.generationInputSha256,
+    submissionId: `submission_raw_${createHash("sha256")
+      .update("workspace-current-1")
+      .digest("hex")}`,
   };
 }
 

@@ -56,9 +56,11 @@ const maximumReferenceImages = 16;
 const maximumReferenceCapabilityBytes = 128 * 1024 * 1024;
 const maximumSubmissionBaselineIds = 256;
 const maximumWorkspaceRecoveryLinks = 256;
+const maximumWorkspacePromptRecoveryLinks = 32;
 const maximumWorkspaceHistoryEntries = 256;
 const maximumWorkspaceHistoryBytes = 512 * 1024;
 const workspaceHistoryReadTimeoutMs = 2_000;
+const newWorkspaceStabilityMs = 100;
 const maximumWorkspaceCandidateAncestors = 64;
 const maximumWorkspaceCandidateElements = 32;
 const minimumWorkspaceCandidateDimensionPx = 48;
@@ -127,7 +129,9 @@ export interface JimengBrowserSelectorPack {
     candidateItem: string;
     emptyCreationMarker?: string;
     providerBusyMarker?: string;
+    promptEvidence?: string;
     recoveryLink: string;
+    recoveryEntry?: string;
     candidatePreview?: {
       activationTarget: string;
       dialog: string;
@@ -501,6 +505,63 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       checkpoint?.phase === "submitted" ? "workspace_lookup" : "unknown";
     const page = await this.ensurePage(signal);
     const workspaceOrigin = normalizedHttpOrigin(this.options.startUrl);
+    const collectCompletedGeneration = (submissionId: string) =>
+      readCompletedGeneration(
+        page,
+        submissionId,
+        (ordinal, href) =>
+          this.stageCandidateFromUrl(
+            page,
+            ordinal,
+            href,
+            request.sourceRatio,
+            signal,
+          ),
+        (ordinal, item, href) => {
+          const preview =
+            this.options.selectorPack.workspaceResult?.candidatePreview;
+          return preview === undefined
+            ? this.stageCandidateFromUrl(
+                page,
+                ordinal,
+                href,
+                request.sourceRatio,
+                signal,
+              )
+            : this.stageCandidateFromWorkspaceDownload(
+                page,
+                item,
+                ordinal,
+                preview,
+                request.sourceRatio,
+                signal,
+              );
+        },
+        (token) => this.releaseStagedCandidate(token),
+        this.options.selectorPack,
+        workspaceOrigin,
+      );
+    const collectPromptBoundCompletedGeneration = async () => {
+      const actualSubmissionId =
+        await navigateToRecentCompletedWorkspaceMatchingPrompt(
+          page,
+          request.prompt,
+          this.options.selectorPack,
+          workspaceOrigin,
+          this.timeoutMs,
+          signal,
+        );
+      if (actualSubmissionId === null || checkpoint?.phase !== "submitted") {
+        return null;
+      }
+      recoveryStage = "candidate_collection";
+      const outcome = await collectCompletedGeneration(actualSubmissionId);
+      if (outcome.status !== "completed") throw invalidResult();
+      return {
+        ...outcome,
+        submissionId: checkpoint.submissionId,
+      } satisfies BrowserImageGenerationOutcome;
+    };
     try {
       if (checkpoint === undefined) {
         await this.loadStartPage(page, signal);
@@ -759,6 +820,16 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
             workspaceOrigin,
           );
         }
+        if (activeWorkspaceSubmissionId !== checkpoint.submissionId) {
+          const promptBoundOutcome =
+            await collectPromptBoundCompletedGeneration();
+          if (promptBoundOutcome !== null) return promptBoundOutcome;
+          activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+            page.url(),
+            this.options.selectorPack,
+            workspaceOrigin,
+          );
+        }
       }
       if (
         activeWorkspaceSubmissionId !== checkpoint.submissionId &&
@@ -797,6 +868,32 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
             { recoveryStage: "workspace_lookup" },
           );
         }
+        if (
+          await submittedWorkspaceShowsEmptyCreationEditor(
+            page,
+            this.options.selectorPack,
+          )
+        ) {
+          const promptBoundOutcome =
+            await collectPromptBoundCompletedGeneration();
+          if (promptBoundOutcome !== null) return promptBoundOutcome;
+          activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+            page.url(),
+            this.options.selectorPack,
+            workspaceOrigin,
+          );
+        }
+      }
+      if (
+        activeWorkspaceSubmissionId !== checkpoint.submissionId &&
+        (activeWorkspaceSubmissionId !== null ||
+          checkpoint.submissionId.startsWith("submission_raw_"))
+      ) {
+        throw new BrowserImageGeneratorProblem(
+          "browser.generation_failed",
+          true,
+          { recoveryStage: "workspace_lookup" },
+        );
       }
       if (activeWorkspaceSubmissionId === null) {
         await this.loadStartPage(page, signal);
@@ -829,41 +926,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         throw invalidResult();
       }
       recoveryStage = "candidate_collection";
-      return await readCompletedGeneration(
-        page,
-        state.submissionId,
-        (ordinal, href) =>
-          this.stageCandidateFromUrl(
-            page,
-            ordinal,
-            href,
-            request.sourceRatio,
-            signal,
-          ),
-        (ordinal, item, href) => {
-          const preview =
-            this.options.selectorPack.workspaceResult?.candidatePreview;
-          return preview === undefined
-            ? this.stageCandidateFromUrl(
-                page,
-                ordinal,
-                href,
-                request.sourceRatio,
-                signal,
-              )
-            : this.stageCandidateFromWorkspaceDownload(
-                page,
-                item,
-                ordinal,
-                preview,
-                request.sourceRatio,
-                signal,
-              );
-        },
-        (token) => this.releaseStagedCandidate(token),
-        this.options.selectorPack,
-        workspaceOrigin,
-      );
+      return await collectCompletedGeneration(state.submissionId);
     } catch (error) {
       if (signal?.aborted === true) {
         throw abortedProblem(signal.reason);
@@ -1579,6 +1642,8 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
     signal?: AbortSignal,
   ): Promise<GenerationPageObservation> {
     const deadline = Date.now() + this.timeoutMs;
+    let pendingNewSubmissionKey: string | null = null;
+    let pendingNewSubmissionObservedAt = 0;
     while (Date.now() <= deadline) {
       throwIfBrowserAborted(signal);
       const observation = await inspectGenerationPageState(
@@ -1589,12 +1654,36 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         true,
         normalizedHttpOrigin(this.options.startUrl),
       );
+      const newSubmissionIds =
+        expectedSubmissionId === undefined
+          ? [...observation.allSubmissionIds]
+              .filter(
+                (submissionId) => !previousSubmissionIds.has(submissionId),
+              )
+              .sort()
+          : [];
+      const hasNewSubmission = newSubmissionIds.length > 0;
+      const newSubmissionKey = newSubmissionIds.join("\u0000");
+      if (hasNewSubmission && newSubmissionKey !== pendingNewSubmissionKey) {
+        pendingNewSubmissionKey = newSubmissionKey;
+        pendingNewSubmissionObservedAt = Date.now();
+      } else if (!hasNewSubmission) {
+        pendingNewSubmissionKey = null;
+        pendingNewSubmissionObservedAt = 0;
+      }
+      const hasStableNewSubmission =
+        hasNewSubmission &&
+        Date.now() - pendingNewSubmissionObservedAt >= newWorkspaceStabilityMs;
+      const isTransientEmptyWorkspace =
+        observation.state.status === "ready" &&
+        hasNewSubmission &&
+        (await submittedWorkspaceShowsEmptyCreationEditor(
+          page,
+          this.options.selectorPack,
+        ));
       if (
         observation.state.status !== "ready" ||
-        (expectedSubmissionId === undefined &&
-          [...observation.allSubmissionIds].some(
-            (submissionId) => !previousSubmissionIds.has(submissionId),
-          ))
+        (hasStableNewSubmission && !isTransientEmptyWorkspace)
       ) {
         return observation;
       }
@@ -2568,16 +2657,16 @@ async function navigateToMatchingWorkspace(
   if (count > maximumWorkspaceRecoveryLinks) {
     return false;
   }
-  const pageHrefs: string[] = [];
+  const pageLinks: Array<{ href: string; index: number }> = [];
   for (let index = 0; index < count; index += 1) {
     const href = await links.nth(index).getAttribute("href");
     if (href === null || href.length === 0) {
       continue;
     }
-    pageHrefs.push(href);
+    pageLinks.push({ href, index });
   }
   const pageMatch = matchingWorkspaceHref(
-    pageHrefs,
+    pageLinks.map(({ href }) => href),
     page.url(),
     expectedSubmissionId,
     selectors,
@@ -2607,17 +2696,198 @@ async function navigateToMatchingWorkspace(
       : null;
   const matchingHref = pageMatch ?? historyMatch;
   if (matchingHref === null || matchingHref === undefined) return false;
-  await abortable(
-    page.goto(matchingHref, {
-      timeout: timeoutMs,
-      waitUntil: "domcontentloaded",
-    }),
-    signal,
+  let matchingPageLinkIndex: number | undefined;
+  if (pageMatch !== null) {
+    for (const pageLink of pageLinks) {
+      let absoluteHref: string;
+      try {
+        absoluteHref = new URL(pageLink.href, page.url()).href;
+      } catch {
+        continue;
+      }
+      if (
+        absoluteHref === pageMatch &&
+        (await links.nth(pageLink.index).isVisible())
+      ) {
+        matchingPageLinkIndex = pageLink.index;
+        break;
+      }
+    }
+  }
+  if (matchingPageLinkIndex === undefined) {
+    await abortable(
+      page.goto(matchingHref, {
+        timeout: timeoutMs,
+        waitUntil: "domcontentloaded",
+      }),
+      signal,
+    );
+  } else {
+    await abortable(
+      links.nth(matchingPageLinkIndex).click({ timeout: timeoutMs }),
+      signal,
+    );
+  }
+  const navigationDeadline = Date.now() + Math.min(timeoutMs, 2_000);
+  while (Date.now() <= navigationDeadline) {
+    if (
+      currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
+      expectedSubmissionId
+    ) {
+      return true;
+    }
+    await abortable(
+      page.waitForTimeout(
+        Math.max(1, Math.min(50, navigationDeadline - Date.now())),
+      ),
+      signal,
+    );
+  }
+  return false;
+}
+
+async function navigateToRecentCompletedWorkspaceMatchingPrompt(
+  page: Page,
+  expectedPrompt: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const workspace = selectors.workspaceResult;
+  if (workspace === undefined) return null;
+  let pageOrigin: string;
+  try {
+    pageOrigin = normalizedHttpOrigin(page.url());
+  } catch {
+    return null;
+  }
+  if (pageOrigin !== workspaceOrigin) return null;
+
+  const currentMatch = await currentCompletedWorkspaceMatchingPrompt(
+    page,
+    expectedPrompt,
+    selectors,
+    workspaceOrigin,
   );
-  return (
-    currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
-    expectedSubmissionId
+  if (currentMatch !== null) return currentMatch;
+  const deadline = Date.now() + Math.min(timeoutMs, 30_000);
+  if (workspace.recoveryEntry === undefined) return null;
+  const initialEntries = page.locator(workspace.recoveryEntry);
+  const entryCount = await initialEntries.count();
+  if (entryCount > maximumWorkspaceRecoveryLinks) return null;
+  const entriesToInspect = Math.min(
+    entryCount,
+    maximumWorkspacePromptRecoveryLinks,
   );
+  for (let index = 0; index < entriesToInspect; index += 1) {
+    throwIfBrowserAborted(signal);
+    if (Date.now() >= deadline) return null;
+    const entries = page.locator(workspace.recoveryEntry);
+    if ((await entries.count()) <= index) return null;
+    const entry = entries.nth(index);
+    if (!(await entry.isVisible().catch(() => false))) continue;
+    try {
+      await abortable(
+        entry.click({
+          timeout: Math.max(1, Math.min(2_000, deadline - Date.now())),
+        }),
+        signal,
+      );
+    } catch {
+      continue;
+    }
+    const settleDeadline = Math.min(deadline, Date.now() + 500);
+    while (Date.now() <= settleDeadline) {
+      const match = await currentCompletedWorkspaceMatchingPrompt(
+        page,
+        expectedPrompt,
+        selectors,
+        workspaceOrigin,
+      );
+      if (match !== null) return match;
+      await abortable(
+        page.waitForTimeout(
+          Math.max(1, Math.min(50, settleDeadline - Date.now())),
+        ),
+        signal,
+      );
+    }
+  }
+  return null;
+}
+
+async function currentCompletedWorkspaceMatchingPrompt(
+  page: Page,
+  expectedPrompt: string,
+  selectors: JimengBrowserSelectorPack,
+  workspaceOrigin: string,
+): Promise<string | null> {
+  const submissionId = currentWorkspaceSubmissionId(
+    page.url(),
+    selectors,
+    workspaceOrigin,
+  );
+  if (submissionId === null) return null;
+  const completed = await workspaceCompletedCandidateItemsSnapshot(
+    page,
+    submissionId,
+    selectors,
+    workspaceOrigin,
+  );
+  if (completed === null || completed.items.length === 0) return null;
+  return (await completedWorkspaceContainsPromptEvidence(
+    page,
+    expectedPrompt,
+    selectors,
+  ))
+    ? submissionId
+    : null;
+}
+
+async function completedWorkspaceContainsPromptEvidence(
+  page: Page,
+  expectedPrompt: string,
+  selectors: JimengBrowserSelectorPack,
+): Promise<boolean> {
+  const workspace = selectors.workspaceResult;
+  if (workspace?.promptEvidence === undefined) return false;
+  const expected = normalizePromptEvidence(expectedPrompt);
+  const markers = page.locator(workspace.completedMarker);
+  const markerCount = await markers.count();
+  for (let markerIndex = markerCount - 1; markerIndex >= 0; markerIndex -= 1) {
+    const ancestors = markers.nth(markerIndex).locator("xpath=ancestor::*");
+    const ancestorCount = await ancestors.count();
+    for (
+      let ancestorIndex = 0;
+      ancestorIndex <
+      Math.min(ancestorCount, maximumWorkspaceCandidateAncestors);
+      ancestorIndex += 1
+    ) {
+      const ancestor = ancestors.nth(ancestorIndex);
+      const evidence = ancestor.locator(workspace.promptEvidence);
+      const evidenceCount = await evidence.count();
+      for (
+        let evidenceIndex = 0;
+        evidenceIndex < evidenceCount;
+        evidenceIndex += 1
+      ) {
+        if (
+          normalizePromptEvidence(
+            await evidence.nth(evidenceIndex).innerText(),
+          ).includes(expected)
+        ) {
+          return true;
+        }
+      }
+      if (evidenceCount > 0) return false;
+    }
+  }
+  return false;
+}
+
+function normalizePromptEvidence(value: string): string {
+  return value.normalize("NFKC").replaceAll(/\s+/gu, "");
 }
 
 function matchingWorkspaceHref(
@@ -2627,7 +2897,10 @@ function matchingWorkspaceHref(
   selectors: JimengBrowserSelectorPack,
   workspaceOrigin: string,
 ): string | null | undefined {
+  const workspace = selectors.workspaceResult;
+  if (workspace === undefined) return null;
   let matchingHref: string | null = null;
+  let matchingWorkspaceKey: string | null = null;
   for (const href of hrefs) {
     let candidate: URL;
     let submissionId: string | null;
@@ -2642,10 +2915,21 @@ function matchingWorkspaceHref(
       continue;
     }
     if (submissionId !== expectedSubmissionId) continue;
-    if (matchingHref !== null && matchingHref !== candidate.href) {
+    const workspaceValues = candidate.searchParams.getAll(
+      workspace.idParameter,
+    );
+    if (workspaceValues.length !== 1) continue;
+    const workspaceKey = `${candidate.pathname}\u0000${workspaceValues[0]}`;
+    if (
+      matchingWorkspaceKey !== null &&
+      matchingWorkspaceKey !== workspaceKey
+    ) {
       return undefined;
     }
-    matchingHref = candidate.href;
+    if (matchingHref === null) {
+      matchingHref = candidate.href;
+      matchingWorkspaceKey = workspaceKey;
+    }
   }
   return matchingHref;
 }
