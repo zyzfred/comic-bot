@@ -153,9 +153,10 @@ test("concurrent inspections share one Candidate Image full read", async () => {
   });
 
   await Promise.all(
-    Array.from({ length: 8 }, () =>
-      verifier.verifyManifestArtifacts(fixture.request),
-    ),
+    Array.from({ length: 8 }, async (_, index) => {
+      await new Promise((resolve) => setTimeout(resolve, Math.floor(index / 2)));
+      return verifier.verifyManifestArtifacts(fixture.request);
+    }),
   );
 
   expect(

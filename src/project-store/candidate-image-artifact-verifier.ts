@@ -137,9 +137,21 @@ export class CandidateImageArtifactVerifier {
       this.inFlight.set(verificationKey, pending);
     }
     const epoch = this.epoch;
-    let verifiedIdentity: BoundedRegularFileIdentity;
     try {
-      verifiedIdentity = await pending;
+      const verifiedIdentity = await pending;
+      if (!sameFileIdentity(verifiedIdentity, observedIdentity)) {
+        throw new CandidateImageArtifactVerificationProblem();
+      }
+      await this.assertStillCurrent(
+        path,
+        relativePath,
+        directoryChain,
+        verifiedIdentity,
+        request.projectRootIdentity,
+      );
+      if (this.epoch === epoch) {
+        this.remember(logicalSlot, verificationKey);
+      }
     } catch (error) {
       this.verifiedByLogicalSlot.delete(logicalSlot);
       throw error;
@@ -147,19 +159,6 @@ export class CandidateImageArtifactVerifier {
       if (this.inFlight.get(verificationKey) === pending) {
         this.inFlight.delete(verificationKey);
       }
-    }
-    if (!sameFileIdentity(verifiedIdentity, observedIdentity)) {
-      throw new CandidateImageArtifactVerificationProblem();
-    }
-    await this.assertStillCurrent(
-      path,
-      relativePath,
-      directoryChain,
-      verifiedIdentity,
-      request.projectRootIdentity,
-    );
-    if (this.epoch === epoch) {
-      this.remember(logicalSlot, verificationKey);
     }
   }
 
