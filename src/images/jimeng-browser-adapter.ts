@@ -125,6 +125,7 @@ export interface JimengBrowserSelectorPack {
     idParameter: string;
     completedMarker: string;
     candidateItem: string;
+    emptyCreationMarker?: string;
     providerBusyMarker?: string;
     recoveryLink: string;
     candidatePreview?: {
@@ -769,6 +770,33 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           true,
           { recoveryStage: "workspace_lookup" },
         );
+      }
+      if (
+        activeWorkspaceSubmissionId === checkpoint.submissionId &&
+        (await submittedWorkspaceShowsEmptyCreationEditor(
+          page,
+          this.options.selectorPack,
+        ))
+      ) {
+        await abortable(
+          page.reload({
+            timeout: this.timeoutMs,
+            waitUntil: "domcontentloaded",
+          }),
+          signal,
+        );
+        activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
+          page.url(),
+          this.options.selectorPack,
+          workspaceOrigin,
+        );
+        if (activeWorkspaceSubmissionId !== checkpoint.submissionId) {
+          throw new BrowserImageGeneratorProblem(
+            "browser.generation_failed",
+            true,
+            { recoveryStage: "workspace_lookup" },
+          );
+        }
       }
       if (activeWorkspaceSubmissionId === null) {
         await this.loadStartPage(page, signal);
@@ -2494,6 +2522,17 @@ function currentWorkspaceSubmissionId(
     throw invalidPageState();
   }
   return assertSubmissionId(values[0]!);
+}
+
+async function submittedWorkspaceShowsEmptyCreationEditor(
+  page: Page,
+  selectors: JimengBrowserSelectorPack,
+): Promise<boolean> {
+  const emptyCreationMarker = selectors.workspaceResult?.emptyCreationMarker;
+  return (
+    emptyCreationMarker !== undefined &&
+    (await page.locator(emptyCreationMarker).count()) > 0
+  );
 }
 
 /**

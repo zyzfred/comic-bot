@@ -387,6 +387,48 @@ test("production selectors retain all four current JiMeng workspace results with
   }
 }, 30_000);
 
+test("submitted recovery resynchronizes a matching JiMeng workspace that still shows the blank creation editor", async () => {
+  const fixture = await startCurrentWorkspaceFixture({
+    staleWorkspaceOnFirstLoad: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-stale-current-workspace-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    250,
+    typedProductionSelectors,
+  );
+  try {
+    await expect(adapter.open()).resolves.toEqual({ status: "ready" });
+    const request = generationRequest();
+    const submitting = await adapter.generate(request);
+    if (submitting.status !== "submitting") {
+      throw new Error("expected pre-click checkpoint");
+    }
+    const submitted = await adapter.generate(request, submitting.checkpoint);
+    if (submitted.status !== "submitted") {
+      throw new Error("expected post-click checkpoint");
+    }
+
+    const completed = await adapter.generate(request, submitted.checkpoint);
+
+    expect(completed).toMatchObject({
+      status: "completed",
+      submissionId: submitted.checkpoint.submissionId,
+    });
+    expect(fixture.submitRequests).toBe(1);
+    expect(fixture.workspaceLoads).toBe(2);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
 test("production selectors download each 2K original instead of persisting its workspace thumbnail", async () => {
   const fixture = await startCurrentWorkspaceFixture({
     candidateBody: webp360x203,
@@ -2552,6 +2594,7 @@ async function startCurrentWorkspaceFixture(
     omitCompletedMarker?: boolean;
     verificationDelayMs?: number;
     recentWorkspaceLinks?: readonly string[];
+    staleWorkspaceOnFirstLoad?: boolean;
     terminalFailure?: "SystemBusy";
     trailingSingleResult?: boolean;
   } = {},
@@ -2583,7 +2626,11 @@ async function startCurrentWorkspaceFixture(
     ) {
       workspaceLoads += 1;
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end(currentWorkspaceResultHtml(options));
+      response.end(
+        options.staleWorkspaceOnFirstLoad === true && workspaceLoads === 1
+          ? currentWorkspaceStartHtml()
+          : currentWorkspaceResultHtml(options),
+      );
       return;
     }
     if (
@@ -3216,6 +3263,7 @@ function currentWorkspaceStartHtml(
   options: { recentWorkspaceLinks?: readonly string[] } = {},
 ): string {
   return `<!doctype html><html><body>
+    <div>开启你的新创作</div>
     <div class="dimension-layout-production-fixture default-layout-production-fixture">
       <div class="prompt-editor-container-production-fixture">
         <div class="tiptap ProseMirror" contenteditable="true">上传参考图、输入文字或主体，描述你想生成的图片。</div>
