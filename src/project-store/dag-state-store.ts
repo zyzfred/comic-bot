@@ -486,6 +486,7 @@ export class DagStateStoreProblem extends Error {
 }
 
 export const maximumDagStateBytes = 64 * 1024 * 1024;
+export const BGM_ROUGH_MIX_NODE_VERSION = 2;
 const scriptAnalysisCacheInputKeys = [
   "agent_profile_sha256",
   "contract_version",
@@ -3140,6 +3141,7 @@ export class DagStateStore {
               ? resetReconciledNode(roughMixBase, "pending")
               : {
                   ...withoutDerivedExecutionState(roughMixBase),
+                  version: BGM_ROUGH_MIX_NODE_VERSION,
                   status: "ready" as const,
                   attempts: 0,
                   inputHashes: pendingRoughMixInputHashes,
@@ -3484,7 +3486,7 @@ export class DagStateStore {
         const retriesCurrentInput = equalJson(
           roughMix.inputHashes,
           inputHashes,
-        );
+        ) && roughMix.version === BGM_ROUGH_MIX_NODE_VERSION;
         if (
           !["ready", "succeeded", "failed", "stale", "cancelled"].includes(
             roughMix.status,
@@ -3496,9 +3498,13 @@ export class DagStateStore {
         const startedAt = this.now();
         const desired: DagStateNode = {
           ...withoutDerivedExecutionState(roughMix),
+          version: BGM_ROUGH_MIX_NODE_VERSION,
           status: "running",
           inputHashes: { ...inputHashes },
-          cacheKey: hashCanonical(inputHashes),
+          cacheKey: hashCanonical({
+            version: BGM_ROUGH_MIX_NODE_VERSION,
+            inputHashes,
+          }),
           outputs: [],
           attempts: retriesCurrentInput ? roughMix.attempts + 1 : 1,
           startedAt,
@@ -9549,7 +9555,7 @@ function bgmRoughMixNode(
   return {
     id: bgmRoughMixNodeId(episodeId),
     type: "bgm.rough_mix",
-    version: 1,
+    version: BGM_ROUGH_MIX_NODE_VERSION,
     scope: { projectId, sourceId, episodeId },
     dependencies: [bgmAnalysisNodeId(episodeId)],
     status: "pending",

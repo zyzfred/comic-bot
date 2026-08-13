@@ -762,7 +762,7 @@ async function mixPcmToFile(
     ((narration.samples.length / narration.channels) * request.fps) /
       narration.sampleRateHz,
   );
-  if (request.narration.sourceEndFrame > narrationDurationFrames) {
+  if (request.narration.sourceEndFrame - narrationDurationFrames > 1) {
     throw new BgmAdapterProblem("bgm.input_invalid", false);
   }
   const preparedClips = request.mixPlan.clips.flatMap((clip, originalIndex) => {
@@ -906,7 +906,7 @@ async function mixPcmToFile(
           request.narration.sourceStartFrame / request.fps +
           outputFrame / outputSampleRateHz;
         for (let channel = 0; channel < outputChannels; channel += 1) {
-          const narrationSample = sampleWave(
+          const narrationSample = sampleWaveOrSilence(
             narration,
             narrationSecond,
             channel,
@@ -1121,6 +1121,21 @@ function sampleWave(wave: PcmWave, second: number, outputChannel: number): numbe
     sampleFrames - 1,
     Math.max(0, Math.floor(second * wave.sampleRateHz)),
   );
+  if (wave.channels === 1) {
+    return wave.samples[sampleFrame] ?? 0;
+  }
+  const sourceChannel = Math.min(outputChannel, wave.channels - 1);
+  return wave.samples[sampleFrame * wave.channels + sourceChannel] ?? 0;
+}
+
+function sampleWaveOrSilence(
+  wave: PcmWave,
+  second: number,
+  outputChannel: number,
+): number {
+  const sampleFrames = wave.samples.length / wave.channels;
+  const sampleFrame = Math.floor(second * wave.sampleRateHz);
+  if (sampleFrame < 0 || sampleFrame >= sampleFrames) return 0;
   if (wave.channels === 1) {
     return wave.samples[sampleFrame] ?? 0;
   }

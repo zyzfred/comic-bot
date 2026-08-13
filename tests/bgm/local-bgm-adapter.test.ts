@@ -259,6 +259,134 @@ test("rough mixing preserves the exact narration slice while looping and ducking
   expect(readPcm16Sample(outputBytes, 72_000, 0)).toBe(4_002);
 });
 
+test("rough mixing pads a one-frame decoded narration shortfall with silence", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-bgm-narration-tail-padding-"),
+  );
+  const narrationPath = join(rootPath, "narration.wav");
+  const bgmPath = join(rootPath, "bgm.wav");
+  const outputPath = join(rootPath, "rough.wav");
+  const narrationBytes = createConstantWaveForProductionFrames({
+    durationFrames: 29,
+    sample: 8_000,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  await writeFile(narrationPath, narrationBytes);
+  await writeFile(
+    bgmPath,
+    createConstantWaveForProductionFrames({
+      durationFrames: 30,
+      sample: 0,
+      sampleRateHz: 48_000,
+      channels: 2,
+    }),
+  );
+
+  await expect(
+    new LocalBgmAdapter().renderRoughMix({
+      narration: {
+        path: narrationPath,
+        sha256: createHash("sha256").update(narrationBytes).digest("hex"),
+        sourceStartFrame: 0,
+        sourceEndFrame: 30,
+      },
+      speechRanges: [],
+      durationFrames: 30,
+      fps: 30,
+      tracks: [await verifiedTrack("artifact_silent_bgm", bgmPath)],
+      mixPlan: {
+        snapToleranceFrames: 9,
+        ducking: {
+          enabled: true,
+          targetGainDb: -18,
+          attackFrames: 3,
+          releaseFrames: 9,
+        },
+        clips: [
+          {
+            id: "bgm_clip_silent",
+            artifactId: "artifact_silent_bgm",
+            timelineStartFrame: 0,
+            timelineEndFrame: 30,
+            sourceStartFrame: 0,
+            sourceEndFrame: 30,
+            gainDb: -12,
+            loop: false,
+          },
+        ],
+      },
+      outputPath,
+    }),
+  ).resolves.toMatchObject({ durationFrames: 30 });
+
+  const outputBytes = await readFile(outputPath);
+  expect(readPcm16Sample(outputBytes, 28 * 1_600, 0)).not.toBe(0);
+  expect(readPcm16Sample(outputBytes, 29 * 1_600, 0)).toBe(0);
+});
+
+test("rough mixing still rejects a two-frame decoded narration shortfall", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-bgm-narration-tail-invalid-"),
+  );
+  const narrationPath = join(rootPath, "narration.wav");
+  const bgmPath = join(rootPath, "bgm.wav");
+  const outputPath = join(rootPath, "rough.wav");
+  const narrationBytes = createConstantWaveForProductionFrames({
+    durationFrames: 28,
+    sample: 8_000,
+    sampleRateHz: 48_000,
+    channels: 2,
+  });
+  await writeFile(narrationPath, narrationBytes);
+  await writeFile(
+    bgmPath,
+    createConstantWaveForProductionFrames({
+      durationFrames: 30,
+      sample: 0,
+      sampleRateHz: 48_000,
+      channels: 2,
+    }),
+  );
+
+  await expect(
+    new LocalBgmAdapter().renderRoughMix({
+      narration: {
+        path: narrationPath,
+        sha256: createHash("sha256").update(narrationBytes).digest("hex"),
+        sourceStartFrame: 0,
+        sourceEndFrame: 30,
+      },
+      speechRanges: [],
+      durationFrames: 30,
+      fps: 30,
+      tracks: [await verifiedTrack("artifact_silent_bgm", bgmPath)],
+      mixPlan: {
+        snapToleranceFrames: 9,
+        ducking: {
+          enabled: true,
+          targetGainDb: -18,
+          attackFrames: 3,
+          releaseFrames: 9,
+        },
+        clips: [
+          {
+            id: "bgm_clip_silent",
+            artifactId: "artifact_silent_bgm",
+            timelineStartFrame: 0,
+            timelineEndFrame: 30,
+            sourceStartFrame: 0,
+            sourceEndFrame: 30,
+            gainDb: -12,
+            loop: false,
+          },
+        ],
+      },
+      outputPath,
+    }),
+  ).rejects.toMatchObject({ code: "bgm.input_invalid", retryable: false });
+});
+
 test("rough mixing renders each loop boundary as an overlapping two-second crossfade", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-crossfade-"));
   const narrationPath = join(rootPath, "narration.wav");
@@ -1999,6 +2127,40 @@ function createSegmentedConstantWave(options: {
     ] ?? 0;
     for (let channel = 0; channel < options.channels; channel += 1) {
       pcm.writeInt16LE(value, (sampleFrame * options.channels + channel) * 2);
+    }
+  }
+  const header = Buffer.alloc(44);
+  const blockAlign = options.channels * 2;
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + pcm.byteLength, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(options.channels, 22);
+  header.writeUInt32LE(options.sampleRateHz, 24);
+  header.writeUInt32LE(options.sampleRateHz * blockAlign, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(pcm.byteLength, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+function createConstantWaveForProductionFrames(options: {
+  durationFrames: number;
+  sample: number;
+  sampleRateHz: number;
+  channels: number;
+}): Buffer {
+  const sampleFrames = options.durationFrames * options.sampleRateHz / 30;
+  const pcm = Buffer.alloc(sampleFrames * options.channels * 2);
+  for (let sampleFrame = 0; sampleFrame < sampleFrames; sampleFrame += 1) {
+    for (let channel = 0; channel < options.channels; channel += 1) {
+      pcm.writeInt16LE(
+        options.sample,
+        (sampleFrame * options.channels + channel) * 2,
+      );
     }
   }
   const header = Buffer.alloc(44);

@@ -4496,6 +4496,108 @@ test("a retryable P90 failure keeps the plan and succeeds on its second attempt"
   });
 });
 
+test("a new rough-mix implementation resets a legacy exhausted failure and reports the correct stage", async () => {
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-bgm-mix-version-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const bgmPath = join(rootPath, "默认音乐.wav");
+  await writeFile(bgmPath, deterministicWaveFixture(300, 57));
+  let failMix = true;
+  const bgmAdapter: BgmAdapter = {
+    analysisVersion: "fixture-mix-version-recovery-v1",
+    async analyze() {
+      return bgmTrackAnalysisFixture(300, 110, -18);
+    },
+    async renderRoughMix(input) {
+      if (failMix) {
+        throw new BgmAdapterProblem("bgm.input_invalid", false);
+      }
+      const audioBytes = deterministicRoughMixWaveFixture(
+        input.durationFrames,
+        61,
+      );
+      await writeFile(input.outputPath, audioBytes, { mode: 0o600 });
+      return roughMixFixture(input.outputPath, input.durationFrames, audioBytes);
+    },
+  };
+  const { engine, packagePath, index, episodeId, before } =
+    await createCompiledEpisodeFixture(rootPath, bgmAdapter);
+  const project = await engine.inspect({ type: "project.snapshot" });
+  await engine.execute({
+    type: "episode.bgm.import",
+    commandId: "command_import_bgm_for_mix_version_recovery",
+    input: {
+      episodeId,
+      sourcePath: bgmPath,
+      expectedProjectRevision: index.projectRevision,
+      expectedTimelineRevision: before.timelineRevision,
+    },
+  });
+  const selected = await engine.inspect({
+    type: "episode.bgm",
+    input: { episodeId },
+  });
+  const generateInput = {
+    episodeId,
+    expectedProjectRevision: selected.projectRevision,
+    expectedTimelineRevision: selected.timelineRevision,
+    snapToleranceFrames: selected.snapToleranceFrames,
+  };
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await expect(
+      engine.execute({
+        type: "episode.bgm.rough_mix.generate",
+        commandId: `command_exhaust_legacy_mix_${attempt}`,
+        input: generateInput,
+      }),
+    ).rejects.toMatchObject({ code: "bgm.input_invalid", retryable: false });
+  }
+
+  const statePath = join(packagePath, "dag/state.json");
+  const legacy = JSON.parse(await readFile(statePath, "utf8")) as {
+    nodes: Array<{
+      type: string;
+      scope: { episodeId?: string };
+      version: number;
+    }>;
+  };
+  legacy.nodes.find(
+    (node) =>
+      node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
+  )!.version = 1;
+  await writeFile(statePath, canonicalJson(legacy));
+
+  await expect(
+    engine.inspect({ type: "episode.bgm", input: { episodeId } }),
+  ).resolves.toMatchObject({
+    status: "selected",
+    problem: { code: "bgm.rough_mix_failed" },
+  });
+
+  failMix = false;
+  await engine.execute({
+    type: "episode.bgm.rough_mix.generate",
+    commandId: "command_recover_legacy_mix_with_new_implementation",
+    input: generateInput,
+  });
+  const recovered = await new DagStateStore().inspect(
+    packagePath,
+    project.project.id,
+  );
+  expect(
+    recovered.nodes.find(
+      (node) =>
+        node.type === "bgm.rough_mix" && node.scope.episodeId === episodeId,
+    ),
+  ).toMatchObject({
+    version: 2,
+    status: "succeeded",
+    attempts: 1,
+    outputs: [{ name: "rough_mix" }],
+  });
+});
+
 test("a local BGM resource limit remains nonretryable through the coordinator and DAG", async () => {
   const rootPath = await mkdtemp(join(tmpdir(), "static-comic-bgm-resource-limit-"));
   temporaryRoots.push(rootPath);

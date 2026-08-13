@@ -229,6 +229,7 @@ import type {
 } from "../shared/agent-run-contract";
 import { AgentRunStore, type AgentRunTerminalOutcome } from "./agent-run-store";
 import {
+  BGM_ROUGH_MIX_NODE_VERSION,
   DagStateStore,
   isScriptAnalysisLocalResumePending,
   maximumDagStateBytes,
@@ -11102,7 +11103,11 @@ export class ProjectStore {
         (problemNode?.problem === undefined
           ? null
           : {
-              code: problemNode.problem.code,
+              code:
+                problemNode.type === "bgm.rough_mix" &&
+                problemNode.problem.code === "bgm.input_invalid"
+                  ? "bgm.rough_mix_failed"
+                  : problemNode.problem.code,
               retryable: problemNode.problem.retryable,
             }),
     };
@@ -24130,6 +24135,12 @@ function shouldPreserveEpisodeBgmLifecycle(
     roughMixNode !== undefined &&
     ["running", "failed"].includes(roughMixNode.status)
   ) {
+    if (
+      roughMixNode.status === "failed" &&
+      roughMixNode.version !== BGM_ROUGH_MIX_NODE_VERSION
+    ) {
+      return false;
+    }
     if (roughMixNode.status !== "running") {
       return true;
     }
