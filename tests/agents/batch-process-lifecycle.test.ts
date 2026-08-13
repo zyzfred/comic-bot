@@ -87,7 +87,10 @@ test("a successful leader cannot leave a background descendant alive", async () 
 });
 
 test("a stable Codex final result completes even when its process group stays alive", async () => {
-  const context = await processContext("result-then-hang-with-descendant", 500);
+  const context = await processContext(
+    "result-then-hang-with-descendant",
+    2_000,
+  );
   const running = context.runner.run(context.request);
   const [leaderPid, descendantPid] = await Promise.all([
     waitForPid(context.leaderPidPath),

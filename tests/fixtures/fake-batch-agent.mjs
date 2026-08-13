@@ -41,7 +41,7 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   emitSuccess();
 } else if (scenario === "result-then-hang-with-descendant") {
   spawnDescendant();
-  emitSuccess();
+  writeCodexResult({ authority: "codex-output-last-message" });
   setInterval(() => {}, 1_000);
 } else if (scenario === "invalid-jsonl") {
   process.stdout.write("{not-json}\n");

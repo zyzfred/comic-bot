@@ -63,6 +63,7 @@ const maximumStagedSkillEntries = 4_096;
 const maximumStagedSkillBytes = 64 * 1024 * 1024;
 const maximumStagedSkillFileBytes = 16 * 1024 * 1024;
 const authoritativeResultProbeIntervalMs = 50;
+const authoritativeResultStabilityMs = 250;
 const skillIdPattern = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 const agentRunIdPattern = /^agent_run_[A-Za-z0-9_-]{1,150}$/u;
 
@@ -279,6 +280,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         return result;
       };
       let previousResultObservation: ObservedAuthoritativeResult | undefined;
+      let previousResultObservedAt = 0;
       const processController = startBatchProcess({
         executable: stagedRuntime.executablePath,
         args: provider.args,
@@ -294,12 +296,13 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         terminalStateProbe:
           stagedRuntime.protocol === "codex"
             ? async () => {
-                if (provider.terminalState !== "succeeded") {
-                  return provider.terminalState;
+                if (provider.terminalState === "failed") {
+                  return "failed";
                 }
                 const observation = await this.#observeResult(resultPath);
                 if (observation === undefined) {
                   previousResultObservation = undefined;
+                  previousResultObservedAt = 0;
                   return "pending";
                 }
                 if (
@@ -311,6 +314,13 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
                   observation.text !== previousResultObservation.text
                 ) {
                   previousResultObservation = observation;
+                  previousResultObservedAt = Date.now();
+                  return "pending";
+                }
+                if (
+                  Date.now() - previousResultObservedAt <
+                  authoritativeResultStabilityMs
+                ) {
                   return "pending";
                 }
                 finishProvider(observation.text);
