@@ -107,6 +107,10 @@ export type BrowserImageGenerationOutcome =
       checkpoint: BrowserImageSubmittedCheckpoint;
     }
   | {
+      status: "resynchronized";
+      checkpoint: BrowserImageSubmittedCheckpoint;
+    }
+  | {
       status: "recovery_required";
       checkpoint: BrowserImageSubmittingCheckpoint;
     }

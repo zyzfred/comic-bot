@@ -499,6 +499,27 @@ test("submitting and submitted checkpoints cross Utility and Main with exact val
     checkpoint: submittedCheckpoint,
   });
 
+  const recoveredCheckpoint = {
+    ...submittedCheckpoint,
+    submissionId: "submission_recovered",
+  };
+  const resynchronizing = remote.generate(request, submittedCheckpoint);
+  const resynchronizingRequest = outbound.at(-1) as Record<string, unknown>;
+  remote.receive({
+    kind: "browser-image-response",
+    protocolVersion: productionUtilityProtocolVersion,
+    id: resynchronizingRequest.id,
+    ok: true,
+    value: {
+      status: "resynchronized",
+      checkpoint: recoveredCheckpoint,
+    },
+  });
+  await expect(resynchronizing).resolves.toEqual({
+    status: "resynchronized",
+    checkpoint: recoveredCheckpoint,
+  });
+
   await expect(
     remote.generate(request, {
       ...submittingCheckpoint,
@@ -596,10 +617,49 @@ test("Main sanitizes checkpoint phases before forwarding them to Utility", async
         browserResponse(fixture.child, "browser_checkpoint_submitted"),
       ).toMatchObject({ ok: true, value: { status: "submitted" } }),
     );
+
+    automation.generationOutcome = {
+      status: "resynchronized",
+      checkpoint: {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitted",
+        shotId: request.shotId,
+        generationInputSha256: request.generationInputSha256,
+        submissionId: "submission_recovered",
+      },
+    };
+    fixture.child.emit("message", {
+      kind: "browser-image-request",
+      protocolVersion: productionUtilityProtocolVersion,
+      id: "browser_checkpoint_resynchronized",
+      operation: "generate",
+      payload: {
+        request,
+        checkpoint: {
+          adapterVersion: "jimeng-browser/v1",
+          phase: "submitted",
+          shotId: request.shotId,
+          generationInputSha256: request.generationInputSha256,
+          submissionId: "submission_new",
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        browserResponse(fixture.child, "browser_checkpoint_resynchronized"),
+      ).toMatchObject({ ok: true, value: { status: "resynchronized" } }),
+    );
     expect(automation.generationCheckpoints).toEqual([
       null,
       submittingCheckpoint,
       submittingCheckpoint,
+      {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitted",
+        shotId: request.shotId,
+        generationInputSha256: request.generationInputSha256,
+        submissionId: "submission_new",
+      },
     ]);
 
     automation.generationOutcome = {

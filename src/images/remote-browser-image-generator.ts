@@ -490,6 +490,7 @@ function sanitizeGenerationOutcome(
   if (
     (value.status === "submitting" ||
       value.status === "submitted" ||
+      value.status === "resynchronized" ||
       value.status === "recovery_required" ||
       value.status === "verification_required") &&
     hasExactKeys(value, ["status", "checkpoint"])
@@ -504,7 +505,8 @@ function sanitizeGenerationOutcome(
     if (
       ((value.status === "submitting" || value.status === "recovery_required") &&
         checkpoint.phase !== "submitting") ||
-      (value.status === "submitted" && checkpoint.phase !== "submitted")
+      ((value.status === "submitted" || value.status === "resynchronized") &&
+        checkpoint.phase !== "submitted")
     ) {
       throw new Error("Invalid checkpoint phase.");
     }
@@ -513,6 +515,12 @@ function sanitizeGenerationOutcome(
     }
     if (value.status === "submitted" && checkpoint.phase === "submitted") {
       return { status: "submitted", checkpoint };
+    }
+    if (
+      value.status === "resynchronized" &&
+      checkpoint.phase === "submitted"
+    ) {
+      return { status: "resynchronized", checkpoint };
     }
     if (
       value.status === "recovery_required" &&

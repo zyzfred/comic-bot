@@ -2954,7 +2954,7 @@ test("final rendering and Delivery Bundle export cross the real Project package 
   ).toMatchObject({ status: "ready", outputs: [] });
 });
 
-test("Candidate Image generation persists both paid-submission checkpoints before advancing the browser", async () => {
+test("Candidate Image generation persists paid and recovered submission checkpoints before advancing the browser", async () => {
   const projectStore = new ProjectStore();
   const browser = new CheckpointOrderingBrowserGenerator(projectStore);
   const fixture = await createStoryboardFixture({
@@ -2979,10 +2979,31 @@ test("Candidate Image generation persists both paid-submission checkpoints befor
   });
 
   expect(browser.observations.slice(0, 3)).toEqual([
-    { receivedPhase: null, durablePhase: null },
-    { receivedPhase: "submitting", durablePhase: "submitting" },
-    { receivedPhase: "submitted", durablePhase: "submitted" },
+    {
+      receivedPhase: null,
+      receivedSubmissionId: null,
+      durablePhase: null,
+      durableSubmissionId: null,
+    },
+    {
+      receivedPhase: "submitting",
+      receivedSubmissionId: null,
+      durablePhase: "submitting",
+      durableSubmissionId: null,
+    },
+    {
+      receivedPhase: "submitted",
+      receivedSubmissionId: "submission_fixture_shot_001",
+      durablePhase: "submitted",
+      durableSubmissionId: "submission_fixture_shot_001",
+    },
   ]);
+  expect(browser.observations[3]).toEqual({
+    receivedPhase: "submitted",
+    receivedSubmissionId: "submission_recovered_shot_001",
+    durablePhase: "submitted",
+    durableSubmissionId: "submission_recovered_shot_001",
+  });
   await expect(
     fixture.engine.inspect({
       type: "episode.candidate_images",
@@ -7596,7 +7617,9 @@ class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
   episodeId = "";
   readonly observations: Array<{
     receivedPhase: BrowserImageGenerationCheckpoint["phase"] | null;
+    receivedSubmissionId: string | null;
     durablePhase: BrowserImageGenerationCheckpoint["phase"] | null;
+    durableSubmissionId: string | null;
   }> = [];
 
   constructor(private readonly projectStore: ProjectStore) {}
@@ -7621,7 +7644,13 @@ class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
       { browser?: BrowserImageGenerationCheckpoint } | undefined;
     this.observations.push({
       receivedPhase: checkpoint?.phase ?? null,
+      receivedSubmissionId:
+        checkpoint?.phase === "submitted" ? checkpoint.submissionId : null,
       durablePhase: durable?.browser?.phase ?? null,
+      durableSubmissionId:
+        durable?.browser?.phase === "submitted"
+          ? durable.browser.submissionId
+          : null,
     });
     if (checkpoint === undefined) {
       return {
@@ -7645,6 +7674,15 @@ class CheckpointOrderingBrowserGenerator implements BrowserImageGenerator {
           shotId: request.shotId,
           generationInputSha256: request.generationInputSha256,
           submissionId: `submission_fixture_${request.shotId}`,
+        },
+      };
+    }
+    if (checkpoint.submissionId === `submission_fixture_${request.shotId}`) {
+      return {
+        status: "resynchronized",
+        checkpoint: {
+          ...checkpoint,
+          submissionId: `submission_recovered_${request.shotId}`,
         },
       };
     }

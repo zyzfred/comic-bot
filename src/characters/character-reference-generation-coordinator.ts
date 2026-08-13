@@ -363,7 +363,11 @@ export class CharacterReferenceGenerationCoordinator {
       await this.recoverOrFail(current, error);
       return;
     }
-    if (outcome.status === "submitting" || outcome.status === "submitted") {
+    if (
+      outcome.status === "submitting" ||
+      outcome.status === "submitted" ||
+      outcome.status === "resynchronized"
+    ) {
       if (!validCheckpointAdvance(current.checkpoint, outcome)) {
         await this.recoverOrFail(
           current,
@@ -759,11 +763,22 @@ function validCheckpointAdvance(
   current: CharacterReferenceGenerationCheckpoint | undefined,
   outcome: Extract<
     BrowserImageGenerationOutcome,
-    { status: "submitting" | "submitted" }
+    { status: "submitting" | "submitted" | "resynchronized" }
   >,
 ): boolean {
   if (outcome.status === "submitting") {
     return current === undefined && outcome.checkpoint.phase === "submitting";
+  }
+  if (outcome.status === "resynchronized") {
+    return (
+      current?.phase === "submitted" &&
+      outcome.checkpoint.phase === "submitted" &&
+      current.adapterVersion === outcome.checkpoint.adapterVersion &&
+      current.shotId === outcome.checkpoint.shotId &&
+      current.generationInputSha256 ===
+        outcome.checkpoint.generationInputSha256 &&
+      current.submissionId !== outcome.checkpoint.submissionId
+    );
   }
   return (
     current?.phase === "submitting" &&

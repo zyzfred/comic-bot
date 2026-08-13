@@ -8164,7 +8164,10 @@ function validImageBrowserCheckpointTransition(
   if (next === undefined) return false;
   if (previous === undefined || equalJson(previous, next)) return true;
   return (
-    previous.phase === "submitting" &&
+    ((previous.phase === "submitting" && next.phase === "submitted") ||
+      (previous.phase === "submitted" &&
+        next.phase === "submitted" &&
+        previous.submissionId !== next.submissionId)) &&
     next.phase === "submitted" &&
     previous.adapterVersion === next.adapterVersion &&
     previous.shotId === next.shotId &&

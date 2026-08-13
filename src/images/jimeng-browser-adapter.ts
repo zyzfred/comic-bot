@@ -541,9 +541,9 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         this.options.selectorPack,
         workspaceOrigin,
       );
-    const collectPromptBoundCompletedGeneration = async () => {
+    const collectPromptBoundResynchronization = async () => {
       const actualSubmissionId =
-        await navigateToRecentCompletedWorkspaceMatchingPrompt(
+        await navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
           page,
           request.prompt,
           this.options.selectorPack,
@@ -554,12 +554,13 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
       if (actualSubmissionId === null || checkpoint?.phase !== "submitted") {
         return null;
       }
-      recoveryStage = "candidate_collection";
-      const outcome = await collectCompletedGeneration(actualSubmissionId);
-      if (outcome.status !== "completed") throw invalidResult();
+      if (actualSubmissionId === checkpoint.submissionId) return null;
       return {
-        ...outcome,
-        submissionId: checkpoint.submissionId,
+        status: "resynchronized",
+        checkpoint: {
+          ...checkpoint,
+          submissionId: actualSubmissionId,
+        },
       } satisfies BrowserImageGenerationOutcome;
     };
     try {
@@ -822,7 +823,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
         }
         if (activeWorkspaceSubmissionId !== checkpoint.submissionId) {
           const promptBoundOutcome =
-            await collectPromptBoundCompletedGeneration();
+            await collectPromptBoundResynchronization();
           if (promptBoundOutcome !== null) return promptBoundOutcome;
           activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
             page.url(),
@@ -875,7 +876,7 @@ class InternalJimengBrowserImageGeneratorAdapter implements JimengBrowserAutomat
           )
         ) {
           const promptBoundOutcome =
-            await collectPromptBoundCompletedGeneration();
+            await collectPromptBoundResynchronization();
           if (promptBoundOutcome !== null) return promptBoundOutcome;
           activeWorkspaceSubmissionId = currentWorkspaceSubmissionId(
             page.url(),
@@ -2746,7 +2747,7 @@ async function navigateToMatchingWorkspace(
   return false;
 }
 
-async function navigateToRecentCompletedWorkspaceMatchingPrompt(
+async function navigateToUniqueRecentCompletedWorkspaceMatchingPrompt(
   page: Page,
   expectedPrompt: string,
   selectors: JimengBrowserSelectorPack,
@@ -2770,7 +2771,9 @@ async function navigateToRecentCompletedWorkspaceMatchingPrompt(
     selectors,
     workspaceOrigin,
   );
-  if (currentMatch !== null) return currentMatch;
+  const currentMatchUrl = currentMatch === null ? null : page.url();
+  const matches = new Set<string>();
+  if (currentMatch !== null) matches.add(currentMatch);
   const deadline = Date.now() + Math.min(timeoutMs, 30_000);
   if (workspace.recoveryEntry === undefined) return null;
   const initialEntries = page.locator(workspace.recoveryEntry);
@@ -2780,6 +2783,7 @@ async function navigateToRecentCompletedWorkspaceMatchingPrompt(
     entryCount,
     maximumWorkspacePromptRecoveryLinks,
   );
+  const matchingEntryIndexes = new Map<string, number>();
   for (let index = 0; index < entriesToInspect; index += 1) {
     throwIfBrowserAborted(signal);
     if (Date.now() >= deadline) return null;
@@ -2805,7 +2809,11 @@ async function navigateToRecentCompletedWorkspaceMatchingPrompt(
         selectors,
         workspaceOrigin,
       );
-      if (match !== null) return match;
+      if (match !== null) {
+        matches.add(match);
+        matchingEntryIndexes.set(match, index);
+        break;
+      }
       await abortable(
         page.waitForTimeout(
           Math.max(1, Math.min(50, settleDeadline - Date.now())),
@@ -2813,6 +2821,54 @@ async function navigateToRecentCompletedWorkspaceMatchingPrompt(
         signal,
       );
     }
+  }
+  if (matches.size !== 1) return null;
+  const [uniqueMatch] = matches;
+  if (uniqueMatch === undefined) return null;
+  if (
+    currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
+    uniqueMatch
+  ) {
+    return uniqueMatch;
+  }
+  const matchingIndex = matchingEntryIndexes.get(uniqueMatch);
+  try {
+    if (matchingIndex === undefined) {
+      if (currentMatch !== uniqueMatch || currentMatchUrl === null) return null;
+      await abortable(
+        page.goto(currentMatchUrl, {
+          timeout: Math.max(1, Math.min(2_000, deadline - Date.now())),
+          waitUntil: "domcontentloaded",
+        }),
+        signal,
+      );
+    } else {
+      const entries = page.locator(workspace.recoveryEntry);
+      if ((await entries.count()) <= matchingIndex) return null;
+      await abortable(
+        entries.nth(matchingIndex).click({
+          timeout: Math.max(1, Math.min(2_000, deadline - Date.now())),
+        }),
+        signal,
+      );
+    }
+  } catch {
+    return null;
+  }
+  const navigationDeadline = Math.min(deadline, Date.now() + 500);
+  while (Date.now() <= navigationDeadline) {
+    if (
+      currentWorkspaceSubmissionId(page.url(), selectors, workspaceOrigin) ===
+      uniqueMatch
+    ) {
+      return uniqueMatch;
+    }
+    await abortable(
+      page.waitForTimeout(
+        Math.max(1, Math.min(50, navigationDeadline - Date.now())),
+      ),
+      signal,
+    );
   }
   return null;
 }
@@ -2875,7 +2931,7 @@ async function completedWorkspaceContainsPromptEvidence(
         if (
           normalizePromptEvidence(
             await evidence.nth(evidenceIndex).innerText(),
-          ).includes(expected)
+          ) === expected
         ) {
           return true;
         }

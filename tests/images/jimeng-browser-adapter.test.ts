@@ -501,7 +501,7 @@ test("submitted recovery binds a stale blank workspace to the recent completed t
   try {
     await adapter.open();
 
-    const completed = await adapter.generate(request, {
+    const resynchronized = await adapter.generate(request, {
       adapterVersion: "jimeng-browser/v1",
       phase: "submitted",
       shotId: request.shotId,
@@ -509,9 +509,87 @@ test("submitted recovery binds a stale blank workspace to the recent completed t
       submissionId: staleSubmissionId,
     });
 
+    const actualSubmissionId = `submission_raw_${createHash("sha256")
+      .update("workspace-current-3")
+      .digest("hex")}`;
+    expect(resynchronized).toEqual({
+      status: "resynchronized",
+      checkpoint: {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitted",
+        shotId: request.shotId,
+        generationInputSha256: request.generationInputSha256,
+        submissionId: actualSubmissionId,
+      },
+    });
+    if (resynchronized.status !== "resynchronized") {
+      throw new Error("expected recovered submission identity");
+    }
+    const completed = await adapter.generate(
+      request,
+      resynchronized.checkpoint,
+    );
     expect(completed).toMatchObject({
       status: "completed",
-      submissionId: staleSubmissionId,
+      submissionId: actualSubmissionId,
+    });
+    expect(fixture.submitRequests).toBe(0);
+    expect(fixture.recentWorkspaceActivations).toBe(2);
+  } finally {
+    await adapter.close();
+    await fixture.close();
+  }
+}, 30_000);
+
+test("submitted recovery refuses two recent completed tasks with the same exact prompt", async () => {
+  const request = generationRequest();
+  const fixture = await startCurrentWorkspaceFixture({
+    draftPrompt: request.prompt,
+    recentWorkspaceEntries: [
+      {
+        label: "重复任务一",
+        workspace: "workspace-current-2",
+      },
+      {
+        label: "重复任务二",
+        workspace: "workspace-current-3",
+      },
+    ],
+    resultPromptsByWorkspace: {
+      "workspace-current-2": request.prompt,
+      "workspace-current-3": request.prompt,
+    },
+    staleSubmittedWorkspaceWithMatchingRecentResult: true,
+  });
+  const rootPath = await mkdtemp(
+    join(tmpdir(), "static-comic-jimeng-ambiguous-prompt-recovery-"),
+  );
+  temporaryRoots.push(rootPath);
+  const adapter = testAdapter(
+    rootPath,
+    fixture.url,
+    [],
+    undefined,
+    2_000,
+    typedProductionSelectors,
+  );
+  try {
+    await adapter.open();
+
+    await expect(
+      adapter.generate(request, {
+        adapterVersion: "jimeng-browser/v1",
+        phase: "submitted",
+        shotId: request.shotId,
+        generationInputSha256: request.generationInputSha256,
+        submissionId: `submission_raw_${createHash("sha256")
+          .update("workspace-current-1")
+          .digest("hex")}`,
+      }),
+    ).rejects.toMatchObject({
+      code: "browser.generation_failed",
+      retryable: true,
+      recoveryStage: "workspace_lookup",
     });
     expect(fixture.submitRequests).toBe(0);
     expect(fixture.recentWorkspaceActivations).toBe(2);
