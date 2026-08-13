@@ -17,6 +17,7 @@ import {
   type BoundedRegularFileIdentity,
   readBoundedRegularFileBytes,
   readBoundedRegularFileBytesWithIdentity,
+  sameBoundedRegularFileIdentity,
 } from "../node/bounded-regular-file";
 import { hashProjectSkillPackage as hashCanonicalAgentSkillPackage } from "../project-store/project-skill-package";
 import type { CliInstallationCapability } from "./cli-installation-store";
@@ -43,6 +44,7 @@ import {
   type BatchProviderFailureClass,
   type BatchProviderModel,
   type BatchProviderProtocol,
+  type BatchProviderTerminalState,
 } from "./batch-provider-adapters";
 import { StreamingRedactor } from "./streaming-redactor";
 
@@ -154,14 +156,14 @@ interface BatchProcessOptions {
   secrets: readonly string[];
   limits: LocalBatchAgentRunnerLimits;
   acceptRecord: (record: unknown) => void;
-  successfulCompletionProbe?: (() => Promise<boolean>) | undefined;
+  terminalStateProbe?: (() => Promise<BatchProviderTerminalState>) | undefined;
 }
 
 interface BatchProcessOutcome {
   exitCode: number | null;
   exitSignal: NodeJS.Signals | null;
   interruption: LocalBatchAgentProblem | null;
-  authoritativeCompletion: boolean;
+  providerTerminalState: BatchProviderTerminalState;
 }
 
 interface BatchProcessController {
@@ -289,30 +291,30 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
           assertNoSecret(record, stagedRuntime.secretValues);
           provider.acceptRecord(record);
         },
-        successfulCompletionProbe:
+        terminalStateProbe:
           stagedRuntime.protocol === "codex"
             ? async () => {
-                if (provider.failureDiagnosticStage !== "turn_completed") {
-                  return false;
+                if (provider.terminalState !== "succeeded") {
+                  return provider.terminalState;
                 }
                 const observation = await this.#observeResult(resultPath);
                 if (observation === undefined) {
                   previousResultObservation = undefined;
-                  return false;
+                  return "pending";
                 }
                 if (
                   previousResultObservation === undefined ||
-                  !sameFileIdentity(
+                  !sameBoundedRegularFileIdentity(
                     observation.identity,
                     previousResultObservation.identity,
                   ) ||
                   observation.text !== previousResultObservation.text
                 ) {
                   previousResultObservation = observation;
-                  return false;
+                  return "pending";
                 }
                 finishProvider(observation.text);
-                return true;
+                return "succeeded";
               }
             : undefined,
       });
@@ -327,7 +329,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
 
       const outcome = await processController.completion;
       if (
-        !outcome.authoritativeCompletion &&
+        outcome.providerTerminalState !== "succeeded" &&
         hasFailedProcessExit(outcome) &&
         provider.failureDiagnosticStage !== undefined &&
         provider.failureDiagnosticClass !== undefined
@@ -344,7 +346,10 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       if (outcome.interruption !== null) {
         throw outcome.interruption;
       }
-      if (!outcome.authoritativeCompletion && outcome.exitCode !== 0) {
+      if (
+        outcome.providerTerminalState === "failed" ||
+        (outcome.providerTerminalState === "pending" && outcome.exitCode !== 0)
+      ) {
         if (
           stagedRuntime.protocol === "codex" &&
           provider.failureDiagnosticClass === "authentication"
@@ -585,9 +590,9 @@ function startBatchProcess(
   let timeout: NodeJS.Timeout | undefined;
   let terminateTimeout: NodeJS.Timeout | undefined;
   let forceKillTimeout: NodeJS.Timeout | undefined;
-  let successfulCompletionProbeTimeout: NodeJS.Timeout | undefined;
+  let terminalStateProbeTimeout: NodeJS.Timeout | undefined;
   let closed = false;
-  let authoritativeCompletion = false;
+  let providerTerminalState: BatchProviderTerminalState = "pending";
   let observedExitCode: number | null | undefined;
   let observedExitSignal: NodeJS.Signals | null | undefined;
   const parser = new StrictJsonlParser(
@@ -611,7 +616,11 @@ function startBatchProcess(
   };
 
   const interrupt = (problem: LocalBatchAgentProblem) => {
-    if (interruption !== null || authoritativeCompletion || closed) {
+    if (
+      interruption !== null ||
+      providerTerminalState !== "pending" ||
+      closed
+    ) {
       return;
     }
     interruption = problem;
@@ -638,7 +647,7 @@ function startBatchProcess(
           "agent.batch_spawn_failed",
           true,
         ),
-        authoritativeCompletion: false,
+        providerTerminalState: "pending",
       }),
       interrupt: () => {},
     };
@@ -691,13 +700,13 @@ function startBatchProcess(
     if (terminateTimeout !== undefined) {
       clearTimeout(terminateTimeout);
     }
-    if (successfulCompletionProbeTimeout !== undefined) {
-      clearTimeout(successfulCompletionProbeTimeout);
+    if (terminalStateProbeTimeout !== undefined) {
+      clearTimeout(terminalStateProbeTimeout);
     }
     stderrRedactor.push(stderrDecoder.decode());
     stderrRedactor.flush();
 
-    if (interruption === null && !authoritativeCompletion) {
+    if (interruption === null && providerTerminalState === "pending") {
       try {
         parser.finish();
       } catch (error) {
@@ -724,28 +733,29 @@ function startBatchProcess(
       exitSignal:
         observedExitSignal === undefined ? exitSignal : observedExitSignal,
       interruption,
-      authoritativeCompletion,
+      providerTerminalState,
     });
   });
   timeout = setTimeout(() => {
     interrupt(new LocalBatchAgentProblem("agent.batch_timed_out", true));
   }, options.timeoutMs);
 
-  const probeSuccessfulCompletion = async () => {
+  const probeTerminalState = async () => {
     if (
       closed ||
       interruption !== null ||
-      authoritativeCompletion ||
-      options.successfulCompletionProbe === undefined
+      providerTerminalState !== "pending" ||
+      options.terminalStateProbe === undefined
     ) {
       return;
     }
     try {
-      if (await options.successfulCompletionProbe()) {
+      const observedTerminalState = await options.terminalStateProbe();
+      if (observedTerminalState !== "pending") {
         if (closed || interruption !== null) {
           return;
         }
-        authoritativeCompletion = true;
+        providerTerminalState = observedTerminalState;
         if (timeout !== undefined) {
           clearTimeout(timeout);
         }
@@ -762,14 +772,14 @@ function startBatchProcess(
       );
       return;
     }
-    successfulCompletionProbeTimeout = setTimeout(
-      probeSuccessfulCompletion,
+    terminalStateProbeTimeout = setTimeout(
+      probeTerminalState,
       authoritativeResultProbeIntervalMs,
     );
   };
-  if (options.successfulCompletionProbe !== undefined) {
-    successfulCompletionProbeTimeout = setTimeout(
-      probeSuccessfulCompletion,
+  if (options.terminalStateProbe !== undefined) {
+    terminalStateProbeTimeout = setTimeout(
+      probeTerminalState,
       authoritativeResultProbeIntervalMs,
     );
   }
@@ -1483,20 +1493,6 @@ function hasFailedProcessExit(outcome: BatchProcessOutcome): boolean {
   return (
     (outcome.exitCode !== null && outcome.exitCode !== 0) ||
     outcome.exitSignal !== null
-  );
-}
-
-function sameFileIdentity(
-  actual: BoundedRegularFileIdentity,
-  expected: BoundedRegularFileIdentity,
-): boolean {
-  return (
-    actual.changedAtNanoseconds === expected.changedAtNanoseconds &&
-    actual.device === expected.device &&
-    actual.hardLinkCount === expected.hardLinkCount &&
-    actual.inode === expected.inode &&
-    actual.modifiedAtNanoseconds === expected.modifiedAtNanoseconds &&
-    actual.size === expected.size
   );
 }
 

@@ -29,7 +29,9 @@ Agent 控制台显示尚未运行，重试入口不可用，用户无法继续�
 - Project 6 第二次提示词编译在 64 秒时已写出 66/66 条完整结果，原实现直到 287 秒后才返回。
 - 红灯：新增回归在 500 毫秒后返回 `agent.batch_timed_out`。
 - 绿灯：同一回归约 121 毫秒成功，并确认主进程与辅助进程均退出。
-- `pnpm exec vitest run tests/agents/batch-process-lifecycle.test.ts tests/agents/batch-provider-results.test.ts`：93/93 通过。
+- 失败终态红灯：`turn.failed` 后进程组继续存活时，原实现误报 `agent.batch_timed_out`。
+- 失败终态绿灯：返回稳定的 `agent.batch_process_failed`，并确认主进程与辅助进程均退出。
+- `pnpm exec vitest run tests/agents/batch-process-lifecycle.test.ts tests/agents/batch-provider-results.test.ts tests/node/bounded-regular-file.test.ts`：97/97 通过。
 - `pnpm typecheck`：通过。
 - `pnpm test -- --maxWorkers=2`：216 个文件通过、1 个跳过；2365 项通过、1 项跳过。
 - `pnpm secret:scan`：通过。

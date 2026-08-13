@@ -39,6 +39,20 @@ export interface BoundedRegularFileReadResult {
   identity: BoundedRegularFileIdentity;
 }
 
+export function sameBoundedRegularFileIdentity(
+  left: Readonly<BoundedRegularFileIdentity>,
+  right: Readonly<BoundedRegularFileIdentity>,
+): boolean {
+  return (
+    left.changedAtNanoseconds === right.changedAtNanoseconds &&
+    left.device === right.device &&
+    left.hardLinkCount === right.hardLinkCount &&
+    left.inode === right.inode &&
+    left.modifiedAtNanoseconds === right.modifiedAtNanoseconds &&
+    left.size === right.size
+  );
+}
+
 export async function readBoundedRegularFileUtf8(
   path: string,
   maximumBytes: number,
@@ -232,14 +246,7 @@ function matchesSnapshot(
   metadata: BigIntStats,
   snapshot: BoundedRegularFileIdentity
 ): boolean {
-  return (
-    metadata.dev === snapshot.device &&
-    metadata.nlink === snapshot.hardLinkCount &&
-    metadata.ino === snapshot.inode &&
-    metadata.size === snapshot.size &&
-    metadata.mtimeNs === snapshot.modifiedAtNanoseconds &&
-    metadata.ctimeNs === snapshot.changedAtNanoseconds
-  );
+  return sameBoundedRegularFileIdentity(snapshotFile(metadata), snapshot);
 }
 
 function violatesLinkPolicy(

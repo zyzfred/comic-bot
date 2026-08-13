@@ -133,6 +133,7 @@ test("provider adapters own safe failure-stage observation", () => {
   const kimi = createBatchProviderAdapter({ ...request, protocol: "kimi" });
 
   expect(codex.failureDiagnosticStage).toBe("before_protocol_output");
+  expect(codex.terminalState).toBe("pending");
   codex.acceptRecord({
     type: "turn.failed",
     error: { message: "authentication failed: PRIVATE_PROVIDER_TEXT" },
@@ -141,8 +142,10 @@ test("provider adapters own safe failure-stage observation", () => {
 
   expect(codex.failureDiagnosticStage).toBe("turn_failed");
   expect(codex.failureDiagnosticClass).toBe("authentication");
+  expect(codex.terminalState).toBe("failed");
   expect(kimi.failureDiagnosticStage).toBeUndefined();
   expect(kimi.failureDiagnosticClass).toBeUndefined();
+  expect(kimi.terminalState).toBe("pending");
   expect(
     JSON.stringify({
       stage: codex.failureDiagnosticStage,

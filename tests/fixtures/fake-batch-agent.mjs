@@ -57,6 +57,15 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   process.exitCode = 75;
 } else if (scenario === "exit-1") {
   process.exitCode = 1;
+} else if (scenario === "codex-turn-failed-hang-with-descendant") {
+  spawnDescendant();
+  process.stdout.write(
+    `${JSON.stringify({
+      type: "turn.failed",
+      error: { message: "fixture turn failed" },
+    })}\n`,
+  );
+  setInterval(() => {}, 1_000);
 } else if (scenario === "codex-turn-failed-exit-23") {
   process.stdout.write(
     `${JSON.stringify({ type: "thread.started", thread_id: "PRIVATE_THREAD_ID" })}\n`,

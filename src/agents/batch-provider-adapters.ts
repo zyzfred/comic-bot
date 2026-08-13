@@ -39,6 +39,8 @@ export type BatchProviderFailureClass =
   | "configuration"
   | "unknown";
 
+export type BatchProviderTerminalState = "pending" | "succeeded" | "failed";
+
 export interface BatchProviderAdapterRequest {
   protocol: BatchProviderProtocol;
   executableArguments: readonly string[];
@@ -53,6 +55,7 @@ export interface BatchProviderAdapterRequest {
 
 export interface BatchProviderAdapter {
   readonly args: readonly string[];
+  readonly terminalState: BatchProviderTerminalState;
   readonly failureDiagnosticStage:
     BatchProviderFailureDiagnosticStage | undefined;
   readonly failureDiagnosticClass: BatchProviderFailureClass | undefined;
@@ -98,6 +101,10 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
   abstract readonly args: readonly string[];
   protected usage: BatchAgentRunResult["usage"];
 
+  get terminalState(): BatchProviderTerminalState {
+    return "pending";
+  }
+
   get failureDiagnosticStage():
     BatchProviderFailureDiagnosticStage | undefined {
     return undefined;
@@ -129,6 +136,7 @@ abstract class BaseBatchProviderAdapter implements BatchProviderAdapter {
 
 class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
   readonly args: readonly string[];
+  #terminalState: BatchProviderTerminalState = "pending";
   #failureDiagnostic = {
     protocolStage:
       "before_protocol_output" as BatchProviderFailureDiagnosticStage,
@@ -173,7 +181,15 @@ class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
     return this.#failureDiagnostic.failureClass;
   }
 
+  override get terminalState(): BatchProviderTerminalState {
+    return this.#terminalState;
+  }
+
   protected override acceptProviderRecord(record: unknown): void {
+    this.#terminalState = observeCodexTerminalState(
+      this.#terminalState,
+      record,
+    );
     this.#failureDiagnostic = observeCodexFailureDiagnostic(
       this.#failureDiagnostic,
       record,
@@ -186,6 +202,22 @@ class CodexBatchProviderAdapter extends BaseBatchProviderAdapter {
     }
     return this.result(parseStructuredJson(authoritativeFileText));
   }
+}
+
+function observeCodexTerminalState(
+  current: BatchProviderTerminalState,
+  record: unknown,
+): BatchProviderTerminalState {
+  if (current !== "pending" || !isRecord(record)) {
+    return current;
+  }
+  if (record.type === "turn.completed") {
+    return "succeeded";
+  }
+  if (record.type === "turn.failed") {
+    return "failed";
+  }
+  return current;
 }
 
 function observeCodexFailureDiagnostic(

@@ -103,6 +103,26 @@ test("a stable Codex final result completes even when its process group stays al
   expect(await eventuallyProcessGone(descendantPid)).toBe(true);
 });
 
+test("a terminal Codex failure completes even when its process group stays alive", async () => {
+  const context = await processContext(
+    "codex-turn-failed-hang-with-descendant",
+    500,
+  );
+  const running = context.runner.run(context.request);
+  const [leaderPid, descendantPid] = await Promise.all([
+    waitForPid(context.leaderPidPath),
+    waitForPid(context.descendantPidPath),
+  ]);
+  emergencyPids.add(leaderPid);
+  emergencyPids.add(descendantPid);
+
+  await expect(running).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_process_failed", false),
+  );
+  expect(await eventuallyProcessGone(leaderPid)).toBe(true);
+  expect(await eventuallyProcessGone(descendantPid)).toBe(true);
+});
+
 test("Kimi exit 75 is retryable while an ordinary non-zero exit is permanent", async () => {
   const temporary = await processContext("exit-75", 2_000, "kimi");
   await expect(temporary.runner.run(temporary.request)).rejects.toEqual(
