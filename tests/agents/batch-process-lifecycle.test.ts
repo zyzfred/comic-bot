@@ -106,6 +106,25 @@ test("a stable Codex final result completes even when its process group stays al
   expect(await eventuallyProcessGone(descendantPid)).toBe(true);
 });
 
+test("a verified Codex final result cannot be replaced during process cleanup", async () => {
+  const context = await processContext("result-replaced-on-sigint", 2_000);
+
+  await expect(context.runner.run(context.request)).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+});
+
+test("a Codex failure observed after a result file still wins before acceptance", async () => {
+  const context = await processContext(
+    "result-followed-by-turn-failed",
+    2_000,
+  );
+
+  await expect(context.runner.run(context.request)).rejects.toEqual(
+    new LocalBatchAgentProblem("agent.batch_process_failed", false),
+  );
+});
+
 test("a terminal Codex failure completes even when its process group stays alive", async () => {
   const context = await processContext(
     "codex-turn-failed-hang-with-descendant",

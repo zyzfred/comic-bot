@@ -279,8 +279,11 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         assertNoSecret(result, stagedRuntime.secretValues);
         return result;
       };
+      const currentProviderTerminalState = (): BatchProviderTerminalState =>
+        provider.terminalState;
       let previousResultObservation: ObservedAuthoritativeResult | undefined;
       let previousResultObservedAt = 0;
+      let acceptedProviderResult: BatchAgentRunResult | undefined;
       const processController = startBatchProcess({
         executable: stagedRuntime.executablePath,
         args: provider.args,
@@ -296,10 +299,13 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         terminalStateProbe:
           stagedRuntime.protocol === "codex"
             ? async () => {
-                if (provider.terminalState === "failed") {
+                if (currentProviderTerminalState() === "failed") {
                   return "failed";
                 }
                 const observation = await this.#observeResult(resultPath);
+                if (currentProviderTerminalState() === "failed") {
+                  return "failed";
+                }
                 if (observation === undefined) {
                   previousResultObservation = undefined;
                   previousResultObservedAt = 0;
@@ -323,7 +329,11 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
                 ) {
                   return "pending";
                 }
-                finishProvider(observation.text);
+                const result = finishProvider(observation.text);
+                if (currentProviderTerminalState() === "failed") {
+                  return "failed";
+                }
+                acceptedProviderResult = result;
                 return "succeeded";
               }
             : undefined,
@@ -377,6 +387,15 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
 
       let authoritativeFileText: string | undefined;
       if (stagedRuntime.protocol === "codex") {
+        if (outcome.providerTerminalState === "succeeded") {
+          if (acceptedProviderResult === undefined) {
+            throw new LocalBatchAgentProblem(
+              "agent.batch_result_invalid",
+              false,
+            );
+          }
+          return acceptedProviderResult;
+        }
         authoritativeFileText = await this.#readResult(resultPath);
       }
       return finishProvider(authoritativeFileText);

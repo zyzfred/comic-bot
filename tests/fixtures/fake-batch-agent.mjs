@@ -43,6 +43,24 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
   spawnDescendant();
   writeCodexResult({ authority: "codex-output-last-message" });
   setInterval(() => {}, 1_000);
+} else if (scenario === "result-replaced-on-sigint") {
+  process.once("SIGINT", () => {
+    writeCodexResult({ authority: "replaced-after-verification" });
+    process.exit(0);
+  });
+  writeCodexResult({ authority: "codex-output-last-message" });
+  setInterval(() => {}, 1_000);
+} else if (scenario === "result-followed-by-turn-failed") {
+  writeCodexResult({ authority: "codex-output-last-message" });
+  setTimeout(() => {
+    process.stdout.write(
+      `${JSON.stringify({
+        type: "turn.failed",
+        error: { message: "fixture turn failed after result" },
+      })}\n`,
+    );
+  }, 200);
+  setInterval(() => {}, 1_000);
 } else if (scenario === "invalid-jsonl") {
   process.stdout.write("{not-json}\n");
 } else if (scenario === "invalid-utf8") {
