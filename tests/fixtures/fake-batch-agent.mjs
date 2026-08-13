@@ -39,6 +39,10 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
 } else if (scenario === "linger-after-success") {
   spawnDescendant();
   emitSuccess();
+} else if (scenario === "result-then-hang-with-descendant") {
+  spawnDescendant();
+  emitSuccess();
+  setInterval(() => {}, 1_000);
 } else if (scenario === "invalid-jsonl") {
   process.stdout.write("{not-json}\n");
 } else if (scenario === "invalid-utf8") {
@@ -274,7 +278,10 @@ if (scenario === "hang" || scenario === "hang-with-descendant") {
       schema.properties?.shots?.items?.required,
       retainedShotFields,
     ) ||
-    !hasExactFieldSet(Object.keys(motionProperties ?? {}), ["type", "easing"]) ||
+    !hasExactFieldSet(Object.keys(motionProperties ?? {}), [
+      "type",
+      "easing",
+    ]) ||
     !hasExactFieldSet(
       schema.properties?.shots?.items?.properties?.motion?.required,
       ["type", "easing"],

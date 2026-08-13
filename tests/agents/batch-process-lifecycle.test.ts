@@ -86,6 +86,23 @@ test("a successful leader cannot leave a background descendant alive", async () 
   expect(await eventuallyProcessGone(descendantPid)).toBe(true);
 });
 
+test("a stable Codex final result completes even when its process group stays alive", async () => {
+  const context = await processContext("result-then-hang-with-descendant", 500);
+  const running = context.runner.run(context.request);
+  const [leaderPid, descendantPid] = await Promise.all([
+    waitForPid(context.leaderPidPath),
+    waitForPid(context.descendantPidPath),
+  ]);
+  emergencyPids.add(leaderPid);
+  emergencyPids.add(descendantPid);
+
+  await expect(running).resolves.toMatchObject({
+    structuredOutput: { authority: "codex-output-last-message" },
+  });
+  expect(await eventuallyProcessGone(leaderPid)).toBe(true);
+  expect(await eventuallyProcessGone(descendantPid)).toBe(true);
+});
+
 test("Kimi exit 75 is retryable while an ordinary non-zero exit is permanent", async () => {
   const temporary = await processContext("exit-75", 2_000, "kimi");
   await expect(temporary.runner.run(temporary.request)).rejects.toEqual(
@@ -219,9 +236,12 @@ test("shutdown awaits a bounded diagnostic flush and absorbs its failure", async
     "success",
     2_000,
     "codex",
-    diagnosticOptions(() => undefined, async () => {
-      throw new Error("local diagnostic flush unavailable");
-    }),
+    diagnosticOptions(
+      () => undefined,
+      async () => {
+        throw new Error("local diagnostic flush unavailable");
+      },
+    ),
   );
   await expect(failing.runner.shutdown()).resolves.toBeUndefined();
 });

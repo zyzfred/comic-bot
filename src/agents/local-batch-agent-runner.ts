@@ -14,7 +14,9 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import {
   BoundedRegularFileProblem,
+  type BoundedRegularFileIdentity,
   readBoundedRegularFileBytes,
+  readBoundedRegularFileBytesWithIdentity,
 } from "../node/bounded-regular-file";
 import { hashProjectSkillPackage as hashCanonicalAgentSkillPackage } from "../project-store/project-skill-package";
 import type { CliInstallationCapability } from "./cli-installation-store";
@@ -58,6 +60,7 @@ const defaultLimits = {
 const maximumStagedSkillEntries = 4_096;
 const maximumStagedSkillBytes = 64 * 1024 * 1024;
 const maximumStagedSkillFileBytes = 16 * 1024 * 1024;
+const authoritativeResultProbeIntervalMs = 50;
 const skillIdPattern = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 const agentRunIdPattern = /^agent_run_[A-Za-z0-9_-]{1,150}$/u;
 
@@ -151,17 +154,24 @@ interface BatchProcessOptions {
   secrets: readonly string[];
   limits: LocalBatchAgentRunnerLimits;
   acceptRecord: (record: unknown) => void;
+  successfulCompletionProbe?: (() => Promise<boolean>) | undefined;
 }
 
 interface BatchProcessOutcome {
   exitCode: number | null;
   exitSignal: NodeJS.Signals | null;
   interruption: LocalBatchAgentProblem | null;
+  authoritativeCompletion: boolean;
 }
 
 interface BatchProcessController {
   completion: Promise<BatchProcessOutcome>;
   interrupt: (problem: LocalBatchAgentProblem) => void;
+}
+
+interface ObservedAuthoritativeResult {
+  identity: BoundedRegularFileIdentity;
+  text: string;
 }
 
 export class LocalBatchAgentRunner implements BatchAgentRunner {
@@ -248,6 +258,25 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
         skillDirectories: stagedSkillDirectories,
         filesystem: stagedRuntime.filesystem ?? "stage_workspace_write",
       });
+      const finishProvider = (authoritativeFileText?: string) => {
+        let result: BatchAgentRunResult;
+        try {
+          result = provider.finish(authoritativeFileText);
+        } catch (error) {
+          if (error instanceof BatchProviderAdapterProblem) {
+            throw new LocalBatchAgentProblem(
+              "agent.batch_result_invalid",
+              false,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+        assertResultBudget(result, this.#limits.maximumResultBytes);
+        assertNoSecret(result, stagedRuntime.secretValues);
+        return result;
+      };
+      let previousResultObservation: ObservedAuthoritativeResult | undefined;
       const processController = startBatchProcess({
         executable: stagedRuntime.executablePath,
         args: provider.args,
@@ -260,6 +289,32 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
           assertNoSecret(record, stagedRuntime.secretValues);
           provider.acceptRecord(record);
         },
+        successfulCompletionProbe:
+          stagedRuntime.protocol === "codex"
+            ? async () => {
+                if (provider.failureDiagnosticStage !== "turn_completed") {
+                  return false;
+                }
+                const observation = await this.#observeResult(resultPath);
+                if (observation === undefined) {
+                  previousResultObservation = undefined;
+                  return false;
+                }
+                if (
+                  previousResultObservation === undefined ||
+                  !sameFileIdentity(
+                    observation.identity,
+                    previousResultObservation.identity,
+                  ) ||
+                  observation.text !== previousResultObservation.text
+                ) {
+                  previousResultObservation = observation;
+                  return false;
+                }
+                finishProvider(observation.text);
+                return true;
+              }
+            : undefined,
       });
       activeRun.interrupt = () => {
         processController.interrupt(
@@ -272,6 +327,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
 
       const outcome = await processController.completion;
       if (
+        !outcome.authoritativeCompletion &&
         hasFailedProcessExit(outcome) &&
         provider.failureDiagnosticStage !== undefined &&
         provider.failureDiagnosticClass !== undefined
@@ -288,7 +344,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       if (outcome.interruption !== null) {
         throw outcome.interruption;
       }
-      if (outcome.exitCode !== 0) {
+      if (!outcome.authoritativeCompletion && outcome.exitCode !== 0) {
         if (
           stagedRuntime.protocol === "codex" &&
           provider.failureDiagnosticClass === "authentication"
@@ -308,22 +364,7 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       if (stagedRuntime.protocol === "codex") {
         authoritativeFileText = await this.#readResult(resultPath);
       }
-      let result: BatchAgentRunResult;
-      try {
-        result = provider.finish(authoritativeFileText);
-      } catch (error) {
-        if (error instanceof BatchProviderAdapterProblem) {
-          throw new LocalBatchAgentProblem(
-            "agent.batch_result_invalid",
-            false,
-            { cause: error },
-          );
-        }
-        throw error;
-      }
-      assertResultBudget(result, this.#limits.maximumResultBytes);
-      assertNoSecret(result, stagedRuntime.secretValues);
-      return result;
+      return finishProvider(authoritativeFileText);
     } finally {
       try {
         if (stagePath !== undefined) {
@@ -498,6 +539,37 @@ export class LocalBatchAgentRunner implements BatchAgentRunner {
       });
     }
   }
+
+  async #observeResult(
+    path: string,
+  ): Promise<ObservedAuthoritativeResult | undefined> {
+    try {
+      const observation = await readBoundedRegularFileBytesWithIdentity(
+        path,
+        this.#limits.maximumResultBytes,
+      );
+      return {
+        identity: observation.identity,
+        text: decodeUtf8(observation.bytes),
+      };
+    } catch (error) {
+      if (error instanceof BoundedRegularFileProblem) {
+        if (
+          error.reason === "missing" ||
+          error.reason === "changed" ||
+          error.reason === "unavailable"
+        ) {
+          return undefined;
+        }
+        if (error.reason === "too_large") {
+          throw new LocalBatchAgentProblem("agent.batch_output_limit", false);
+        }
+      }
+      throw new LocalBatchAgentProblem("agent.batch_result_invalid", false, {
+        cause: error,
+      });
+    }
+  }
 }
 
 function startBatchProcess(
@@ -513,7 +585,9 @@ function startBatchProcess(
   let timeout: NodeJS.Timeout | undefined;
   let terminateTimeout: NodeJS.Timeout | undefined;
   let forceKillTimeout: NodeJS.Timeout | undefined;
+  let successfulCompletionProbeTimeout: NodeJS.Timeout | undefined;
   let closed = false;
+  let authoritativeCompletion = false;
   let observedExitCode: number | null | undefined;
   let observedExitSignal: NodeJS.Signals | null | undefined;
   const parser = new StrictJsonlParser(
@@ -526,14 +600,7 @@ function startBatchProcess(
   const stderrRedactor = new StreamingRedactor(options.secrets);
   let stderrBytes = 0;
 
-  const interrupt = (problem: LocalBatchAgentProblem) => {
-    if (interruption !== null || closed) {
-      return;
-    }
-    interruption = problem;
-    if (timeout !== undefined) {
-      clearTimeout(timeout);
-    }
+  const beginTermination = () => {
     terminateOwnedProcess(child, ownsProcessGroup, "SIGINT");
     terminateTimeout = setTimeout(() => {
       terminateOwnedProcess(child, ownsProcessGroup, "SIGTERM");
@@ -541,6 +608,17 @@ function startBatchProcess(
         terminateOwnedProcess(child, ownsProcessGroup, "SIGKILL");
       }, options.limits.killGracePeriodMs);
     }, options.limits.killGracePeriodMs);
+  };
+
+  const interrupt = (problem: LocalBatchAgentProblem) => {
+    if (interruption !== null || authoritativeCompletion || closed) {
+      return;
+    }
+    interruption = problem;
+    if (timeout !== undefined) {
+      clearTimeout(timeout);
+    }
+    beginTermination();
   };
 
   try {
@@ -560,6 +638,7 @@ function startBatchProcess(
           "agent.batch_spawn_failed",
           true,
         ),
+        authoritativeCompletion: false,
       }),
       interrupt: () => {},
     };
@@ -612,10 +691,13 @@ function startBatchProcess(
     if (terminateTimeout !== undefined) {
       clearTimeout(terminateTimeout);
     }
+    if (successfulCompletionProbeTimeout !== undefined) {
+      clearTimeout(successfulCompletionProbeTimeout);
+    }
     stderrRedactor.push(stderrDecoder.decode());
     stderrRedactor.flush();
 
-    if (interruption === null) {
+    if (interruption === null && !authoritativeCompletion) {
       try {
         parser.finish();
       } catch (error) {
@@ -642,11 +724,55 @@ function startBatchProcess(
       exitSignal:
         observedExitSignal === undefined ? exitSignal : observedExitSignal,
       interruption,
+      authoritativeCompletion,
     });
   });
   timeout = setTimeout(() => {
     interrupt(new LocalBatchAgentProblem("agent.batch_timed_out", true));
   }, options.timeoutMs);
+
+  const probeSuccessfulCompletion = async () => {
+    if (
+      closed ||
+      interruption !== null ||
+      authoritativeCompletion ||
+      options.successfulCompletionProbe === undefined
+    ) {
+      return;
+    }
+    try {
+      if (await options.successfulCompletionProbe()) {
+        if (closed || interruption !== null) {
+          return;
+        }
+        authoritativeCompletion = true;
+        if (timeout !== undefined) {
+          clearTimeout(timeout);
+        }
+        beginTermination();
+        return;
+      }
+    } catch (error) {
+      interrupt(
+        error instanceof LocalBatchAgentProblem
+          ? error
+          : new LocalBatchAgentProblem("agent.batch_result_invalid", false, {
+              cause: error,
+            }),
+      );
+      return;
+    }
+    successfulCompletionProbeTimeout = setTimeout(
+      probeSuccessfulCompletion,
+      authoritativeResultProbeIntervalMs,
+    );
+  };
+  if (options.successfulCompletionProbe !== undefined) {
+    successfulCompletionProbeTimeout = setTimeout(
+      probeSuccessfulCompletion,
+      authoritativeResultProbeIntervalMs,
+    );
+  }
 
   return { completion, interrupt };
 }
@@ -1146,7 +1272,8 @@ function validLegacyArtifactResume(value: unknown): value is {
     value.priorAdapterVersions.every(
       (version) => typeof version === "string" && validText(version, 128),
     ) &&
-    new Set(value.priorAdapterVersions).size === value.priorAdapterVersions.length
+    new Set(value.priorAdapterVersions).size ===
+      value.priorAdapterVersions.length
   );
 }
 
@@ -1356,6 +1483,20 @@ function hasFailedProcessExit(outcome: BatchProcessOutcome): boolean {
   return (
     (outcome.exitCode !== null && outcome.exitCode !== 0) ||
     outcome.exitSignal !== null
+  );
+}
+
+function sameFileIdentity(
+  actual: BoundedRegularFileIdentity,
+  expected: BoundedRegularFileIdentity,
+): boolean {
+  return (
+    actual.changedAtNanoseconds === expected.changedAtNanoseconds &&
+    actual.device === expected.device &&
+    actual.hardLinkCount === expected.hardLinkCount &&
+    actual.inode === expected.inode &&
+    actual.modifiedAtNanoseconds === expected.modifiedAtNanoseconds &&
+    actual.size === expected.size
   );
 }
 
